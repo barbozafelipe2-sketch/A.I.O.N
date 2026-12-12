@@ -690,6 +690,14 @@ CREATE TABLE "users" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
+CREATE UNIQUE INDEX "artifacts_user_id_unique" ON "artifacts" USING btree ("user_id","id");--> statement-breakpoint
+CREATE UNIQUE INDEX "conversations_user_id_unique" ON "conversations" USING btree ("user_id","id");--> statement-breakpoint
+CREATE UNIQUE INDEX "memories_user_id_unique" ON "memories" USING btree ("user_id","id");--> statement-breakpoint
+CREATE UNIQUE INDEX "messages_user_id_unique" ON "messages" USING btree ("user_id","id");--> statement-breakpoint
+CREATE UNIQUE INDEX "operations_user_id_unique" ON "operations" USING btree ("user_id","id");--> statement-breakpoint
+CREATE UNIQUE INDEX "projects_user_id_unique" ON "projects" USING btree ("user_id","id");--> statement-breakpoint
+CREATE UNIQUE INDEX "steps_user_id_unique" ON "steps" USING btree ("user_id","id");--> statement-breakpoint
+CREATE UNIQUE INDEX "tasks_user_id_unique" ON "tasks" USING btree ("user_id","id");--> statement-breakpoint
 ALTER TABLE "api_idempotency" ADD CONSTRAINT "api_idempotency_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "approval_dispatches" ADD CONSTRAINT "approval_dispatches_approval_id_approvals_id_fk" FOREIGN KEY ("approval_id") REFERENCES "public"."approvals"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "approvals" ADD CONSTRAINT "approvals_user_id_task_id_tasks_user_id_id_fk" FOREIGN KEY ("user_id","task_id") REFERENCES "public"."tasks"("user_id","id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
@@ -721,7 +729,6 @@ ALTER TABLE "user_settings" ADD CONSTRAINT "user_settings_user_id_users_id_fk" F
 CREATE UNIQUE INDEX "approvals_nonce_hash_unique" ON "approvals" USING btree ("nonce_hash");--> statement-breakpoint
 CREATE UNIQUE INDEX "artifact_versions_unique" ON "artifact_versions" USING btree ("artifact_id","version_no");--> statement-breakpoint
 CREATE UNIQUE INDEX "artifact_versions_storage_key_unique" ON "artifact_versions" USING btree ("storage_key");--> statement-breakpoint
-CREATE UNIQUE INDEX "artifacts_user_id_unique" ON "artifacts" USING btree ("user_id","id");--> statement-breakpoint
 CREATE UNIQUE INDEX "auth_flows_state_hash_unique" ON "auth_flows" USING btree ("state_hash");--> statement-breakpoint
 CREATE UNIQUE INDEX "budget_buckets_unique" ON "budget_buckets" USING btree ("user_id","scope","bucket_key");--> statement-breakpoint
 CREATE UNIQUE INDEX "budget_buckets_user_id_unique" ON "budget_buckets" USING btree ("user_id","id");--> statement-breakpoint
@@ -730,7 +737,6 @@ CREATE UNIQUE INDEX "budget_reservations_attempt_unique" ON "budget_reservations
 CREATE UNIQUE INDEX "budget_reservations_user_id_unique" ON "budget_reservations" USING btree ("user_id","id");--> statement-breakpoint
 CREATE UNIQUE INDEX "checkpoints_step_no_unique" ON "checkpoints" USING btree ("step_id","checkpoint_no");--> statement-breakpoint
 CREATE UNIQUE INDEX "conversations_one_main_per_user" ON "conversations" USING btree ("user_id") WHERE kind = 'MAIN';--> statement-breakpoint
-CREATE UNIQUE INDEX "conversations_user_id_unique" ON "conversations" USING btree ("user_id","id");--> statement-breakpoint
 CREATE UNIQUE INDEX "cost_ledger_event_key_unique" ON "cost_ledger" USING btree ("event_key");--> statement-breakpoint
 CREATE UNIQUE INDEX "delivery_receipts_unique" ON "delivery_receipts" USING btree ("user_id","channel","event_key");--> statement-breakpoint
 CREATE UNIQUE INDEX "inbox_receipts_event_key_unique" ON "inbox_receipts" USING btree ("event_key");--> statement-breakpoint
@@ -744,7 +750,6 @@ CREATE UNIQUE INDEX "oauth_credentials_unique" ON "oauth_credentials" USING btre
 CREATE UNIQUE INDEX "occurrences_routine_key_unique" ON "occurrences" USING btree ("routine_id","occurrence_key");--> statement-breakpoint
 CREATE UNIQUE INDEX "operation_attempts_unique" ON "operation_attempts" USING btree ("operation_id","attempt_no");--> statement-breakpoint
 CREATE UNIQUE INDEX "operations_user_correlation_unique" ON "operations" USING btree ("user_id","correlation_key");--> statement-breakpoint
-CREATE UNIQUE INDEX "operations_user_id_unique" ON "operations" USING btree ("user_id","id");--> statement-breakpoint
 CREATE UNIQUE INDEX "outbox_event_key_unique" ON "outbox" USING btree ("event_key");--> statement-breakpoint
 CREATE INDEX "outbox_unpublished_idx" ON "outbox" USING btree ("published_at","available_at");--> statement-breakpoint
 CREATE UNIQUE INDEX "personality_versions_unique" ON "personality_versions" USING btree ("user_id","version");--> statement-breakpoint
@@ -752,18 +757,15 @@ CREATE UNIQUE INDEX "plan_versions_task_version_unique" ON "plan_versions" USING
 CREATE UNIQUE INDEX "pricing_versions_id_unique" ON "pricing_versions" USING btree ("id");--> statement-breakpoint
 CREATE UNIQUE INDEX "project_context_links_unique" ON "project_context_links" USING btree ("project_id","entity_type","entity_id","relation");--> statement-breakpoint
 CREATE UNIQUE INDEX "projects_user_slug_unique" ON "projects" USING btree ("user_id","slug");--> statement-breakpoint
-CREATE UNIQUE INDEX "projects_user_id_unique" ON "projects" USING btree ("user_id","id");--> statement-breakpoint
 CREATE UNIQUE INDEX "prompt_versions_unique" ON "prompt_versions" USING btree ("user_id","version");--> statement-breakpoint
 CREATE UNIQUE INDEX "push_subscriptions_unique" ON "push_subscriptions" USING btree ("user_id","endpoint_hash");--> statement-breakpoint
 CREATE UNIQUE INDEX "sessions_token_hash_unique" ON "sessions" USING btree ("token_hash");--> statement-breakpoint
 CREATE INDEX "sessions_user_expires_idx" ON "sessions" USING btree ("user_id","expires_at");--> statement-breakpoint
 CREATE UNIQUE INDEX "skill_versions_unique" ON "skill_versions" USING btree ("skill_id","version");--> statement-breakpoint
 CREATE UNIQUE INDEX "steps_task_key_unique" ON "steps" USING btree ("task_id","step_key");--> statement-breakpoint
-CREATE UNIQUE INDEX "steps_user_id_unique" ON "steps" USING btree ("user_id","id");--> statement-breakpoint
 CREATE UNIQUE INDEX "task_events_task_seq_unique" ON "task_events" USING btree ("task_id","event_seq");--> statement-breakpoint
 CREATE INDEX "tasks_queue_idx" ON "tasks" USING btree ("status","available_at","priority","deadline_at","created_at");--> statement-breakpoint
 CREATE INDEX "tasks_user_updated_idx" ON "tasks" USING btree ("user_id","updated_at");--> statement-breakpoint
-CREATE UNIQUE INDEX "tasks_user_id_unique" ON "tasks" USING btree ("user_id","id");--> statement-breakpoint
 CREATE UNIQUE INDEX "tool_runs_attempt_unique" ON "tool_runs" USING btree ("attempt_id");--> statement-breakpoint
 CREATE UNIQUE INDEX "upload_parts_unique" ON "upload_parts" USING btree ("upload_id","part_no");--> statement-breakpoint
 CREATE UNIQUE INDEX "users_issuer_sub_unique" ON "users" USING btree ("google_issuer","google_sub");

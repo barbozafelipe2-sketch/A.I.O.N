@@ -182,6 +182,7 @@ export const messages = pgTable(
     version: version(),
   },
   (t) => [
+    uniqueIndex("messages_user_id_unique").on(t.userId, t.id),
     uniqueIndex("messages_conversation_seq_unique").on(t.conversationId, t.seq),
     uniqueIndex("messages_user_client_id_unique").on(t.userId, t.clientMessageId),
     foreignKey({
@@ -300,6 +301,7 @@ export const memories = pgTable(
     version: version(),
   },
   (t) => [
+    uniqueIndex("memories_user_id_unique").on(t.userId, t.id),
     index("memories_user_status_idx").on(t.userId, t.status),
     foreignKey({ columns: [t.userId], foreignColumns: [users.id] }),
   ],
