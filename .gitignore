@@ -1,0 +1,22 @@
+# Dependencies & build output
+node_modules/
+dist/
+.netlify/
+
+# Secrets & local environment — NEVER committed
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*token*
+*secret*
+
+# Dumps & local data
+*.dump
+*.sql.gz
+backups/
+
+# OS / editor
+.DS_Store
+*.log

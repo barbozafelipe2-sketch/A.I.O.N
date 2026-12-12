@@ -1,0 +1,24 @@
+# A.I.O.N. — Netlify project `aion-agent` (linked to this repository, main).
+# Deploy is intentionally NOT triggered by this file's presence in Fase 01;
+# production deploys resume only under the owner's gate (Blueprint 1.0).
+
+[build]
+  command = "npm run build"
+  publish = "dist"
+
+[functions]
+  directory = "netlify/functions"
+  node_bundler = "esbuild"
+
+# SPA fallback for the app shell. API routes are handled by Functions via
+# their exported `config.path`, which takes precedence over this redirect.
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200
+
+[context.production.environment]
+  APP_ENV = "production"
+
+[context.deploy-preview.environment]
+  APP_ENV = "staging"
