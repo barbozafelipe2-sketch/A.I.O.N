@@ -1,0 +1,70 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: lint / typecheck / unit+contract / build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install (frozen lockfile)
+        run: npm ci
+      - name: Lint
+        run: npm run lint
+      - name: Typecheck (browser + server)
+        run: npm run typecheck
+      - name: Unit & contract tests
+        run: npm run test
+      - name: Build
+        run: npm run build
+      - name: Secret scan (bundle + tree must not contain env values)
+        run: |
+          if grep -RInE 'GOOGLE_CLIENT_SECRET=[^f]' .env.example; then
+            echo "::error::.env.example must only carry fictional values"; exit 1
+          fi
+          if grep -RIn 'fictional-client-secret' dist/ 2>/dev/null; then
+            echo "::error::secret-shaped value leaked into the browser bundle"; exit 1
+          fi
+          echo "secret scan clean"
+
+  migration-test:
+    name: migration applies on empty Postgres
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: ci-password
+          POSTGRES_DB: aion_ci
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://postgres:ci-password@localhost:5432/aion_ci
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install (frozen lockfile)
+        run: npm ci
+      - name: Apply migrations to empty database
+        run: npm run db:migrate
+      - name: Re-run migrations (journal must make the second run a no-op)
+        run: npm run db:migrate
