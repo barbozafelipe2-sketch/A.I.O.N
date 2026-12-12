@@ -1,13 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { errorBody, successBody } from "../../shared/contracts/api.js";
-import { securityHeaders } from "../observability/log.js";
+import { logEvent, securityHeaders } from "../observability/log.js";
 import {
   parseSessionCookie,
   validateSession,
   type SessionRecord,
 } from "../auth/session.js";
 import { AuthzError } from "../security/authorize.js";
-import { getRuntime, type Runtime } from "./runtime.js";
+import { getRuntime, RuntimeConfigError, type Runtime } from "./runtime.js";
 
 /** Thin transport helpers for Netlify Functions: authenticate, validate,
  *  delegate to a service, map the response. No business rules live here. */
@@ -43,6 +43,31 @@ export function fail(
 
 export function newRequestId(): string {
   return randomUUID();
+}
+
+/** Last-resort boundary: never expose thrown values, stack traces or paths. */
+export function safeHandler(
+  route: string,
+  handler: (req: Request) => Promise<Response>,
+): (req: Request) => Promise<Response> {
+  return async (req: Request): Promise<Response> => {
+    try {
+      return await handler(req);
+    } catch (err) {
+      const requestId = newRequestId();
+      const invalid = err instanceof RuntimeConfigError;
+      logEvent({
+        requestId,
+        event: "handler.failure",
+        route,
+        outcome: "fail_closed",
+        errorCode: invalid ? "CONFIG_INVALID" : "INTERNAL",
+      });
+      return invalid
+        ? fail(503, "DEPENDENCY_UNAVAILABLE", "service is not available in this environment", true, requestId)
+        : fail(500, "INTERNAL", "internal error", false, requestId);
+    }
+  };
 }
 
 export interface AuthedRequest {

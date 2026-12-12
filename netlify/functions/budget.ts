@@ -1,4 +1,5 @@
 import type { Config } from "@netlify/functions";
+import { safeHandler } from "../../src/server/http/handler.js";
 import {
   fail,
   newRequestId,
@@ -7,7 +8,7 @@ import {
 } from "../../src/server/http/handler.js";
 
 /** GET /api/v1/budget — limits, spent, reserved, remaining. No secrets. */
-export default async (req: Request): Promise<Response> => {
+export default safeHandler("/api/v1/budget", async (req: Request): Promise<Response> => {
   const requestId = newRequestId();
   if (req.method !== "GET") {
     return fail(405, "METHOD_NOT_ALLOWED", "GET required", false, requestId);
@@ -33,6 +34,6 @@ export default async (req: Request): Promise<Response> => {
     },
     requestId,
   );
-};
+});
 
 export const config: Config = { path: "/api/v1/budget" };

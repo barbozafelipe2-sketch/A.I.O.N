@@ -32,11 +32,19 @@ export interface Runtime {
 
 let cached: Runtime | null = null;
 
+/** Invalid configuration must never reach the platform error page. */
+export class RuntimeConfigError extends Error {
+  constructor(readonly issues: readonly string[]) {
+    super("Invalid server configuration");
+    this.name = "RuntimeConfigError";
+  }
+}
+
 export function getRuntime(env: Record<string, string | undefined> = process.env): Runtime {
   if (cached) return cached;
   const loaded = loadServerConfig(env);
   if (!loaded.ok) {
-    throw new Error(loaded.error.message);
+    throw new RuntimeConfigError(loaded.error.issues);
   }
   const config = loaded.config;
   cached = {

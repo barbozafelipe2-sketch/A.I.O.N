@@ -1,4 +1,5 @@
 import type { Config } from "@netlify/functions";
+import { safeHandler } from "../../src/server/http/handler.js";
 import { capabilityReport } from "../../src/server/observability/capabilities.js";
 import {
   fail,
@@ -8,7 +9,7 @@ import {
 } from "../../src/server/http/handler.js";
 
 /** GET /api/v1/capabilities — authenticated, honest capability states. */
-export default async (req: Request): Promise<Response> => {
+export default safeHandler("/api/v1/capabilities", async (req: Request): Promise<Response> => {
   const requestId = newRequestId();
   if (req.method !== "GET") {
     return fail(405, "METHOD_NOT_ALLOWED", "GET required", false, requestId);
@@ -19,6 +20,6 @@ export default async (req: Request): Promise<Response> => {
     { capabilities: capabilityReport(auth.authed.rt.config, Date.now()) },
     requestId,
   );
-};
+});
 
 export const config: Config = { path: "/api/v1/capabilities" };

@@ -1,4 +1,5 @@
 import type { Config } from "@netlify/functions";
+import { safeHandler } from "../../src/server/http/handler.js";
 import { capabilityStatus } from "../../src/server/config/env.js";
 import { startLoginFlow } from "../../src/server/auth/oidc.js";
 import {
@@ -9,7 +10,7 @@ import {
 import { fail, newRequestId } from "../../src/server/http/handler.js";
 
 /** GET /api/auth/google/start — begins the OIDC flow (state, nonce, PKCE). */
-export default async (req: Request): Promise<Response> => {
+export default safeHandler("/api/auth/google/start", async (req: Request): Promise<Response> => {
   const requestId = newRequestId();
   if (req.method !== "GET") {
     return fail(405, "METHOD_NOT_ALLOWED", "GET required", false, requestId);
@@ -44,6 +45,6 @@ export default async (req: Request): Promise<Response> => {
     status: 302,
     headers: { location: authorizeUrl, "cache-control": "no-store" },
   });
-};
+});
 
 export const config: Config = { path: "/api/auth/google/start" };

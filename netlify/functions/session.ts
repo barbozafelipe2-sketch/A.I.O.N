@@ -1,4 +1,5 @@
 import type { Config } from "@netlify/functions";
+import { safeHandler } from "../../src/server/http/handler.js";
 import { hasRecentReauth, issueCsrfToken, touchSession } from "../../src/server/auth/session.js";
 import {
   fail,
@@ -9,7 +10,7 @@ import {
 
 /** GET /api/session — minimal user, preferences state and a CSRF token.
  *  Never returns tokens or secrets. */
-export default async (req: Request): Promise<Response> => {
+export default safeHandler("/api/session", async (req: Request): Promise<Response> => {
   const requestId = newRequestId();
   if (req.method !== "GET") {
     return fail(405, "METHOD_NOT_ALLOWED", "GET required", false, requestId);
@@ -28,6 +29,6 @@ export default async (req: Request): Promise<Response> => {
     },
     requestId,
   );
-};
+});
 
 export const config: Config = { path: "/api/session" };

@@ -1,4 +1,5 @@
 import type { Config } from "@netlify/functions";
+import { safeHandler } from "../../src/server/http/handler.js";
 import { z } from "zod";
 import {
   hasRecentReauth,
@@ -24,7 +25,7 @@ const bodySchema = z
  * Disabling is immediate (session + CSRF only — a safety stop never waits).
  * Re-enabling additionally requires a recent reauthentication.
  */
-export default async (req: Request): Promise<Response> => {
+export default safeHandler("/api/v1/control/dispatch", async (req: Request): Promise<Response> => {
   const requestId = newRequestId();
   if (req.method !== "POST") {
     return fail(405, "METHOD_NOT_ALLOWED", "POST required", false, requestId);
@@ -66,6 +67,6 @@ export default async (req: Request): Promise<Response> => {
     { dispatchEnabled: control.dispatchEnabled, controlEpoch: control.controlEpoch },
     requestId,
   );
-};
+});
 
 export const config: Config = { path: "/api/v1/control/dispatch" };

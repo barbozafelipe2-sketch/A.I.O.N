@@ -1,4 +1,5 @@
 import type { Config } from "@netlify/functions";
+import { safeHandler } from "../../src/server/http/handler.js";
 import {
   clearSessionCookie,
   csrfRequired,
@@ -14,7 +15,7 @@ import {
 import { successBody } from "../../src/shared/contracts/api.js";
 
 /** POST /api/auth/logout — revokes the current session and clears the cookie. */
-export default async (req: Request): Promise<Response> => {
+export default safeHandler("/api/auth/logout", async (req: Request): Promise<Response> => {
   const requestId = newRequestId();
   if (req.method !== "POST") {
     return fail(405, "METHOD_NOT_ALLOWED", "POST required", false, requestId);
@@ -36,6 +37,6 @@ export default async (req: Request): Promise<Response> => {
   return jsonResponse(200, successBody({ loggedOut: true }, requestId), {
     "set-cookie": clearSessionCookie(),
   });
-};
+});
 
 export const config: Config = { path: "/api/auth/logout" };
