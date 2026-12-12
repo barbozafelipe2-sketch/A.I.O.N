@@ -8,6 +8,13 @@
       "when": 1797064363299,
       "tag": "0000_sleepy_dagger",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1797091715985,
+      "tag": "0001_conversation_events",
+      "breakpoints": true
     }
   ]
 }

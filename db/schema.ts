@@ -146,6 +146,7 @@ export const conversations = pgTable(
     kind: varchar("kind", { length: 16 }).$type<"MAIN">().notNull(),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
+    eventSeq: integer("event_seq").notNull().default(0),
     version: version(),
   },
   (t) => [
@@ -185,6 +186,28 @@ export const messages = pgTable(
     uniqueIndex("messages_user_id_unique").on(t.userId, t.id),
     uniqueIndex("messages_conversation_seq_unique").on(t.conversationId, t.seq),
     uniqueIndex("messages_user_client_id_unique").on(t.userId, t.clientMessageId),
+    foreignKey({
+      columns: [t.userId, t.conversationId],
+      foreignColumns: [conversations.userId, conversations.id],
+    }),
+  ],
+);
+
+export const conversationEvents = pgTable(
+  "conversation_events",
+  {
+    id: id(),
+    userId: userId(),
+    conversationId: uuid("conversation_id").notNull(),
+    eventSeq: integer("event_seq").notNull(),
+    eventType: text("event_type").notNull(),
+    entityId: uuid("entity_id").notNull(),
+    entityVersion: integer("entity_version").notNull(),
+    payloadRef: text("payload_ref"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("conversation_events_cursor_unique").on(t.conversationId, t.eventSeq),
     foreignKey({
       columns: [t.userId, t.conversationId],
       foreignColumns: [conversations.userId, conversations.id],

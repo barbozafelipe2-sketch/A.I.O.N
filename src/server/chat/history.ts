@@ -1,0 +1,80 @@
+import { createHmac, timingSafeEqual } from "node:crypto";
+
+type Row = {
+  id: string; seq: number; role: string; status: string; project_id: string | null;
+  reply_to_id: string | null; revision_of_id: string | null; content_text: string | null;
+  content_ref: string | null; version: number; created_at: Date; updated_at: Date;
+};
+type ReadDependencies = {
+  db: { query<T>(sql: string, params: unknown[]): Promise<{ rows: T[] }> };
+  authenticate(request: Request): Promise<{ userId: string } | null>;
+  cursorKey: Uint8Array;
+};
+
+// Read-only candidate; no events cursor or hosted route registration.
+export function makeChatHistory(deps: ReadDependencies) {
+  if (deps.cursorKey.byteLength < 32) throw new Error("CHAT_HISTORY_CURSOR_KEY_REQUIRED");
+  const key = Buffer.from(deps.cursorKey);
+  function tag(userId: string, conversationId: string, seq: number) {
+    return createHmac("sha256", key).update(JSON.stringify(["chat-history-v1", userId, conversationId, seq])).digest();
+  }
+  const response = (body: object, status = 200) => Response.json(body, { status, headers: { "cache-control": "no-store" } });
+  return async (request: Request): Promise<Response> => {
+    if (request.method !== "GET") return response({ code: "METHOD_NOT_ALLOWED" }, 405);
+    try {
+      const principal = await deps.authenticate(request);
+      if (!principal) return response({ code: "UNAUTHENTICATED" }, 401);
+      const params = new URL(request.url).searchParams;
+      const specified = params.get("limit") ?? "30";
+      const limit = Number(specified);
+      const cursor = params.get("cursor");
+      if (!/^[1-9][0-9]?$/.test(specified) || limit > 50 || params.getAll("limit").length > 1 ||
+          params.getAll("cursor").length > 1 || (cursor !== null && !/^[A-Za-z0-9_-]{48}$/.test(cursor))) {
+        return response({ code: "INVALID_PAGE" }, 400);
+      }
+
+      const { userId } = principal;
+      const { rows: [conversation] } = await deps.db.query<{ id: string }>(
+        "SELECT id FROM conversations WHERE user_id=$1 AND kind='MAIN'", [userId]);
+      if (!conversation) {
+        return cursor === null ? response({ conversationId: null, messages: [], nextCursor: null }) :
+          response({ code: "INVALID_CURSOR" }, 400);
+      }
+      let before: number | null = null;
+      if (cursor !== null) {
+        const data = Buffer.from(cursor, "base64url");
+        before = data.readUInt32BE(0);
+        if (before < 1 || before > 2_147_483_647 || !timingSafeEqual(data.subarray(4), tag(userId, conversation.id, before))) {
+          return response({ code: "INVALID_CURSOR" }, 400);
+        }
+      }
+      const { rows } = await deps.db.query<Row>(`
+        SELECT id,seq,role,status,project_id,reply_to_id,revision_of_id,content_text,content_ref,version,created_at,updated_at
+        FROM messages WHERE user_id=$1 AND conversation_id=$2 AND ($3::int IS NULL OR seq < $3)
+        ORDER BY seq DESC LIMIT $4
+      `, [userId, conversation.id, before, limit + 1]);
+      const page = rows.slice(0, limit);
+      const oldest = page.at(-1);
+      let nextCursor: string | null = null;
+      if (rows.length > limit && oldest) {
+        const seqData = Buffer.alloc(4);
+        seqData.writeUInt32BE(oldest.seq);
+        nextCursor = Buffer.concat([seqData, tag(userId, conversation.id, oldest.seq)]).toString("base64url");
+      }
+      const messages = page.reverse().map(row => {
+        const text = row.content_text;
+        const privateContent = row.content_ref !== null || (text !== null && text.length > 4_000);
+        return {
+          id: row.id, seq: row.seq, role: row.role, status: row.status, projectId: row.project_id,
+          replyToId: row.reply_to_id, revisionOfId: row.revision_of_id, version: row.version,
+          createdAt: row.created_at.toISOString(), updatedAt: row.updated_at.toISOString(),
+          preview: text?.slice(0, 240) ?? null, contentText: privateContent ? null : text,
+          contentDeferred: privateContent,
+        };
+      });
+      return response({ conversationId: conversation.id, messages, nextCursor });
+    } catch {
+      return response({ code: "HISTORY_UNAVAILABLE" }, 503);
+    }
+  };
+}

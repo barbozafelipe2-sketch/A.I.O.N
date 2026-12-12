@@ -9,6 +9,10 @@ export default tseslint.config(
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {
+    files: ["tests/integration/**/*.mjs"],
+    languageOptions: { globals: globals.node },
+  },
+  {
     files: ["src/**/*.{ts,tsx}", "netlify/**/*.ts", "db/**/*.ts", "tests/**/*.ts"],
     languageOptions: {
       globals: { ...globals.browser, ...globals.node },
