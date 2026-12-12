@@ -83,3 +83,18 @@ describe(".env.example hygiene", () => {
     }
   });
 });
+
+
+describe("native Netlify migration parity", () => {
+  it("ships exactly the canonical Drizzle SQL, in the same order", () => {
+    const nativeDir = new URL("../../netlify/database/migrations/", import.meta.url);
+    const canonical = readdirSync(migrationDir).filter(f => f.endsWith(".sql")).sort();
+    const native = readdirSync(nativeDir).filter(f => f.endsWith(".sql")).sort();
+    expect(native).toEqual(canonical);
+    for (const name of canonical) {
+      expect(readFileSync(new URL(name, nativeDir)).equals(
+        readFileSync(new URL(name, migrationDir)),
+      ), name).toBe(true);
+    }
+  });
+});
