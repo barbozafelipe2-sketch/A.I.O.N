@@ -41,7 +41,13 @@ describe("capability honesty (F01-T12)", () => {
     expect(byName["model-coder"]).toBe("UNAVAILABLE");
     expect(byName["model-image"]).toBe("UNAVAILABLE");
     expect(byName["durable-execution"]).toBe("UNAVAILABLE");
-    expect(byName["google-login"]).toBe("AVAILABLE");
+    // Configuration alone must not advertise remote login as operational.
+    expect(byName["google-login"]).toBe("UNAVAILABLE");
+    const ready = Object.fromEntries(capabilityReport(res.config, Date.now(), true)
+      .map((c) => [c.name, c.status]));
+    expect(ready["google-login"]).toBe("AVAILABLE");
+    expect(ready["model-brain"]).toBe("UNAVAILABLE");
+    expect(ready["durable-execution"]).toBe("UNAVAILABLE");
   });
 });
 
