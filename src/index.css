@@ -1,0 +1,20 @@
+@import "tailwindcss";
+
+/* A.I.O.N. official visual direction (Blueprint cap. 9): luminous "A" mark,
+   deep navy background, blue accents. Fase 01 ships only the foundation
+   shell; the full interface arrives in Fase 08. */
+:root {
+  color-scheme: dark;
+}
+
+body {
+  background-color: #060d1f;
+  color: #e8eefc;
+  font-family:
+    ui-sans-system,
+    system-ui,
+    -apple-system,
+    "Segoe UI",
+    Roboto,
+    sans-serif;
+}

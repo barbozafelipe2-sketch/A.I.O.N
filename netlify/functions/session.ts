@@ -1,0 +1,33 @@
+import type { Config } from "@netlify/functions";
+import { hasRecentReauth, issueCsrfToken, touchSession } from "../../src/server/auth/session.js";
+import {
+  fail,
+  newRequestId,
+  ok,
+  requireSession,
+} from "../../src/server/http/handler.js";
+
+/** GET /api/session — minimal user, preferences state and a CSRF token.
+ *  Never returns tokens or secrets. */
+export default async (req: Request): Promise<Response> => {
+  const requestId = newRequestId();
+  if (req.method !== "GET") {
+    return fail(405, "METHOD_NOT_ALLOWED", "GET required", false, requestId);
+  }
+  const auth = await requireSession(req, requestId);
+  if ("response" in auth) return auth.response;
+  const { rt, session } = auth.authed;
+  const now = Date.now();
+  await touchSession(rt.sessions, session, now);
+  const user = [...rt.users.values()].find((u) => u.id === session.userId);
+  return ok(
+    {
+      user: { id: session.userId, email: user?.email ?? null },
+      reauth: { recent: hasRecentReauth(session, now) },
+      csrfToken: issueCsrfToken(rt.config.sessionSecret ?? "", session.id),
+    },
+    requestId,
+  );
+};
+
+export const config: Config = { path: "/api/session" };

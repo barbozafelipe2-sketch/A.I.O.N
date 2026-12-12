@@ -1,0 +1,71 @@
+import type { Config } from "@netlify/functions";
+import { z } from "zod";
+import {
+  hasRecentReauth,
+  verifyCsrfToken,
+} from "../../src/server/auth/session.js";
+import {
+  fail,
+  newRequestId,
+  ok,
+  requireSession,
+} from "../../src/server/http/handler.js";
+
+const bodySchema = z
+  .object({
+    enabled: z.boolean(),
+    reason: z.string().max(280).optional(),
+    clientRequestId: z.string().min(1).max(128),
+  })
+  .strict();
+
+/**
+ * POST /api/v1/control/dispatch — the kill switch (cap. 20.6.4).
+ * Disabling is immediate (session + CSRF only — a safety stop never waits).
+ * Re-enabling additionally requires a recent reauthentication.
+ */
+export default async (req: Request): Promise<Response> => {
+  const requestId = newRequestId();
+  if (req.method !== "POST") {
+    return fail(405, "METHOD_NOT_ALLOWED", "POST required", false, requestId);
+  }
+  const auth = await requireSession(req, requestId);
+  if ("response" in auth) return auth.response;
+  const { rt, principal, session } = auth.authed;
+  if (
+    !verifyCsrfToken(
+      rt.config.sessionSecret ?? "",
+      session.id,
+      req.headers.get("x-csrf-token"),
+    )
+  ) {
+    return fail(403, "CSRF_INVALID", "CSRF token missing or invalid", false, requestId);
+  }
+  const parsed = bodySchema.safeParse(await req.json().catch(() => null));
+  if (!parsed.success) {
+    return fail(400, "SCHEMA_INVALID", "invalid request body", false, requestId);
+  }
+  const now = Date.now();
+  if (parsed.data.enabled && !hasRecentReauth(session, now)) {
+    return fail(
+      403,
+      "REAUTH_REQUIRED",
+      "re-enabling dispatch requires a recent reauthentication",
+      false,
+      requestId,
+    );
+  }
+  const control = await rt.ledger.setDispatchEnabled(
+    principal.userId,
+    parsed.data.enabled,
+    principal.userId,
+    parsed.data.reason ?? null,
+    now,
+  );
+  return ok(
+    { dispatchEnabled: control.dispatchEnabled, controlEpoch: control.controlEpoch },
+    requestId,
+  );
+};
+
+export const config: Config = { path: "/api/v1/control/dispatch" };
