@@ -14,21 +14,21 @@ export interface CapabilityReport {
   checkedAt: string;
 }
 
-export function capabilityReport(config: ServerConfig, now: number): CapabilityReport[] {
+export function capabilityReport(config: ServerConfig, now: number, authReady = false): CapabilityReport[] {
   const checkedAt = new Date(now).toISOString();
   const reports: CapabilityReport[] = [
     {
       name: "google-login",
       status:
-        config.capabilities.find((c) => c.capability === "google-login")?.status ===
+        authReady && config.capabilities.find((c) => c.capability === "google-login")?.status ===
         "AVAILABLE"
           ? "AVAILABLE"
           : "UNAVAILABLE",
       reason:
-        config.capabilities.find((c) => c.capability === "google-login")?.status ===
+        authReady && config.capabilities.find((c) => c.capability === "google-login")?.status ===
         "AVAILABLE"
-          ? "OAuth client, session secret and owner allowlist configured"
-          : "blocked: missing configuration (see capability names only, docs/homologation.md)",
+          ? "OAuth configuration and durable identity store connected"
+          : "blocked: identity configuration or durable store unavailable",
       checkedAt,
     },
     {

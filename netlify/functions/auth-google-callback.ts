@@ -2,10 +2,11 @@ import type { Config } from "@netlify/functions";
 import { safeHandler } from "../../src/server/http/handler.js";
 import { capabilityStatus } from "../../src/server/config/env.js";
 import { completeLoginFlow, LoginError } from "../../src/server/auth/oidc.js";
-import { createSession, rotateSessions } from "../../src/server/auth/session.js";
+import { OwnerDenied } from "../../src/server/auth/identity.js";
+import { safeReturnPath, matchesOidcState, clearOidcStateCookie } from "../../src/server/auth/browser-flow.js";
 import {
   durableWiringPending,
-  findOrCreateUser,
+  finishOwnerLogin,
   getRuntime,
   googleOidcDeps,
 } from "../../src/server/http/runtime.js";
@@ -23,7 +24,7 @@ export default safeHandler("/api/auth/google/callback", async (req: Request): Pr
   }
   const rt = getRuntime();
   const cap = capabilityStatus(rt.config, "google-login");
-  if (cap.status !== "AVAILABLE" || durableWiringPending(rt.config)) {
+  if (cap.status !== "AVAILABLE" || durableWiringPending(rt)) {
     return fail(
       503,
       "DEPENDENCY_UNAVAILABLE",
@@ -35,33 +36,22 @@ export default safeHandler("/api/auth/google/callback", async (req: Request): Pr
   const url = new URL(req.url);
   const state = url.searchParams.get("state") ?? "";
   const code = url.searchParams.get("code") ?? "";
+  if (!matchesOidcState(req.headers.get("cookie"), state)) return fail(401, "STATE_INVALID", "login refused", false, requestId);
   try {
     const identity = await completeLoginFlow(googleOidcDeps(rt), { state, code });
-    const user = findOrCreateUser(rt, {
-      issuer: identity.issuer,
-      sub: identity.subject,
+    const created = await finishOwnerLogin(rt, {
+      issuer: identity.issuer, sub: identity.subject,
       ...(identity.email ? { email: identity.email } : {}),
+    }, Date.now());
+    const headers = new Headers({
+      location: safeReturnPath(identity.returnPath, rt.config.appOrigin),
+      "cache-control": "no-store", "referrer-policy": "no-referrer",
     });
-    const now = Date.now();
-    await rotateSessions(rt.sessions, user.id, now);
-    const created = await createSession(rt.sessions, {
-      userId: user.id,
-      now,
-      secureSecret: rt.config.sessionSecret ?? "",
-    });
-    const target =
-      identity.returnPath.startsWith("/") && !identity.returnPath.startsWith("//")
-        ? identity.returnPath
-        : "/";
-    return new Response(null, {
-      status: 302,
-      headers: {
-        location: target,
-        "set-cookie": created.cookie,
-        "cache-control": "no-store",
-      },
-    });
+    headers.append("set-cookie", created.cookie);
+    headers.append("set-cookie", clearOidcStateCookie());
+    return new Response(null, {status:302,headers});
   } catch (err) {
+    if (err instanceof OwnerDenied) return fail(403, "NOT_ALLOWLISTED", "login refused", false, requestId);
     if (err instanceof LoginError) {
       const status = err.code === "NOT_ALLOWLISTED" ? 403 : 401;
       return fail(status, err.code, "login refused", false, requestId);

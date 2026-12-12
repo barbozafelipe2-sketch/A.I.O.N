@@ -17,7 +17,7 @@ export default safeHandler("/api/v1/capabilities", async (req: Request): Promise
   const auth = await requireSession(req, requestId);
   if ("response" in auth) return auth.response;
   return ok(
-    { capabilities: capabilityReport(auth.authed.rt.config, Date.now()) },
+    { capabilities: capabilityReport(auth.authed.rt.config, Date.now(), Boolean(auth.authed.rt.authPool)) },
     requestId,
   );
 });

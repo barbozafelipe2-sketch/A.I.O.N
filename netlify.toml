@@ -9,6 +9,7 @@
 [functions]
   directory = "netlify/functions"
   node_bundler = "esbuild"
+  external_node_modules = ["pg"]
 
 # SPA fallback for the app shell. API routes are handled by Functions via
 # their exported `config.path`, which takes precedence over this redirect.

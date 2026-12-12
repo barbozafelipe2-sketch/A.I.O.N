@@ -1,5 +1,6 @@
 import type { Config } from "@netlify/functions";
 import { safeHandler } from "../../src/server/http/handler.js";
+import { lookupSessionUser } from "../../src/server/http/runtime.js";
 import { hasRecentReauth, issueCsrfToken, touchSession } from "../../src/server/auth/session.js";
 import {
   fail,
@@ -20,7 +21,8 @@ export default safeHandler("/api/session", async (req: Request): Promise<Respons
   const { rt, session } = auth.authed;
   const now = Date.now();
   await touchSession(rt.sessions, session, now);
-  const user = [...rt.users.values()].find((u) => u.id === session.userId);
+  const user = await lookupSessionUser(rt, session.userId);
+  if (!user) return fail(401, "UNAUTHENTICATED", "valid session required", false, requestId);
   return ok(
     {
       user: { id: session.userId, email: user?.email ?? null },

@@ -1,5 +1,6 @@
 import type { Config } from "@netlify/functions";
 import { safeHandler } from "../../src/server/http/handler.js";
+import { paidControlsPending } from "../../src/server/http/runtime.js";
 import {
   fail,
   newRequestId,
@@ -16,6 +17,7 @@ export default safeHandler("/api/v1/budget", async (req: Request): Promise<Respo
   const auth = await requireSession(req, requestId);
   if ("response" in auth) return auth.response;
   const { rt, principal } = auth.authed;
+  if (paidControlsPending(rt)) return fail(503, "DEPENDENCY_UNAVAILABLE", "durable budget controls unavailable", true, requestId);
   const now = Date.now();
   const buckets = await rt.ledger.bucketSnapshot(principal.userId, null, now);
   const control = await rt.ledger.getControl(principal.userId);

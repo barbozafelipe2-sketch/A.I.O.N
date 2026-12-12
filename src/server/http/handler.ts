@@ -7,7 +7,7 @@ import {
   type SessionRecord,
 } from "../auth/session.js";
 import { AuthzError } from "../security/authorize.js";
-import { getRuntime, RuntimeConfigError, type Runtime } from "./runtime.js";
+import { getRuntime, RuntimeConfigError, durableWiringPending, lookupSessionUser, type Runtime } from "./runtime.js";
 
 /** Thin transport helpers for Netlify Functions: authenticate, validate,
  *  delegate to a service, map the response. No business rules live here. */
@@ -82,13 +82,16 @@ export async function requireSession(
 ): Promise<{ authed: AuthedRequest } | { response: Response }> {
   const rt = getRuntime();
   const token = parseSessionCookie(req.headers.get("cookie"));
+  if (token && durableWiringPending(rt)) {
+    return { response: fail(503, "DEPENDENCY_UNAVAILABLE", "identity store unavailable", true, requestId) };
+  }
   const validation = await validateSession(rt.sessions, token, Date.now());
   if (!validation.ok) {
     return {
       response: fail(401, "UNAUTHENTICATED", "valid session required", false, requestId),
     };
   }
-  const user = [...rt.users.values()].find((u) => u.id === validation.session.userId);
+  const user = await lookupSessionUser(rt, validation.session.userId);
   if (!user || user.status !== "ACTIVE") {
     return {
       response: fail(401, "UNAUTHENTICATED", "valid session required", false, requestId),

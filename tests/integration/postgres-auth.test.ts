@@ -4,13 +4,14 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { PostgresAuthFlowStore, PostgresSessionStore, type AuthSql } from "../../src/server/auth/postgres.js";
 import { sha256Hex, type AuthFlowRecord } from "../../src/server/auth/oidc.js";
 import { createSession, revokeSession, touchSession, validateSession } from "../../src/server/auth/session.js";
+import { issueOwnerSession, lookupOwner, OwnerDenied, type AuthPool } from "../../src/server/auth/identity.js";
 
 const enabled = process.env.AION_AUTH_DB_TEST === "1";
 const url = process.env.DATABASE_URL;
 if (enabled && (!url || !/^postgres:\/\/postgres:ci-password@localhost:5432\/aion_ci$/.test(url))) {
   throw new Error("Auth integration tests require the disposable CI database");
 }
-type TestPool = AuthSql & { end(): Promise<void> };
+type TestPool = AuthSql & AuthPool & { end(): Promise<void> };
 const { Pool } = createRequire(import.meta.url)("pg") as {
   Pool: new (options: { connectionString: string }) => TestPool;
 };
@@ -65,6 +66,20 @@ describe.runIf(enabled)("PostgreSQL authentication across independent instances"
     await expect(wrong.consume(active.stateHash, now)).rejects.toThrow();
     expect(await a.consume(active.stateHash, now)).toBeNull();
     await db.query("DELETE FROM auth_flows WHERE state_hash IN ($1,$2)", [expired.stateHash, active.stateHash]);
+  });
+  it("serializes concurrent owner sign-ins and denies foreign or disabled identities", async () => {
+    const identity={issuer:"https://accounts.google.com",sub:user};
+    const a=await issueOwnerSession(db,user,identity,now,secret);
+    const [b,c]=await Promise.all([issueOwnerSession(db,user,identity,now+1,secret),issueOwnerSession(db,user,identity,now+2,secret)]);
+    const store=new PostgresSessionStore(db);
+    expect((await validateSession(store,a.token,now+3)).ok).toBe(false);
+    const live=await Promise.all([validateSession(store,b.token,now+3),validateSession(store,c.token,now+3)]);
+    expect(live.filter(x=>x.ok)).toHaveLength(1);
+    expect(await lookupOwner(db,user,other)).toBeUndefined();
+    await expect(issueOwnerSession(db,user,{...identity,sub:other},now+4,secret)).rejects.toBeInstanceOf(OwnerDenied);
+    await db.query("UPDATE users SET status='DISABLED' WHERE id=$1",[user]);
+    await expect(issueOwnerSession(db,user,identity,now+5,secret)).rejects.toBeInstanceOf(OwnerDenied);
+    await db.query("UPDATE users SET status='ACTIVE' WHERE id=$1",[user]);
   });
   it("restores sessions across instances, preserves revocations and isolates owners", async () => {
     const a = new PostgresSessionStore(db);

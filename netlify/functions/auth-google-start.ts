@@ -8,6 +8,7 @@ import {
   googleOidcDeps,
 } from "../../src/server/http/runtime.js";
 import { fail, newRequestId } from "../../src/server/http/handler.js";
+import { safeReturnPath, oidcStateCookie } from "../../src/server/auth/browser-flow.js";
 
 /** GET /api/auth/google/start — begins the OIDC flow (state, nonce, PKCE). */
 export default safeHandler("/api/auth/google/start", async (req: Request): Promise<Response> => {
@@ -26,7 +27,7 @@ export default safeHandler("/api/auth/google/start", async (req: Request): Promi
       requestId,
     );
   }
-  if (durableWiringPending(rt.config)) {
+  if (durableWiringPending(rt)) {
     return fail(
       503,
       "DEPENDENCY_UNAVAILABLE",
@@ -36,14 +37,12 @@ export default safeHandler("/api/auth/google/start", async (req: Request): Promi
     );
   }
   const returnPathParam = new URL(req.url).searchParams.get("return") ?? "/";
-  const returnPath =
-    returnPathParam.startsWith("/") && !returnPathParam.startsWith("//")
-      ? returnPathParam
-      : "/";
+  const returnPath = safeReturnPath(returnPathParam, rt.config.appOrigin);
   const { authorizeUrl } = await startLoginFlow(googleOidcDeps(rt), returnPath);
   return new Response(null, {
     status: 302,
-    headers: { location: authorizeUrl, "cache-control": "no-store" },
+    headers: { location: authorizeUrl, "cache-control": "no-store", "referrer-policy": "no-referrer",
+      "set-cookie": oidcStateCookie(new URL(authorizeUrl).searchParams.get("state") ?? "") },
   });
 });
 

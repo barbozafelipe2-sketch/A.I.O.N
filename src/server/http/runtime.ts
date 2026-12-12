@@ -1,13 +1,16 @@
 import { loadServerConfig, type ServerConfig } from "../config/env.js";
-import { InMemoryAuthFlowStore } from "../auth/oidc.js";
+import { InMemoryAuthFlowStore, type AuthFlowStore } from "../auth/oidc.js";
 import { exchangeGoogleCode, makeGoogleTokenVerifier } from "../auth/google.js";
-import { InMemorySessionStore } from "../auth/session.js";
+import { InMemorySessionStore, createSession, rotateSessions, type SessionStore } from "../auth/session.js";
+import { PostgresAuthFlowStore, PostgresSessionStore } from "../auth/postgres.js";
+import { makeAuthPool } from "../auth/pool.js";
+import { issueOwnerSession, lookupOwner, OwnerDenied, type AuthPool, type AuthUser, type OwnerIdentity } from "../auth/identity.js";
 import { BudgetLedger } from "../budget/ledger.js";
 import { InMemoryJournal } from "../journal/journal.js";
 import { InMemoryApprovalStore } from "../security/approvals.js";
 
 /**
- * Function runtime wiring (Fase 01).
+ * Function runtime wiring (Fase 02, identity only).
  *
  * Stores are in-memory: correct for local/test and for exercising the
  * contracts, NOT a production persistence claim. Two hard rules keep this
@@ -22,8 +25,9 @@ import { InMemoryApprovalStore } from "../security/approvals.js";
 
 export interface Runtime {
   config: ServerConfig;
-  authFlows: InMemoryAuthFlowStore;
-  sessions: InMemorySessionStore;
+  authFlows: AuthFlowStore;
+  sessions: SessionStore;
+  authPool?: AuthPool;
   ledger: BudgetLedger;
   journal: InMemoryJournal;
   approvals: InMemoryApprovalStore;
@@ -47,10 +51,17 @@ export function getRuntime(env: Record<string, string | undefined> = process.env
     throw new RuntimeConfigError(loaded.error.issues);
   }
   const config = loaded.config;
+  // A DB URL alone cannot enable login. Remote environments never use test stores.
+  const remote = config.appEnv === "production" || config.appEnv === "staging";
+  const authPool = remote && env.AION_AUTH_DB_ENABLED === "1" &&
+    config.databaseUrl && config.sessionSecret && config.ownerGoogleSub &&
+    config.googleClientId && config.googleClientSecret
+    ? makeAuthPool(config.databaseUrl) : undefined;
   cached = {
     config,
-    authFlows: new InMemoryAuthFlowStore(),
-    sessions: new InMemorySessionStore(),
+    ...(authPool ? { authPool } : {}),
+    authFlows: authPool ? new PostgresAuthFlowStore(authPool, config.sessionSecret!) : new InMemoryAuthFlowStore(),
+    sessions: authPool ? new PostgresSessionStore(authPool) : new InMemorySessionStore(),
     ledger: new BudgetLedger(config.budget),
     journal: new InMemoryJournal(),
     approvals: new InMemoryApprovalStore(),
@@ -59,9 +70,27 @@ export function getRuntime(env: Record<string, string | undefined> = process.env
   return cached;
 }
 
-/** True when durable wiring is still pending and the env is production. */
-export function durableWiringPending(config: ServerConfig): boolean {
-  return config.appEnv === "production";
+/** Remote authentication never falls back to test stores. */
+export function durableWiringPending(rt: Runtime): boolean {
+  return (rt.config.appEnv === "production" || rt.config.appEnv === "staging") && !rt.authPool;
+}
+/** Identity persistence does not homologate budgets, journals or paid dispatch. */
+export function paidControlsPending(rt: Runtime): boolean {
+  return rt.config.appEnv === "production" || rt.config.appEnv === "staging";
+}
+export async function lookupSessionUser(rt: Runtime, id: string): Promise<AuthUser | undefined> {
+  if (rt.authPool) return lookupOwner(rt.authPool, id, rt.config.ownerGoogleSub ?? "");
+  if (durableWiringPending(rt)) return undefined;
+  return [...rt.users.values()].find(u => u.id === id && u.sub === rt.config.ownerGoogleSub);
+}
+export async function finishOwnerLogin(rt: Runtime, identity: OwnerIdentity, now: number) {
+  if (durableWiringPending(rt)) throw new Error("AUTH_DB_REQUIRED");
+  const secret = rt.config.sessionSecret ?? "";
+  if (rt.authPool) return issueOwnerSession(rt.authPool, rt.config.ownerGoogleSub ?? "", identity, now, secret);
+  const user = findOrCreateUser(rt, identity);
+  if (user.status !== "ACTIVE") throw new OwnerDenied();
+  await rotateSessions(rt.sessions, user.id, now);
+  return createSession(rt.sessions, {userId:user.id,now,secureSecret:secret});
 }
 
 export function googleOidcDeps(rt: Runtime) {

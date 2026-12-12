@@ -1,5 +1,6 @@
 import type { Config } from "@netlify/functions";
 import { safeHandler } from "../../src/server/http/handler.js";
+import { paidControlsPending } from "../../src/server/http/runtime.js";
 import { z } from "zod";
 import {
   hasRecentReauth,
@@ -33,6 +34,7 @@ export default safeHandler("/api/v1/control/dispatch", async (req: Request): Pro
   const auth = await requireSession(req, requestId);
   if ("response" in auth) return auth.response;
   const { rt, principal, session } = auth.authed;
+  if (paidControlsPending(rt)) return fail(503, "DEPENDENCY_UNAVAILABLE", "durable budget controls unavailable", true, requestId);
   if (
     !verifyCsrfToken(
       rt.config.sessionSecret ?? "",
