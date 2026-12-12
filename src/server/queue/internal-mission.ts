@@ -113,9 +113,9 @@ export async function finishInternalStep(pool:AuthPool,claim:Claim){
     const next=key==="VERIFY"?"COMPLETED":"QUEUED";
     if(!canTransition("RUNNING",next,{authorized:true,reason:"committed checkpoint",checkpointCommitted:true,criteriaVerified:manifest.verified===true}))throw Error("TRANSITION_DENIED");
     await db.query(`
-      UPDATE tasks SET status=$3,lease_owner=NULL,lease_until=NULL,version=version+1,updated_at=clock_timestamp(),
-        result_ref=CASE WHEN $3='COMPLETED' THEN $4 ELSE result_ref END,
-        result_version=CASE WHEN $3='COMPLETED' THEN 1 ELSE result_version END
+      UPDATE tasks SET status=$3::varchar,lease_owner=NULL,lease_until=NULL,version=version+1,updated_at=clock_timestamp(),
+        result_ref=CASE WHEN $3::varchar='COMPLETED' THEN $4::text ELSE result_ref END,
+        result_version=CASE WHEN $3::varchar='COMPLETED' THEN 1 ELSE result_version END
       WHERE user_id=$1 AND id=$2
     `,[userId,taskId,next,checkpoint.id]);
     await audit(db,userId,taskId,"INTERNAL_STEP_COMMITTED",{step:key,checkpointId:checkpoint.id,fence});
