@@ -18,7 +18,10 @@ let db:Pool,sourceId:string,conversationId:string;
 describe.runIf(enabled)("Phase 02 durable private slice",()=>{
   beforeAll(async()=>{
     db=new Pg({connectionString:url!});
-    for(const id of [owner,other])await db.query("INSERT INTO users(id,google_issuer,google_sub,display_name,status) VALUES($1,'https://accounts.google.com',$1::text,'Fixture','ACTIVE')",[id]);
+    for(const id of [owner,other]){
+      await db.query("INSERT INTO users(id,google_issuer,google_sub,display_name,status) VALUES($1,'https://accounts.google.com',$2,'Fixture','ACTIVE')",[id,id]);
+      await db.query("INSERT INTO system_controls(user_id,dispatch_enabled,changed_by) VALUES($1,false,'fixture')",[id]);
+    }
   });
   afterAll(async()=>{if(db)await db.end();}); // CI database is discarded in full.
   it("admits once, returns 202 and isolates history and events",async()=>{

@@ -1,5 +1,5 @@
 import { useCallback,useEffect,useRef,useState,type FormEvent } from "react";
-type Message={id:string;seq:number;role:string;status:string;preview:string|null;contentText:string|null;contentDeferred:boolean;generationId?:string|null};
+type Message={id:string;seq:number;role:string;status:string;preview:string|null;contentText:string|null;contentDeferred:boolean;generationId?:string|null;taskStatus?:string|null};
 type History={conversationId:string|null;messages:Message[];nextCursor:string|null;admissionEnabled:boolean};
 type Pending={clientMessageId:string;text:string};
 async function api<T>(path:string,init?:RequestInit):Promise<T>{
@@ -32,7 +32,7 @@ export function PersistentChat({userId,csrfToken}:{userId:string;csrfToken:strin
   },[messages.length]);
   const initial=useRef(load);initial.current=load;
   useEffect(()=>{mounted.current=true;void initial.current().catch(()=>{if(mounted.current)setError("Histórico indisponível. Tente novamente.");});return()=>{mounted.current=false;};},[]);
-  const outstanding=messages.some(m=>m.role==="USER"&&m.status==="RECEIVED");
+  const outstanding=messages.some(m=>m.role==="USER"&&["QUEUED","RUNNING","RECONCILING","RETRY_SCHEDULED"].includes(m.taskStatus??""));
   useEffect(()=>{
     if(!outstanding||!enabled)return;
     const timer=setInterval(()=>{if(document.visibilityState==="visible")void initial.current().catch(()=>{});},15000);
@@ -68,7 +68,7 @@ export function PersistentChat({userId,csrfToken}:{userId:string;csrfToken:strin
     <ol aria-label="Histórico" className="max-h-[55vh] overflow-auto space-y-3" aria-live="polite">
       {messages.map(m=><li key={m.id} className="whitespace-pre-wrap break-words"><strong>{m.role==="USER"?"Você":"A.I.O.N."}: </strong>{m.contentText??m.preview??""}
         {m.contentDeferred&&<button className="block text-sky-300" type="button" onClick={()=>void expand(m)}>Abrir conteúdo</button>}
-        <small className="block text-slate-400">{m.status}</small></li>)}
+        <small className="block text-slate-400">{m.taskStatus??m.status}</small></li>)}
     </ol>
     <form onSubmit={e=>void submit(e)} className="grid gap-2">
       <label htmlFor="aion-message">Mensagem</label>

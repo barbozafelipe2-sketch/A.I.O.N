@@ -1,7 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 
 type Row = {
-  id: string; seq: number; role: string; status: string; project_id: string | null;
+  id: string; seq: number; role: string; status: string; task_status: string | null; project_id: string | null;
   reply_to_id: string | null; revision_of_id: string | null; content_text: string | null;
   content_ref: string | null; generation_id: string | null; version: number; created_at: Date; updated_at: Date;
 };
@@ -49,9 +49,10 @@ export function makeChatHistory(deps: ReadDependencies) {
         }
       }
       const { rows } = await deps.db.query<Row>(`
-        SELECT id,seq,role,status,project_id,reply_to_id,revision_of_id,content_text,content_ref,generation_id,version,created_at,updated_at
-        FROM messages WHERE user_id=$1 AND conversation_id=$2 AND ($3::int IS NULL OR seq < $3)
-        ORDER BY seq DESC LIMIT $4
+        SELECT m.id,m.seq,m.role,m.status,m.project_id,m.reply_to_id,m.revision_of_id,m.content_text,m.content_ref,m.generation_id,m.version,m.created_at,m.updated_at,
+          (SELECT t.status FROM tasks t WHERE t.user_id=m.user_id AND t.source_message_id=m.id AND t.kind='CHAT' ORDER BY t.created_at DESC,t.id DESC LIMIT 1) AS task_status
+        FROM messages m WHERE m.user_id=$1 AND m.conversation_id=$2 AND ($3::int IS NULL OR m.seq < $3)
+        ORDER BY m.seq DESC LIMIT $4
       `, [userId, conversation.id, before, limit + 1]);
       const page = rows.slice(0, limit);
       const oldest = page.at(-1);
@@ -69,7 +70,7 @@ export function makeChatHistory(deps: ReadDependencies) {
           replyToId: row.reply_to_id, revisionOfId: row.revision_of_id, version: row.version,
           createdAt: row.created_at.toISOString(), updatedAt: row.updated_at.toISOString(),
           preview: text?.slice(0, 240) ?? null, contentText: privateContent ? null : text,
-          contentDeferred: privateContent, generationId: row.generation_id,
+          contentDeferred: privateContent, generationId: row.generation_id, taskStatus: row.task_status,
         };
       });
       return response({ conversationId: conversation.id, messages, nextCursor });
