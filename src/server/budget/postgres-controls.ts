@@ -1,0 +1,86 @@
+import type { AuthClient, AuthPool } from "../auth/identity.js";
+import { dailyBucketKey, monthlyBucketKey, type BudgetLimits, type BudgetScope } from "./ledger.js";
+type LockRow={id:string;amount_microusd:string;status:string;pricing_version:string;attempt_no:number;operation_id:string};
+type Control={dispatch_enabled:boolean;control_epoch:number};
+type Hold={id:string;bucketIds:string[];epoch:number;amount:number};
+async function tx<T>(pool:AuthPool,fn:(db:AuthClient)=>Promise<T>):Promise<T>{
+  const db=await pool.connect();try{await db.query("BEGIN");const result=await fn(db);await db.query("COMMIT");return result;}
+  catch(e){await db.query("ROLLBACK").catch(()=>undefined);throw e;}finally{db.release();}
+}
+function amount(n:number){if(!Number.isSafeInteger(n)||n<0)throw Error("INVALID_AMOUNT");return n;}
+async function lockControl(db:AuthClient,userId:string){
+  await db.query("INSERT INTO system_controls(user_id,dispatch_enabled,changed_by) VALUES($1,false,'bootstrap') ON CONFLICT(user_id) DO NOTHING",[userId]);
+  const {rows:[r]}=await db.query<Control>("SELECT dispatch_enabled,control_epoch FROM system_controls WHERE user_id=$1 FOR UPDATE",[userId]);
+  if(!r)throw Error("CONTROL_MISSING");return r;
+}
+/** Candidate durable budget service. An intent in the same PostgreSQL
+ * transaction is NOT the separate journal required for external dispatch.
+ * No provider may be called from this module; production paid gate stays off.
+ */
+export class PostgresControls {
+  constructor(private readonly pool:AuthPool,private readonly limits:BudgetLimits){}
+  async reserve(input:{userId:string;operationId:string;attemptNo:number;quote:number;pricingVersion:string;expectedEpoch:number}):Promise<Hold>{
+    if(amount(input.quote)===0||!input.pricingVersion||!Number.isInteger(input.attemptNo)||input.attemptNo<1||input.attemptNo>4)throw Error("INVALID_RESERVATION");
+    return tx(this.pool,async db=>{
+      const control=await lockControl(db,input.userId);
+      if(!control.dispatch_enabled||control.control_epoch!==input.expectedEpoch)throw Error("DISPATCH_DISABLED_OR_STALE");
+      const {rows:[op]}=await db.query<{task_id:string;step_id:string;status:string}>("SELECT task_id,step_id,status FROM operations WHERE user_id=$1 AND id=$2",[input.userId,input.operationId]);
+      if(!op)throw Error("OPERATION_MISSING");
+      const {rows:[task]}=await db.query<{root_task_id:string|null;kind:string}>("SELECT root_task_id,kind FROM tasks WHERE user_id=$1 AND id=$2 FOR UPDATE",[input.userId,op.task_id]);
+      if(!task)throw Error("TASK_MISSING");
+      await db.query("SELECT id FROM steps WHERE user_id=$1 AND task_id=$2 AND id=$3 FOR UPDATE",[input.userId,op.task_id,op.step_id]);
+      const {rows:[lockedOp]}=await db.query<{status:string}>("SELECT status FROM operations WHERE user_id=$1 AND id=$2 FOR UPDATE",[input.userId,input.operationId]);
+      if(!lockedOp||!["PREPARED","NOT_EXECUTED"].includes(lockedOp.status))throw Error("OPERATION_NOT_READY");
+      const {rows:[previous]}=await db.query<LockRow>("SELECT id,amount_microusd,status,pricing_version,attempt_no,operation_id FROM budget_reservations WHERE user_id=$1 AND operation_id=$2 AND attempt_no=$3",[input.userId,input.operationId,input.attemptNo]);
+      if(previous)throw Error("RESERVATION_EXISTS_RECONCILE_ONLY");
+      const {rows:[prior]}=await db.query<{n:number;unsafe:boolean}>("SELECT count(*)::int AS n,COALESCE(bool_or(status NOT IN ('NOT_EXECUTED')),false) AS unsafe FROM operation_attempts WHERE user_id=$1 AND operation_id=$2",[input.userId,input.operationId]);
+      if(!prior||prior.unsafe||prior.n+1!==input.attemptNo)throw Error("ATTEMPT_NOT_SAFE");
+      const {rows:[clock]}=await db.query<{now:Date}>("SELECT clock_timestamp() AS now");
+      if(!clock)throw Error("CLOCK_MISSING");
+      const now=clock.now.getTime();
+      const specs:{scope:BudgetScope;key:string;limit:number}[]=[
+        {scope:"DAILY",key:dailyBucketKey(now),limit:this.limits.dailyLimitMicrousd},
+        {scope:"MONTHLY",key:monthlyBucketKey(now),limit:this.limits.monthlyLimitMicrousd},
+      ];
+      if(task.root_task_id||task.kind==="MISSION")specs.push({scope:"MISSION",key:task.root_task_id??op.task_id,limit:this.limits.missionLimitMicrousd});
+      const bucketIds:string[]=[];
+      for(const spec of specs){
+        await db.query("INSERT INTO budget_buckets(user_id,scope,bucket_key,limit_microusd,reserved_microusd,spent_microusd) VALUES($1,$2,$3,$4,0,0) ON CONFLICT(user_id,scope,bucket_key) DO NOTHING",[input.userId,spec.scope,spec.key,amount(spec.limit)]);
+        const {rows:[b]}=await db.query<{id:string}>("UPDATE budget_buckets SET reserved_microusd=reserved_microusd+$4,version=version+1 WHERE user_id=$1 AND scope=$2 AND bucket_key=$3 AND spent_microusd+reserved_microusd+$4<=LEAST(limit_microusd,$5) RETURNING id",[input.userId,spec.scope,spec.key,input.quote,spec.limit]);
+        if(!b)throw Error("INSUFFICIENT_BUDGET");bucketIds.push(b.id);
+      }
+      const {rows:[r]}=await db.query<{id:string}>("INSERT INTO budget_reservations(user_id,operation_id,attempt_no,amount_microusd,pricing_version,status) VALUES($1,$2,$3,$4,$5,'HELD') RETURNING id",[input.userId,input.operationId,input.attemptNo,input.quote,input.pricingVersion]);
+      if(!r)throw Error("RESERVATION_MISSING");
+      await db.query("INSERT INTO operation_attempts(user_id,operation_id,attempt_no,reservation_id,status,dispatch_authorized_epoch) VALUES($1,$2,$3,$4,'RESERVED',$5)",[input.userId,input.operationId,input.attemptNo,r.id,control.control_epoch]);
+      await db.query("INSERT INTO audit_events(user_id,actor_type,event_type,resource_type,resource_id,safe_metadata,occurred_at) VALUES($1,'SYSTEM','BUDGET_INTENT','RESERVATION',$2,$3::jsonb,clock_timestamp())",[input.userId,r.id,JSON.stringify({bucketIds,epoch:control.control_epoch,amount:input.quote})]);
+      return {id:r.id,bucketIds,epoch:control.control_epoch,amount:input.quote};
+    });
+  }
+  /** Only release a reserved attempt that never entered DISPATCHING.
+   * An uncertain attempt cannot release funds. No external-effect API here. */
+  async releaseBeforeDispatch(userId:string,reservationId:string):Promise<void>{
+    await tx(this.pool,async db=>{
+      await lockControl(db,userId);
+      const {rows:[r]}=await db.query<LockRow>("SELECT id,amount_microusd,status,pricing_version,attempt_no,operation_id FROM budget_reservations WHERE user_id=$1 AND id=$2",[userId,reservationId]);
+      if(!r)throw Error("RESERVATION_MISSING");
+      if(r.status==="RELEASED")return;
+      const {rows:[op]}=await db.query<{task_id:string;step_id:string}>("SELECT task_id,step_id FROM operations WHERE user_id=$1 AND id=$2",[userId,r.operation_id]);
+      if(!op)throw Error("OPERATION_MISSING");
+      await db.query("SELECT id FROM tasks WHERE user_id=$1 AND id=$2 FOR UPDATE",[userId,op.task_id]);
+      await db.query("SELECT id FROM steps WHERE user_id=$1 AND id=$2 AND task_id=$3 FOR UPDATE",[userId,op.step_id,op.task_id]);
+      await db.query("SELECT id FROM operations WHERE user_id=$1 AND id=$2 FOR UPDATE",[userId,r.operation_id]);
+      const {rows:[receipt]}=await db.query<{safe_metadata:{bucketIds:string[]}}>("SELECT safe_metadata FROM audit_events WHERE user_id=$1 AND resource_id=$2 AND event_type='BUDGET_INTENT'",[userId,r.id]);
+      if(!receipt||!Array.isArray(receipt.safe_metadata.bucketIds)||receipt.safe_metadata.bucketIds.length<2)throw Error("INTENT_MISSING");
+      for(const id of receipt.safe_metadata.bucketIds){
+        const {rows}=await db.query("UPDATE budget_buckets SET reserved_microusd=reserved_microusd-$3,version=version+1 WHERE user_id=$1 AND id=$2 AND reserved_microusd>=$3 RETURNING id",[userId,id,r.amount_microusd]);
+        if(rows.length!==1)throw Error("BUCKET_MISMATCH");
+      }
+      const {rows}=await db.query("UPDATE operation_attempts SET status='NOT_EXECUTED',finished_at=clock_timestamp() WHERE user_id=$1 AND reservation_id=$2 AND status='RESERVED' AND dispatch_started_at IS NULL RETURNING id",[userId,r.id]);
+      if(rows.length!==1)throw Error("DISPATCH_MAY_HAVE_OCCURRED");
+      const {rows:released}=await db.query("UPDATE budget_reservations SET status='RELEASED',settled_at=clock_timestamp() WHERE user_id=$1 AND id=$2 AND status='HELD' RETURNING id",[userId,r.id]);
+      if(released.length!==1)throw Error("RESERVATION_NOT_HELD");
+      await db.query("UPDATE operations SET status='NOT_EXECUTED',version=version+1 WHERE user_id=$1 AND id=$2 AND status='PREPARED'",[userId,r.operation_id]);
+      await db.query("INSERT INTO audit_events(user_id,actor_type,event_type,resource_type,resource_id,occurred_at) VALUES($1,'SYSTEM','BUDGET_RELEASED','RESERVATION',$2,clock_timestamp())",[userId,r.id]);
+    });
+  }
+}

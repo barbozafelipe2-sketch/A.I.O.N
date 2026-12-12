@@ -3,7 +3,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 type Row = {
   id: string; seq: number; role: string; status: string; project_id: string | null;
   reply_to_id: string | null; revision_of_id: string | null; content_text: string | null;
-  content_ref: string | null; version: number; created_at: Date; updated_at: Date;
+  content_ref: string | null; generation_id: string | null; version: number; created_at: Date; updated_at: Date;
 };
 type ReadDependencies = {
   db: { query<T>(sql: string, params: unknown[]): Promise<{ rows: T[] }> };
@@ -49,7 +49,7 @@ export function makeChatHistory(deps: ReadDependencies) {
         }
       }
       const { rows } = await deps.db.query<Row>(`
-        SELECT id,seq,role,status,project_id,reply_to_id,revision_of_id,content_text,content_ref,version,created_at,updated_at
+        SELECT id,seq,role,status,project_id,reply_to_id,revision_of_id,content_text,content_ref,generation_id,version,created_at,updated_at
         FROM messages WHERE user_id=$1 AND conversation_id=$2 AND ($3::int IS NULL OR seq < $3)
         ORDER BY seq DESC LIMIT $4
       `, [userId, conversation.id, before, limit + 1]);
@@ -69,7 +69,7 @@ export function makeChatHistory(deps: ReadDependencies) {
           replyToId: row.reply_to_id, revisionOfId: row.revision_of_id, version: row.version,
           createdAt: row.created_at.toISOString(), updatedAt: row.updated_at.toISOString(),
           preview: text?.slice(0, 240) ?? null, contentText: privateContent ? null : text,
-          contentDeferred: privateContent,
+          contentDeferred: privateContent, generationId: row.generation_id,
         };
       });
       return response({ conversationId: conversation.id, messages, nextCursor });

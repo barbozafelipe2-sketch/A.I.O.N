@@ -1,0 +1,124 @@
+import { createHash } from "node:crypto";
+import type { AuthClient, AuthPool } from "../auth/identity.js";
+import { canTransition } from "./state-machine.js";
+
+const kind="AION_F02_INTERNAL_PROOF_V1";
+const keys=["READ","TRANSFORM","VERIFY"] as const;
+type Key=typeof keys[number];
+const hash=(s:string)=>createHash("sha256").update(s,"utf8").digest("hex");
+type Claim={userId:string;taskId:string;worker:string;fence:number;stepId:string;stepFence:number;key:Key;planId:string};
+async function tx<T>(pool:AuthPool, work:(db:AuthClient)=>Promise<T>):Promise<T>{
+  const db=await pool.connect();
+  try{await db.query("BEGIN");const value=await work(db);await db.query("COMMIT");return value;}
+  catch(e){await db.query("ROLLBACK").catch(()=>undefined);throw e;}finally{db.release();}
+}
+async function audit(db:AuthClient,userId:string,taskId:string,event:string,metadata:object){
+  await db.query("INSERT INTO audit_events(user_id,actor_type,event_type,resource_type,resource_id,safe_metadata,occurred_at) VALUES ($1,'SYSTEM',$2,'TASK',$3,$4::jsonb,clock_timestamp())",
+    [userId,event,taskId,JSON.stringify(metadata)]);
+}
+/** Test-only proof; no hosted route, arbitrary tool, provider or filesystem.
+ * Input references an existing owned message. Every effect is in one DB
+ * transaction, so an expired lease is recoverable without external replay.
+ */
+export async function createInternalMission(pool:AuthPool,userId:string,messageId:string):Promise<string>{
+  return tx(pool,async db=>{
+    const {rows:[source]}=await db.query<{id:string}>("SELECT id FROM messages WHERE id=$1 AND user_id=$2 AND role='USER' AND content_text IS NOT NULL",[messageId,userId]);
+    if(!source)throw Error("SOURCE_NOT_FOUND");
+    const {rows:[task]}=await db.query<{id:string}>(`
+      INSERT INTO tasks(user_id,kind,title,objective,acceptance,authorized_scope,status,source_message_id,active_plan_version)
+      VALUES ($1,'MISSION','Internal fixture','Verify owned text',$2::jsonb,$3::jsonb,'QUEUED',$4,1) RETURNING id
+    `,[userId,JSON.stringify({criteria:["source hash","word count","verified result"]}),JSON.stringify({kind}),messageId]);
+    if(!task)throw Error("TASK_MISSING");
+    const {rows:[plan]}=await db.query<{id:string}>(`
+      INSERT INTO plan_versions(user_id,task_id,version_no,objective,expected_result,criteria,dependencies,constraints,hypotheses,strategy,alternatives,planned_steps,schema_version,estimated_cost_microusd,review_condition,reason)
+      VALUES($1,$2,1,'Verify owned text','Checksum and word count','["checksum","word count"]','[]','["no network"]','[]','deterministic','[]',$3::jsonb,1,0,'verify result','F02 proof') RETURNING id
+    `,[userId,task.id,JSON.stringify(keys)]);
+    if(!plan)throw Error("PLAN_MISSING");
+    for(const key of keys)await db.query("INSERT INTO steps(user_id,task_id,plan_version_id,step_key,kind,status) VALUES ($1,$2,$3,$4,$5,'READY')",[userId,task.id,plan.id,key,key==="VERIFY"?"VERIFY":"DETERMINISTIC"]);
+    await audit(db,userId,task.id,"INTERNAL_MISSION_CREATED",{planId:plan.id});
+    return task.id;
+  });
+}
+export async function claimInternalMission(pool:AuthPool,userId:string,taskId:string,worker:string):Promise<Claim|null>{
+  if(!/^fixture-[a-z0-9-]{1,64}$/.test(worker))throw Error("FIXTURE_ONLY");
+  return tx(pool,async db=>{
+    const {rows:[task]}=await db.query<{status:"QUEUED"|"RUNNING";fence:number}>(`
+      SELECT status,fence FROM tasks WHERE user_id=$1 AND id=$2 AND kind='MISSION'
+      AND authorized_scope->>'kind'=$3 AND available_at<=clock_timestamp()
+      AND cancel_requested_at IS NULL AND pause_requested_at IS NULL
+      AND (status='QUEUED' OR (status='RUNNING' AND lease_until<=clock_timestamp() AND lease_owner LIKE 'fixture-%'))
+      FOR UPDATE SKIP LOCKED
+    `,[userId,taskId,kind]);
+    if(!task)return null;
+    if(task.status==="RUNNING"){
+      // Only this DB-only fixture is safe to recover directly after expiry.
+      await db.query("UPDATE steps SET status='READY',lease_owner=NULL,lease_until=NULL,version=version+1 WHERE user_id=$1 AND task_id=$2 AND status='RUNNING'",[userId,taskId]);
+      await audit(db,userId,taskId,"INTERNAL_LEASE_RECOVERED",{fence:task.fence});
+    }else if(!canTransition("QUEUED","RUNNING",{authorized:true,reason:"fixture",dependenciesReady:true,leaseValid:true,reservationValid:true}))throw Error("TRANSITION_DENIED");
+    const {rows:[step]}=await db.query<{id:string;step_key:Key;plan_version_id:string;fence:number}>(`
+      SELECT id,step_key,plan_version_id,fence FROM steps WHERE user_id=$1 AND task_id=$2 AND status='READY'
+      ORDER BY CASE step_key WHEN 'READ' THEN 1 WHEN 'TRANSFORM' THEN 2 WHEN 'VERIFY' THEN 3 ELSE 4 END LIMIT 1 FOR UPDATE
+    `,[userId,taskId]);
+    if(!step||!keys.includes(step.step_key))throw Error("STEP_MISSING");
+    const {rows:[lease]}=await db.query<{fence:number}>(`
+      UPDATE tasks SET status='RUNNING',lease_owner=$3,lease_until=clock_timestamp()+interval '30 seconds',fence=fence+1,version=version+1,updated_at=clock_timestamp()
+      WHERE user_id=$1 AND id=$2 RETURNING fence
+    `,[userId,taskId,worker]);
+    if(!lease)throw Error("LEASE_MISSING");
+    const {rows:[stepLease]}=await db.query<{fence:number}>(`
+      UPDATE steps SET status='RUNNING',lease_owner=$3,lease_until=clock_timestamp()+interval '30 seconds',fence=fence+1,version=version+1
+      WHERE user_id=$1 AND id=$2 RETURNING fence
+    `,[userId,step.id,worker]);
+    if(!stepLease)throw Error("STEP_LEASE_MISSING");
+    return {userId,taskId,worker,fence:lease.fence,stepId:step.id,stepFence:stepLease.fence,key:step.step_key,planId:step.plan_version_id};
+  });
+}
+type Manifest={sourceHash:string;words?:number;verified?:boolean};
+export async function finishInternalStep(pool:AuthPool,claim:Claim){
+  if(!/^fixture-[a-z0-9-]{1,64}$/.test(claim.worker))throw Error("FIXTURE_ONLY");
+  return tx(pool,async db=>{
+    const {userId,taskId,worker,fence,stepId,stepFence,key,planId}=claim;
+    const {rows:[task]}=await db.query<{source_message_id:string}>(`
+      SELECT source_message_id FROM tasks WHERE user_id=$1 AND id=$2 AND status='RUNNING'
+      AND lease_owner=$3 AND fence=$4 AND lease_until>clock_timestamp() AND authorized_scope->>'kind'=$5
+      AND pause_requested_at IS NULL AND cancel_requested_at IS NULL FOR UPDATE
+    `,[userId,taskId,worker,fence,kind]);
+    if(!task)return {kind:"STALE"} as const;
+    const {rows:[step]}=await db.query<{id:string}>(`
+      SELECT id FROM steps WHERE user_id=$1 AND task_id=$2 AND id=$3 AND status='RUNNING' AND lease_owner=$4
+      AND fence=$5 AND lease_until>clock_timestamp() AND step_key=$6 AND plan_version_id=$7 FOR UPDATE
+    `,[userId,taskId,stepId,worker,stepFence,key,planId]);
+    if(!step)return {kind:"STALE"} as const;
+    const {rows:[source]}=await db.query<{content_text:string}>("SELECT content_text FROM messages WHERE id=$1 AND user_id=$2 AND content_text IS NOT NULL",[task.source_message_id,userId]);
+    if(!source)throw Error("SOURCE_MISSING");
+    const digest=hash(source.content_text),words=source.content_text.trim().split(/\s+/).filter(Boolean).length;
+    let manifest:Manifest={sourceHash:digest};
+    if(key!=="READ"){
+      const prev=key==="TRANSFORM"?"READ":"TRANSFORM";
+      const {rows:[prior]}=await db.query<{manifest_ref:string}>(`
+        SELECT c.manifest_ref FROM checkpoints c JOIN steps s ON s.id=c.step_id AND s.user_id=c.user_id
+        WHERE c.user_id=$1 AND c.task_id=$2 AND s.step_key=$3 AND s.status='DONE'
+      `,[userId,taskId,prev]);
+      if(!prior)throw Error("PRIOR_CHECKPOINT_MISSING");
+      const data=JSON.parse(prior.manifest_ref) as Manifest;
+      if(data.sourceHash!==digest||(key==="VERIFY"&&data.words!==words))throw Error("VERIFICATION_FAILED");
+      manifest={sourceHash:digest,words,...(key==="VERIFY"?{verified:true}:{})};
+    }
+    const {rows:[checkpoint]}=await db.query<{id:string}>(`
+      INSERT INTO checkpoints(user_id,task_id,step_id,plan_version_id,fence,checkpoint_no,manifest_ref)
+      VALUES($1,$2,$3,$4,$5,1,$6) RETURNING id
+    `,[userId,taskId,stepId,planId,stepFence,JSON.stringify(manifest)]);
+    if(!checkpoint)throw Error("CHECKPOINT_MISSING");
+    await db.query("UPDATE steps SET status='DONE',checkpoint_ref=$3,output_ref=$3,lease_owner=NULL,lease_until=NULL,version=version+1 WHERE user_id=$1 AND id=$2",[userId,stepId,checkpoint.id]);
+    const next=key==="VERIFY"?"COMPLETED":"QUEUED";
+    if(!canTransition("RUNNING",next,{authorized:true,reason:"committed checkpoint",checkpointCommitted:true,criteriaVerified:manifest.verified===true}))throw Error("TRANSITION_DENIED");
+    await db.query(`
+      UPDATE tasks SET status=$3,lease_owner=NULL,lease_until=NULL,version=version+1,updated_at=clock_timestamp(),
+        result_ref=CASE WHEN $3='COMPLETED' THEN $4 ELSE result_ref END,
+        result_version=CASE WHEN $3='COMPLETED' THEN 1 ELSE result_version END
+      WHERE user_id=$1 AND id=$2
+    `,[userId,taskId,next,checkpoint.id]);
+    await audit(db,userId,taskId,"INTERNAL_STEP_COMMITTED",{step:key,checkpointId:checkpoint.id,fence});
+    return {kind:next,checkpointId:checkpoint.id} as const;
+  });
+}

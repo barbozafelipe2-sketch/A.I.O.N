@@ -41,6 +41,8 @@ export async function issueOwnerSession(pool: AuthPool, ownerSub: string, identi
       RETURNING id,google_issuer,google_sub,email,status
     `, [identity.issuer,identity.sub,identity.email ?? null]);
     if (!row) throw new OwnerDenied();
+    await c.query("INSERT INTO conversations(user_id,kind) VALUES ($1,'MAIN') ON CONFLICT (user_id) WHERE kind='MAIN' DO NOTHING",[row.id]);
+    await c.query("INSERT INTO system_controls(user_id,dispatch_enabled,changed_by) VALUES ($1,false,'identity-bootstrap') ON CONFLICT (user_id) DO NOTHING",[row.id]);
     const store = new PostgresSessionStore(c);
     await store.revokeAllForUser(row.id, now);
     const result = await createSession(store,{userId:row.id,now,secureSecret:secret});

@@ -32,6 +32,8 @@ describe.runIf(enabled)("PostgreSQL authentication across independent instances"
   afterAll(async () => {
     if (db) {
       await db.query("DELETE FROM sessions WHERE user_id IN ($1,$2)", [user, other]);
+      await db.query("DELETE FROM conversations WHERE user_id IN ($1,$2)", [user, other]);
+      await db.query("DELETE FROM system_controls WHERE user_id IN ($1,$2)", [user, other]);
       await db.query("DELETE FROM users WHERE id IN ($1,$2)", [user, other]);
       await db.end();
     }

@@ -1,8 +1,11 @@
 import { useEffect, useState } from "react";
+import { PersistentChat } from "./features/chat/PersistentChat.js";
 
 interface SessionState {
   kind: "loading" | "anonymous" | "authenticated" | "unavailable";
   email?: string | null;
+  userId?: string;
+  csrfToken?: string;
 }
 
 /**
@@ -21,9 +24,9 @@ export default function App() {
         if (cancelled) return;
         if (res.status === 200) {
           const body = (await res.json()) as {
-            data: { user: { email: string | null } };
+            data: { user: { id: string; email: string | null }; csrfToken: string };
           };
-          setSession({ kind: "authenticated", email: body.data.user.email });
+          setSession({ kind: "authenticated", email: body.data.user.email, userId: body.data.user.id, csrfToken: body.data.csrfToken });
         } else if (res.status === 401) {
           setSession({ kind: "anonymous" });
         } else {
@@ -60,10 +63,8 @@ export default function App() {
         </a>
       )}
 
-      {session.kind === "authenticated" && (
-        <p className="text-emerald-300">
-          Sessão ativa{session.email ? ` — ${session.email}` : ""}. O chat chega na Fase 02.
-        </p>
+      {session.kind === "authenticated" && session.userId && session.csrfToken && (
+        <PersistentChat key={session.userId} userId={session.userId} csrfToken={session.csrfToken} />
       )}
 
       {session.kind === "unavailable" && (

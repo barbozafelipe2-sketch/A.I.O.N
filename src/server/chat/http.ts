@@ -1,0 +1,82 @@
+import { createHmac } from "node:crypto";
+import { verifyCsrfToken } from "../auth/session.js";
+import { fail, jsonResponse, newRequestId, ok, requireSession } from "../http/handler.js";
+import { successBody } from "../../shared/contracts/api.js";
+import { makeChatAdmission } from "./admission.js";
+import { makeChatHistory } from "./history.js";
+import { readConversationEvents } from "./events.js";
+import { readChatSegments } from "./segments.js";
+
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+function numberParam(params: URLSearchParams, key: string, fallback: number, min: number, max: number) {
+  const v = params.get(key);
+  if (params.getAll(key).length > 1 || (v !== null && !/^\d{1,10}$/.test(v))) return null;
+  const n = v === null ? fallback : Number(v);
+  return Number.isSafeInteger(n) && n >= min && n <= max ? n : null;
+}
+
+export async function chatHttp(req: Request): Promise<Response> {
+  const requestId = newRequestId();
+  if (req.method !== "GET" && req.method !== "POST") return fail(405,"METHOD_NOT_ALLOWED","GET or POST required",false,requestId);
+  const auth = await requireSession(req,requestId);
+  if ("response" in auth) return auth.response;
+  const {rt,principal,session} = auth.authed;
+  const pool = rt.authPool;
+  if (!pool || !rt.config.sessionSecret) return fail(503,"DEPENDENCY_UNAVAILABLE","durable chat storage unavailable",true,requestId);
+  const userId = principal.userId;
+  const url = new URL(req.url);
+  const path = url.pathname;
+  if (req.method === "POST") {
+    if (path !== "/api/v1/chat/messages") return fail(405,"METHOD_NOT_ALLOWED","GET required",false,requestId);
+    if (!verifyCsrfToken(rt.config.sessionSecret,session.id,req.headers.get("x-csrf-token"))) {
+      return fail(403,"CSRF_INVALID","invalid CSRF token",false,requestId);
+    }
+    // Admission can only be enabled after real executor/provider homologation.
+    if (process.env.AION_CHAT_ADMISSION_ENABLED !== "1") return fail(503,"CHAT_NOT_HOMOLOGATED","chat execution is not enabled",true,requestId);
+    const response = await makeChatAdmission({pool,authenticate:async()=>({userId,csrfValid:true})})(req);
+    const data = await response.json() as {code?:string};
+    return response.status===202 ? jsonResponse(202,successBody(data,requestId)) :
+      fail(response.status,data.code??"ADMISSION_UNAVAILABLE","message not accepted",response.status>=500,requestId);
+  }
+  if (path === "/api/v1/chat/messages") {
+    const cursorKey = createHmac("sha256",rt.config.sessionSecret).update("aion:chat-cursor:v1").digest();
+    const response = await makeChatHistory({db:pool,cursorKey,authenticate:async()=>({userId})})(req);
+    const data = await response.json() as {code?:string};
+    if (response.status!==200) return fail(response.status,data.code??"HISTORY_UNAVAILABLE","history unavailable",response.status>=500,requestId);
+    return ok({...data,admissionEnabled:process.env.AION_CHAT_ADMISSION_ENABLED==="1"},requestId);
+  }
+  if (path === "/api/v1/chat/events") {
+    const after=numberParam(url.searchParams,"after",0,0,2147483647);
+    const limit=numberParam(url.searchParams,"limit",50,1,100);
+    const conversationId=url.searchParams.get("conversationId");
+    if (after===null || limit===null || !conversationId || !uuid.test(conversationId)) return fail(400,"INVALID_PAGE","invalid event cursor",false,requestId);
+    const page=await readConversationEvents(pool,{userId,conversationId,after,limit});
+    if(page.kind==="PAGE") return ok(page,requestId);
+    return fail(page.kind==="NOT_FOUND"?404:page.kind==="RESYNC"?409:400,page.kind,"event cursor unavailable",false,requestId);
+  }
+  const message=path.match(/^\/api\/v1\/chat\/messages\/([^/]+)\/(content|segments)$/);
+  if(message && uuid.test(message[1]!)) {
+    const id=message[1]!;
+    if(message[2]==="content") {
+      const {rows:[row]}=await pool.query<{content_text:string|null;content_ref:string|null;generation_id:string|null;status:string}>(
+        "SELECT content_text,content_ref,generation_id,status FROM messages WHERE user_id=$1 AND id=$2",[userId,id]);
+      if(!row) return fail(404,"NOT_FOUND","message not found",false,requestId);
+      if(row.content_ref!==null) return fail(503,"PRIVATE_STORAGE_PENDING","private object reader unavailable",true,requestId);
+      return ok({text:row.content_text,generationId:row.generation_id,status:row.status},requestId);
+    }
+    const generationId=url.searchParams.get("generationId");
+    const after=numberParam(url.searchParams,"after",0,0,2147483647);
+    const limit=numberParam(url.searchParams,"limit",16,1,64);
+    if(!generationId || generationId.length>160 || after===null || limit===null) return fail(400,"INVALID_PAGE","invalid segment cursor",false,requestId);
+    const result=await readChatSegments(pool,{userId,messageId:id,generationId,after,limit});
+    if(result.kind==="PAGE") return ok(result,requestId);
+    return fail(result.kind==="NOT_FOUND"?404:result.kind==="INTEGRITY_UNAVAILABLE"?503:result.kind==="SCOPE_CHANGED"?409:400,result.kind,"segments unavailable",result.kind==="INTEGRITY_UNAVAILABLE",requestId);
+  }
+  const task=path.match(/^\/api\/v1\/tasks\/([^/]+)$/);
+  if(task && uuid.test(task[1]!)) {
+    const {rows:[row]}=await pool.query<{id:string;status:string;version:number;reasonCode:string|null;resultRef:string|null}>(
+      'SELECT id,status,version,reason_code AS "reasonCode",result_ref AS "resultRef" FROM tasks WHERE user_id=$1 AND id=$2',[userId,task[1]]);
+    return row?ok(row,requestId):fail(404,"NOT_FOUND","task not found",false,requestId);
+  }
+  return fail(404,"NOT_FOUND","route not found",false,requestId);
+}
