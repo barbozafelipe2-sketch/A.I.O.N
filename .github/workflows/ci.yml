@@ -68,3 +68,7 @@ jobs:
         run: npm run db:migrate
       - name: Re-run migrations (journal must make the second run a no-op)
         run: npm run db:migrate
+      - name: Durable authentication integration (disposable Postgres)
+        env:
+          AION_AUTH_DB_TEST: "1"
+        run: npm exec -- vitest run tests/integration/postgres-auth.test.ts

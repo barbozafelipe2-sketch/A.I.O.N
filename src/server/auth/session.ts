@@ -1,4 +1,4 @@
-import { createHmac } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
 import { newOpaqueToken, safeEqual, sha256Hex } from "./oidc.js";
 
 /**
@@ -96,7 +96,7 @@ export async function createSession(
 ): Promise<CreatedSession> {
   const token = newOpaqueToken(32);
   const session: SessionRecord = {
-    id: newOpaqueToken(16),
+    id: randomUUID(),
     userId: input.userId,
     tokenHash: sha256Hex(token),
     createdAt: input.now,
