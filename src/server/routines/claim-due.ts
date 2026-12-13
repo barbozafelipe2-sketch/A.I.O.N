@@ -1,0 +1,94 @@
+import { randomUUID } from "node:crypto";
+import { z } from "zod";
+import type { AuthPool } from "../auth/identity.js";
+import { nextUtcRoutineOccurrence } from "./schedule-calculator.js";
+import { classifyLateOccurrenceWindow, MAX_LATE_POLICY_WINDOW_SIZE } from "./late-occurrence-policy.js";
+
+const intent = z.object({
+  schemaVersion: z.literal(1), enabled: z.literal(true), timezone: z.literal("UTC"),
+  kind: z.enum(["ONCE","INTERVAL"]), startAt: z.string(), endAt: z.string().optional(),
+  intervalMinutes: z.number().optional(), objective: z.string().trim().min(1),
+  acceptanceCriteria: z.array(z.string().trim().min(1)).min(1),
+  scope: z.record(z.unknown()), latePolicy: z.enum(["SKIP","CATCH_UP_BOUNDED"]),
+  maxLatenessSeconds: z.number().int().nonnegative(), maxCatchUp: z.number().optional(),
+  budgetMicrousd: z.literal(0).optional(),
+}).strict();
+
+type Locked = { id:string; name:string; spec:unknown; revision:string; schedule_version:number;
+  due:Date; observed:Date };
+
+/** Internal admission only. No provider, worker dispatch or external effects.
+ * A caller supplies an authenticated owner and candidate ID, never a clock or spec. */
+export async function claimDue(pool:AuthPool, owner:string, routine:string) {
+  const db = await pool.connect();
+  try {
+    await db.query("BEGIN");
+    const {rows:[row]} = await db.query<Locked>(`
+      SELECT r.id,r.name,v.spec,v.id AS revision,r.schedule_version,
+             r.next_due_at AS due,statement_timestamp() AS observed
+      FROM routines r
+      JOIN users u ON u.id=r.user_id AND u.status='ACTIVE'
+      JOIN system_controls c ON c.user_id=r.user_id AND c.dispatch_enabled
+      JOIN routine_versions v ON v.user_id=r.user_id AND v.routine_id=r.id
+        AND v.version_no=r.schedule_version AND v.spec=r.spec AND v.scope_snapshot=r.scope
+      WHERE r.user_id=$1 AND r.id=$2 AND r.enabled AND r.next_due_at<=statement_timestamp()
+        AND r.next_due_at=date_trunc('milliseconds',r.next_due_at)
+        AND r.project_id IS NULL AND r.budget_microusd=0 AND r.timezone='UTC'
+        AND r.spec->>'kind' IN ('ONCE','INTERVAL') AND r.spec->'scope'=r.scope
+        AND r.spec->>'latePolicy'=r.late_policy
+        AND r.spec->>'maxLatenessSeconds'=r.max_lateness_seconds::text
+      FOR UPDATE OF r SKIP LOCKED FOR SHARE OF u,c,v SKIP LOCKED`,[owner,routine]);
+    if (!row) {
+      await db.query("COMMIT");
+      return [];
+    }
+    const {objective,acceptanceCriteria,scope,latePolicy,maxLatenessSeconds,maxCatchUp,
+      enabled:_enabled,budgetMicrousd:_budget,...calendar} = intent.parse(row.spec);
+    if (latePolicy==="SKIP" && maxCatchUp!==undefined) throw Error("UNEXPECTED_CATCH_UP");
+    const after = new Date(row.due.getTime()-1).toISOString();
+    let slot = nextUtcRoutineOccurrence(calendar,after);
+    if (slot?.scheduledFor!==row.due.toISOString()) throw Error("OFF_SCHEDULE_CURSOR");
+    const now = row.observed.toISOString();
+    const window = [];
+    while (slot && slot.scheduledFor<=now) {
+      if (window.length>=MAX_LATE_POLICY_WINDOW_SIZE) throw Error("RECOVERY_WINDOW_TOO_LARGE");
+      window.push(slot);
+      slot = nextUtcRoutineOccurrence(calendar,slot.scheduledFor);
+    }
+    const decisions = classifyLateOccurrenceWindow({after,now,occurrences:window,
+      policy:latePolicy==="SKIP" ? {kind:latePolicy,maxLatenessSeconds}
+        : {kind:latePolicy,maxLatenessSeconds,maxCatchUp:maxCatchUp ?? 0}});
+    const tasks:string[] = [];
+    for (const {scheduledFor,timeIdentity,disposition} of decisions) {
+      const key = row.id+":SCHEDULED:"+timeIdentity;
+      const task = disposition==="ELIGIBLE" ? randomUUID() : null;
+      const {rows:[occ]} = await db.query<{id:string}>(`
+        INSERT INTO occurrences(user_id,routine_id,routine_version_id,schedule_version,
+          scheduled_for,time_identity,occurrence_kind,occurrence_key,status)
+        SELECT $1,$2,$3,$4,$5,$6,'SCHEDULED',$7,$8 WHERE NOT EXISTS (
+          SELECT 1 FROM occurrences WHERE routine_id=$2 AND scheduled_for=$5
+            AND (occurrence_kind IS NULL OR occurrence_kind IN ('SCHEDULED','COALESCED')))
+        ON CONFLICT (routine_id,time_identity) WHERE occurrence_kind='SCHEDULED'
+        DO NOTHING RETURNING id`,[owner,row.id,row.revision,row.schedule_version,
+          scheduledFor,timeIdentity,key,task ? "QUEUED" : disposition]);
+      if (!occ || !task) continue;
+      await db.query(`INSERT INTO tasks(id,user_id,kind,title,objective,acceptance,authorized_scope,status,eligible_wait_since)
+        VALUES($1,$2,'ROUTINE_OCCURRENCE',$3,$4,$5::jsonb,$6::jsonb,'QUEUED',now())`,
+        [task,owner,row.name,objective,JSON.stringify(acceptanceCriteria),JSON.stringify(scope)]);
+      await db.query("UPDATE occurrences SET task_id=$1 WHERE id=$2 AND user_id=$3",[task,occ.id,owner]);
+      await db.query(`INSERT INTO task_events(user_id,task_id,event_seq,event_type,to_status,actor_type,reason_code,evidence_ref)
+        VALUES($1,$2,1,'TASK_QUEUED','QUEUED','SYSTEM','ROUTINE_DUE',$3)`,[owner,task,occ.id]);
+      await db.query(`INSERT INTO outbox(user_id,event_type,aggregate_id,event_key,payload)
+        VALUES($1,'ROUTINE_OCCURRENCE_QUEUED',$2,$3,$4::jsonb)`,
+        [owner,task,key,JSON.stringify({taskId:task,occurrenceId:occ.id})]);
+      tasks.push(task);
+    }
+    await db.query(`UPDATE routines SET next_due_at=$1,updated_at=clock_timestamp(),version=version+1
+      WHERE id=$2 AND user_id=$3`,[slot?.scheduledFor ?? null,row.id,owner]);
+    await db.query("COMMIT");
+    return tasks;
+  } catch (error) {
+    await db.query("ROLLBACK").catch(()=>undefined);
+    throw error;
+  } finally { db.release(); }
+}
