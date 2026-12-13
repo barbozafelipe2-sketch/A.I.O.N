@@ -1,4 +1,4 @@
-import { createRequire } from "node:module";
+import pg from "pg";
 import type { AuthPool } from "./identity.js";
 
 /** Netlify Database supplies NETLIFY_DB_URL to Functions. No provisioning. */
@@ -7,7 +7,7 @@ export function makeAuthPool(connectionString: string): AuthPool {
   if (!["postgres:", "postgresql:"].includes(url.protocol) || !url.hostname) throw new Error("AUTH_DB_URL_INVALID");
   // Pin TLS certificate verification rather than accepting URL overrides.
   for (const option of ["sslmode", "ssl", "sslcert", "sslkey", "sslrootcert", "uselibpqcompat"]) url.searchParams.delete(option);
-  const { Pool } = createRequire(import.meta.url)("pg") as {
+  const { Pool } = pg as {
     Pool: new (options: {connectionString: string; ssl: {rejectUnauthorized: boolean};
       max: number; connectionTimeoutMillis: number; idleTimeoutMillis: number;
       statement_timeout: number; query_timeout: number}) => AuthPool & {on(event: string, listener: () => void): void};
