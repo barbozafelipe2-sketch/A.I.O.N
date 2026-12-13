@@ -1,6 +1,6 @@
 import type {AuthClient,AuthPool} from "../auth/identity.js";
 import {appendConversationEvent,lockConversation} from "../chat/events.js";
-type Wake={schemaVersion:1;eventId:string;taskId:string;expectedVersion:number;environment:"test"|"staging"|"production"};
+export type Wake={schemaVersion:1;eventId:string;taskId:string;expectedVersion:number;environment:"test"|"staging"|"production"};
 type Claim={id:string;userId:string;eventKey:string;claimUntil:string;wake:Wake};
 async function tx<T>(pool:AuthPool,fn:(db:AuthClient)=>Promise<T>):Promise<T>{
   const db=await pool.connect();try{await db.query("BEGIN");const result=await fn(db);await db.query("COMMIT");return result;}
@@ -21,6 +21,7 @@ export class ChatOutbox{
             AND o.published_at IS NULL AND o.available_at<=clock_timestamp()
             AND (o.claimed_until IS NULL OR o.claimed_until<=clock_timestamp())
             AND t.kind='CHAT' AND t.status='QUEUED' AND t.available_at<=clock_timestamp()
+            AND t.version=CASE WHEN o.event_type='CHAT_ACCEPTED' THEN 1 ELSE (o.payload->>'expectedVersion')::int END
             AND t.cancel_requested_at IS NULL AND t.pause_requested_at IS NULL
           ORDER BY t.priority,t.deadline_at NULLS LAST,t.created_at,o.created_at,o.id
           LIMIT 1 FOR UPDATE OF o SKIP LOCKED
