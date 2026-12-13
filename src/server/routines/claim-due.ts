@@ -1,3 +1,4 @@
+import {civilWindow} from "./civil-window.js";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { AuthPool } from "../auth/identity.js";
@@ -5,16 +6,14 @@ import { nextUtcRoutineOccurrence } from "./schedule-calculator.js";
 import { classifyLateOccurrenceWindow, MAX_LATE_POLICY_WINDOW_SIZE } from "./late-occurrence-policy.js";
 
 const intent = z.object({
-  schemaVersion: z.literal(1), enabled: z.literal(true), timezone: z.literal("UTC"),
-  kind: z.enum(["ONCE","INTERVAL"]), startAt: z.string(), endAt: z.string().optional(),
-  intervalMinutes: z.number().optional(), objective: z.string().trim().min(1),
+  enabled: z.literal(true), objective: z.string().trim().min(1),
   acceptanceCriteria: z.array(z.string().trim().min(1)).min(1),
   scope: z.record(z.unknown()), latePolicy: z.enum(["SKIP","CATCH_UP_BOUNDED"]),
   maxLatenessSeconds: z.number().int().nonnegative(), maxCatchUp: z.number().optional(),
   budgetMicrousd: z.literal(0).optional(),
-}).strict();
+}).passthrough();
 
-type Locked = { id:string; name:string; spec:unknown; revision:string; schedule_version:number;
+type Locked = { id:string; name:string; spec:unknown; revision:string; approval_ref:string; schedule_version:number;
   due:Date; observed:Date };
 
 /** Internal admission only. No provider, worker dispatch or external effects.
@@ -24,20 +23,27 @@ export async function claimDue(pool:AuthPool, owner:string, routine:string) {
   try {
     await db.query("BEGIN");
     const {rows:[row]} = await db.query<Locked>(`
-      SELECT r.id,r.name,v.spec,v.id AS revision,r.schedule_version,
+      SELECT r.id,r.name,v.spec,v.approval_ref,v.id AS revision,r.schedule_version,
              r.next_due_at AS due,statement_timestamp() AS observed
       FROM routines r
       JOIN users u ON u.id=r.user_id AND u.status='ACTIVE'
       JOIN system_controls c ON c.user_id=r.user_id AND c.dispatch_enabled
       JOIN routine_versions v ON v.user_id=r.user_id AND v.routine_id=r.id
         AND v.version_no=r.schedule_version AND v.spec=r.spec AND v.scope_snapshot=r.scope
+      JOIN approvals a ON a.id=v.approval_ref AND a.user_id=r.user_id
+        AND a.action='ROUTINE_ACTIVATE' AND a.resource=v.id::text AND a.params_hash=v.spec_hash
+        AND v.spec_hash=encode(sha256(convert_to(v.spec::text,'UTF8')),'hex')
+        AND a.status='APPROVED' AND a.approved_at<=statement_timestamp()
+        AND a.expires_at>statement_timestamp() AND a.consumed_at IS NULL
+        AND a.max_cost_microusd=0 AND a.consumed_cost_microusd=0
+        AND a.consumed_dispatches<a.max_dispatches
       WHERE r.user_id=$1 AND r.id=$2 AND r.enabled AND r.next_due_at<=statement_timestamp()
         AND r.next_due_at=date_trunc('milliseconds',r.next_due_at)
-        AND r.project_id IS NULL AND r.budget_microusd=0 AND r.timezone='UTC'
-        AND r.spec->>'kind' IN ('ONCE','INTERVAL') AND r.spec->'scope'=r.scope
+        AND r.project_id IS NULL AND r.budget_microusd=0 AND r.timezone=r.spec->>'timezone'
+        AND r.spec->>'kind' IN ('ONCE','INTERVAL','DAILY','WEEKLY','MONTHLY') AND r.spec->'scope'=r.scope
         AND r.spec->>'latePolicy'=r.late_policy
         AND r.spec->>'maxLatenessSeconds'=r.max_lateness_seconds::text
-      FOR UPDATE OF r SKIP LOCKED FOR SHARE OF u,c,v SKIP LOCKED`,[owner,routine]);
+      FOR UPDATE OF r SKIP LOCKED FOR SHARE OF u,c,v,a SKIP LOCKED`,[owner,routine]);
     if (!row) {
       await db.query("COMMIT");
       return [];
@@ -46,15 +52,9 @@ export async function claimDue(pool:AuthPool, owner:string, routine:string) {
       enabled:_enabled,budgetMicrousd:_budget,...calendar} = intent.parse(row.spec);
     if (latePolicy==="SKIP" && maxCatchUp!==undefined) throw Error("UNEXPECTED_CATCH_UP");
     const after = new Date(row.due.getTime()-1).toISOString();
-    let slot = nextUtcRoutineOccurrence(calendar,after);
-    if (slot?.scheduledFor!==row.due.toISOString()) throw Error("OFF_SCHEDULE_CURSOR");
     const now = row.observed.toISOString();
-    const window = [];
-    while (slot && slot.scheduledFor<=now) {
-      if (window.length>=MAX_LATE_POLICY_WINDOW_SIZE) throw Error("RECOVERY_WINDOW_TOO_LARGE");
-      window.push(slot);
-      slot = nextUtcRoutineOccurrence(calendar,slot.scheduledFor);
-    }
+    const {window,slot} = calendar.kind==="ONCE" || calendar.kind==="INTERVAL"
+      ? utcWindow(calendar,after,row.due,now) : civilWindow(calendar,row.due,now);
     const decisions = classifyLateOccurrenceWindow({after,now,occurrences:window,
       policy:latePolicy==="SKIP" ? {kind:latePolicy,maxLatenessSeconds}
         : {kind:latePolicy,maxLatenessSeconds,maxCatchUp:maxCatchUp ?? 0}});
@@ -80,15 +80,30 @@ export async function claimDue(pool:AuthPool, owner:string, routine:string) {
         VALUES($1,$2,1,'TASK_QUEUED','QUEUED','SYSTEM','ROUTINE_DUE',$3)`,[owner,task,occ.id]);
       await db.query(`INSERT INTO outbox(user_id,event_type,aggregate_id,event_key,payload)
         VALUES($1,'ROUTINE_OCCURRENCE_QUEUED',$2,$3,$4::jsonb)`,
-        [owner,task,key,JSON.stringify({taskId:task,occurrenceId:occ.id})]);
+        [owner,task,key,JSON.stringify({taskId:task,occurrenceId:occ.id,approvalId:row.approval_ref,
+          routineVersionId:row.revision,projection:window.find(item=>item.timeIdentity===timeIdentity)})]);
       tasks.push(task);
     }
     await db.query(`UPDATE routines SET next_due_at=$1,updated_at=clock_timestamp(),version=version+1
       WHERE id=$2 AND user_id=$3`,[slot?.scheduledFor ?? null,row.id,owner]);
+    const valid=await db.query("SELECT id FROM approvals WHERE id=$1 AND expires_at>clock_timestamp()",[row.approval_ref]);
+    if(!valid.rows.length) throw Error("ACTIVATION_EXPIRED");
     await db.query("COMMIT");
     return tasks;
   } catch (error) {
     await db.query("ROLLBACK").catch(()=>undefined);
     throw error;
   } finally { db.release(); }
+}
+
+function utcWindow(calendar:unknown,after:string,due:Date,now:string){
+  let slot = nextUtcRoutineOccurrence(calendar,after);
+  if (slot?.scheduledFor!==due.toISOString()) throw Error("OFF_SCHEDULE_CURSOR");
+  const window = [];
+  while (slot && slot.scheduledFor<=now) {
+    if (window.length>=MAX_LATE_POLICY_WINDOW_SIZE) throw Error("RECOVERY_WINDOW_TOO_LARGE");
+    window.push(slot);
+    slot = nextUtcRoutineOccurrence(calendar,slot.scheduledFor);
+  }
+  return {window,slot};
 }

@@ -10,25 +10,60 @@ if(enabled && url!=="postgres://postgres:ci-password@localhost:5432/aion_ci")
   throw Error("DISPOSABLE_DB_REQUIRED");
 const {Pool}=createRequire(import.meta.url)("pg") as {Pool:new(o:{connectionString?:string})=>AuthPool & {end():Promise<void>}};
 const db=new Pool({connectionString:url});
-async function fixture(interval=false){
+async function fixture(interval=false,civil=false){
   const owner=randomUUID(),id=randomUUID();
   const {rows:[clock]}=await db.query<{t:Date}>("SELECT clock_timestamp() AS t");
-  const startAt=new Date(clock!.t.getTime()-(interval?150000:1000)).toISOString();
-  const spec={schemaVersion:1,kind:interval?"INTERVAL":"ONCE",timezone:"UTC",startAt,
+  const startAt=new Date(civil ? Math.floor(clock!.t.getTime()/60000)*60000 :
+    clock!.t.getTime()-(interval?150000:1000)).toISOString();
+  const timezone=civil?"Asia/Kolkata":"UTC";
+  const localTime=new Date(Date.parse(startAt)+330*60000).toISOString().slice(11,16);
+  const spec={schemaVersion:1,kind:civil?"DAILY":interval?"INTERVAL":"ONCE",timezone,startAt,
+    ...(civil?{localTime,dstFoldPolicy:"EARLIEST",dstGapPolicy:"SKIP"}:{}),
     enabled:true,scope:{read:true},objective:"Check",acceptanceCriteria:["Verified"],
     latePolicy:"CATCH_UP_BOUNDED",maxLatenessSeconds:600,maxCatchUp:1,
     ...(interval?{intervalMinutes:1}:{})};
   await db.query("INSERT INTO users(id,google_issuer,google_sub,display_name,status) VALUES($1,'https://accounts.google.com',$2,'Fixture','ACTIVE')",[owner,owner]);
   await db.query("INSERT INTO system_controls(user_id,dispatch_enabled,changed_by) VALUES($1,true,'fixture')",[owner]);
   await db.query(`INSERT INTO routines(id,user_id,name,spec,timezone,enabled,next_due_at,late_policy,max_lateness_seconds,scope,budget_microusd)
-    VALUES($1,$2,'Test',$3,'UTC',true,$4,'CATCH_UP_BOUNDED',600,$5,0)`,[id,owner,spec,startAt,spec.scope]);
-  const revision=()=>db.query(`INSERT INTO routine_versions(user_id,routine_id,version_no,spec_hash,spec,scope_snapshot)
-    SELECT user_id,id,schedule_version,repeat('a',64),spec,scope FROM routines WHERE id=$1`,[id]);
+    VALUES($1,$2,'Test',$3,$6,true,$4,'CATCH_UP_BOUNDED',600,$5,0)`,[id,owner,spec,startAt,spec.scope,timezone]);
+  const activationTask=randomUUID();
+  await db.query("INSERT INTO tasks(id,user_id,kind,title,objective,acceptance,status) VALUES($1,$2,'TEST','Activation','Fixture','[]','COMPLETED')",[activationTask,owner]);
+  const revision=async()=>{
+    const version=randomUUID(),approval=randomUUID();
+    await db.query(`INSERT INTO routine_versions(id,user_id,routine_id,version_no,spec_hash,spec,scope_snapshot,approval_ref)
+      SELECT $2,user_id,id,schedule_version,encode(sha256(convert_to(spec::text,'UTF8')),'hex'),spec,scope,$3
+      FROM routines WHERE id=$1`,[id,version,approval]);
+    await db.query(`INSERT INTO approvals(id,user_id,task_id,action,resource,params_hash,max_cost_microusd,
+      consumed_cost_microusd,nonce_hash,status,expires_at,approved_at)
+      SELECT approval_ref,user_id,$2,'ROUTINE_ACTIVATE',id::text,spec_hash,0,0,$3,'APPROVED',now()+interval '1 hour',now()
+      FROM routine_versions WHERE id=$1`,[version,activationTask,randomUUID()]);
+  };
   await revision();
   return {owner,id,startAt,revision};
 }
 describe.runIf(enabled)("Transactional routine admission",()=>{
   afterAll(()=>db.end());
+  it("queues a civil slot with its offset and approval snapshot",async()=>{
+    const {owner,id,startAt}=await fixture(false,true);
+    expect(await claimDue(db,owner,id)).toHaveLength(1);
+    const result=await db.query(`SELECT b.payload->'projection'->>'offsetMinutes' AS offset_minutes
+      FROM occurrences o JOIN outbox b ON b.aggregate_id=o.task_id
+      JOIN routines r ON r.id=o.routine_id JOIN routine_versions v ON v.id=o.routine_version_id
+      WHERE r.id=$1 AND r.next_due_at=$2::timestamptz+interval '24 hours'
+      AND b.payload->>'approvalId'=v.approval_ref::text AND o.time_identity LIKE 'civil:Asia/%'`,[id,startAt]);
+    expect(result.rows).toEqual([{offset_minutes:"330"}]);
+  });
+  it("rejects revoked, expired, mismatched and missing approval without moving the cursor",async()=>{
+    const {owner,id}=await fixture();
+    for(const change of ["status='REVOKED'","status='APPROVED',expires_at=now()-interval '1 second'",
+      "expires_at=now()+interval '1 hour',params_hash=repeat('0',64)"]){
+      await db.query("UPDATE approvals SET "+change+" WHERE user_id=$1",[owner]);
+      expect(await claimDue(db,owner,id)).toEqual([]);
+    }
+    await db.query("UPDATE routine_versions SET approval_ref=NULL WHERE routine_id=$1",[id]);
+    expect(await claimDue(db,owner,id)).toEqual([]);
+    expect((await db.query("SELECT id FROM routines WHERE id=$1 AND version=1",[id])).rows).toHaveLength(1);
+  });
   it("leaves disabled, paused and stale-scope candidates untouched",async()=>{
     const {owner,id}=await fixture();
     await db.query("UPDATE routines SET enabled=false WHERE id=$1",[id]);
@@ -59,7 +94,8 @@ describe.runIf(enabled)("Transactional routine admission",()=>{
     const key=id+":SCHEDULED:"+startAt;
     await db.query("INSERT INTO outbox(user_id,event_type,aggregate_id,event_key,payload) VALUES($1,'TEST',$2,$3,'{}')",[owner,id,key]);
     await expect(claimDue(db,owner,id)).rejects.toMatchObject({code:"23505"});
-    for(const table of ["tasks","task_events","occurrences"])
+    expect((await db.query("SELECT id FROM tasks WHERE user_id=$1 AND kind='ROUTINE_OCCURRENCE'",[owner])).rows).toEqual([]);
+    for(const table of ["task_events","occurrences"])
       expect((await db.query("SELECT id FROM "+table+" WHERE user_id=$1",[owner])).rows).toEqual([]);
     await db.query("DELETE FROM outbox WHERE user_id=$1 AND event_key=$2",[owner,key]);
     expect(await claimDue(db,owner,id)).toHaveLength(1);
