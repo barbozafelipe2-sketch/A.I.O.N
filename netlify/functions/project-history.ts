@@ -34,11 +34,12 @@ export function createProjectHistoryHttp({enabled=()=>process.env.AION_PROJECTS_
       if(before<1||before>2_147_483_647||!timingSafeEqual(data.subarray(4),tag(before)))
         return denied(400,"INVALID_CURSOR");
     }
-    // One snapshot authorizes active ownership and reads the page. Do not
-    // expose artifacts, generated segments, reply targets, or event keys.
+    // Recheck account and project lifecycle in the same snapshot as history.
+    // A session resolved just before revocation does not make a cursor self-authorizing.
     const {rows}=await rt.authPool.query<Row>(`
       SELECT m.id,m.seq,m.role,m.content_text AS text,m.created_at AS "createdAt"
-      FROM projects p LEFT JOIN conversations c ON c.user_id=p.user_id AND c.kind='MAIN'
+      FROM projects p JOIN users u ON u.id=p.user_id AND u.status='ACTIVE'
+      LEFT JOIN conversations c ON c.user_id=p.user_id AND c.kind='MAIN'
       LEFT JOIN LATERAL (
         SELECT id,seq,role,content_text,created_at FROM messages
         WHERE user_id=p.user_id AND conversation_id=c.id AND project_id=p.id AND seq>0

@@ -53,6 +53,16 @@ describe.runIf(enabled)("private project history HTTP",()=>{
       expect((await api(send(alpha.id,next,other))).status).toBe(400);
       const last=await api(send(alpha.id,next));
       expect(await last.json()).toMatchObject({data:{items:[{text:"oldest alpha"}],nextCursor:null}});
+      // Keep the authenticated fixture principal unchanged to simulate a
+      // session that resolved shortly before the account was disabled.
+      await db.query("UPDATE users SET status='DISABLED' WHERE id=$1",[owner]);
+      for(const params of ["",next]){
+        const denied=await api(send(alpha.id,params));
+        expect(denied.status).toBe(404);
+        expect(await denied.text()).not.toMatch(/oldest alpha|middle alpha|new alpha/);
+      }
+      await db.query("UPDATE users SET status='ACTIVE' WHERE id=$1",[owner]);
+      expect(await (await api(send(alpha.id,next))).json()).toMatchObject({data:{items:[{text:"oldest alpha"}],nextCursor:null}});
       await repo.patch(alpha.id,{expectedVersion:1,fields:{status:"ARCHIVED"}});
       expect((await api(send(alpha.id,next))).status).toBe(404);
     }finally{await db.end();}

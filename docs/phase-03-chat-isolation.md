@@ -19,7 +19,8 @@ paths.
 
 `GET /api/v1/projects/:id/chat/history?limit=25&cursor=…` requires both
 `AION_PROJECTS_ENABLED=1` and `AION_PROJECT_HISTORY_ENABLED=1`, an authenticated
-session, and an active project owned by that account. Pages are signed against
-both account and project. The route returns only bounded inline text from the
+session, and an active project owned by that active account. The page query
+rechecks both lifecycle states in the same database snapshot as the messages,
+including cursor requests. Pages are signed against both account and project. The route returns only bounded inline text from the
 project-tagged slice. It excludes attachment records, generated segments and
 events; it does not admit new messages or run the model.
