@@ -12,7 +12,7 @@ const item=(id,name)=>({id,name,description:null,status:"ACTIVE",version:1});
 const message=(id,text,seq)=>({id,role:"USER",text,seq});
 const json=data=>({status:200,json:{data}});
 
-test("Project history stays read-only; authenticated create and rename handle explicit recovery",async()=>{
+test("Project history stays read-only; authenticated project changes require explicit recovery and archive confirmation",async()=>{
   const bundle=await build({entryPoints:["src/main.tsx"],bundle:true,write:false,jsx:"automatic",loader:{".css":"empty"}});
   const server=createServer((req,res)=>{
     if(req.url==="/bundle.js")return res.writeHead(200,{"content-type":"text/javascript"}).end(bundle.outputFiles[0].contents);
@@ -25,7 +25,8 @@ test("Project history stays read-only; authenticated create and rename handle ex
     const page=await browser.newPage({viewport:{width:390,height:844}});
     page.setDefaultTimeout(7000);
     let listMode="closed",holdAlpha=false,authenticated=false;
-    const renames=[];
+    const renames=[],archives=[];
+    let createdVersion=1;
     const created="3a155bf5-9528-4966-8524-7472c9fb741d",writes=[];
     const methods=[];
     let releaseSlow,slowArrived;
@@ -43,7 +44,8 @@ test("Project history stays read-only; authenticated create and rename handle ex
           listMode="created";
           return route.fulfill({status:200,json:{data:{...item(created,"Organização"),slug:"organizacao-2"}}});
         }
-        if(listMode==="created")return route.fulfill(json({items:[item(created,"Organização")],nextCursor:null}));
+        if(listMode==="archived")return route.fulfill(json({items:[],nextCursor:null}));
+        if(listMode==="created")return route.fulfill(json({items:[{...item(created,"Organização"),version:createdVersion}],nextCursor:null}));
         if(listMode==="closed")return route.fulfill({status:404,body:""});
         if(listMode==="empty")return route.fulfill(json({items:[],nextCursor:null}));
         return route.fulfill(json({items:[item(alpha,"Alfa"),item(beta,"Beta")],nextCursor:null}));
@@ -54,6 +56,12 @@ test("Project history stays read-only; authenticated create and rename handle ex
           renames.push({token:route.request().headers()["x-csrf-token"],origin:route.request().headers().origin,body:route.request().postDataJSON()});
           return route.fulfill(renames.length===1?{status:409,body:""}:json({...item(beta,"Beta definitivo"),version:3}));
         }
+      }
+      if(url.pathname==="/api/v1/projects/"+created&&route.request().method()==="PATCH"){
+        archives.push({token:route.request().headers()["x-csrf-token"],origin:route.request().headers().origin,body:route.request().postDataJSON()});
+        if(archives.length===1){createdVersion=2;return route.fulfill({status:409,body:""});}
+        listMode="archived";
+        return route.fulfill(json({...item(created,"Organização"),status:"ARCHIVED",version:3}));
       }
       if(url.pathname.includes(created))return route.fulfill(json({projectId:created,items:[],nextCursor:null}));
       if(url.pathname.includes(alpha)){
@@ -142,5 +150,28 @@ test("Project history stays read-only; authenticated create and rename handle ex
     await page.getByRole("heading",{name:"Histórico de Organização"}).waitFor();
     assert.deepEqual(writes[0],{token:"fixture-csrf",origin,body:{name:"Organização",slug:"organizacao",description:"Dados sintéticos"}});
     assert.equal(writes[2].body.slug,"organizacao-2");
+    const startArchive=page.getByRole("button",{name:"Arquivar projeto selecionado"});
+    await startArchive.click();
+    await page.getByRole("heading",{name:"Arquivar Organização?"}).waitFor();
+    await page.getByRole("button",{name:"Não arquivar"}).click();
+    assert.equal(archives.length,0);
+    await startArchive.click();
+    const confirm=page.getByRole("button",{name:"Confirmar arquivamento"});
+    await confirm.click();
+    await page.getByText(/O projeto mudou/).waitFor();
+    assert.equal(archives.length,1);
+    assert.equal(await confirm.count(),0);
+    await page.getByRole("button",{name:"Atualizar lista de projetos"}).click();
+    await page.getByRole("button",{name:"Organização",exact:true}).click();
+    await startArchive.click();
+    await confirm.click();
+    await page.getByText("Projeto arquivado.",{exact:true}).waitFor();
+    await page.getByText("Nenhum projeto ativo.").waitFor();
+    assert.equal(await page.getByRole("heading",{name:"Histórico de Organização"}).count(),0);
+    assert.deepEqual(archives,[
+      {token:"fixture-csrf",origin,body:{expectedVersion:1,fields:{status:"ARCHIVED"}}},
+      {token:"fixture-csrf",origin,body:{expectedVersion:2,fields:{status:"ARCHIVED"}}},
+    ]);
+    assert.ok(!methods.includes("DELETE"));
   }finally{await browser?.close();await new Promise(resolve=>server.close(resolve));}
 });

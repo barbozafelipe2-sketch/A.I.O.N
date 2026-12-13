@@ -128,14 +128,38 @@ type MissionAction="PAUSE"|"RESUME"|"CANCEL";
 
 /** Private fixture progress only; use the authenticated owner identity, never a body-supplied ID. */
 export async function readInternalMission(pool:AuthPool,ownerId:string,taskId:string){
-  const {rows:[row]}=await pool.query<{status:MissionState;version:number;completed:Key[];verified:boolean}>(`
-    SELECT t.status,t.version,ARRAY(SELECT s.step_key FROM steps s WHERE s.user_id=t.user_id
-      AND s.task_id=t.id AND s.status='DONE' AND s.checkpoint_ref IS NOT NULL
-      ORDER BY CASE s.step_key WHEN 'READ' THEN 1 WHEN 'TRANSFORM' THEN 2 ELSE 3 END) AS completed,
-      (t.status='COMPLETED' AND t.result_ref IS NOT NULL) AS verified
-    FROM tasks t WHERE t.user_id=$1 AND t.id=$2 AND t.kind='MISSION' AND t.authorized_scope->>'kind'=$3
+  const {rows}=await pool.query<{status:MissionState;version:number;result_ref:string|null;result_version:number|null;
+    step_key:Key|null;checkpoint_id:string|null;manifest_ref:string|null}>(`
+    SELECT t.status,t.version,t.result_ref,t.result_version,s.step_key,s.checkpoint_id,s.manifest_ref
+    FROM tasks t LEFT JOIN LATERAL (
+      SELECT s.step_key,c.id AS checkpoint_id,c.manifest_ref
+      FROM plan_versions p JOIN steps s ON s.user_id=p.user_id AND s.task_id=p.task_id AND s.plan_version_id=p.id
+      JOIN checkpoints c ON c.user_id=s.user_id AND c.task_id=s.task_id AND c.plan_version_id=s.plan_version_id AND c.step_id=s.id
+        AND c.id::text=s.checkpoint_ref AND c.id::text=s.output_ref AND c.fence=s.fence AND c.checkpoint_no=1
+      WHERE p.user_id=t.user_id AND p.task_id=t.id AND p.version_no=t.active_plan_version
+        AND s.status='DONE' AND s.step_key IN ('READ','TRANSFORM','VERIFY')
+    ) s ON true
+    WHERE t.user_id=$1 AND t.id=$2 AND t.kind='MISSION' AND t.authorized_scope->>'kind'=$3
   `,[ownerId,taskId,kind]);
-  return row??null;
+  const task=rows[0];
+  if(!task)return null;
+  const completed:Key[]=[];let sourceHash:string|undefined,words:number|undefined,proof=false;
+  for(const key of keys){
+    const checkpoint=rows.find(row=>row.step_key===key);
+    if(!checkpoint?.manifest_ref)break;
+    let parsed:unknown;
+    try{parsed=JSON.parse(checkpoint.manifest_ref);}catch{break;}
+    if(!parsed||typeof parsed!=="object"||Array.isArray(parsed))break;
+    const manifest=parsed as Partial<Manifest>;
+    if(typeof manifest.sourceHash!=="string"||!/^[a-f0-9]{64}$/.test(manifest.sourceHash))break;
+    if(key==="READ")sourceHash=manifest.sourceHash;
+    else if(manifest.sourceHash!==sourceHash||typeof manifest.words!=="number"||!Number.isSafeInteger(manifest.words)||manifest.words<0)break;
+    else if(key==="TRANSFORM")words=manifest.words;
+    else if(manifest.words!==words||manifest.verified!==true)break;
+    if(key==="VERIFY")proof=checkpoint.checkpoint_id===task.result_ref;
+    completed.push(key);
+  }
+  return {status:task.status,version:task.version,completed,verified:task.status==="COMPLETED"&&task.result_version===1&&proof};
 }
 
 /** Only the DB-only proof supports immediate revocation: its task lock serializes

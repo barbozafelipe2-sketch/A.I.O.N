@@ -33,3 +33,8 @@ uncommitted step can be claimed after resume. Cancellation preserves completed
 checkpoints and cancels only unfinished steps. Tasks with operation records
 are not eligible for these controls: external or uncertain effects require
 separate reconciliation and cannot inherit these transitions.
+
+The fixture's owner-facing progress only counts consecutive checkpoints tied
+to the active plan and each finished step's fence. A non-null result pointer
+alone does not verify a mission: the final checkpoint must match that pointer
+and its source digest and word count must agree with prior checkpoints.

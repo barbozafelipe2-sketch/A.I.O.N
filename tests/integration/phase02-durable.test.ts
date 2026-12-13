@@ -85,6 +85,14 @@ describe.runIf(enabled)("Phase 02 durable private slice",()=>{
       expect(r?.status).toBe("COMPLETED");expect(r?.n).toBe(3);expect(r?.result_ref).toBeTruthy();
       const {rows:[c]}=await db.query<{manifest_ref:string}>("SELECT manifest_ref FROM checkpoints WHERE id=$1",[r?.result_ref]);
       expect(JSON.parse(c!.manifest_ref)).toMatchObject({words:3,verified:true});
+      expect(await readInternalMission(db,other,task)).toBeNull();
+      expect(await readInternalMission(db,owner,task)).toMatchObject({status:"COMPLETED",completed:["READ","TRANSFORM","VERIFY"],verified:true});
+      const {rows:[intermediate]}=await db.query<{checkpoint_ref:string}>("SELECT checkpoint_ref FROM steps WHERE user_id=$1 AND task_id=$2 AND step_key='READ'",[owner,task]);
+      await db.query("UPDATE tasks SET result_ref=$3 WHERE user_id=$1 AND id=$2",[owner,task,intermediate!.checkpoint_ref]);
+      expect(await readInternalMission(db,owner,task)).toMatchObject({status:"COMPLETED",verified:false});
+      await db.query("UPDATE tasks SET result_ref=$3 WHERE user_id=$1 AND id=$2",[owner,task,r!.result_ref]);
+      await db.query("UPDATE checkpoints SET manifest_ref=$3 WHERE user_id=$1 AND id=$2",[owner,r!.result_ref,JSON.stringify({words:3,verified:true})]);
+      expect(await readInternalMission(db,owner,task)).toMatchObject({status:"COMPLETED",completed:["READ","TRANSFORM"],verified:false});
     }finally{await restarted.end();}
   });
   it("controls only the owned private fixture and preserves committed checkpoints",async()=>{

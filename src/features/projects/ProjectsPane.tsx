@@ -165,34 +165,87 @@ function ProjectRename({project,csrfToken,onObserved,onSaved,onClose}:{
   </form>;
 }
 
+const archiveReceipt=z.object({data:projectSchema.extend({status:z.literal("ARCHIVED"),version:z.number().int()})});
+function ProjectArchive({project,csrfToken,onArchived,onRefresh,onClose}:{
+  project:RenameProject;csrfToken:string;onArchived:()=>void;onRefresh:()=>void;onClose:()=>void;
+}){
+  const active=useRef<AbortController|null>(null);
+  const [state,setState]=useState<"confirm"|"pending"|"refresh">("confirm");
+  const [notice,setNotice]=useState("");
+  useEffect(()=>()=>active.current?.abort(),[]);
+  async function archive(){
+    if(active.current||state!=="confirm")return;
+    const controller=new AbortController();active.current=controller;setState("pending");
+    try{
+      const res=await fetch("/api/v1/projects/"+project.id,{method:"PATCH",credentials:"same-origin",cache:"no-store",signal:controller.signal,
+        headers:{"content-type":"application/json","x-csrf-token":csrfToken},
+        body:JSON.stringify({expectedVersion:project.version,fields:{status:"ARCHIVED"}})});
+      if(controller.signal.aborted)return;
+      if(res.status===409){
+        setState("refresh");setNotice("O projeto mudou. Atualize a lista antes de confirmar de novo.");return;
+      }
+      if([401,403,404].includes(res.status)){
+        setState("refresh");setNotice("Este projeto não está disponível para arquivamento nesta sessão.");return;
+      }
+      if(res.status!==200)throw Error("ARCHIVE_UNCONFIRMED");
+      const archived=archiveReceipt.parse(await res.json()).data;
+      if(archived.id!==project.id||archived.version!==project.version+1)throw Error("ARCHIVE_SCOPE_MISMATCH");
+      if(!controller.signal.aborted)onArchived();
+    }catch{
+      if(!controller.signal.aborted){setState("refresh");setNotice("Não consegui confirmar o arquivamento. Atualize a lista antes de tentar de novo.");}
+    }finally{if(active.current===controller)active.current=null;}
+  }
+  return <section aria-labelledby="archive-project-heading" className="mt-4 space-y-2 rounded border border-slate-500 p-3">
+    <h3 id="archive-project-heading" className="font-semibold">Arquivar {project.name}?</h3>
+    <p className="text-sm text-slate-300">O projeto sai da lista de ativos. Nenhuma mensagem ou dado será apagado.</p>
+    {notice&&<p role="status" className="text-amber-300">{notice}</p>}
+    <div className="flex flex-wrap gap-2">
+      <button type="button" disabled={state==="pending"} className={secondary} onClick={onClose}>Não arquivar</button>
+      {state==="refresh"?<button type="button" className={secondary} onClick={onRefresh}>Atualizar lista de projetos</button>:
+        <button type="button" disabled={state==="pending"} className={secondary} onClick={()=>void archive()}>{state==="pending"?"Arquivando…":"Confirmar arquivamento"}</button>}
+    </div>
+  </section>;
+}
+
 export function ProjectsPane({csrfToken}:{csrfToken:string}){
   const {state,load}=usePage("/api/v1/projects?status=ACTIVE&limit=30",parseProjects);
   const [selected,setSelected]=useState<Project|null>(null);
   const [creating,setCreating]=useState(false);
   const [created,setCreated]=useState<Project|null>(null);
   const [editing,setEditing]=useState(false);
+  const [archiving,setArchiving]=useState(false);
+  const [archivedId,setArchivedId]=useState<string|null>(null);
+  const [archiveNotice,setArchiveNotice]=useState("");
   const [observed,setObserved]=useState<Record<string,Project>>({});
   const record=(p:RenameProject)=>{
     setSelected(p);setObserved(old=>({...old,[p.id]:p}));
     if(created?.id===p.id)setCreated(p);
   };
   const display=created&&(state.status==="ready"||state.status==="loading")&&!state.items.some(p=>p.id===created.id)?[created,...state.items]:state.items;
-  const latestDisplay=display.map(p=>{const update=observed[p.id];return update&&(update.version??0)>=(p.version??0)?update:p;});
+  const latestDisplay=display.filter(p=>p.id!==archivedId).map(p=>{const update=observed[p.id];return update&&(update.version??0)>=(p.version??0)?update:p;});
   return <section aria-labelledby="projects-heading" className="w-full rounded-lg border border-slate-600 p-4 text-left">
     <h2 id="projects-heading" className="text-lg font-semibold">Projetos</h2>
     {state.status==="loading"&&<p role="status">Carregando projetos…</p>}
     {state.status==="disabled"&&<p role="status">Projetos ainda não estão disponíveis.</p>}
     {state.status==="unavailable"&&<><p role="status">Não consegui consultar seus projetos.</p><button type="button" className={secondary} onClick={()=>{setSelected(null);load(null);}}>Tentar projetos de novo</button></>}
-    {state.status==="ready"&&!display.length&&<p role="status">Nenhum projeto ativo.</p>}
-    {state.status==="ready"&&!creating&&!editing&&<button type="button" className={secondary} onClick={()=>setCreating(true)}>Novo projeto</button>}
+    {state.status==="ready"&&!latestDisplay.length&&<p role="status">Nenhum projeto ativo.</p>}
+    {state.status==="ready"&&!creating&&!editing&&!archiving&&<button type="button" className={secondary} onClick={()=>setCreating(true)}>Novo projeto</button>}
     {creating&&(state.status==="ready"||state.status==="loading")&&<ProjectCreate csrfToken={csrfToken}
       onClose={()=>{setCreating(false);load(null);}}
       onCreated={project=>{setCreating(false);setCreated(project);setSelected(project);load(null);}}/>}
-    {!!display.length&&<ul className="mt-3 flex flex-wrap gap-2">{latestDisplay.map(p=>
-      <li key={p.id}><button type="button" aria-pressed={selected?.id===p.id} className={secondary} onClick={()=>{if(selected?.id!==p.id)setEditing(false);setSelected(p);}}>{p.name}</button></li>)}</ul>}
+    {!!latestDisplay.length&&<ul className="mt-3 flex flex-wrap gap-2">{latestDisplay.map(p=>
+      <li key={p.id}><button type="button" aria-pressed={selected?.id===p.id} className={secondary} onClick={()=>{if(selected?.id!==p.id){setEditing(false);setArchiving(false);}setArchiveNotice("");setSelected(p);}}>{p.name}</button></li>)}</ul>}
     {state.nextCursor&&<button type="button" className={secondary} onClick={()=>load(state.nextCursor)}>Carregar mais projetos</button>}
-    {selected?.version!==undefined&&selected.version<2147483647&&state.status==="ready"&&!creating&&!editing&&
+    {selected?.version!==undefined&&selected.version<2147483647&&state.status==="ready"&&!creating&&!editing&&!archiving&&
       <button type="button" className={secondary} onClick={()=>setEditing(true)}>Renomear projeto selecionado</button>}
+    {archiveNotice&&<p role="status">{archiveNotice}</p>}
+    {selected?.version!==undefined&&selected.version<2147483647&&state.status==="ready"&&!creating&&!editing&&!archiving&&
+      <button type="button" className={secondary} onClick={()=>setArchiving(true)}>Arquivar projeto selecionado</button>}
+    {archiving&&selected?.version!==undefined&&(state.status==="ready"||state.status==="loading")&&
+      <ProjectArchive key={"archive:"+selected.id} project={{...selected,version:selected.version}} csrfToken={csrfToken}
+        onClose={()=>setArchiving(false)}
+        onArchived={()=>{setArchivedId(selected.id);setArchiveNotice("Projeto arquivado.");setArchiving(false);setSelected(null);load(null);}}
+        onRefresh={()=>{setArchiving(false);setSelected(null);load(null);}}/>}
     {editing&&selected?.version!==undefined&&(state.status==="ready"||state.status==="loading")&&
       <ProjectRename key={"rename:"+selected.id} project={{...selected,version:selected.version}} csrfToken={csrfToken}
         onClose={()=>setEditing(false)} onObserved={record} onSaved={p=>{record(p);setEditing(false);}}/>}

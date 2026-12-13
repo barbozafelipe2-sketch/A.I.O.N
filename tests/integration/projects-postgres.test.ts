@@ -68,7 +68,15 @@ describe.runIf(enabled)("Phase 03 project repository",()=>{
       expect((await handler(request("/"+id,"GET",second))).status).toBe(404);
       expect((await handler(request("/"+id,"PATCH",second,{expectedVersion:1,fields:{name:"Other"}}))).status).toBe(404);
       expect((await handler(request("/"+id,"PATCH",first,{expectedVersion:2,fields:{name:"Stale"}}))).status).toBe(409);
-      expect((await handler(request("/"+id,"PATCH",first,{expectedVersion:1,fields:{status:"ARCHIVED"}}))).status).toBe(200);
+      const conversation=randomUUID(),message=randomUUID();
+      await db.query("INSERT INTO conversations(id,user_id,kind) VALUES($1,$2,'MAIN')",[conversation,first]);
+      await db.query("INSERT INTO messages(id,user_id,conversation_id,project_id,role,status,seq,content_text) VALUES($1,$2,$3,$4,'USER','RECEIVED',1,'Preserve this fixture')",[message,first,conversation,id]);
+      expect((await handler(request("/"+id,"PATCH",first,{expectedVersion:1,fields:{status:"ARCHIVED"}},false))).status).toBe(403);
+      const archived=await handler(request("/"+id,"PATCH",first,{expectedVersion:1,fields:{status:"ARCHIVED"}}));
+      expect(archived.status).toBe(200);
+      expect(await archived.json()).toMatchObject({data:{id,status:"ARCHIVED",version:2}});
+      const stored=await db.query("SELECT id,project_id,content_text FROM messages WHERE user_id=$1 AND id=$2",[first,message]);
+      expect(stored.rows).toEqual([{id:message,project_id:id,content_text:"Preserve this fixture"}]);
       const list=await handler(request("?status=ACTIVE"));
       expect(await list.json()).toMatchObject({data:{items:[],nextCursor:null}});
     }finally{await db.end();}
