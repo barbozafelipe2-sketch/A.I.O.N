@@ -48,3 +48,16 @@ it("does not open runtime storage with sweep off",async()=>{
   await sweep();
   expect(mocks.runtime).not.toHaveBeenCalled();
 });
+
+it("requires session, CSRF and fresh reauthentication before approving a draft",async()=>{
+  const {default:manage}=await import("../../netlify/functions/routine-manage.js");
+  const request=(csrf:string)=>new Request("https://example.test/api/v1/routines/"+id+"/approve",
+    {method:"POST",headers:{"x-csrf-token":csrf},body:"{}"});
+  mocks.auth.mockResolvedValue({response:new Response(null,{status:401})});
+  expect((await manage(request(token))).status).toBe(401);
+  signedIn(null);
+  expect((await manage(request("bad"))).status).toBe(403);
+  expect((await manage(request(token))).status).toBe(403);
+  signedIn(Date.now());
+  expect((await manage(request(token))).status).toBe(400);
+});

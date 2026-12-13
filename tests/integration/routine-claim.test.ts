@@ -1,3 +1,4 @@
+import {manageRoutine,RoutineInputError} from "../../src/server/routines/manage.js";
 import {sweepDue} from "../../src/server/routines/scheduler.js";
 import {randomUUID} from "node:crypto";
 import {createRequire} from "node:module";
@@ -44,6 +45,45 @@ async function fixture(interval=false,civil=false){
 }
 describe.runIf(enabled)("Transactional routine admission",()=>{
   afterAll(()=>db.end());
+  it("deduplicates creates and approvals and pauses edits until new consent",async()=>{
+    const {owner}=await fixture();
+    const draft={clientRequestId:randomUUID(),confirmScope:true,name:"Daily review",
+      spec:{objective:"Read",acceptanceCriteria:["Reviewed"],scope:{read:true},maxLatenessSeconds:900,latePolicy:"SKIP",
+        schedule:{schemaVersion:1,kind:"DAILY",timezone:"America/New_York",startAt:"2026-01-01T00:00:00.000Z",
+          localTime:"09:30",dstGapPolicy:"SKIP",dstFoldPolicy:"EARLIEST"}}};
+    const create=()=>manageRoutine(db,owner,null,"create",draft);
+    const [first,second]=await Promise.all([create(),create()]);
+    expect(first).toEqual(second);
+    if(!first) throw Error("CREATE_FAILED");
+    const {id,revisionId,specHash}=first;
+    expect(await manageRoutine(db,owner,null,"create",{...draft,name:"Different"})).toBeNull();
+    expect(await setRoutineEnabled(db,owner,id,1,true)).toBeNull();
+    const consent={clientRequestId:randomUUID(),expectedVersion:1,revisionId,specHash,confirmScope:true,
+      expiresAt:new Date(Date.now()+3600000).toISOString()};
+    expect(await manageRoutine(db,owner,id,"approve",{...consent,specHash:"0".repeat(64)})).toBeNull();
+    const approve=()=>manageRoutine(db,owner,id,"approve",consent);
+    expect(await approve()).toEqual({...first,version:2});
+    expect(await approve()).toEqual({...first,version:2});
+    expect(await setRoutineEnabled(db,owner,id,2,true)).toEqual({enabled:true,version:3});
+    const edit={...draft,expectedVersion:3,clientRequestId:randomUUID(),name:"Revised"};
+    expect(await manageRoutine(db,owner,id,"edit",edit)).toMatchObject({version:4});
+    expect(await manageRoutine(db,owner,id,"edit",{...edit,clientRequestId:randomUUID()})).toBeNull();
+    expect(await setRoutineEnabled(db,owner,id,4,true)).toBeNull();
+    expect(await manageRoutine(db,owner,id,"approve",{...consent,expectedVersion:4,clientRequestId:randomUUID()})).toBeNull();
+    expect((await db.query("SELECT enabled,schedule_version FROM routines WHERE id=$1",[id])).rows)
+      .toEqual([{enabled:false,schedule_version:2}]);
+    expect((await db.query("SELECT id FROM approvals WHERE resource=$1",[revisionId])).rows).toHaveLength(1);
+  });
+  it("rejects write access and past one-offs",async()=>{
+    const {owner}=await fixture();
+    const draft={clientRequestId:randomUUID(),confirmScope:true,name:"One",
+      spec:{objective:"Read",acceptanceCriteria:["Reviewed"],scope:{read:true},maxLatenessSeconds:60,latePolicy:"SKIP",
+        schedule:{schemaVersion:1,kind:"ONCE",timezone:"UTC",startAt:"2001-01-01T00:00:00.000Z"}}};
+    await expect(manageRoutine(db,owner,null,"create",draft)).rejects.toBeInstanceOf(RoutineInputError);
+    await expect(manageRoutine(db,owner,null,"create",{...draft,spec:{...draft.spec,scope:{write:true},
+      schedule:{...draft.spec.schedule,startAt:"2090-01-01T00:00:00.000Z"}}})).rejects.toBeInstanceOf(RoutineInputError);
+    expect((await db.query("SELECT request_id FROM api_idempotency WHERE user_id=$1",[owner])).rows).toEqual([]);
+  });
   it("pauses, resumes and admits only once across simultaneous sweeps",async()=>{
     const {owner,id}=await fixture();
     expect(await setRoutineEnabled(db,randomUUID(),id,1,false)).toBeNull();

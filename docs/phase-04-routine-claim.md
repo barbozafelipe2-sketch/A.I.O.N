@@ -31,7 +31,7 @@ Both require owner session and X-CSRF-Token. Enable also requires recent reauthe
 a pre-existing version with enabled=true in the signed intent, a valid cursor and approval,
 and open global dispatch. A stale version returns 409. Same-state requests with the current
 version do not write. Disable preserves pending tasks, cursor and approved spec. Resume applies
-the original lateness policy. Create/version/approve UI and API are still pending.
+the original lateness policy. The management UI is still pending.
 
 routine-sweep declares a provisional 15-minute Netlify schedule. Leave AION_ROUTINE_SWEEP_ENABLED
 unset until private hosted testing. Disabled invocations exit before opening the database.
@@ -41,3 +41,21 @@ through at most eight candidates per invocation, and rechecks each under lock. C
 selection currently ranks the owner's due set. Add a due index and benchmark before scaling.
 Partial failures are reported after processing peers. No worker, payment or AI call runs here.
 For rollback remove the flag, disable routines if needed and inspect already queued tasks.
+
+## Owner API for zero-cost read-only routines
+
+POST /api/v1/routines accepts clientRequestId (UUID), name, confirmScope=true and spec.
+The spec contains schedule (existing UTC or civil projection input), objective, acceptanceCriteria,
+scope {read:true}, latePolicy, maxLatenessSeconds and maxCatchUp only for CATCH_UP_BOUNDED.
+PATCH /api/v1/routines/:id replaces this intent with expectedVersion and a new request ID.
+Both start paused, calculate the first slot at or after the database clock and require fresh consent.
+The internal spec enabled field represents the intended active state. Only routines.enabled gates admission.
+
+GET the collection (100 latest) or an individual ID to review the spec, revisionId, specHash,
+version, nextDueAt, approval status and expiry. POST /api/v1/routines/:id/approve requires
+revisionId, specHash, expectedVersion, confirmScope=true, a fresh clientRequestId and expiresAt
+in UTC with millisecond precision. Approval requires recent reauthentication. It does not enable
+the schedule. Use /enable separately. Renew expired consent by submitting a new revision.
+All mutations require CSRF. Repeating a successful management request returns the original
+receipt, not current state. Reusing its ID with different data returns a conflict.
+There is no write capability, project access, paid effect or worker in this API.

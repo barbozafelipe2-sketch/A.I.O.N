@@ -6,7 +6,7 @@ const instant=z.string().refine(value=>{
   return Number.isFinite(epoch)&&new Date(epoch).toISOString()===value;
 },"Expected a canonical UTC instant");
 const timeWindow={schemaVersion:z.literal(1),timezone:z.literal("UTC"),startAt:instant,endAt:instant.optional()};
-const utcRoutineProjection=z.discriminatedUnion("kind",[
+export const utcRoutineProjection=z.discriminatedUnion("kind",[
   z.object({...timeWindow,kind:z.literal("ONCE")}).strict(),
   z.object({...timeWindow,kind:z.literal("INTERVAL"),intervalMinutes:z.number().int().positive().max(Number.MAX_SAFE_INTEGER)}).strict(),
 ]);
@@ -35,3 +35,4 @@ export function nextUtcRoutineOccurrence(input:unknown,after:unknown){
   return {scheduledFor,timeIdentity:scheduledFor,timezone:"UTC" as const,
     intendedLocalTime:scheduledFor.slice(0,-1),offsetMinutes:0};
 }
+
