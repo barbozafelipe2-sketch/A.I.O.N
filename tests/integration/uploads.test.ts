@@ -56,6 +56,28 @@ describe.runIf(enabled)("Private resumable upload",()=>{
       if(context.kind==="READY")expect(context.messages.at(-1)?.text).toBe("abc🦉def");
     }finally{await restarted.end();}
   });
+  it("keeps account-wide text reads separate from project files and inactive account data",async()=>{
+    const a=service(db),text=bytes("note"),digest=hash(text);
+    const u=await a.create(owner,{displayName:"note.txt",mimeType:"text/plain",expectedBytes:text.length,purpose:"CHAT_TEXT"});
+    await a.put(owner,u.uploadId,1,text,digest);
+    expect((await a.complete(owner,u.uploadId)).status).toBe("READY");
+    const read=async()=>new Response((await a.openText(owner,u.artifactId)).stream).text();
+    const range=()=>a.readTextRange(owner,u.artifactId,1,2,digest);
+    const denied={status:404,code:"CONTENT_NOT_FOUND"};
+    expect(await read()).toBe("note");
+    expect(new TextDecoder().decode(await range())).toBe("ot");
+    const {rows:[project]}=await db.query<{id:string}>("INSERT INTO projects(user_id,name,slug,status) VALUES($1,'Project form','artifact-scope','ACTIVE') RETURNING id",[owner]);
+    await db.query("UPDATE artifacts SET project_id=$2 WHERE id=$1",[u.artifactId,project!.id]);
+    await expect(read()).rejects.toMatchObject(denied);
+    await expect(range()).rejects.toMatchObject(denied);
+    await db.query("UPDATE artifacts SET project_id=NULL WHERE id=$1",[u.artifactId]);
+    await db.query("UPDATE users SET status='DISABLED' WHERE id=$1",[owner]);
+    try{
+      await expect(read()).rejects.toMatchObject(denied);
+      await expect(range()).rejects.toMatchObject(denied);
+    }finally{await db.query("UPDATE users SET status='ACTIVE' WHERE id=$1",[owner]);}
+    expect(await read()).toBe("note");
+  });
   it("quarantines invalid UTF-8 and unscanned attachments and cancels only incomplete content",async()=>{
     const a=service(db);
     const invalid=new Uint8Array([255,0]),u=await a.create(owner,{displayName:"bad.txt",mimeType:"text/plain",expectedBytes:2,purpose:"CHAT_TEXT"});

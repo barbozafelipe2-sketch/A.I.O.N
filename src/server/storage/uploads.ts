@@ -16,6 +16,12 @@ type Row={id:string;artifact_id:string;purpose:string;mime_declared:string;actua
 type Part={part_no:number;byte_size:string;sha256:string;storage_key:string};
 type Policy={partBytes:number;maxUploadBytes:number;ownerQuotaBytes:number;ttlSeconds:number};
 export class UploadError extends Error{constructor(readonly status:number,readonly code:string){super(code);}}
+const accountTextManifestSql=`SELECT u.id FROM uploads u
+  JOIN users owner ON owner.id=u.user_id AND owner.status='ACTIVE'
+  JOIN artifacts a ON a.user_id=u.user_id AND a.id=u.artifact_id AND a.project_id IS NULL
+  JOIN artifact_versions v ON v.user_id=a.user_id AND v.artifact_id=a.id AND v.id=a.current_version_id
+  WHERE u.user_id=$1 AND a.id=$2 AND a.status='READY' AND u.status='READY'
+    AND u.purpose='CHAT_TEXT' AND v.status='READY' AND v.storage_key='manifest:'||u.id::text`;
 const digest=(b:Uint8Array)=>createHash("sha256").update(b).digest("hex");
 const deny=(status:number,code:string):never=>{throw new UploadError(status,code);};
 async function tx<T>(pool:AuthPool,fn:(db:AuthClient)=>Promise<T>):Promise<T>{
@@ -156,10 +162,10 @@ export class UploadService{
     });
     return {status:"CANCELLED"};
   }
-  /** Stream only an owned immutable READY text manifest. Each part is
+  /** Stream only an unscoped account-owned READY text manifest. Each part is
    * independently hash-verified before it is emitted. No arbitrary key. */
   async openText(userId:string,artifactId:string){
-    const {rows:[u]}=await this.pool.query<{id:string}>("SELECT u.id FROM uploads u JOIN artifacts a ON a.user_id=u.user_id AND a.id=u.artifact_id JOIN artifact_versions v ON v.user_id=a.user_id AND v.artifact_id=a.id AND v.id=a.current_version_id WHERE u.user_id=$1 AND a.id=$2 AND a.status='READY' AND u.status='READY' AND u.purpose='CHAT_TEXT' AND v.status='READY' AND v.storage_key='manifest:'||u.id::text",[userId,artifactId]);
+    const {rows:[u]}=await this.pool.query<{id:string}>(accountTextManifestSql,[userId,artifactId]);
     if(!u)throw new UploadError(404,"CONTENT_NOT_FOUND");
     const r=await row(this.pool,userId,u.id),m=manifest(r),ps=await parts(this.pool,userId,u.id);
     if(!m.sha256||m.bytes!==Number(r.expected_bytes)||ps.length!==m.partCount||ps.some((p,i)=>p.part_no!==i+1||p.storage_key!==privateObjectKey({userId,objectId:u.id,partNo:p.part_no},p.sha256)||Number(p.byte_size)!==expectedPart(r,m,p.part_no)))deny(503,"MANIFEST_INVALID");
@@ -177,7 +183,7 @@ export class UploadService{
   }
   /** Read only the verified blob parts covering the requested original bytes. */
   async readTextRange(userId:string,artifactId:string,offset:number,length:number,sourceHash:string){
-    const {rows:[u]}=await this.pool.query<{id:string}>("SELECT u.id FROM uploads u JOIN artifacts a ON a.user_id=u.user_id AND a.id=u.artifact_id JOIN artifact_versions v ON v.user_id=a.user_id AND v.artifact_id=a.id AND v.id=a.current_version_id WHERE u.user_id=$1 AND a.id=$2 AND a.status='READY' AND u.status='READY' AND u.purpose='CHAT_TEXT' AND v.status='READY' AND v.storage_key='manifest:'||u.id::text AND v.sha256=$3",[userId,artifactId,sourceHash]);
+    const {rows:[u]}=await this.pool.query<{id:string}>(accountTextManifestSql+" AND v.sha256=$3",[userId,artifactId,sourceHash]);
     if(!u)throw new UploadError(404,"CONTENT_NOT_FOUND");
     const r=await row(this.pool,userId,u.id),m=manifest(r);
     if(m.sha256!==sourceHash||m.bytes!==Number(r.expected_bytes)||!Number.isSafeInteger(offset)||!Number.isSafeInteger(length)||offset<0||length<1||!Number.isSafeInteger(offset+length)||offset+length>m.bytes!)deny(409,"CONTENT_RANGE_INVALID");
