@@ -59,6 +59,10 @@ describe.runIf(enabled)("Durable dispatch and settlement, no provider network",(
     const controls=new PostgresControls(db,limits);
     const enable={userId:owner,enabled:true,requestId:"fixture-enable",reason:null,enablePermitted:true};
     await expect(controls.setDispatch({...enable,enablePermitted:false})).rejects.toThrow("DISPATCH_ACTIVATION_BLOCKED");
+    // Settled money alone does not finalize the task. Re-enable is correctly
+    // refused until the previous result is reconciled. Fixture-only projection.
+    await expect(controls.setDispatch(enable)).rejects.toThrow("RECONCILIATION_REQUIRED");
+    await db.query("UPDATE tasks t SET status='COMPLETED' WHERE t.user_id=$1 AND t.status='RECONCILING' AND EXISTS(SELECT 1 FROM operations o WHERE o.user_id=t.user_id AND o.task_id=t.id AND o.status='CONFIRMED')",[owner]);
     expect(await controls.setDispatch(enable)).toMatchObject({dispatchEnabled:true,controlEpoch:3});
     const stop={userId:owner,enabled:false,requestId:"fixture-stop",reason:null,enablePermitted:false};
     expect(await controls.setDispatch(stop)).toMatchObject({dispatchEnabled:false,controlEpoch:4});
