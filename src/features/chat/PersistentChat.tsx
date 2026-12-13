@@ -22,19 +22,32 @@ export function PersistentChat({userId,csrfToken}:{userId:string;csrfToken:strin
   const [edit,setEdit]=useState<{id:string;version:number;text:string}|null>(null);
   const revisionIds=useRef(new Map<string,string>());
   const [error,setError]=useState("");
+  const [historyStatus,setHistoryStatus]=useState<"loading"|"ready"|"unavailable">("loading");
+  const latestHistory=useRef(0);
   const flight=useRef(false);
   const storedIds=useRef(new Map<string,string>());
   const mounted=useRef(false);
   const load=useCallback(async(older?:string)=>{
-    const data=await api<History>("/api/v1/chat/messages"+(older?"?cursor="+encodeURIComponent(older):""));
-    if(!mounted.current)return;
-    setMessages(current=>{
-      const byId=new Map(current.map(m=>[m.id,m]));
-      for(const m of data.messages)byId.set(m.id,m);
-      return [...byId.values()].sort((a,b)=>a.seq-b.seq);
-    });
-    if(older||messages.length===0)setCursor(data.nextCursor);
-    setEnabled(data.admissionEnabled);setStoredEnabled(Boolean(data.storedTextEnabled));setError("");
+    const sequence=older?null:++latestHistory.current;
+    try{
+      const data=await api<History>("/api/v1/chat/messages"+(older?"?cursor="+encodeURIComponent(older):""));
+      if(!mounted.current||(sequence!==null&&sequence!==latestHistory.current))return;
+      setMessages(current=>{
+        const byId=new Map(current.map(m=>[m.id,m]));
+        for(const m of data.messages){
+          const prior=byId.get(m.id);
+          if(!prior||m.version>prior.version||(sequence!==null&&m.version===prior.version))byId.set(m.id,m);
+        }
+        return [...byId.values()].sort((a,b)=>a.seq-b.seq);
+      });
+      if(older||messages.length===0)setCursor(data.nextCursor);
+      if(sequence!==null){setEnabled(data.admissionEnabled);setStoredEnabled(Boolean(data.storedTextEnabled));setHistoryStatus("ready");}
+      setError("");
+    }catch(e){
+      if(!mounted.current||(sequence!==null&&sequence!==latestHistory.current))return;
+      if(sequence!==null){setEnabled(false);setStoredEnabled(false);setHistoryStatus("unavailable");}
+      throw e;
+    }
   },[messages.length]);
   const initial=useRef(load);initial.current=load;
   useEffect(()=>{mounted.current=true;void initial.current().catch(()=>{if(mounted.current)setError("Histórico indisponível. Tente novamente.");});return()=>{mounted.current=false;};},[]);
@@ -112,7 +125,9 @@ export function PersistentChat({userId,csrfToken}:{userId:string;csrfToken:strin
   }
   return <section aria-label="Conversa AION" className="w-full text-left rounded-xl border border-slate-700 p-4 space-y-3">
     <p className="text-slate-200">E aí, Barboza! Como posso ajudar hoje?</p>
-    {!enabled&&<p role="status" className="text-amber-300">Histórico privado disponível após homologação. Envio bloqueado até habilitar o executor real.</p>}
+    {historyStatus==="loading"&&<p role="status">Consultando o histórico privado…</p>}
+    {historyStatus==="unavailable"&&<p role="status" className="text-amber-300">Não foi possível confirmar o acesso ao histórico agora. O envio está pausado.</p>}
+    {historyStatus==="ready"&&!enabled&&<p role="status" className="text-amber-300">Histórico disponível em modo somente leitura. O envio ainda não está habilitado.</p>}
     {error&&<p role="alert" className="text-amber-300">{error}</p>}
     <div className="flex gap-4"><button type="button" onClick={()=>void load().catch(()=>setError("Histórico indisponível."))}>Atualizar</button>
     {cursor&&<button type="button" onClick={()=>void load(cursor).catch(()=>setError("Página indisponível."))}>Mensagens anteriores</button>}</div>

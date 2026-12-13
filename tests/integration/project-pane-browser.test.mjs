@@ -28,6 +28,7 @@ test("Project history stays read-only; authenticated project changes require exp
     let listMode="closed",holdAlpha=false,authenticated=false,missionProofEnabled=false;
     const renames=[],archives=[];
     let proofCompleted=false,showSecondProof=false;
+    let chatMode="enabled";
     let createdVersion=1;
     const created="3a155bf5-9528-4966-8524-7472c9fb741d",writes=[];
     const methods=[];
@@ -45,7 +46,8 @@ test("Project history stays read-only; authenticated project changes require exp
       if(url.pathname==="/api/v1/missions/"+alpha+"/proof-status")
         return route.fulfill(json({version:3,status:proofCompleted?"COMPLETED":"BLOCKED",completed:["READ"],timeline:[{step:"READ",committedAt:"2026-12-01T00:00:00.000Z"}],verified:false,guidance:proofCompleted?"REVIEW_PROOF":"READMIT_FROM_CURRENT_SOURCE"}));
       if(url.pathname.startsWith("/api/v1/missions/"))return route.fulfill({status:404,body:""});
-      if(url.pathname==="/api/v1/chat/messages")return route.fulfill(json({conversationId:null,messages:[],nextCursor:null,admissionEnabled:true}));
+      if(url.pathname==="/api/v1/chat/messages")return route.fulfill(chatMode==="unavailable"?{status:503,body:""}:
+        json({conversationId:null,messages:[],nextCursor:null,admissionEnabled:chatMode==="enabled"}));
       if(url.pathname==="/api/v1/projects"){
         if(route.request().method()==="POST"){
           writes.push({token:route.request().headers()["x-csrf-token"],origin:route.request().headers().origin,body:route.request().postDataJSON()});
@@ -219,5 +221,18 @@ test("Project history stays read-only; authenticated project changes require exp
     await consult.click();
     await page.getByText("Não encontrei uma prova de missão disponível.").waitFor();
     assert.ok(methods.slice(marker).every(method=>method==="GET"));
+    await page.getByRole("button",{name:"Chat",exact:true}).click();
+    chatMode="unavailable";
+    await page.getByRole("button",{name:"Atualizar",exact:true}).click();
+    await page.getByText(/Não foi possível confirmar o acesso ao histórico/).waitFor();
+    assert.equal(await page.getByRole("textbox",{name:"Mensagem"}).isEnabled(),false);
+    chatMode="read-only";
+    await page.getByRole("button",{name:"Atualizar",exact:true}).click();
+    await page.getByText(/Histórico disponível em modo somente leitura/).waitFor();
+    assert.equal(await page.getByRole("textbox",{name:"Mensagem"}).isEnabled(),false);
+    chatMode="enabled";
+    await page.getByRole("button",{name:"Atualizar",exact:true}).click();
+    await page.getByRole("textbox",{name:"Mensagem"}).fill("Só um rascunho local");
+    assert.equal(await page.getByText(/Histórico disponível em modo somente leitura/).count(),0);
   }finally{await browser?.close();await new Promise(resolve=>server.close(resolve));}
 });

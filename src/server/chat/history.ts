@@ -1,3 +1,4 @@
+import {publicChatTaskReason} from "./public-task-reason.js";
 import { createHmac, timingSafeEqual } from "node:crypto";
 
 type Row = {
@@ -74,7 +75,7 @@ export function makeChatHistory(deps: ReadDependencies) {
           replyToId: row.reply_to_id, revisionOfId: row.revision_of_id, version: row.version,
           createdAt: row.created_at.toISOString(), updatedAt: row.updated_at.toISOString(),
           preview: privateContent ? null : text?.slice(0, 240) ?? null, contentText: privateContent ? null : text,
-          contentDeferred: privateContent, generationId: row.generation_id, taskStatus: row.task_status, taskReason: row.task_reason, superseded: row.superseded,
+          contentDeferred: privateContent, generationId: row.generation_id, taskStatus: row.task_status, taskReason: publicChatTaskReason(row.task_reason), superseded: row.superseded,
         };
       });
       return response({ conversationId: conversation.id, messages, nextCursor });

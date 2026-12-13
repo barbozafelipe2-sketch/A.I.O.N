@@ -99,6 +99,22 @@ describe.runIf(enabled)("Phase 02 HTTP admission through recovered durable recei
       expect(calls).toBe(1);
     }finally{fixture.pool=db;await reopened.end();}
   });
+  it("returns only public task reasons from history and task status",async()=>{
+    const http=(req:Request)=>handler(req,{waitUntil:()=>{}} as unknown as Parameters<typeof handler>[1]);
+    const history="/api/v1/chat/messages";
+    const {rows:[task]}=await db.query<{id:string}>("SELECT id FROM tasks WHERE user_id=$1 AND kind='CHAT' LIMIT 1",[fixture.owner]);
+    const taskPath="/api/v1/tasks/"+task!.id;
+    const setReason=(reason:string)=>db.query("UPDATE tasks SET reason_code=$3 WHERE user_id=$1 AND id=$2",[fixture.owner,task!.id,reason]);
+    await setReason("Private fixture diagnostic: never return this");
+    for(const path of [history,taskPath]){
+      const result=await http(input("owner","GET",path));
+      expect(result.status).toBe(200);
+      expect(await result.text()).not.toContain("Private fixture diagnostic");
+    }
+    await setReason("CONTEXT_CHUNK_NEXT");
+    for(const path of [history,taskPath])
+      expect(await (await http(input("owner","GET",path))).text()).toContain("CONTEXT_CHUNK_NEXT");
+  });
   it("does not return excerpts from deferred private messages until the owner opens them",async()=>{
     const http=(req:Request)=>handler(req,{waitUntil:()=>{}} as unknown as Parameters<typeof handler>[1]);
     await db.query("INSERT INTO conversations(user_id,kind) VALUES($1,'MAIN') ON CONFLICT(user_id) WHERE kind='MAIN' DO NOTHING",[fixture.owner]);

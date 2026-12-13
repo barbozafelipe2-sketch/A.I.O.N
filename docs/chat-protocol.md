@@ -22,3 +22,12 @@ streaming and mobile real-browser homologation remain unverified.
 A history page marks long inline, file-backed and streamed content as
 deferred without embedding a text excerpt. The owner opens deferred content
 through the separate authenticated message endpoint.
+
+Chat status and history return only allowlisted, user-actionable task reason
+codes. Unrecognized diagnostics remain internal and are not reflected in UI
+responses.
+
+The chat distinguishes an available read-only history from an unavailable
+history. A failed current history request pauses send controls until a new
+successful response confirms entitlement. Page loads cannot change that
+entitlement, and delayed head responses cannot override a newer refresh.
