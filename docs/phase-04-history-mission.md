@@ -1,7 +1,7 @@
 # F04 local mission · routine history audit
 
 POST /api/v1/missions with an authenticated owner session and X-CSRF-Token.
-Only this zero-cost local objective is supported. Use fresh UUIDs and a routine
+This example uses the first zero-cost objective. Use fresh UUIDs and a routine
 belonging to the signed-in owner outside projects.
 
     {
@@ -26,3 +26,22 @@ AION_HISTORY_MISSIONS_ENABLED=1 plus active owner and dispatch controls.
 Keep off until private hosted validation. Each tick allows up to five local
 steps. No external effects, paid inference, arbitrary objective handling,
 dedicated criterion receipt table or general-purpose mission UI are included.
+
+## Mission controls and second grouping
+
+The authenticated Missões panel uses GET /api/v1/missions for the 30 most recently
+updated audits and GET /api/v1/routines for existing routine choices. The second
+allowed objective is "Audit routine history by occurrence type". Its required
+criteria are TOTAL and BY_TYPE. Missing historical kinds use LEGACY. Both audits
+are read-only and use the same checkpoint and verification protocol.
+
+POST /api/v1/missions/:id/control takes action (pause, resume or cancel) and
+expectedVersion. Requests require a session and CSRF. A stale version returns
+409. Controls serialize with the local worker at SQL step boundaries. Resume
+queues the existing plan without replaying completed steps. Cancellation retains
+evidence and cancels pending steps. Terminal results cannot be reopened.
+
+The optional missionHandler planner accepts a pre-authorized BrainAdapter only
+for zero-cost estimates. It receives fixed goals and criteria without account data.
+Only the order of two independent reads may vary. The verifier always runs last.
+The deployed handler uses the deterministic order. No live model is configured here.

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { MissionDesk } from "./features/missions/MissionDesk.js";
 import { MissionProofPane } from "./features/missions/MissionProofPane.js";
 import { ProjectsPane } from "./features/projects/ProjectsPane.js";
 import { PersistentChat } from "./features/chat/PersistentChat.js";
@@ -11,11 +12,11 @@ function Workspace({userId,csrfToken,missionProofEnabled}:{userId:string;csrfTok
     <nav aria-label="Área do A.I.O.N." className="flex justify-center gap-3">
       <button type="button" aria-pressed={focus==="chat"} onClick={()=>setFocus("chat")}>Chat</button>
       <button type="button" aria-pressed={focus==="projects"} onClick={()=>setFocus("projects")}>Projetos</button>
-      {missionProofEnabled&&<button type="button" aria-pressed={focus==="missions"} onClick={()=>setFocus("missions")}>Prova de missão</button>}
+      <button type="button" aria-pressed={focus==="missions"} onClick={()=>setFocus("missions")}>Missões</button>
     </nav>
     <div hidden={focus!=="chat"}><PersistentChat userId={userId} csrfToken={csrfToken}/></div>
     {focus==="projects"&&<ProjectsPane csrfToken={csrfToken}/>}
-    {focus==="missions"&&missionProofEnabled&&<MissionProofPane/>}
+    {focus==="missions"&&<><MissionDesk csrfToken={csrfToken}/>{missionProofEnabled&&<MissionProofPane/>}</>}
   </div>;
 }
 
@@ -83,3 +84,4 @@ export default function App() {
     </main>
   );
 }
+

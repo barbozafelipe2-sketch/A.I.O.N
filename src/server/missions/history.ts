@@ -4,14 +4,12 @@ import type {AuthPool,AuthClient} from "../auth/identity.js";
 import {GOOGLE_ISSUER} from "../auth/oidc.js";
 import {selectLocalMissionSteps} from "./plan-graph.js";
 
-const objective="Audit routine history by status";
+import {objectives,criteriaFor,type Objective} from "./planner.js";
 const scope=z.object({routineId:z.string().uuid().toLowerCase(),read:z.literal(true)}).strict();
-const request=z.object({clientRequestId:z.string().uuid(),objective:z.literal(objective),
+const request=z.object({clientRequestId:z.string().uuid(),objective:z.enum(objectives),
   authorizedScope:scope,requestedBudgetMicrousd:z.literal(0).optional()}).strict();
-const criteria=["TOTAL","BY_STATUS"].map(criterionId=>({criterionId,required:true,
-  verificationType:"DATABASE",description:criterionId,evidenceExpected:"Occurrence counts"}));
-const graph=(version:number)=>{
-  const inputs=version===1?["total","groups"]:["snapshot"];
+const graph=(version:number,groupsFirst=false)=>{
+  const inputs=version===1?(groupsFirst?["groups","total"]:["total","groups"]):["snapshot"];
   const key=(k:string)=>"v"+version+"_"+k;
   return {schemaVersion:1,steps:[...inputs.map(k=>({key:key(k),kind:"DETERMINISTIC",dependsOn:[] as string[]})),
     {key:key("verify"),kind:"VERIFY",dependsOn:inputs.map(key)}]};
@@ -22,8 +20,8 @@ async function tx<T>(pool:AuthPool,work:(db:AuthClient)=>Promise<T>){
   catch(e){await db.query("ROLLBACK").catch(()=>undefined);throw e;}
   finally{db.release();}
 }
-async function plan(db:AuthClient,user:string,task:string,n:number,previous:string|null){
-  const g=graph(n);
+async function plan(db:AuthClient,user:string,task:string,n:number,previous:string|null,groupsFirst=false){
+  const g=graph(n,groupsFirst);
   if(selectLocalMissionSteps(g,[]).kind!=="READY") throw Error("INVALID_GRAPH");
   const id=randomUUID();
   await db.query(`INSERT INTO plan_versions(id,user_id,task_id,version_no,previous_version_id,objective,
@@ -31,7 +29,7 @@ async function plan(db:AuthClient,user:string,task:string,n:number,previous:stri
     schema_version,estimated_cost_microusd,review_condition,reason)
     SELECT $1,user_id,id,$2,$3,objective,'Verified status totals',acceptance,$4,authorized_scope,'[]',
       $5,'[]',$6,1,0,'COUNTS_CHANGED',$7 FROM tasks WHERE user_id=$8 AND id=$9`,
-    [id,n,previous,JSON.stringify(g.steps.map(s=>s.dependsOn)),n===1?"SEPARATE_COUNTS":"SINGLE_SNAPSHOT",
+    [id,n,previous,JSON.stringify(g.steps.map(s=>s.dependsOn)),n===1?(groupsFirst?"GROUPS_FIRST":"SEPARATE_COUNTS"):"SINGLE_SNAPSHOT",
       JSON.stringify(g.steps),previous?"COUNTS_CHANGED":"OWNER_REQUEST",user,task]);
   const ids=new Map<string,string>();
   for(const s of g.steps){
@@ -48,7 +46,7 @@ async function event(db:AuthClient,user:string,task:string,from:string|null,to:s
     FROM task_events WHERE task_id=$2`,[user,task,from,to,reason,ref]);
 }
 export class InvalidMission extends Error{}
-export async function createHistoryMission(pool:AuthPool,user:string,raw:unknown){
+export async function createHistoryMission(pool:AuthPool,user:string,raw:unknown,order:"TOTAL_FIRST"|"GROUPS_FIRST"="TOTAL_FIRST"){
   const parsed=request.safeParse(raw);
   if(!parsed.success) throw new InvalidMission();
   const data=parsed.data;
@@ -67,38 +65,41 @@ export async function createHistoryMission(pool:AuthPool,user:string,raw:unknown
       return old?.response_ref??null;
     }
     await db.query(`INSERT INTO tasks(id,user_id,kind,title,objective,acceptance,authorized_scope,status,active_plan_version,eligible_wait_since)
-      VALUES($1,$2,'MISSION',$3,$3,$4,$5,'QUEUED',1,now())`,[task,user,objective,JSON.stringify(criteria),data.authorizedScope]);
-    await plan(db,user,task,1,null);
+      VALUES($1,$2,'MISSION',$3,$3,$4,$5,'QUEUED',1,now())`,[task,user,data.objective,JSON.stringify(criteriaFor(data.objective)),data.authorizedScope]);
+    await plan(db,user,task,1,null,order==="GROUPS_FIRST");
     await event(db,user,task,null,"QUEUED","OWNER_REQUEST",null);
     return task;
   });
 }
 
-type Job={user_id:string;id:string;status:string;plan:string;n:number;routine:string;fence:number};
+type Job={objective:Objective;strategy:string;user_id:string;id:string;status:string;plan:string;n:number;routine:string;fence:number};
 type Step={deps:string[];id:string;step_key:string;status:string;output:Record<string,unknown>|null};
-const snapshot=`SELECT (SELECT count(*)::text FROM occurrences WHERE user_id=$1 AND routine_id=$2) AS total,
-  coalesce((SELECT jsonb_object_agg(status,n) FROM (SELECT status,count(*)::text n FROM occurrences
-    WHERE user_id=$1 AND routine_id=$2 GROUP BY status) counts),'{}'::jsonb) AS groups`;
+const snapshot=(goal:Objective)=>{
+  const column=goal===objectives[0]?"status":"coalesce(occurrence_kind,'LEGACY')";
+  return `SELECT (SELECT count(*)::text FROM occurrences WHERE user_id=$1 AND routine_id=$2) AS total,
+  coalesce((SELECT jsonb_object_agg(status,n) FROM (SELECT ${column} AS status,count(*)::text n FROM occurrences
+    WHERE user_id=$1 AND routine_id=$2 GROUP BY 1) counts),'{}'::jsonb) AS groups`;
+}
 
 // One local SQL step per transaction. No work survives outside the row lock.
 export async function advanceHistoryMission(pool:AuthPool,sub:string){
   if(!sub.trim()) throw Error("OWNER_REQUIRED");
   return tx(pool,async db=>{
-    const {rows:[job]}=await db.query<Job>(`SELECT t.id,t.user_id,t.status,p.id AS plan,p.version_no AS n,r.id AS routine,t.fence
+    const {rows:[job]}=await db.query<Job>(`SELECT t.id,t.objective,p.strategy,t.user_id,t.status,p.id AS plan,p.version_no AS n,r.id AS routine,t.fence
       FROM tasks t JOIN users u ON t.user_id=u.id JOIN system_controls c ON c.user_id=u.id AND c.dispatch_enabled
       JOIN plan_versions p ON p.task_id=t.id AND p.user_id=u.id AND p.version_no=t.active_plan_version
       JOIN routines r ON r.user_id=u.id AND r.id::text=t.authorized_scope->>'routineId'
       WHERE u.status='ACTIVE' AND u.google_issuer=$1 AND u.google_sub=$2 AND t.kind='MISSION'
         AND t.status IN ('QUEUED','RUNNING') AND t.available_at<=now() AND t.lease_owner IS NULL
         AND t.cancel_requested_at IS NULL AND t.pause_requested_at IS NULL AND t.project_id IS NULL
-        AND r.project_id IS NULL AND r.budget_microusd=0 AND t.objective=$3 AND p.objective=t.objective
-        AND t.acceptance=$4::jsonb AND p.criteria=t.acceptance AND p.constraints=t.authorized_scope
+        AND r.project_id IS NULL AND r.budget_microusd=0 AND t.objective=ANY($3::text[]) AND p.objective=t.objective
+        AND t.acceptance=($4::jsonb->t.objective) AND p.criteria=t.acceptance AND p.constraints=t.authorized_scope
         AND t.authorized_scope=jsonb_build_object('read',true,'routineId',r.id::text)
         AND p.estimated_cost_microusd=0 AND p.version_no IN (1,2)
-        AND p.planned_steps=CASE p.version_no WHEN 1 THEN $5::jsonb ELSE $6::jsonb END
+        AND p.planned_steps=CASE p.version_no WHEN 1 THEN CASE WHEN p.strategy='GROUPS_FIRST' THEN $7::jsonb ELSE $5::jsonb END ELSE $6::jsonb END
       ORDER BY t.last_served_at NULLS FIRST,t.created_at,t.id LIMIT 1
       FOR UPDATE OF t SKIP LOCKED FOR SHARE OF u,c,r,p SKIP LOCKED`,
-      [GOOGLE_ISSUER,sub,objective,JSON.stringify(criteria),JSON.stringify(graph(1).steps),JSON.stringify(graph(2).steps)]);
+      [GOOGLE_ISSUER,sub,objectives,JSON.stringify(Object.fromEntries(objectives.map(o=>[o,criteriaFor(o)]))),JSON.stringify(graph(1).steps),JSON.stringify(graph(2).steps),JSON.stringify(graph(1,true).steps)]);
     if(!job) return null;
     const {id:task,user_id:user,n}=job;
     const {rows}=await db.query<Step>(`SELECT s.id,s.step_key,s.status,e.safe_metadata AS output,
@@ -110,7 +111,8 @@ export async function advanceHistoryMission(pool:AuthPool,sub:string){
       LEFT JOIN audit_events e ON e.id::text=s.output_ref AND e.user_id=s.user_id AND e.resource_id=s.id::text
         AND e.event_type='MISSION_EVIDENCE'
       WHERE s.task_id=$1 AND s.user_id=$2 AND s.plan_version_id=$3 FOR UPDATE OF s`,[task,user,job.plan]);
-    const g=graph(n);
+    const criteria=criteriaFor(job.objective);
+    const g=graph(n,job.strategy==="GROUPS_FIRST");
     const selection=selectLocalMissionSteps(g,rows.filter(s=>s.status==="COMPLETED"&&s.output).map(s=>s.step_key));
     const step=selection.kind==="READY"?rows.find(s=>s.step_key===selection.nextKeys[0] && s.status==="PENDING"):null;
     const consistent=g.steps.every(node=>{
@@ -129,7 +131,7 @@ export async function advanceHistoryMission(pool:AuthPool,sub:string){
       const counted=await db.query<{total:string}>("SELECT count(*)::text AS total FROM occurrences WHERE user_id=$1 AND routine_id=$2",args);
       output=counted.rows[0]!;
     }else{
-      const {rows:[live]}=await db.query<{total:string;groups:Record<string,string>}>(snapshot,args);
+      const {rows:[live]}=await db.query<{total:string;groups:Record<string,string>}>(snapshot(job.objective),args);
       if(!live) throw Error("NO_SNAPSHOT");
       output=key==="groups"?{groups:live.groups}:live;
       if(key==="verify"){
@@ -159,14 +161,47 @@ export async function advanceHistoryMission(pool:AuthPool,sub:string){
 }
 
 export async function readHistoryMission(pool:AuthPool,user:string,task:string){
-  const {rows:[result]}=await pool.query(`SELECT t.id,t.status,t.reason_code AS reason,t.objective,
+  const {rows:[result]}=await pool.query(`SELECT t.id,t.version,t.status,t.reason_code AS reason,t.objective,
     t.active_plan_version AS "planVersion",p.strategy,p.criteria,
     (SELECT jsonb_agg(jsonb_build_object('key',s.step_key,'status',s.status) ORDER BY s.step_key)
       FROM steps s WHERE s.user_id=t.user_id AND s.task_id=t.id AND s.plan_version_id=p.id) AS steps,
     CASE WHEN t.status='COMPLETED' THEN e.safe_metadata END AS result
     FROM tasks t JOIN plan_versions p ON p.task_id=t.id AND p.user_id=t.user_id AND p.version_no=t.active_plan_version
     LEFT JOIN audit_events e ON e.id::text=t.result_ref AND e.user_id=t.user_id AND e.event_type='MISSION_EVIDENCE'
-    WHERE t.user_id=$1 AND t.id=$2 AND t.kind='MISSION' AND t.objective=$3 AND t.project_id IS NULL
-      AND p.strategy IN ('SEPARATE_COUNTS','SINGLE_SNAPSHOT')`,[user,task,objective]);
+    WHERE t.user_id=$1 AND t.id=$2 AND t.kind='MISSION' AND t.objective=ANY($3::text[]) AND t.project_id IS NULL
+      AND p.strategy IN ('SEPARATE_COUNTS','SINGLE_SNAPSHOT','GROUPS_FIRST')`,[user,task,objectives]);
   return result??null;
+}
+
+export async function listHistoryMissions(pool:AuthPool,user:string){
+  return (await pool.query(`SELECT id,version,status,objective,created_at AS "createdAt",
+    authorized_scope->>'routineId' AS "routineId" FROM tasks WHERE user_id=$1 AND kind='MISSION'
+    AND project_id IS NULL AND objective=ANY($2::text[]) ORDER BY updated_at DESC,id LIMIT 30`,[user,objectives])).rows;
+}
+
+const change=z.object({action:z.enum(["pause","resume","cancel"]),expectedVersion:z.number().int().positive()}).strict();
+export async function controlHistoryMission(pool:AuthPool,user:string,task:string,raw:unknown){
+  const input=change.safeParse(raw);
+  if(!input.success) throw new InvalidMission();
+  const {action,expectedVersion}=input.data;
+  return tx(pool,async db=>{
+    const {rows:[row]}=await db.query<{status:string;version:number}>(`
+      SELECT t.status,t.version FROM tasks t JOIN users u ON u.id=t.user_id
+      JOIN plan_versions p ON p.task_id=t.id AND p.user_id=u.id AND p.version_no=t.active_plan_version
+      WHERE u.id=$1 AND u.status='ACTIVE' AND t.id=$2 AND t.kind='MISSION' AND t.project_id IS NULL
+        AND t.objective=ANY($3::text[]) AND p.strategy IN ('SEPARATE_COUNTS','SINGLE_SNAPSHOT','GROUPS_FIRST')
+        AND t.lease_owner IS NULL FOR UPDATE OF t FOR SHARE OF u`,[user,task,objectives]);
+    if(!row) return null;
+    const next=action==="pause"?"PAUSED":action==="resume"?"QUEUED":"CANCELLED";
+    if(row.status===next && row.version===expectedVersion) return row;
+    const allowed=action==="resume"?["PAUSED"]:action==="pause"?["QUEUED","RUNNING"]:["QUEUED","RUNNING","PAUSED","BLOCKED"];
+    if(row.version!==expectedVersion || !allowed.includes(row.status)) return null;
+    await db.query(`UPDATE tasks SET status=$2::varchar,reason_code=$3,version=version+1,updated_at=now(),
+      pause_requested_at=CASE WHEN $2='PAUSED' THEN now() END,
+      cancel_requested_at=CASE WHEN $2='CANCELLED' THEN now() END WHERE id=$1`,[task,next,"OWNER_"+action.toUpperCase()]);
+    if(action==="cancel") await db.query(`UPDATE steps SET status='CANCELLED',version=version+1,updated_at=now()
+      WHERE task_id=$1 AND user_id=$2 AND status='PENDING'`,[task,user]);
+    await event(db,user,task,row.status,next,"OWNER_"+action.toUpperCase(),null);
+    return {status:next,version:row.version+1};
+  });
 }

@@ -1,3 +1,4 @@
+import {controlHistoryMission,listHistoryMissions} from "../../src/server/missions/history.js";
 import {createHistoryMission,readHistoryMission,advanceHistoryMission,InvalidMission} from "../../src/server/missions/history.js";
 import {claimHistory,finishHistory,runVigia,readHistoryResults} from "../../src/server/routines/vigia.js";
 import {historyOperation,historyObjective,historyCriterion} from "../../src/server/routines/history-contract.js";
@@ -49,6 +50,39 @@ async function fixture(interval=false,civil=false,history=false){
 }
 describe.runIf(enabled)("Transactional routine admission",()=>{
   afterAll(()=>db.end());
+  it("preserves progress across pause, rejects stale commands and audits by type",async()=>{
+    const {owner,id}=await fixture();
+    await claimDue(db,owner,id);
+    const task=await createHistoryMission(db,owner,{clientRequestId:randomUUID(),objective:"Audit routine history by occurrence type",
+      authorizedScope:{routineId:id,read:true}},"GROUPS_FIRST");
+    if(!task) throw Error("MISSING_TASK");
+    const control=(action:string,expectedVersion:number)=>controlHistoryMission(db,owner,task,{action,expectedVersion});
+    expect(await listHistoryMissions(db,owner)).toMatchObject([{id:task,version:1}]);
+    expect(await listHistoryMissions(db,randomUUID())).toEqual([]);
+    expect(await controlHistoryMission(db,randomUUID(),task,{action:"pause",expectedVersion:1})).toBeNull();
+    await advanceHistoryMission(db,owner);
+    expect(await control("pause",1)).toBeNull();
+    expect(await control("pause",2)).toEqual({status:"PAUSED",version:3});
+    expect(await advanceHistoryMission(db,owner)).toBeNull();
+    expect(await control("resume",3)).toEqual({status:"QUEUED",version:4});
+    await advanceHistoryMission(db,owner);
+    expect((await advanceHistoryMission(db,owner))?.next).toBe("COMPLETED");
+    expect(await readHistoryMission(db,owner,task)).toMatchObject({result:{groups:{SCHEDULED:"1"}}});
+    expect((await db.query("SELECT id FROM checkpoints WHERE task_id=$1",[task])).rows).toHaveLength(3);
+    expect(await control("cancel",6)).toBeNull();
+  });
+  it("cancels pending work while retaining completed steps",async()=>{
+    const {owner,id}=await fixture();
+    const task=await createHistoryMission(db,owner,{clientRequestId:randomUUID(),objective:"Audit routine history by status",
+      authorizedScope:{routineId:id,read:true}});
+    if(!task) throw Error("MISSING_TASK");
+    await advanceHistoryMission(db,owner);
+    expect(await controlHistoryMission(db,owner,task,{action:"cancel",expectedVersion:2})).toMatchObject({status:"CANCELLED"});
+    expect(await advanceHistoryMission(db,owner)).toBeNull();
+    expect(await controlHistoryMission(db,owner,task,{action:"resume",expectedVersion:3})).toBeNull();
+    expect((await db.query("SELECT status FROM steps WHERE task_id=$1 ORDER BY status",[task])).rows)
+      .toEqual([{status:"CANCELLED"},{status:"CANCELLED"},{status:"COMPLETED"}]);
+  });
   it("blocks a mission with a missing persisted dependency",async()=>{
     const {owner,id}=await fixture();
     const task=await createHistoryMission(db,owner,{clientRequestId:randomUUID(),objective:"Audit routine history by status",
