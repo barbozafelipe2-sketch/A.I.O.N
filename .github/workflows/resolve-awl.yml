@@ -1,4 +1,4 @@
-name: Resolve official Async Workloads lock
+name: Evaluate safe Async Workloads security updates
 on:
   push:
     branches: [main]
@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 jobs:
-  resolve:
+  assess:
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
@@ -14,21 +14,24 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - name: Resolve official npm package without scripts
+      - name: Evaluate npm audit without force or lifecycle scripts
         run: |
           cp package-lock.json /tmp/aion-before-lock.json
-          npm install --package-lock-only --ignore-scripts --save-exact --no-audit --no-fund --registry=https://registry.npmjs.org @netlify/async-workloads
+          cp package.json /tmp/aion-before-package.json
+          npm audit --omit=dev --json > /tmp/aion-audit-before.json || true
+          npm audit fix --package-lock-only --ignore-scripts --no-fund --registry=https://registry.npmjs.org || true
+          npm audit --omit=dev --json > /tmp/aion-audit-after.json || true
           node --input-type=module <<'JS'
           import fs from 'node:fs';
-          import crypto from 'node:crypto';
-          const before=JSON.parse(fs.readFileSync('/tmp/aion-before-lock.json','utf8'));
-          const after=JSON.parse(fs.readFileSync('package-lock.json','utf8'));
-          const pkg=JSON.parse(fs.readFileSync('package.json','utf8'));
+          const read=p=>JSON.parse(fs.readFileSync(p,'utf8'));
+          const before=read('/tmp/aion-before-lock.json'),after=read('package-lock.json');
+          const a=read('/tmp/aion-audit-before.json'),b=read('/tmp/aion-audit-after.json');
+          console.log('AION_BEFORE '+JSON.stringify(a.metadata?.vulnerabilities??{unavailable:true}));
+          console.log('AION_AFTER '+JSON.stringify(b.metadata?.vulnerabilities??{unavailable:true}));
+          for(const [name,v] of Object.entries(b.vulnerabilities??{}).filter(([,v])=>['high','critical'].includes(v.severity))) console.log('AION_REMAIN '+JSON.stringify({name,severity:v.severity,direct:v.isDirect,via:v.via.map(x=>typeof x==='string'?x:{name:x.name,title:x.title,range:x.range,url:x.url}),fixAvailable:v.fixAvailable}));
           const changed=Object.fromEntries(Object.entries(after.packages).filter(([k,v])=>JSON.stringify(v)!==JSON.stringify(before.packages[k])));
           const removed=Object.keys(before.packages).filter(k=>!(k in after.packages));
-          const output=Buffer.from(JSON.stringify({pkg,changed,removed,lockHash:crypto.createHash('sha256').update(fs.readFileSync('package-lock.json')).digest('hex')})).toString('base64');
-          for(let i=0;i<output.length;i+=3000)console.log('AION_LOCK_CHUNK '+String(i/3000)+' '+output.slice(i,i+3000));
-          console.log('AION_LOCK_END '+Math.ceil(output.length/3000));
+          const out=Buffer.from(JSON.stringify({pkg:read('package.json'),changed,removed,before:a.metadata?.vulnerabilities,after:b.metadata?.vulnerabilities})).toString('base64');
+          for(let i=0;i<out.length;i+=3000)console.log('AION_FIX_CHUNK '+String(i/3000)+' '+out.slice(i,i+3000));
+          console.log('AION_FIX_END '+Math.ceil(out.length/3000));
           JS
-      - name: Verify resolved package installation without scripts
-        run: npm ci --ignore-scripts --no-audit --no-fund
