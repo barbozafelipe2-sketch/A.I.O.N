@@ -1,5 +1,5 @@
 import {execFileSync} from "node:child_process";
-import {randomUUID} from "node:crypto";
+import {createHash,randomUUID} from "node:crypto";
 import {mkdtempSync,rmSync} from "node:fs";
 import {createRequire} from "node:module";
 import {tmpdir} from "node:os";
@@ -10,12 +10,25 @@ import type {AuthPool} from "../../src/server/auth/identity.js";
 import {fail,type AuthedRequest} from "../../src/server/http/handler.js";
 import {projectRepository} from "../../src/server/projects/repository.js";
 
+import {PrivateObjectStore,type ImmutableBlobDriver} from "../../src/server/storage/private-object-store.js";
+import {UploadService} from "../../src/server/storage/uploads.js";
+
 const enabled=process.env.AION_PROJECT_RESTORE_FIXTURE==="1",uri=process.env.DATABASE_URL??"";
 const guard=/^postgres:\/\/postgres:([a-f0-9]{48})@127\.0\.0\.1:(\d{4,5})\/aion_mission_smoke$/;
 const target=guard.exec(uri);
 if(enabled&&(!target||process.env.AION_AUTH_DB_TEST!=="1"))throw Error("DISPOSABLE_RESTORE_REQUIRED");
 type Pool=AuthPool&{end():Promise<void>};
 const {Pool:Pg}=createRequire(import.meta.url)("pg") as {Pool:new(o:{connectionString:string})=>Pool};
+
+const uploadPolicy={partBytes:8,maxUploadBytes:1024,ownerQuotaBytes:2048,ttlSeconds:3600};
+const hex=(bytes:Uint8Array)=>createHash("sha256").update(bytes).digest("hex");
+function artifactService(db:Pool,objects:Map<string,ArrayBuffer>){
+  const driver:ImmutableBlobDriver={
+    get:async key=>objects.get(key)??null,
+    set:async(key,value)=>{if(objects.has(key))return {modified:false};objects.set(key,value.slice(0));return {modified:true};},
+  };
+  return new UploadService(db,new PrivateObjectStore(driver,uploadPolicy.partBytes),uploadPolicy);
+}
 
 function history(db:Pool){
   return createProjectHistoryHttp({enabled:()=>true,authenticate:async(req,requestId)=>{
@@ -26,7 +39,7 @@ function history(db:Pool){
 }
 type Snapshot={projectId:string;items:{id:string;seq:number;text:string}[];nextCursor:string|null};
 describe.runIf(enabled)("Phase 03 synthetic project history logical restore",()=>{
-  it("restores the exact scoped pages and archive state without restoring access across accounts",async()=>{
+  it("restores scoped pages and separately verifies owner-only artifact bytes, absent blobs and corrupted blobs",async()=>{
     const source=new Pg({connectionString:uri});
     const owner=randomUUID(),other=randomUUID(),conversation=randomUUID();
     const dir=mkdtempSync(join(tmpdir(),"aion-project-restore-"));
@@ -55,6 +68,19 @@ describe.runIf(enabled)("Phase 03 synthetic project history logical restore",()=
       const older=await snapshot(sourceRead,request(active.id,owner,cursor));
       expect(older.items.map(m=>m.text)).toEqual(["older São Paulo"]);
 
+      // The existing artifact path is owner-scoped only. This is a separate
+      // synthetic private upload, not a project artifact link or route.
+      const synthetic=new TextEncoder().encode("restored synthetic text: São Paulo 🦉");
+      const objects=new Map<string,ArrayBuffer>();
+      const upload=artifactService(source,objects);
+      const artifact=await upload.create(owner,{displayName:"restore-fixture.txt",mimeType:"text/plain",
+        expectedBytes:synthetic.length,sha256:hex(synthetic),purpose:"CHAT_TEXT"});
+      for(let n=1;n<=artifact.partCount;n++){
+        const bytes=synthetic.slice((n-1)*uploadPolicy.partBytes,n*uploadPolicy.partBytes);
+        await upload.put(owner,artifact.uploadId,n,bytes,hex(bytes));
+      }
+      expect(await upload.complete(owner,artifact.uploadId)).toMatchObject({status:"READY"});
+      const objectSnapshot=[...objects].map(([key,value])=>[key,value.slice(0)] as const);
       const file=join(dir,"synthetic-projects.pgdump");
       const [,password,port]=target!;
       const args=["-h","127.0.0.1","-p",port!,"-U","postgres"];
@@ -71,6 +97,20 @@ describe.runIf(enabled)("Phase 03 synthetic project history logical restore",()=
       expect((await read(request(archived.id))).status).toBe(404);
       const stored=await restored.query<{content_text:string}>("SELECT content_text FROM messages WHERE user_id=$1 AND project_id=$2",[owner,archived.id]);
       expect(stored.rows).toEqual([{content_text:"archived-only fixture"}]);
+      const restoredObjects=new Map<string,ArrayBuffer>(objectSnapshot);
+      const download=(store:Map<string,ArrayBuffer>,using=owner)=>artifactService(restored!,store).openText(using,artifact.artifactId);
+      const good=await download(restoredObjects);
+      expect(good.sha256).toBe(hex(synthetic));
+      expect(new Uint8Array(await new Response(good.stream).arrayBuffer())).toEqual(synthetic);
+      await expect(download(restoredObjects,other)).rejects.toMatchObject({status:404});
+      // Restored metadata alone is explicitly not proof of restored bytes.
+      const missing=await download(new Map());
+      await expect(new Response(missing.stream).arrayBuffer()).rejects.toThrow("PRIVATE_CONTENT_UNAVAILABLE");
+      const corrupted=new Map(restoredObjects);
+      const [firstKey,firstPart]=objectSnapshot[0]!;
+      corrupted.set(firstKey,new ArrayBuffer(firstPart.byteLength));
+      const damaged=await download(corrupted);
+      await expect(new Response(damaged.stream).arrayBuffer()).rejects.toThrow("PRIVATE_CONTENT_UNAVAILABLE");
     }finally{
       await Promise.all([source.end(),restored?.end()]);
       rmSync(dir,{recursive:true,force:true});

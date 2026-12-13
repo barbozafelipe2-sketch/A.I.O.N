@@ -34,3 +34,17 @@ handler must give the same project pages and signed cursor before and after
 restore, deny another synthetic account, and keep archived rows retained but
 inaccessible. This adds local F03 step 9 evidence only. Hosted backups,
 production data and Blobs/object storage recovery are not verified.
+
+### Artifact boundary of the restore proof
+
+The optional local restore exercises `UploadService` and `PrivateObjectStore`
+with independently copied synthetic bytes behind an in-memory blob driver.
+Restored SQL references open only for the correct owner; missing or corrupted
+bytes fail the content stream and are never presented as a successful read.
+This is not a hosted Blobs restore test and does not restore project assets.
+
+There is no project-artifact route. The existing `/api/v1/artifacts/:id/content`
+handler calls the owner-scoped `openText`; the project-history route explicitly
+excludes file-backed entries. The next safe local milestone is a read-only
+project artifact link/provenance contract, with same-owner and active-project
+tests, before any hosted artifact route or retention workflow is considered.
