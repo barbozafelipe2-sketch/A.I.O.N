@@ -1,13 +1,19 @@
 # F02 1/5 — official hosted transport wiring
 
-The official npm package @netlify/async-workloads 0.0.106 was resolved by
-GitHub Actions from registry.npmjs.org using legacy peer resolution and
---ignore-scripts. Resolution run 49058172551 passed installation. The lock
-delta has 1170 added entries, no removal or version change of existing
-entries, and npm integrity metadata for each new package. The SDK includes
-substantial transitive build/extension dependencies; audit before activation.
-Lifecycle scripts are disabled in .npmrc. No team extension installation
-or deploy is performed here.
+The initial official SDK 0.0.106 was resolved in run 49058172551 but
+introduced 1170 lock entries and a production-tree audit of 36 high, 25
+moderate and 3 low findings. Non-forced npm audit fix (49058779653)
+increased high findings to 37 and was rejected. The npm-recommended
+official SDK 0.0.92 passed frozen installation, typecheck, unit/contracts
+and build in run 49058938691. It adds only three entries relative to the
+pre-integration lock and changes no existing package version. Remaining
+audit: 6 high, 6 moderate, 1 low, zero critical; high findings involve
+existing dependency families @netlify/functions, zip-it-and-ship-it,
+extract-zip, tar, toml and zod. Do not claim these are all exploitable
+at runtime or all newly introduced. Major upgrades require separate
+compatibility review; the dependency-review gate remains off. No forced
+audit fix or lifecycle scripts. The resolver workflow is removed after
+use; its historical runs are retained. No extension installation or deploy.
 
 The workload subscriber registers aion.chat.wake.v1 and aion.chat.recover.v1
 using asyncWorkloadFn. Admission schedules publication after HTTP 202 using
