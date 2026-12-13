@@ -22,7 +22,6 @@ type Ref={userId:string;operationId:string;attemptNo:number;reservationId:string
 const sha=(s:string)=>createHash("sha256").update(s,"utf8").digest("hex");
 const stagedSchema=z.object({version:z.literal(1),operationId:z.string().uuid(),reservationId:z.string().uuid(),
   result:BrainStepResult,actualMicrousd:z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),pricingVersion:z.string().min(1)}).strict();
-type Staged=z.infer<typeof stagedSchema>;
 async function tx<T>(pool:AuthPool,fn:(db:AuthClient)=>Promise<T>):Promise<T>{
   const db=await pool.connect();try{await db.query("BEGIN");const r=await fn(db);await db.query("COMMIT");return r;}
   catch(e){await db.query("ROLLBACK").catch(()=>undefined);throw e;}finally{db.release();}
