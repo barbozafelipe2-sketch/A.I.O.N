@@ -1,3 +1,4 @@
+import {OccurrenceHistory} from "./OccurrenceHistory.js";
 import {useEffect,useState} from "react";
 import {z} from "zod";
 import {buildDraft,days,instant,kinds,localValue,routine,supported,type Routine} from "./editor.js";
@@ -137,6 +138,8 @@ export function RoutineDesk({csrfToken}:{csrfToken:string}){
               valid&&supported(r)&&r.nextDueAt&&<button className={button} disabled={busy} onClick={()=>control("enable","Agendamento ativado.")}>Ativar</button>}
             {r.hasGrants&&<button className={button} disabled={busy} onClick={()=>{if(window.confirm("Pausar e revogar as aprovações de todas as versões? Para reativar, edite e aprove uma nova versão."))control("revoke","Autorizações revogadas.");}}>Revogar acesso</button>}
           </div>
+          <OccurrenceHistory routine={r} csrfToken={csrfToken} workerEnabled={data.workerEnabled}
+            canRun={r.enabled&&valid&&supported(r)&&!!r.nextDueAt}/>
         </article>;
       })}
     </>}

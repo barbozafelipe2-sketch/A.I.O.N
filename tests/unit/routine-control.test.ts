@@ -72,3 +72,19 @@ it("requires session and CSRF before mission creation and rejects unspecified ob
   expect((await send("invalid")).status).toBe(403);
   expect((await send(token)).status).toBe(400);
 });
+
+it("protects manual admission and rejects invalid occurrence cursors",async()=>{
+  const {default:handle}=await import("../../netlify/functions/routine-occurrences.js");
+  const path="https://example.test/api/v1/routines/"+id;
+  const send=(csrf:string)=>handle(new Request(path+"/run-now",{method:"POST",headers:{"x-csrf-token":csrf},
+    body:JSON.stringify({expectedVersion:1,clientRequestId:id})}));
+  mocks.auth.mockResolvedValue({response:new Response(null,{status:401})});
+  expect((await send(token)).status).toBe(401);
+  signedIn(null);
+  expect((await send(token)).status).toBe(403);
+  signedIn(Date.now());
+  expect((await send("bad")).status).toBe(403);
+  vi.stubEnv("AION_ROUTINE_WORKER_ENABLED","0");
+  expect((await send(token)).status).toBe(503);
+  expect((await handle(new Request(path+"/occurrences?before=bad"))).status).toBe(400);
+});

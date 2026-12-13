@@ -1,7 +1,8 @@
 import {civilWindow} from "./civil-window.js";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import type { AuthPool } from "../auth/identity.js";
+import {historyOperation,historyObjective,historyCriterion} from "./history-contract.js";
+import type { AuthClient,AuthPool } from "../auth/identity.js";
 import { nextUtcRoutineOccurrence } from "./schedule-calculator.js";
 import { classifyLateOccurrenceWindow, MAX_LATE_POLICY_WINDOW_SIZE } from "./late-occurrence-policy.js";
 
@@ -13,7 +14,7 @@ const intent = z.object({
   budgetMicrousd: z.literal(0).optional(),
 }).passthrough();
 
-type Locked = { id:string; name:string; spec:unknown; revision:string; approval_ref:string; schedule_version:number;
+type Locked = { version:number; id:string; name:string; spec:unknown; revision:string; approval_ref:string; schedule_version:number;
   due:Date; observed:Date };
 
 /** Internal admission only. No provider, worker dispatch or external effects.
@@ -45,16 +46,8 @@ export async function claimDue(pool:AuthPool, owner:string, routine:string) {
         DO NOTHING RETURNING id`,[owner,row.id,row.revision,row.schedule_version,
           scheduledFor,timeIdentity,key,task ? "QUEUED" : disposition]);
       if (!occ || !task) continue;
-      await db.query(`INSERT INTO tasks(id,user_id,kind,title,objective,acceptance,authorized_scope,status,eligible_wait_since)
-        VALUES($1,$2,'ROUTINE_OCCURRENCE',$3,$4,$5::jsonb,$6::jsonb,'QUEUED',now())`,
-        [task,owner,row.name,objective,JSON.stringify(acceptanceCriteria),JSON.stringify(scope)]);
-      await db.query("UPDATE occurrences SET task_id=$1 WHERE id=$2 AND user_id=$3",[task,occ.id,owner]);
-      await db.query(`INSERT INTO task_events(user_id,task_id,event_seq,event_type,to_status,actor_type,reason_code,evidence_ref)
-        VALUES($1,$2,1,'TASK_QUEUED','QUEUED','SYSTEM','ROUTINE_DUE',$3)`,[owner,task,occ.id]);
-      await db.query(`INSERT INTO outbox(user_id,event_type,aggregate_id,event_key,payload)
-        VALUES($1,'ROUTINE_OCCURRENCE_QUEUED',$2,$3,$4::jsonb)`,
-        [owner,task,key,JSON.stringify({taskId:task,occurrenceId:occ.id,approvalId:row.approval_ref,
-          routineVersionId:row.revision,projection:window.find(item=>item.timeIdentity===timeIdentity)})]);
+      await enqueue(db,owner,row,task,occ.id,key,{objective,acceptanceCriteria,scope},
+        window.find(item=>item.timeIdentity===timeIdentity));
       tasks.push(task);
     }
     await db.query(`UPDATE routines SET next_due_at=$1,updated_at=clock_timestamp(),version=version+1
@@ -82,7 +75,7 @@ function utcWindow(calendar:unknown,after:string,due:Date,now:string){
 }
 
 const authorizedRoutine=`
-      SELECT r.id,r.name,v.spec,v.approval_ref,v.id AS revision,r.schedule_version,
+      SELECT r.version,r.id,r.name,v.spec,v.approval_ref,v.id AS revision,r.schedule_version,
              r.next_due_at AS due,statement_timestamp() AS observed
       FROM routines r
       JOIN users u ON u.id=r.user_id AND u.status='ACTIVE'
@@ -152,4 +145,60 @@ export async function setRoutineEnabled(pool:AuthPool,owner:string,id:string,exp
     await db.query("ROLLBACK").catch(()=>undefined);
     throw error;
   } finally {db.release();}
+}
+
+async function enqueue(db:AuthClient,owner:string,row:Locked,task:string,occurrence:string,key:string,
+  {objective,acceptanceCriteria,scope}:Pick<z.infer<typeof intent>,"objective"|"acceptanceCriteria"|"scope">,
+  projection:unknown,manual=false){
+      await db.query(`INSERT INTO tasks(id,user_id,kind,title,objective,acceptance,authorized_scope,status,eligible_wait_since)
+        VALUES($1,$2,'ROUTINE_OCCURRENCE',$3,$4,$5::jsonb,$6::jsonb,'QUEUED',now())`,
+        [task,owner,row.name,objective,JSON.stringify(acceptanceCriteria),JSON.stringify(scope)]);
+      await db.query("UPDATE occurrences SET task_id=$1 WHERE id=$2 AND user_id=$3",[task,occurrence,owner]);
+      await db.query(`INSERT INTO task_events(user_id,task_id,event_seq,event_type,to_status,actor_type,reason_code,evidence_ref)
+        VALUES($1,$2,1,'TASK_QUEUED','QUEUED','SYSTEM',$4,$3)`,[owner,task,occurrence,manual?"ROUTINE_MANUAL":"ROUTINE_DUE"]);
+      await db.query(`INSERT INTO outbox(user_id,event_type,aggregate_id,event_key,payload)
+        VALUES($1,'ROUTINE_OCCURRENCE_QUEUED',$2,$3,$4::jsonb)`,
+        [owner,task,key,JSON.stringify({taskId:task,occurrenceId:occurrence,approvalId:row.approval_ref,
+          routineVersionId:row.revision,projection})]);
+}
+
+// A manual request creates an independent occurrence. The caller never chooses a
+// timestamp, permission, cost, task ID or executable operation.
+export async function requestManual(pool:AuthPool,owner:string,routine:string,requestId:string,expectedVersion:number){
+  const db=await pool.connect();
+  try{
+    await db.query("BEGIN");
+    const reject=async()=>{await db.query("ROLLBACK");return null;};
+    const {rows:[row]}=await db.query<Locked>(authorizedRoutine+
+      " AND r.enabled FOR UPDATE OF r FOR SHARE OF u,c,v,a",[owner,routine]);
+    if(!row) return await reject();
+    const spec=intent.parse(row.spec);
+    if(spec.operation!==historyOperation || spec.budgetMicrousd!==0 || spec.objective!==historyObjective ||
+      spec.scope.read!==true || Object.keys(spec.scope).length!==1 || spec.acceptanceCriteria.length!==1 ||
+      spec.acceptanceCriteria[0]!==historyCriterion) return await reject();
+    const key=row.id+":MANUAL:"+requestId;
+    const {rows:[prior]}=await db.query<{id:string;task_id:string;version:number}>(`
+      SELECT o.id,o.task_id,(b.payload->'projection'->>'expectedVersion')::int AS version
+      FROM occurrences o JOIN outbox b ON b.user_id=o.user_id AND b.aggregate_id=o.task_id AND b.event_key=o.occurrence_key
+      WHERE o.user_id=$1 AND o.routine_id=$2 AND o.occurrence_key=$3 AND o.occurrence_kind='MANUAL'
+        AND o.routine_version_id=$4`,[owner,row.id,key,row.revision]);
+    if(prior){
+      await db.query("ROLLBACK");
+      return prior.version===expectedVersion?{occurrenceId:prior.id,taskId:prior.task_id}:null;
+    }
+    if(row.version!==expectedVersion) return await reject();
+    const taskId=randomUUID(),occurrenceId=randomUUID();
+    const inserted=await db.query(`INSERT INTO occurrences(id,user_id,routine_id,routine_version_id,schedule_version,
+      scheduled_for,time_identity,occurrence_kind,occurrence_key,status)
+      VALUES($1,$2,$3,$4,$5,clock_timestamp(),$6,'MANUAL',$7,'QUEUED')
+      ON CONFLICT (routine_id,occurrence_key) DO NOTHING RETURNING id`,
+      [occurrenceId,owner,row.id,row.revision,row.schedule_version,requestId,key]);
+    if(!inserted.rows.length) return await reject();
+    await enqueue(db,owner,row,taskId,occurrenceId,key,spec,{expectedVersion,requestId},true);
+    const valid=await db.query("SELECT id FROM approvals WHERE id=$1 AND expires_at>clock_timestamp()",[row.approval_ref]);
+    if(!valid.rows.length) return await reject();
+    await db.query("COMMIT");
+    return {occurrenceId,taskId};
+  }catch(error){await db.query("ROLLBACK").catch(()=>undefined);throw error;}
+  finally{db.release();}
 }

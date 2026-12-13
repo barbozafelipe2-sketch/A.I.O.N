@@ -95,3 +95,23 @@ POST /api/v1/routines/:id/revoke requires CSRF and expectedVersion. It pauses th
 schedule and atomically revokes all approved activation grants for that owner and
 routine, including prior revisions. The worker rechecks grants before committing
 a result. A pause alone does not revoke consent. Edit to request fresh consent.
+
+## T10 · Manual admission and occurrence history
+
+POST /api/v1/routines/:id/run-now accepts clientRequestId (UUID) and expectedVersion.
+It requires an authenticated owner, recent reauthentication, CSRF, enabled worker
+and sweep switches, global dispatch and an active non-exhausted approved schedule.
+Only the existing zero-cost COUNT_PRIOR_OCCURRENCES operation is admitted.
+No caller-provided operation, budget, timestamp or permissions are accepted.
+
+The routine lock serializes manual admissions with edits and scheduled claims.
+A retry with the same request ID and original expectedVersion returns the same
+task and occurrence while authorization remains valid. A new request does not
+move next_due_at, increment the routine version or consume a scheduled slot.
+Manual occurrences do not count toward the scheduled-history total. The response
+confirms admission only. Processing waits for the next available worker sweep.
+
+GET /api/v1/routines/:id/occurrences returns up to ten slots in descending
+scheduled_for and UUID order. Pass next as the before parameter for older rows.
+The server resolves cursor timestamps under the owner and routine filter.
+Only completed tasks with matching stored evidence expose the verified count.

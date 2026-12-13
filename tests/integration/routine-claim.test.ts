@@ -1,3 +1,5 @@
+import {requestManual} from "../../src/server/routines/claim-due.js";
+import {occurrencePage} from "../../src/server/routines/occurrences.js";
 import {revokeRoutine} from "../../src/server/routines/manage.js";
 import {controlHistoryMission,listHistoryMissions} from "../../src/server/missions/history.js";
 import {createHistoryMission,readHistoryMission,advanceHistoryMission,InvalidMission} from "../../src/server/missions/history.js";
@@ -51,6 +53,55 @@ async function fixture(interval=false,civil=false,history=false){
 }
 describe.runIf(enabled)("Transactional routine admission",()=>{
   afterAll(()=>db.end());
+  it("admits 20 concurrent manual retries once without shifting the calendar",async()=>{
+    const {owner,id}=await fixture(true,false,true);
+    const key=randomUUID();
+    const cursor=()=>db.query("SELECT version,next_due_at FROM routines WHERE id=$1",[id]);
+    const before=await cursor();
+    const results=await Promise.all(Array.from({length:20},()=>requestManual(db,owner,id,key,1)));
+    expect(results[0]?.taskId).toBeTruthy();
+    expect(new Set(results.map(r=>r?.taskId)).size).toBe(1);
+    expect((await cursor()).rows).toEqual(before.rows);
+    expect(await requestManual(db,owner,id,key,2)).toBeNull();
+    expect(await claimDue(db,owner,id)).toHaveLength(1);
+    await runVigia(db,owner);
+    const page=await occurrencePage(db,owner,id,null);
+    expect(page.items).toHaveLength(4);
+    expect(page.items[0]).toMatchObject({kind:"MANUAL",status:"COMPLETED",count:"3"});
+    expect(await requestManual(db,owner,id,key,1)).toEqual(results[0]);
+    expect((await db.query("SELECT id FROM outbox WHERE user_id=$1",[owner])).rows).toHaveLength(2);
+    expect((await db.query("SELECT id FROM cost_ledger WHERE user_id=$1",[owner])).rows).toHaveLength(0);
+  });
+  it("rejects manual runs outside the active grant or zero-cost operation",async()=>{
+    const {owner,id}=await fixture(false,false,true);
+    const manual=()=>requestManual(db,owner,id,randomUUID(),1);
+    expect(await requestManual(db,randomUUID(),id,randomUUID(),1)).toBeNull();
+    const other=await fixture();
+    expect(await requestManual(db,other.owner,other.id,randomUUID(),1)).toBeNull();
+    await db.query("UPDATE routines SET enabled=false WHERE id=$1",[id]);
+    expect(await manual()).toBeNull();
+    await db.query("UPDATE routines SET enabled=true WHERE id=$1",[id]);
+    await db.query("UPDATE system_controls SET dispatch_enabled=false WHERE user_id=$1",[owner]);
+    expect(await manual()).toBeNull();
+    await db.query("UPDATE system_controls SET dispatch_enabled=true WHERE user_id=$1",[owner]);
+    await db.query("UPDATE approvals SET consumed_dispatches=max_dispatches WHERE user_id=$1",[owner]);
+    expect(await manual()).toBeNull();
+    await db.query("UPDATE approvals SET consumed_dispatches=0,expires_at=now()-interval '1 second' WHERE user_id=$1",[owner]);
+    expect(await manual()).toBeNull();
+    expect((await occurrencePage(db,owner,id,null)).items).toHaveLength(0);
+  });
+  it("paginates tied occurrence times and rejects foreign cursors",async()=>{
+    const {owner,id}=await fixture(false,false,true);
+    for(let i=0;i<12;i++) await requestManual(db,owner,id,randomUUID(),1);
+    await db.query("UPDATE occurrences SET scheduled_for=now() WHERE routine_id=$1",[id]);
+    const first=await occurrencePage(db,owner,id,null);
+    expect(first.items).toHaveLength(10);
+    const second=await occurrencePage(db,owner,id,first.next);
+    expect(second.next).toBeNull();
+    expect(new Set([...first.items,...second.items].map(r=>r.id)).size).toBe(12);
+    expect((await occurrencePage(db,randomUUID(),id,null)).items).toHaveLength(0);
+    expect((await occurrencePage(db,owner,id,randomUUID())).items).toHaveLength(0);
+  });
   it("revokes every grant for this routine without touching other accounts",async()=>{
     const {owner,id,revision}=await fixture(false,false,true);
     const [task]=await claimDue(db,owner,id);

@@ -22,7 +22,7 @@ async function advance(pool:AuthPool,sub:string,claim?:Claim){
           AND a.max_cost_microusd=0 AND a.consumed_cost_microusd=0) AS authorized
       FROM tasks t JOIN users u ON u.id=t.user_id
       JOIN system_controls c ON c.user_id=u.id AND c.dispatch_enabled
-      JOIN occurrences o ON o.task_id=t.id AND o.user_id=u.id AND o.occurrence_kind='SCHEDULED'
+      JOIN occurrences o ON o.task_id=t.id AND o.user_id=u.id AND o.occurrence_kind IN ('SCHEDULED','MANUAL')
       JOIN routine_versions v ON v.id=o.routine_version_id AND v.user_id=u.id AND v.routine_id=o.routine_id
         AND v.version_no=o.schedule_version AND v.spec_hash=encode(sha256(convert_to(v.spec::text,'UTF8')),'hex')
       JOIN approvals a ON a.id=v.approval_ref AND a.user_id=u.id AND a.resource=v.id::text
