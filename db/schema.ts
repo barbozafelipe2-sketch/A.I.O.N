@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import {
   bigint,
   boolean,
+  check,
   foreignKey,
   index,
   integer,
@@ -803,7 +804,36 @@ export const routines = pgTable("routines", {
   createdAt: createdAt(),
   updatedAt: updatedAt(),
   version: version(),
-});
+}, (t) => [uniqueIndex("routines_user_id_id_unique").on(t.userId, t.id)]);
+
+// Phase 04 version storage only. The scheduler and authorized writer are not
+// mounted. The optional approval reference is opaque here, never authorization.
+export const routineVersions = pgTable(
+  "routine_versions",
+  {
+    id: id(),
+    userId: userId(),
+    routineId: uuid("routine_id").notNull(),
+    versionNo: integer("version_no").notNull(),
+    specHash: text("spec_hash").notNull(),
+    spec: jsonb("spec").notNull(),
+    scopeSnapshot: jsonb("scope_snapshot").notNull(),
+    approvalRef: uuid("approval_ref"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: "routine_versions_owner_routine_fk",
+      columns: [t.userId, t.routineId],
+      foreignColumns: [routines.userId, routines.id],
+    }),
+    uniqueIndex("routine_versions_routine_version_unique").on(t.routineId, t.versionNo),
+    check("routine_versions_version_positive", sql`${t.versionNo} > 0`),
+    check("routine_versions_spec_hash_shape", sql`${t.specHash} ~ '^[0-9a-f]{64}$'`),
+    check("routine_versions_spec_object", sql`jsonb_typeof(${t.spec}) = 'object'`),
+    check("routine_versions_scope_object", sql`jsonb_typeof(${t.scopeSnapshot}) = 'object'`),
+  ],
+);
 
 export const occurrences = pgTable(
   "occurrences",

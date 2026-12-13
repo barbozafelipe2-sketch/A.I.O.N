@@ -15,6 +15,13 @@
       "when": 1797091715985,
       "tag": "0001_conversation_events",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797182072998,
+      "tag": "0002_routine_versions",
+      "breakpoints": true
     }
   ]
 }
