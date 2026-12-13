@@ -82,3 +82,16 @@ Final count evidence, task, occurrence, step, event and outbox acknowledgement c
 A revoked or expired approval blocks completion. Paused and cancellation-requested tasks
 are excluded. Disabling a routine stops future admissions only. Global dispatch off stops
 the worker. Other operations, general mission execution and hosted recovery remain pending.
+
+## Rotinas and Aprovações
+
+The owner panel lists the latest 100 non-project, zero-budget schedules. It creates
+and edits COUNT_PRIOR_OCCURRENCES. Civil wall times use the named zone. Start,
+end and approval expiry use device time. The owner supplies the expiry and must
+separately enable an approved revision. The worker indicator reflects environment
+switches only. Global dispatch and valid credentials are still required.
+
+POST /api/v1/routines/:id/revoke requires CSRF and expectedVersion. It pauses the
+schedule and atomically revokes all approved activation grants for that owner and
+routine, including prior revisions. The worker rechecks grants before committing
+a result. A pause alone does not revoke consent. Edit to request fresh consent.

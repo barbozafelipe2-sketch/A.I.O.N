@@ -24,13 +24,17 @@ export default safeHandler("/api/v1/routines",async req=>{
         'latePolicy',r.spec->'latePolicy','maxLatenessSeconds',r.spec->'maxLatenessSeconds','maxCatchUp',r.spec->'maxCatchUp',
         'schedule',r.spec-ARRAY['operation','enabled','budgetMicrousd','objective','acceptanceCriteria','scope','latePolicy','maxLatenessSeconds','maxCatchUp']
       )) AS spec,v.id AS "revisionId",v.spec_hash AS "specHash",
-      a.status AS "approvalStatus",a.expires_at AS "expiresAt",a.expires_at<=clock_timestamp() AS expired
+      EXISTS(SELECT 1 FROM routine_versions old JOIN approvals grantrow ON grantrow.id=old.approval_ref
+        AND grantrow.user_id=old.user_id AND grantrow.action='ROUTINE_ACTIVATE' AND grantrow.status='APPROVED'
+        WHERE old.routine_id=r.id AND old.user_id=r.user_id) AS "hasGrants",
+      a.status AS "approvalStatus" ,a.expires_at AS "expiresAt",a.expires_at<=clock_timestamp() AS expired
       FROM routines r JOIN routine_versions v ON v.user_id=r.user_id AND v.routine_id=r.id AND v.version_no=r.schedule_version
       LEFT JOIN approvals a ON a.user_id=r.user_id AND a.id=v.approval_ref
       WHERE r.user_id=$1 AND ($2::uuid IS NULL OR r.id=$2) AND r.project_id IS NULL AND r.budget_microusd=0
       ORDER BY r.updated_at DESC,r.id LIMIT 100`,[principal.userId,id]);
     if(id && !rows.length) return deny(404,"NOT_FOUND");
-    return ok(id?rows[0]:{items:rows},requestId);
+    return ok(id?rows[0]:{items:rows,workerEnabled:process.env.AION_ROUTINE_SWEEP_ENABLED==="1" &&
+      process.env.AION_ROUTINE_WORKER_ENABLED==="1"},requestId);
   }
   if(!verifyCsrfToken(rt.config.sessionSecret,session.id,req.headers.get("x-csrf-token"))) return deny(403,"CSRF_INVALID");
   if(action==="approve" && !hasRecentReauth(session,Date.now())) return deny(403,"REAUTH_REQUIRED");

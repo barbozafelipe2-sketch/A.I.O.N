@@ -1,3 +1,4 @@
+import {revokeRoutine} from "../../src/server/routines/manage.js";
 import {controlHistoryMission,listHistoryMissions} from "../../src/server/missions/history.js";
 import {createHistoryMission,readHistoryMission,advanceHistoryMission,InvalidMission} from "../../src/server/missions/history.js";
 import {claimHistory,finishHistory,runVigia,readHistoryResults} from "../../src/server/routines/vigia.js";
@@ -50,6 +51,18 @@ async function fixture(interval=false,civil=false,history=false){
 }
 describe.runIf(enabled)("Transactional routine admission",()=>{
   afterAll(()=>db.end());
+  it("revokes every grant for this routine without touching other accounts",async()=>{
+    const {owner,id,revision}=await fixture(false,false,true);
+    const [task]=await claimDue(db,owner,id);
+    await db.query("UPDATE routines SET schedule_version=2 WHERE id=$1",[id]);
+    await revision();
+    expect(await revokeRoutine(db,randomUUID(),id,2)).toBeNull();
+    expect(await revokeRoutine(db,owner,id,1)).toBeNull();
+    expect(await revokeRoutine(db,owner,id,2)).toEqual({enabled:false,version:3});
+    expect((await db.query("SELECT status FROM approvals WHERE user_id=$1",[owner])).rows).toEqual([{status:"REVOKED"},{status:"REVOKED"}]);
+    expect(await claimHistory(db,owner)).toMatchObject({task,next:"BLOCKED"});
+    expect(await setRoutineEnabled(db,owner,id,3,true)).toBeNull();
+  });
   it("preserves progress across pause, rejects stale commands and audits by type",async()=>{
     const {owner,id}=await fixture();
     await claimDue(db,owner,id);

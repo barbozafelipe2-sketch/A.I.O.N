@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { RoutineDesk } from "./features/routines/RoutineDesk.js";
 import { MissionDesk } from "./features/missions/MissionDesk.js";
 import { MissionProofPane } from "./features/missions/MissionProofPane.js";
 import { ProjectsPane } from "./features/projects/ProjectsPane.js";
@@ -7,13 +8,15 @@ import { PersistentChat } from "./features/chat/PersistentChat.js";
 import { readSession, type SessionState } from "./features/session-state.js";
 
 function Workspace({userId,csrfToken,missionProofEnabled}:{userId:string;csrfToken:string;missionProofEnabled?:boolean}){
-  const [focus,setFocus]=useState<"chat"|"projects"|"missions">("chat");
+  const [focus,setFocus]=useState<"chat"|"projects"|"missions"|"routines">("chat");
   return <div className="w-full space-y-4">
-    <nav aria-label="Área do A.I.O.N." className="flex justify-center gap-3">
+    <nav aria-label="Área do A.I.O.N." className="flex flex-wrap justify-center gap-3">
       <button type="button" aria-pressed={focus==="chat"} onClick={()=>setFocus("chat")}>Chat</button>
       <button type="button" aria-pressed={focus==="projects"} onClick={()=>setFocus("projects")}>Projetos</button>
       <button type="button" aria-pressed={focus==="missions"} onClick={()=>setFocus("missions")}>Missões</button>
+      <button type="button" aria-pressed={focus==="routines"} onClick={()=>setFocus("routines")}>Rotinas</button>
     </nav>
+    {focus==="routines"&&<RoutineDesk csrfToken={csrfToken}/>}
     <div hidden={focus!=="chat"}><PersistentChat userId={userId} csrfToken={csrfToken}/></div>
     {focus==="projects"&&<ProjectsPane csrfToken={csrfToken}/>}
     {focus==="missions"&&<><MissionDesk csrfToken={csrfToken}/>{missionProofEnabled&&<MissionProofPane/>}</>}

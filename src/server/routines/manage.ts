@@ -114,3 +114,29 @@ export async function manageRoutine(pool:AuthPool,owner:string,id:string|null,ac
     throw error;
   }finally{db.release();}
 }
+
+// Stop future admissions and invalidate outstanding activation grants, including
+// older revisions whose tasks may already be queued. Never erase audit evidence.
+export async function revokeRoutine(pool:AuthPool,owner:string,id:string,expectedVersion:number){
+  const db=await pool.connect();
+  try{
+    await db.query("BEGIN");
+    const {rows:[row]}=await db.query<{version:number}>(`SELECT r.version FROM routines r
+      JOIN users u ON u.id=r.user_id WHERE r.user_id=$1 AND r.id=$2 AND r.version=$3
+      AND u.status='ACTIVE' AND r.project_id IS NULL AND r.budget_microusd=0
+      FOR UPDATE OF r FOR SHARE OF u`,[owner,id,expectedVersion]);
+    if(!row){await db.query("ROLLBACK");return null;}
+    const changed=await db.query(`UPDATE approvals a SET status='REVOKED',version=a.version+1
+      FROM routine_versions v WHERE v.user_id=$1 AND v.routine_id=$2 AND a.user_id=v.user_id
+      AND a.id=v.approval_ref AND a.action='ROUTINE_ACTIVATE' AND a.resource=v.id::text
+      AND a.status='APPROVED' RETURNING a.id`,[owner,id]);
+    if(!changed.rows.length){await db.query("ROLLBACK");return null;}
+    await db.query("UPDATE routines SET enabled=false,version=version+1,updated_at=clock_timestamp() WHERE id=$1",[id]);
+    await db.query(`INSERT INTO audit_events(user_id,actor_type,actor_id,event_type,resource_type,resource_id,safe_metadata,occurred_at)
+      VALUES($1,'USER',$2,'ROUTINE_GRANTS_REVOKED','ROUTINE',$3,$4,clock_timestamp())`,
+      [owner,owner,id,{revoked:changed.rows.length,version:row.version+1}]);
+    await db.query("COMMIT");
+    return {enabled:false,version:row.version+1};
+  }catch(error){await db.query("ROLLBACK").catch(()=>undefined);throw error;}
+  finally{db.release();}
+}
