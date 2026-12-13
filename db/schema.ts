@@ -828,6 +828,7 @@ export const routineVersions = pgTable(
       foreignColumns: [routines.userId, routines.id],
     }),
     uniqueIndex("routine_versions_routine_version_unique").on(t.routineId, t.versionNo),
+    uniqueIndex("routine_versions_owner_routine_id_unique").on(t.userId, t.routineId, t.id),
     check("routine_versions_version_positive", sql`${t.versionNo} > 0`),
     check("routine_versions_spec_hash_shape", sql`${t.specHash} ~ '^[0-9a-f]{64}$'`),
     check("routine_versions_spec_object", sql`jsonb_typeof(${t.spec}) = 'object'`),
@@ -842,6 +843,11 @@ export const occurrences = pgTable(
     userId: userId(),
     routineId: uuid("routine_id").notNull(),
     scheduleVersion: integer("schedule_version").notNull(),
+    // Nullable for existing rows; new writers must supply the whole identity.
+    routineVersionId: uuid("routine_version_id"),
+    occurrenceKind: varchar("occurrence_kind", { length: 16 })
+      .$type<"SCHEDULED" | "MANUAL" | "CONDITION" | "COALESCED">(),
+    timeIdentity: text("time_identity"),
     scheduledFor: timestamp("scheduled_for", { withTimezone: true }).notNull(),
     occurrenceKey: text("occurrence_key").notNull(),
     taskId: uuid("task_id"),
@@ -853,6 +859,21 @@ export const occurrences = pgTable(
   (t) => [
     uniqueIndex("occurrences_routine_key_unique").on(t.routineId, t.occurrenceKey),
     foreignKey({ columns: [t.routineId], foreignColumns: [routines.id] }),
+    foreignKey({
+      name: "occurrences_owner_routine_version_fk",
+      columns: [t.userId, t.routineId, t.routineVersionId],
+      foreignColumns: [routineVersions.userId, routineVersions.routineId, routineVersions.id],
+    }),
+    uniqueIndex("occurrences_scheduled_time_identity_unique")
+      .on(t.routineId, t.timeIdentity)
+      .where(sql`${t.occurrenceKind} = 'SCHEDULED'`),
+    check("occurrences_explicit_identity_complete", sql`(
+      ${t.routineVersionId} IS NULL AND ${t.occurrenceKind} IS NULL AND ${t.timeIdentity} IS NULL
+    ) OR (
+      ${t.routineVersionId} IS NOT NULL AND ${t.occurrenceKind} IS NOT NULL AND ${t.timeIdentity} IS NOT NULL
+      AND ${t.occurrenceKind} IN ('SCHEDULED', 'MANUAL', 'CONDITION', 'COALESCED')
+      AND ${t.timeIdentity} = btrim(${t.timeIdentity}) AND length(${t.timeIdentity}) BETWEEN 1 AND 256
+    )`),
   ],
 );
 
