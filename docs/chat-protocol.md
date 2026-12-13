@@ -18,3 +18,7 @@ Oversized input uses bounded map/reduce with byte coverage; semantic
 compression may lose details. Responses use numbered hashed segments.
 The browser polls visible active tasks and reads segment pages; live
 streaming and mobile real-browser homologation remain unverified.
+
+A history page marks long inline, file-backed and streamed content as
+deferred without embedding a text excerpt. The owner opens deferred content
+through the separate authenticated message endpoint.

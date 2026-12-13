@@ -19,3 +19,7 @@ and a Chromium executable through `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`. This
 runs real Chromium against synthetic session and HTTP fixtures, not an
 end-to-end proof of hosted login or a deployed worker. A missing browser fails
 the requested browser smoke instead of silently recording a pass.
+
+In the browser fixture, an authenticated user can refresh the recent proof
+list explicitly without leaving the selected proof. Neither viewing nor
+refreshing starts another mission, and there is no background polling.

@@ -17,18 +17,22 @@ export function MissionProofPane(){
   const [value,setValue]=useState(""),[notice,setNotice]=useState(""),[pending,setPending]=useState(false);
   const [proof,setProof]=useState<Proof|null>(null);
   const [recent,setRecent]=useState<Recent|null>(null),[recentFailed,setRecentFailed]=useState(false);
+  const [revision,setRevision]=useState(0);
   useEffect(()=>{
     const controller=new AbortController();
     void (async()=>{
       try{
         const res=await fetch("/api/v1/missions/proof-status",{credentials:"same-origin",cache:"no-store",signal:controller.signal});
+        if([401,403,404].includes(res.status)&&!controller.signal.aborted){
+          active.current?.abort();active.current=null;setProof(null);setPending(false);
+        }
         if(!res.ok)throw Error("MISSION_LIST_UNAVAILABLE");
         const parsed=recentResponse.parse(await res.json());
         if(!controller.signal.aborted)setRecent(parsed.data.items);
       }catch{if(!controller.signal.aborted)setRecentFailed(true);}
     })();
     return ()=>controller.abort();
-  },[]);
+  },[revision]);
   const active=useRef<AbortController|null>(null);
   useEffect(()=>()=>active.current?.abort(),[]);
   async function lookup(event:FormEvent<HTMLFormElement>){
@@ -70,6 +74,9 @@ export function MissionProofPane(){
     <h2 id="mission-proof-heading" className="text-lg font-semibold">Prova de missão</h2>
     <p className="text-sm text-slate-300">Acompanhe uma missão de teste existente. Esta tela não inicia tarefas.</p>
     <h3 className="mt-3 font-medium">Missões de teste recentes</h3>
+    <button type="button" className="rounded-lg border border-slate-500 px-3 py-2" disabled={recent===null&&!recentFailed}
+      onClick={()=>{setRecent(null);setRecentFailed(false);setRevision(previous=>previous+1);}}>Atualizar lista de provas</button>
+    {recent===null&&!recentFailed&&<p role="status">Consultando provas recentes…</p>}
     {recentFailed&&<p role="status">A lista está indisponível. Consulte pelo identificador se você o tiver.</p>}
     {recent&&!recent.length&&<p>Nenhuma missão de teste recente.</p>}
     {recent&&recent.length>0&&<ul className="space-y-1">{recent.map(item=><li key={item.id}>

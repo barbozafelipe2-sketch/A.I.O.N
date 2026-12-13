@@ -27,7 +27,7 @@ test("Project history stays read-only; authenticated project changes require exp
     page.setDefaultTimeout(7000);
     let listMode="closed",holdAlpha=false,authenticated=false,missionProofEnabled=false;
     const renames=[],archives=[];
-    let proofCompleted=false;
+    let proofCompleted=false,showSecondProof=false;
     let createdVersion=1;
     const created="3a155bf5-9528-4966-8524-7472c9fb741d",writes=[];
     const methods=[];
@@ -38,7 +38,10 @@ test("Project history stays read-only; authenticated project changes require exp
       const url=new URL(route.request().url());methods.push(route.request().method());
       if(url.pathname==="/api/session")return route.fulfill(authenticated?json({user:{id:alpha},csrfToken:"fixture-csrf",missionProofEnabled}):{status:401,body:""});
       if(url.pathname==="/api/v1/missions/proof-status")
-        return route.fulfill(json({items:[{id:alpha,createdAt:"2026-12-01T00:00:00.000Z"}]}));
+        return route.fulfill(json({items:[
+          ...(showSecondProof?[{id:beta,createdAt:"2026-12-02T00:00:00.000Z"}]:[]),
+          {id:alpha,createdAt:"2026-12-01T00:00:00.000Z"},
+        ]}));
       if(url.pathname==="/api/v1/missions/"+alpha+"/proof-status")
         return route.fulfill(json({version:3,status:proofCompleted?"COMPLETED":"BLOCKED",completed:["READ"],timeline:[{step:"READ",committedAt:"2026-12-01T00:00:00.000Z"}],verified:false,guidance:proofCompleted?"REVIEW_PROOF":"READMIT_FROM_CURRENT_SOURCE"}));
       if(url.pathname.startsWith("/api/v1/missions/"))return route.fulfill({status:404,body:""});
@@ -194,6 +197,11 @@ test("Project history stays read-only; authenticated project changes require exp
     await recent.click();
     await page.getByText("Estado: Bloqueada.").waitFor();
     await page.getByText(/A origem mudou/).waitFor();
+    assert.equal(await page.getByRole("button",{name:/Prova 83722be5/}).count(),0);
+    showSecondProof=true;
+    await page.getByRole("button",{name:"Atualizar lista de provas"}).click();
+    await page.getByRole("button",{name:/Prova 83722be5/}).waitFor();
+    await page.getByText("Estado: Bloqueada.").waitFor();
     assert.equal(await page.getByRole("list",{name:"Etapas registradas"}).locator("time").getAttribute("datetime"),"2026-12-01T00:00:00.000Z");
     proofCompleted=true;
     await consult.click();

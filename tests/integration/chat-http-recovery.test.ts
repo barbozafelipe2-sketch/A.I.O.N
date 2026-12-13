@@ -99,4 +99,22 @@ describe.runIf(enabled)("Phase 02 HTTP admission through recovered durable recei
       expect(calls).toBe(1);
     }finally{fixture.pool=db;await reopened.end();}
   });
+  it("does not return excerpts from deferred private messages until the owner opens them",async()=>{
+    const http=(req:Request)=>handler(req,{waitUntil:()=>{}} as unknown as Parameters<typeof handler>[1]);
+    await db.query("INSERT INTO conversations(user_id,kind) VALUES($1,'MAIN') ON CONFLICT(user_id) WHERE kind='MAIN' DO NOTHING",[fixture.owner]);
+    const {rows:[conversation]}=await db.query<{id:string}>("SELECT id FROM conversations WHERE user_id=$1 AND kind='MAIN'",[fixture.owner]);
+    const id=randomUUID(),text="PRIVATE_DEFERRED_FIXTURE "+"x".repeat(4200);
+    await db.query("INSERT INTO messages(id,user_id,conversation_id,role,status,seq,content_text) VALUES($1,$2,$3,'USER','RECEIVED',1000,$4)",[id,fixture.owner,conversation!.id,text]);
+    const path="/api/v1/chat/messages";
+    const latest=await http(input("owner","GET",path));
+    const body=await latest.text();
+    expect(latest.status).toBe(200);
+    expect(body).not.toContain("PRIVATE_DEFERRED_FIXTURE");
+    expect(JSON.parse(body)).toMatchObject({data:{messages:expect.arrayContaining([
+      expect.objectContaining({id,preview:null,contentText:null,contentDeferred:true}),
+    ])}});
+    const open=path+"/"+id+"/content";
+    expect((await http(input("other","GET",open))).status).toBe(404);
+    expect(await (await http(input("owner","GET",open))).json()).toMatchObject({data:{text}});
+  });
 });
