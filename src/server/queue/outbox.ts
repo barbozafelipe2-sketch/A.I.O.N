@@ -1,0 +1,90 @@
+import type {AuthClient,AuthPool} from "../auth/identity.js";
+import {appendConversationEvent,lockConversation} from "../chat/events.js";
+type Wake={schemaVersion:1;eventId:string;taskId:string;expectedVersion:number;environment:"test"|"staging"|"production"};
+type Claim={id:string;userId:string;eventKey:string;claimUntil:string;wake:Wake};
+async function tx<T>(pool:AuthPool,fn:(db:AuthClient)=>Promise<T>):Promise<T>{
+  const db=await pool.connect();try{await db.query("BEGIN");const result=await fn(db);await db.query("COMMIT");return result;}
+  catch(e){await db.query("ROLLBACK").catch(()=>undefined);throw e;}finally{db.release();}
+}
+/** Candidate publisher; transport receives only identity/version metadata.
+ * Consumer must load actual state, not trust a wake as authorization.
+ * Publication acknowledgement means delivery accepted, not task completed.
+ */
+export class ChatOutbox{
+  constructor(private readonly pool:AuthPool,private readonly environment:Wake["environment"]){}
+  async claim(userId:string):Promise<Claim|null>{
+    return tx(this.pool,async db=>{
+      const {rows:[row]}=await db.query<{id:string;event_key:string;aggregate_id:string;version:number;claim_until:string}>(`
+        WITH candidate AS (
+          SELECT o.id,t.version FROM outbox o JOIN tasks t ON t.user_id=o.user_id AND t.id=o.aggregate_id
+          WHERE o.user_id=$1 AND o.event_type IN ('CHAT_ACCEPTED','CHAT_WAKE')
+            AND o.published_at IS NULL AND o.available_at<=clock_timestamp()
+            AND (o.claimed_until IS NULL OR o.claimed_until<=clock_timestamp())
+            AND t.kind='CHAT' AND t.status='QUEUED' AND t.available_at<=clock_timestamp()
+            AND t.cancel_requested_at IS NULL AND t.pause_requested_at IS NULL
+          ORDER BY t.priority,t.deadline_at NULLS LAST,t.created_at,o.created_at,o.id
+          LIMIT 1 FOR UPDATE OF o SKIP LOCKED
+        )
+        UPDATE outbox o SET claimed_until=clock_timestamp()+interval '30 seconds',delivery_count=delivery_count+1
+        FROM candidate c WHERE o.id=c.id
+        RETURNING o.id,o.event_key,o.aggregate_id,c.version,o.claimed_until::text AS claim_until
+      `,[userId]);
+      if(!row)return null;
+      return {id:row.id,userId,eventKey:row.event_key,claimUntil:row.claim_until,
+        wake:{schemaVersion:1,eventId:row.id,taskId:row.aggregate_id,expectedVersion:row.version,environment:this.environment}};
+    });
+  }
+  async acknowledge(claim:Claim):Promise<boolean>{
+    const {rows}=await this.pool.query(`
+      UPDATE outbox SET published_at=clock_timestamp(),claimed_until=NULL,last_error=NULL
+      WHERE id=$1 AND user_id=$2 AND event_key=$3 AND claimed_until=$4::timestamptz
+      AND claimed_until>clock_timestamp() AND published_at IS NULL RETURNING id
+    `,[claim.id,claim.userId,claim.eventKey,claim.claimUntil]);
+    return rows.length===1;
+  }
+  async publishOne(userId:string,send:(wake:Wake)=>Promise<{accepted:boolean}>){
+    const claim=await this.claim(userId);if(!claim)return "EMPTY" as const;
+    try{
+      const result=await send(claim.wake);
+      if(!result.accepted)throw Error("WAKE_NOT_ACCEPTED");
+      return await this.acknowledge(claim)?"PUBLISHED" as const:"REDELIVERY_POSSIBLE" as const;
+    }catch{
+      // Do not assume delivery failed; replay uses the original event identity.
+      await this.pool.query("UPDATE outbox SET last_error='DELIVERY_UNCERTAIN' WHERE id=$1 AND user_id=$2 AND claimed_until=$3::timestamptz AND published_at IS NULL",[claim.id,userId,claim.claimUntil]);
+      return "REDELIVERY_POSSIBLE" as const;
+    }
+  }
+}
+/** An expired hosted chat lease is recoverable only when no operation has
+ * reached the execution protocol. Anything else enters reconciliation.
+ * Internal fixture workers are deliberately excluded.
+ */
+export async function recoverExpiredChat(pool:AuthPool,userId:string,taskId:string){
+  return tx(pool,async db=>{
+    const {rows:[scope]}=await db.query<{conversation_id:string}>("SELECT conversation_id FROM tasks WHERE user_id=$1 AND id=$2 AND kind='CHAT'",[userId,taskId]);
+    if(!scope?.conversation_id||!await lockConversation(db,userId,scope.conversation_id))return "STALE" as const;
+    const {rows:[task]}=await db.query<{version:number}>(`
+      SELECT version FROM tasks WHERE user_id=$1 AND id=$2 AND kind='CHAT' AND conversation_id=$3
+      AND status='RUNNING' AND lease_owner LIKE 'aion-chat-%' AND lease_until<=clock_timestamp() FOR UPDATE
+    `,[userId,taskId,scope.conversation_id]);
+    if(!task)return "STALE" as const;
+    const {rows:[evidence]}=await db.query<{has_operations:boolean}>("SELECT EXISTS(SELECT 1 FROM operations WHERE user_id=$1 AND task_id=$2) AS has_operations",[userId,taskId]);
+    // Conservatively reconcile even confirmed/prepared operations until the
+    // coordinator has checked their receipts and reservations.
+    const next=evidence?.has_operations===false?"QUEUED":"RECONCILING";
+    const {rows:[updated]}=await db.query<{version:number;cancel_requested_at:Date|null;pause_requested_at:Date|null}>(`
+      UPDATE tasks SET status=$3::varchar,reason_code=$4,lease_owner=NULL,lease_until=NULL,fence=fence+1,
+        version=version+1,updated_at=clock_timestamp()
+      WHERE user_id=$1 AND id=$2 RETURNING version,cancel_requested_at,pause_requested_at
+    `,[userId,taskId,next,next==="QUEUED"?"LEASE_EXPIRED_NO_OPERATION":"EFFECT_RECONCILIATION_REQUIRED"]);
+    if(!updated)throw Error("RECOVERY_LOST_TASK");
+    await db.query("UPDATE steps SET status=$3::varchar,lease_owner=NULL,lease_until=NULL,fence=fence+1,version=version+1 WHERE user_id=$1 AND task_id=$2 AND status='RUNNING'",[userId,taskId,next==="QUEUED"?"READY":"RECONCILING"]);
+    if(next==="QUEUED"&&!updated.cancel_requested_at&&!updated.pause_requested_at){
+      const key="CHAT_WAKE:"+taskId+":"+updated.version;
+      await db.query("INSERT INTO outbox(user_id,event_type,aggregate_id,event_key,payload) VALUES($1,'CHAT_WAKE',$2,$3,$4::jsonb) ON CONFLICT(event_key) DO NOTHING",[userId,taskId,key,JSON.stringify({schemaVersion:1,taskId,expectedVersion:updated.version})]);
+    }
+    await appendConversationEvent(db,{userId,conversationId:scope.conversation_id,eventType:next==="QUEUED"?"TASK_RECOVERED":"TASK_RECONCILING",entityId:taskId,entityVersion:updated.version});
+    await db.query("INSERT INTO audit_events(user_id,actor_type,event_type,resource_type,resource_id,safe_metadata,occurred_at) VALUES($1,'SYSTEM','CHAT_LEASE_RECOVERY','TASK',$2,$3::jsonb,clock_timestamp())",[userId,taskId,JSON.stringify({status:next,version:updated.version})]);
+    return next;
+  });
+}

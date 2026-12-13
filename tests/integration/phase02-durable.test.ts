@@ -7,6 +7,7 @@ import {makeChatHistory} from "../../src/server/chat/history.js";
 import {readConversationEvents} from "../../src/server/chat/events.js";
 import {createInternalMission,claimInternalMission,finishInternalStep} from "../../src/server/queue/internal-mission.js";
 import {PostgresControls} from "../../src/server/budget/postgres-controls.js";
+import {ChatOutbox,recoverExpiredChat} from "../../src/server/queue/outbox.js";
 
 const enabled=process.env.AION_AUTH_DB_TEST==="1";
 const url=process.env.DATABASE_URL;
@@ -14,7 +15,7 @@ if(enabled&&(!url||!/^postgres:\/\/postgres:ci-password@localhost:5432\/aion_ci$
 type Pool=AuthPool&{end():Promise<void>};
 const {Pool:Pg}=createRequire(import.meta.url)("pg") as {Pool:new(o:{connectionString:string})=>Pool};
 const owner=randomUUID(),other=randomUUID();
-let db:Pool,sourceId:string,conversationId:string;
+let db:Pool,sourceId:string,conversationId:string,chatTaskId:string;
 describe.runIf(enabled)("Phase 02 durable private slice",()=>{
   beforeAll(async()=>{
     db=new Pg({connectionString:url!});
@@ -31,7 +32,7 @@ describe.runIf(enabled)("Phase 02 durable private slice",()=>{
     const a=await send(req("one two three"));
     expect(a.status).toBe(202);
     const body=await a.json() as {messageId:string;taskId:string};
-    sourceId=body.messageId;
+    sourceId=body.messageId;chatTaskId=body.taskId;
     expect(await (await send(req("one two three"))).json()).toEqual(body);
     expect((await send(req("changed"))).status).toBe(409);
     const read=(id:string)=>makeChatHistory({db,cursorKey:Buffer.alloc(32,7),authenticate:async()=>({userId:id})})(new Request("https://aion.test/api/v1/chat/messages"));
@@ -41,6 +42,25 @@ describe.runIf(enabled)("Phase 02 durable private slice",()=>{
     expect(theirs.messages).toHaveLength(0);
     expect((await readConversationEvents(db,{userId:other,conversationId,after:0,limit:20})).kind).toBe("NOT_FOUND");
     expect((await readConversationEvents(db,{userId:owner,conversationId,after:0,limit:20})).kind).toBe("PAGE");
+  });
+  it("replays the same wake after lost acknowledgement and recovers a safe expired chat lease",async()=>{
+    const a=new ChatOutbox(db,"test"),b=new ChatOutbox(db,"test");
+    const first=await a.claim(owner);expect(first?.wake.taskId).toBe(chatTaskId);
+    expect(await b.claim(owner)).toBeNull();
+    await db.query("UPDATE outbox SET claimed_until=clock_timestamp()-interval '1 second' WHERE id=$1",[first!.id]);
+    const second=await b.claim(owner);
+    expect(second?.wake).toEqual(first?.wake);
+    expect(await a.acknowledge(first!)).toBe(false);
+    expect(await b.acknowledge(second!)).toBe(true);
+    expect(await a.claim(owner)).toBeNull();
+    await db.query("UPDATE tasks SET status='RUNNING',lease_owner='aion-chat-dead-worker',lease_until=clock_timestamp()-interval '1 second' WHERE id=$1",[chatTaskId]);
+    const recover=await Promise.all([recoverExpiredChat(db,owner,chatTaskId),recoverExpiredChat(db,owner,chatTaskId)]);
+    expect(recover.sort()).toEqual(["QUEUED","STALE"]);
+    const wake=await a.claim(owner);expect(wake?.wake.taskId).toBe(chatTaskId);
+    expect(wake?.wake.expectedVersion).toBeGreaterThan(first!.wake.expectedVersion);
+    expect(await a.acknowledge(wake!)).toBe(true);
+    const {rows:[n]}=await db.query<{n:number}>("SELECT count(*)::int AS n FROM outbox WHERE aggregate_id=$1 AND event_type='CHAT_WAKE'",[chatTaskId]);
+    expect(n?.n).toBe(1);
   });
   it("recovers interrupted mission lease, rejects stale worker and commits one result",async()=>{
     await expect(createInternalMission(db,other,sourceId)).rejects.toThrow("SOURCE_NOT_FOUND");
