@@ -76,3 +76,8 @@ jobs:
         env:
           AION_AUTH_DB_TEST: "1"
         run: npm exec -- vitest run --no-file-parallelism tests/integration/postgres-auth.test.ts tests/integration/phase02-durable.test.ts tests/integration/durable-dispatch.test.ts tests/integration/chat-executor.test.ts tests/integration/chat-http-recovery.test.ts tests/integration/chat-process-recovery.test.ts tests/integration/projects-postgres.test.ts tests/integration/project-recall.test.ts tests/integration/uploads.test.ts
+
+      - name: VIGIA routine, offline and process interruption checks
+        env:
+          AION_AUTH_DB_TEST: "1"
+        run: npm exec -- vitest run --no-file-parallelism tests/integration/routine-claim.test.ts tests/integration/vigia-offline.test.ts tests/integration/vigia-interruptions.test.ts

@@ -93,6 +93,13 @@ export class PostgresControls {
   async releaseBeforeDispatch(userId:string,reservationId:string):Promise<void>{
     await tx(this.pool,async db=>{
       await lockControl(db,userId);
+      await releaseLockedHold(db,userId,reservationId);
+    });
+  }
+}
+
+/** Caller owns the system_controls row lock for this owner and transaction. */
+export async function releaseLockedHold(db:AuthClient,userId:string,reservationId:string){
       const {rows:[r]}=await db.query<LockRow>("SELECT id,amount_microusd,status,pricing_version,attempt_no,operation_id FROM budget_reservations WHERE user_id=$1 AND id=$2",[userId,reservationId]);
       if(!r)throw Error("RESERVATION_MISSING");
       if(r.status==="RELEASED")return;
@@ -113,6 +120,4 @@ export class PostgresControls {
       if(released.length!==1)throw Error("RESERVATION_NOT_HELD");
       await db.query("UPDATE operations SET status='NOT_EXECUTED',version=version+1 WHERE user_id=$1 AND id=$2 AND status='PREPARED'",[userId,r.operation_id]);
       await db.query("INSERT INTO audit_events(user_id,actor_type,event_type,resource_type,resource_id,occurred_at) VALUES($1,'SYSTEM','BUDGET_RELEASED','RESERVATION',$2,clock_timestamp())",[userId,r.id]);
-    });
-  }
-}
+ }

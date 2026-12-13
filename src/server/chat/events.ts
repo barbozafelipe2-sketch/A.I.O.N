@@ -5,7 +5,7 @@ type EventDb = {
 type ConversationEvent = {
   eventSeq: number;
   eventType: "MESSAGE_RECEIVED" | "TASK_QUEUED" | "TASK_RUNNING" |
-    "TASK_COMPLETED" | "MESSAGE_COMPLETED" | "SEGMENT_COMMITTED" | "TASK_RECOVERED" | "TASK_RECONCILING" | "MESSAGE_PARTIAL" | "TASK_PARTIAL" | "TASK_WAITING_BUDGET";
+    "TASK_COMPLETED" | "MESSAGE_COMPLETED" | "SEGMENT_COMMITTED" | "TASK_BLOCKED" | "TASK_RECOVERED" | "TASK_RECONCILING" | "MESSAGE_PARTIAL" | "TASK_PARTIAL" | "TASK_WAITING_BUDGET";
   entityId: string;
   entityVersion: number;
   createdAt: Date;
@@ -66,3 +66,4 @@ export async function readConversationEvents(db: EventDb, input: {
   }
   return { kind: "PAGE", events, after: lastSeq, hasMore: rows.length > input.limit } as const;
 }
+
