@@ -179,13 +179,23 @@ export async function finishInternalStep(pool:AuthPool,claim:Claim){
 type MissionState="QUEUED"|"RUNNING"|"PAUSED"|"BLOCKED"|"COMPLETED"|"CANCELLED";
 type MissionAction="PAUSE"|"RESUME"|"CANCEL";
 
+/** Discovery view is deliberately bounded and excludes source or result data. */
+export async function listInternalMissions(pool:AuthPool,ownerId:string){
+  const {rows}=await pool.query<{id:string;createdAt:Date}>(`
+    SELECT t.id,t.created_at AS "createdAt" FROM tasks t JOIN users u ON u.id=t.user_id AND u.status='ACTIVE'
+    WHERE t.user_id=$1 AND t.kind='MISSION' AND t.authorized_scope->>'kind'=$2
+    ORDER BY t.created_at DESC,t.id DESC LIMIT 12
+  `,[ownerId,kind]);
+  return rows;
+}
+
 /** Private fixture progress only; use the authenticated owner identity, never a body-supplied ID. */
 export async function readInternalMission(pool:AuthPool,ownerId:string,taskId:string){
   const {rows}=await pool.query<{status:MissionState;version:number;result_ref:string|null;result_version:number|null;reason_code:string|null;
-    step_key:Key|null;checkpoint_id:string|null;manifest_ref:string|null}>(`
-    SELECT t.status,t.version,t.result_ref,t.result_version,t.reason_code,s.step_key,s.checkpoint_id,s.manifest_ref
+    step_key:Key|null;checkpoint_id:string|null;manifest_ref:string|null;committed_at:Date|null}>(`
+    SELECT t.status,t.version,t.result_ref,t.result_version,t.reason_code,s.step_key,s.checkpoint_id,s.manifest_ref,s.committed_at
     FROM tasks t LEFT JOIN LATERAL (
-      SELECT s.step_key,c.id AS checkpoint_id,c.manifest_ref
+      SELECT s.step_key,c.id AS checkpoint_id,c.manifest_ref,c.created_at AS committed_at
       FROM plan_versions p JOIN steps s ON s.user_id=p.user_id AND s.task_id=p.task_id AND s.plan_version_id=p.id
       JOIN checkpoints c ON c.user_id=s.user_id AND c.task_id=s.task_id AND c.plan_version_id=s.plan_version_id AND c.step_id=s.id
         AND c.id::text=s.checkpoint_ref AND c.id::text=s.output_ref AND c.fence=s.fence AND c.checkpoint_no=1
@@ -197,10 +207,10 @@ export async function readInternalMission(pool:AuthPool,ownerId:string,taskId:st
   `,[ownerId,taskId,kind]);
   const task=rows[0];
   if(!task)return null;
-  const completed:Key[]=[];let sourceHash:string|undefined,words:number|undefined,proof=false;
+  const completed:Key[]=[],timeline:{step:Key;committedAt:string}[]=[];let sourceHash:string|undefined,words:number|undefined,proof=false;
   for(const key of keys){
     const checkpoint=rows.find(row=>row.step_key===key);
-    if(!checkpoint?.manifest_ref)break;
+    if(!checkpoint?.manifest_ref||!checkpoint.committed_at||!Number.isFinite(checkpoint.committed_at.getTime()))break;
     let parsed:unknown;
     try{parsed=JSON.parse(checkpoint.manifest_ref);}catch{break;}
     if(!parsed||typeof parsed!=="object"||Array.isArray(parsed))break;
@@ -212,12 +222,13 @@ export async function readInternalMission(pool:AuthPool,ownerId:string,taskId:st
     else if(manifest.words!==words||manifest.verified!==true)break;
     if(key==="VERIFY")proof=checkpoint.checkpoint_id===task.result_ref;
     completed.push(key);
+    timeline.push({step:key,committedAt:checkpoint.committed_at.toISOString()});
   }
   const verified=task.status==="COMPLETED"&&task.result_version===1&&proof;
   const guidance=task.status==="COMPLETED"&&!verified?"REVIEW_PROOF":
     task.status==="BLOCKED"&&task.reason_code==="MISSION_SOURCE_CHANGED"?"READMIT_FROM_CURRENT_SOURCE":
     task.status==="BLOCKED"?"REVIEW_PROOF":null;
-  return {status:task.status,version:task.version,completed,verified,guidance};
+  return {status:task.status,version:task.version,completed,timeline,verified,guidance};
 }
 
 /** Only the DB-only proof supports immediate revocation: its task lock serializes

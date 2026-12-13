@@ -71,3 +71,12 @@ select a different source. This is not a public mission submission route.
 Disabling an account prevents new private proof admissions, claims, status
 reads, and controls. An already leased step will park without a checkpoint
 if the account is disabled before commit. No hosted retries are added.
+
+When that same status gate is enabled, the private proof pane can discover up
+to 12 recently admitted proof missions from the authenticated active account.
+The read-only list exposes identifiers and creation timestamps only. Chat
+tasks, source data, result data and other accounts remain out of scope.
+
+The proof view shows a timestamp for each validated checkpoint. A terminal
+task whose evidence fails verification is labelled as ended without verified
+proof, never as a verified completion. No checkpoint payload is shown.

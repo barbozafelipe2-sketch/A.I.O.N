@@ -26,6 +26,7 @@ test("Project history stays read-only; authenticated project changes require exp
     page.setDefaultTimeout(7000);
     let listMode="closed",holdAlpha=false,authenticated=false,missionProofEnabled=false;
     const renames=[],archives=[];
+    let proofCompleted=false;
     let createdVersion=1;
     const created="3a155bf5-9528-4966-8524-7472c9fb741d",writes=[];
     const methods=[];
@@ -35,8 +36,10 @@ test("Project history stays read-only; authenticated project changes require exp
     await page.route("**/api/**",async route=>{
       const url=new URL(route.request().url());methods.push(route.request().method());
       if(url.pathname==="/api/session")return route.fulfill(authenticated?json({user:{id:alpha},csrfToken:"fixture-csrf",missionProofEnabled}):{status:401,body:""});
+      if(url.pathname==="/api/v1/missions/proof-status")
+        return route.fulfill(json({items:[{id:alpha,createdAt:"2026-12-01T00:00:00.000Z"}]}));
       if(url.pathname==="/api/v1/missions/"+alpha+"/proof-status")
-        return route.fulfill(json({status:"BLOCKED",completed:["READ"],verified:false,guidance:"READMIT_FROM_CURRENT_SOURCE"}));
+        return route.fulfill(json({status:proofCompleted?"COMPLETED":"BLOCKED",completed:["READ"],timeline:[{step:"READ",committedAt:"2026-12-01T00:00:00.000Z"}],verified:false,guidance:proofCompleted?"REVIEW_PROOF":"READMIT_FROM_CURRENT_SOURCE"}));
       if(url.pathname.startsWith("/api/v1/missions/"))return route.fulfill({status:404,body:""});
       if(url.pathname==="/api/v1/chat/messages")return route.fulfill(json({conversationId:null,messages:[],nextCursor:null,admissionEnabled:true}));
       if(url.pathname==="/api/v1/projects"){
@@ -179,15 +182,21 @@ test("Project history stays read-only; authenticated project changes require exp
     assert.equal(await page.getByRole("button",{name:"Prova de missão"}).count(),0);
     missionProofEnabled=true;await page.reload();
     await page.getByRole("button",{name:"Prova de missão"}).click();
+    const recent=page.getByRole("button",{name:/Prova 24a1925b/});
+    await recent.waitFor();
     const marker=methods.length;
     const mission=page.getByRole("textbox",{name:"Identificador da missão"});
     const consult=page.getByRole("button",{name:"Consultar prova"});
     await mission.fill("invalid");await consult.click();
     await page.getByText("Informe um identificador de missão válido.").waitFor();
     assert.equal(methods.length,marker);
-    await mission.fill(alpha);await consult.click();
+    await recent.click();
     await page.getByText("Estado: Bloqueada.").waitFor();
     await page.getByText(/A origem mudou/).waitFor();
+    assert.equal(await page.getByRole("list",{name:"Etapas registradas"}).locator("time").getAttribute("datetime"),"2026-12-01T00:00:00.000Z");
+    proofCompleted=true;
+    await consult.click();
+    await page.getByText("Estado: Encerrada sem prova verificada.").waitFor();
     await mission.fill(beta);
     assert.equal(await page.getByText("Estado: Bloqueada.").count(),0);
     await consult.click();
