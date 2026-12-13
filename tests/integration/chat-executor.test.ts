@@ -5,6 +5,7 @@ import type {AuthPool} from "../../src/server/auth/identity.js";
 import {BlobJournal} from "../../src/server/journal/blob-journal.js";
 import {ChatExecutor} from "../../src/server/queue/chat-executor.js";
 import {ChatOutbox} from "../../src/server/queue/outbox.js";
+import {resumePreEffect} from "../../src/server/queue/pre-effect-recovery.js";
 import {makeChatAdmission} from "../../src/server/chat/admission.js";
 import {makeChatRevision} from "../../src/server/chat/revisions.js";
 import {makeChatHistory} from "../../src/server/chat/history.js";
@@ -25,8 +26,8 @@ const driver={get:async(k:string)=>blobs.get(k)??null,set:async(k:string,v:strin
 const journal=new BlobJournal(driver);
 const cfg={environment:"test" as const,ownerId:owner,slotVersion:"fixture",outputBudget:100,timeoutMs:1000,price,
   limits:{dailyLimitMicrousd:1000,monthlyLimitMicrousd:1000,missionLimitMicrousd:1000},homologated:true};
-function executor(pool:AuthPool){
-  return new ChatExecutor(pool,journal,{...cfg,autoContinue:continuation,autoChunk:chunking,contextBytes:chunking?8192:24000,limits:chunking?{dailyLimitMicrousd:10000,monthlyLimitMicrousd:10000,missionLimitMicrousd:10000}:cfg.limits},permit=>({
+function executor(pool:AuthPool,overrideLimits?:typeof cfg.limits){
+  return new ChatExecutor(pool,journal,{...cfg,autoContinue:continuation,autoChunk:chunking,contextBytes:chunking?8192:24000,limits:overrideLimits??(chunking?{dailyLimitMicrousd:10000,monthlyLimitMicrousd:10000,missionLimitMicrousd:10000}:cfg.limits)},permit=>({
     getCapabilities:async()=>({supportsCancellation:false,supportedEfforts:[]}),
     estimateMaxCost:async()=>({currency:"USD",maximumMicros:100}),
     normalizeUsage:()=>undefined,cancel:async()=>"UNSUPPORTED",
@@ -163,6 +164,34 @@ describe.runIf(enabled)("Durable chat executor: no provider network",()=>{
     expect(cost?.n).toBe(2);expect(Number(cost?.total)).toBe(40);
     const outsider=makeChatRevision({pool:db,authenticate:async()=>({userId:randomUUID(),csrfValid:true})});
     expect((await outsider(req(editBody),original.messageId,"EDIT")).status).toBe(404);
+  },30000);
+
+  it("parks a continuation before dispatch when funds run out and resumes the same prepared operation",async()=>{
+    continuation=true;chunking=false;failReceipt=false;
+    const limits={dailyLimitMicrousd:10000,monthlyLimitMicrousd:10000,missionLimitMicrousd:10000};
+    const low={dailyLimitMicrousd:1,monthlyLimitMicrousd:1,missionLimitMicrousd:1};
+    const accept=makeChatAdmission({pool:db,authenticate:async()=>({userId:owner,csrfValid:true})});
+    const res=await accept(new Request("https://example.test/api/v1/chat/messages",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({clientMessageId:randomUUID(),text:"Budget continuation proof"})}));
+    expect(res.status).toBe(202);const {taskId}=await res.json() as {taskId:string};
+    const outbox=new ChatOutbox(db,"test"),a=executor(db,limits),before=calls;
+    const first=await outbox.claim(owner);expect(first?.wake.taskId).toBe(taskId);
+    expect(await a.consume(first!.wake)).toBe("CONTINUE_QUEUED");
+    const second=await outbox.claim(owner);expect(second?.wake.taskId).toBe(taskId);
+    expect(await executor(db,low).consume(second!.wake)).toBe("WAITING_BUDGET");expect(calls-before).toBe(1);
+    const {rows:[held]}=await db.query<{id:string;result_ref:string;status:string;active_plan_version:number}>("SELECT id,result_ref,status,active_plan_version FROM tasks WHERE id=$1",[taskId]);
+    expect(held?.status).toBe("WAITING_BUDGET");expect(held?.active_plan_version).toBe(2);
+    const {rows:[prior]}=await db.query<{id:string;n:number}>("SELECT o.id,(SELECT count(*)::int FROM operation_attempts a WHERE a.operation_id=o.id) AS n FROM operations o JOIN steps s ON s.id=o.step_id WHERE o.task_id=$1 AND s.step_key='brain:2'",[taskId]);
+    expect(prior?.n).toBe(0);
+    expect(await resumePreEffect(db,owner,taskId,low)).toBe(false);
+    const resumes=await Promise.all([resumePreEffect(db,owner,taskId,limits),resumePreEffect(db,owner,taskId,limits)]);
+    expect(resumes.filter(Boolean)).toHaveLength(1);
+    expect(await a.consume(second!.wake)).toBe("STALE");
+    const wake=await outbox.claim(owner);expect(wake?.wake.taskId).toBe(taskId);
+    expect(await a.consume(wake!.wake)).toBe("COMPLETED");expect(calls-before).toBe(2);
+    const {rows:[final]}=await db.query<{status:string;result_ref:string;active_plan_version:number}>("SELECT status,result_ref,active_plan_version FROM tasks WHERE id=$1",[taskId]);
+    expect(final).toMatchObject({status:"COMPLETED",result_ref:held!.result_ref,active_plan_version:2});
+    const {rows:[after]}=await db.query<{id:string;n:number}>("SELECT o.id,(SELECT count(*)::int FROM operation_attempts a WHERE a.operation_id=o.id) AS n FROM operations o JOIN steps s ON s.id=o.step_id WHERE o.task_id=$1 AND s.step_key='brain:2'",[taskId]);
+    expect(after).toEqual({id:prior!.id,n:1});
   },30000);
 
 });

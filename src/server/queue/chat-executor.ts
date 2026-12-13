@@ -8,6 +8,7 @@ import {appendConversationEvent,lockConversation} from "../chat/events.js";
 import type {DurableJournal,JournalEntry} from "../journal/journal.js";
 import {BrainStepResult,type BrainAdapter,type BrainStepInput,type BrainStepOutput} from "../models/brain-adapter.js";
 import type {Wake} from "./outbox.js";
+import {parkBudget} from "./pre-effect-recovery.js";
 import type {OpenText} from "../chat/context.js";
 import {prepareExecutionContext,readInternalNode,validChunkSummary,type OpenRange} from "../chat/chunk-context.js";
 import {commitInlineSegment} from "../chat/segments.js";
@@ -69,14 +70,38 @@ export class ChatExecutor{
           AND t.pause_requested_at IS NULL AND t.cancel_requested_at IS NULL
           AND o.event_type IN ('CHAT_ACCEPTED','CHAT_WAKE')
           AND t.version=CASE WHEN o.event_type='CHAT_ACCEPTED' THEN 1 ELSE (o.payload->>'expectedVersion')::int END
-          AND (NOT EXISTS(SELECT 1 FROM operations x WHERE x.user_id=t.user_id AND x.task_id=t.id)
+          AND (t.reason_code='PRE_EFFECT_RESUME' OR NOT EXISTS(SELECT 1 FROM operations x WHERE x.user_id=t.user_id AND x.task_id=t.id)
             OR (((t.reason_code='RESPONSE_CONTINUATION' AND t.result_ref IS NOT NULL) OR (t.reason_code='CONTEXT_CHUNK_NEXT' AND t.result_ref IS NULL))
               AND NOT EXISTS(SELECT 1 FROM operations x WHERE x.user_id=t.user_id AND x.task_id=t.id AND x.status<>'CONFIRMED')
               AND NOT EXISTS(SELECT 1 FROM steps x WHERE x.user_id=t.user_id AND x.task_id=t.id AND x.status<>'DONE')))
         FOR UPDATE OF t
       `,[userId,wake.taskId,wake.eventId,wake.expectedVersion]);
       if(!task)return null;
-      const worker="aion-chat-"+randomUUID(),planVersion=(task.active_plan_version??0)+1;
+      const worker="aion-chat-"+randomUUID();
+      const {rows:[resume]}=await db.query<{plan_id:string;step_id:string;operation_id:string;version_no:number}>(`
+        SELECT p.id AS plan_id,s.id AS step_id,o.id AS operation_id,p.version_no
+        FROM tasks t JOIN plan_versions p ON p.user_id=t.user_id AND p.task_id=t.id AND p.version_no=t.active_plan_version
+        JOIN steps s ON s.user_id=t.user_id AND s.task_id=t.id AND s.plan_version_id=p.id
+        JOIN operations o ON o.user_id=t.user_id AND o.task_id=t.id AND o.step_id=s.id
+        WHERE t.user_id=$1 AND t.id=$2 AND t.reason_code='PRE_EFFECT_RESUME' AND s.status='READY'
+          AND o.status='PREPARED' AND o.tool_id='brain.generate'
+          AND NOT EXISTS(SELECT 1 FROM operation_attempts a WHERE a.user_id=o.user_id AND a.operation_id=o.id)
+          AND NOT EXISTS(SELECT 1 FROM budget_reservations r WHERE r.user_id=o.user_id AND r.operation_id=o.id)
+          AND NOT EXISTS(SELECT 1 FROM checkpoints c WHERE c.user_id=s.user_id AND c.step_id=s.id)
+          AND NOT EXISTS(SELECT 1 FROM operations x WHERE x.user_id=t.user_id AND x.task_id=t.id AND x.id<>o.id AND x.status<>'CONFIRMED')
+          AND NOT EXISTS(SELECT 1 FROM steps x WHERE x.user_id=t.user_id AND x.task_id=t.id AND x.id<>s.id AND x.status<>'DONE')
+        FOR UPDATE OF s,o
+      `,[userId,task.id]);
+      const {rows:[reason]}=await db.query<{reason_code:string|null}>("SELECT reason_code FROM tasks WHERE user_id=$1 AND id=$2",[userId,task.id]);
+      if(reason?.reason_code==="PRE_EFFECT_RESUME"){
+        if(!resume)return null;
+        const {rows:[s]}=await db.query<{fence:number}>("UPDATE steps SET status='RUNNING',lease_owner=$3,lease_until=clock_timestamp()+interval '180 seconds',fence=fence+1,version=version+1 WHERE user_id=$1 AND id=$2 RETURNING fence",[userId,resume.step_id,worker]);
+        const {rows:[t]}=await db.query<{fence:number;version:number}>("UPDATE tasks SET status='RUNNING',reason_code=NULL,lease_owner=$3,lease_until=clock_timestamp()+interval '180 seconds',fence=fence+1,version=version+1 WHERE user_id=$1 AND id=$2 RETURNING fence,version",[userId,task.id,worker]);
+        if(!s||!t)throw Error("RESUME_CLAIM_FAILED");
+        await appendConversationEvent(db,{userId,conversationId:scope.conversation_id,eventType:"TASK_RUNNING",entityId:task.id,entityVersion:t.version});
+        return {userId,conversationId:scope.conversation_id,taskId:task.id,sourceId:task.source_message_id,stepId:resume.step_id,planId:resume.plan_id,operationId:resume.operation_id,taskFence:t.fence,stepFence:s.fence,worker,eventKey:task.event_key,text:task.content_text,contentRef:task.content_ref,sourceSeq:task.seq,historyBeforeSeq:task.history_before,planVersion:resume.version_no,resultRef:task.result_ref,epoch:control.control_epoch};
+      }
+      const planVersion=(task.active_plan_version??0)+1;
       const {rows:[p]}=await db.query<{id:string}>(`
         INSERT INTO plan_versions(user_id,task_id,version_no,objective,expected_result,criteria,dependencies,constraints,hypotheses,
           strategy,alternatives,planned_steps,schema_version,estimated_cost_microusd,review_condition,reason)
@@ -138,7 +163,7 @@ export class ChatExecutor{
     const parsed=wakeSchema.safeParse(raw);
     if(!parsed.success||!this.cfg.homologated||this.cfg.allowDispatch?.()===false||parsed.data.environment!==this.cfg.environment)return "DISABLED_OR_INVALID" as const;
     const c=await this.claim(parsed.data);if(!c)return "STALE" as const;
-    let ref:Ref|undefined,authorized=false;
+    let ref:Ref|undefined,authorized=false,quoteAmount:number|undefined;
     try{
       const context=await prepareExecutionContext(this.pool,{...c,maxBytes:this.cfg.contextBytes??24000,outputBudget:this.cfg.outputBudget,autoChunk:this.cfg.autoChunk===true,openText:this.cfg.openText,openRange:this.cfg.openRange});
       await tx(this.pool,async db=>{
@@ -158,6 +183,7 @@ export class ChatExecutor{
         inputMessages:context.messages,tools:[],outputBudgetPerCall:context.outputBudget,timeoutMs:this.cfg.timeoutMs};
       const quote=await brain.estimateMaxCost(input);
       if(!quote)throw Error("PRICE_UNAVAILABLE");
+      quoteAmount=quote.maximumMicros;
       const hold=await this.controls.reserve({userId:c.userId,operationId:c.operationId,attemptNo:1,quote:quote.maximumMicros,
         pricingVersion:this.cfg.price.version,expectedEpoch:c.epoch});
       ref={userId:c.userId,operationId:c.operationId,attemptNo:1,reservationId:hold.id};
@@ -169,7 +195,11 @@ export class ChatExecutor{
       if(result.operationId!==c.operationId||actual===null)throw Error("PROVIDER_RESULT_UNCERTAIN");
       await this.stage(c,ref,result,actual);
       return await this.recover(c.taskId);
-    }catch{
+    }catch(error){
+      if(!ref&&!authorized&&quoteAmount!==undefined&&error instanceof Error&&error.message==="INSUFFICIENT_BUDGET"){
+        const waiting=await parkBudget(this.pool,c,quoteAmount);
+        return waiting?"WAITING_BUDGET" as const:"RECONCILING" as const;
+      }
       // A DB commit may have succeeded even if its response was lost. Release
       // only through the guarded SQL transition; never infer from a timeout.
       if(ref){

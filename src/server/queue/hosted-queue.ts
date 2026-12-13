@@ -3,6 +3,7 @@ import {GOOGLE_ISSUER} from "../auth/oidc.js";
 import {getRuntime,type Runtime} from "../http/runtime.js";
 import {composePlatformExecutor,platformExecutorEnabled,paidExecutionEnabled} from "./platform-executor.js";
 import {recoverExpiredChat} from "./outbox.js";
+import {resumePreEffect} from "./pre-effect-recovery.js";
 import {wakeSchema} from "./chat-executor.js";
 
 /** Re-open only the same version of a queued event after its transport
@@ -26,7 +27,7 @@ async function resolve(rt:Runtime,env:Record<string,string|undefined>){
     "SELECT id FROM users WHERE google_issuer=$1 AND google_sub=$2 AND status='ACTIVE'",[GOOGLE_ISSUER,rt.config.ownerGoogleSub]);
   if(!owner)return null;
   const services=await composePlatformExecutor(rt,owner.id,env);
-  return services?{...services,pool:rt.authPool,ownerId:owner.id}:null;
+  return services?{...services,pool:rt.authPool,ownerId:owner.id,limits:rt.config.budget}:null;
 }
 /** Called after committed admission or from an explicit maintenance wake.
  * No idle polling, no provider call; a lost publication remains in SQL. */
@@ -42,7 +43,9 @@ export async function publishHostedQueue(rt:Runtime,ownerId:string,env:Record<st
 type Services=NonNullable<Awaited<ReturnType<typeof resolve>>>;
 export async function sweepHostedQueue(s:Services){
   const {rows:expired}=await s.pool.query<{id:string}>("SELECT id FROM tasks WHERE user_id=$1 AND kind='CHAT' AND status='RUNNING' AND lease_owner LIKE 'aion-chat-%' AND lease_until<=clock_timestamp() ORDER BY lease_until LIMIT 4",[s.ownerId]);
-  for(const t of expired)await recoverExpiredChat(s.pool,s.ownerId,t.id);
+  for(const t of expired)if(!await resumePreEffect(s.pool,s.ownerId,t.id,s.limits))await recoverExpiredChat(s.pool,s.ownerId,t.id);
+  const {rows:waiting}=await s.pool.query<{id:string}>("SELECT id FROM tasks WHERE user_id=$1 AND kind='CHAT' AND status='WAITING_BUDGET' ORDER BY created_at LIMIT 4",[s.ownerId]);
+  for(const t of waiting)await resumePreEffect(s.pool,s.ownerId,t.id,s.limits);
   const {rows:staged}=await s.pool.query<{id:string}>("SELECT DISTINCT t.id FROM tasks t JOIN checkpoints c ON c.user_id=t.user_id AND c.task_id=t.id WHERE t.user_id=$1 AND t.kind='CHAT' AND t.status='RECONCILING' LIMIT 4",[s.ownerId]);
   for(const t of staged)await s.executor.recover(t.id);
   await redriveLostWakes(s.pool,s.ownerId);
@@ -65,6 +68,6 @@ export async function handleHostedEvent(name:string,data:unknown,env:Record<stri
   if(!wake.success)return "INVALID_EVENT";
   if(!paidExecutionEnabled(env))return "DISABLED";
   const outcome=await s.executor.consume(wake.data);
-  if(outcome==="COMPLETED"||outcome==="PARTIAL"||outcome==="BLOCKED"||outcome==="CONTINUE_QUEUED")await publishHostedQueue(rt,s.ownerId,env);
+  if(outcome==="COMPLETED"||outcome==="PARTIAL"||outcome==="BLOCKED"||outcome==="CONTINUE_QUEUED"||outcome==="WAITING_BUDGET")await publishHostedQueue(rt,s.ownerId,env);
   return outcome;
 }
