@@ -7,6 +7,8 @@ import { makeChatHistory } from "./history.js";
 import { readConversationEvents } from "./events.js";
 import { readChatSegments } from "./segments.js";
 import { uploadService } from "../storage/upload-http.js";
+import {publishHostedQueue} from "../queue/hosted-queue.js";
+import {platformExecutorEnabled} from "../queue/platform-executor.js";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function numberParam(params: URLSearchParams, key: string, fallback: number, min: number, max: number) {
@@ -16,7 +18,7 @@ function numberParam(params: URLSearchParams, key: string, fallback: number, min
   return Number.isSafeInteger(n) && n >= min && n <= max ? n : null;
 }
 
-export async function chatHttp(req: Request): Promise<Response> {
+export async function chatHttp(req: Request, waitUntil?: (work:Promise<unknown>)=>void): Promise<Response> {
   const requestId = newRequestId();
   if (req.method !== "GET" && req.method !== "POST") return fail(405,"METHOD_NOT_ALLOWED","GET or POST required",false,requestId);
   const auth = await requireSession(req,requestId);
@@ -33,9 +35,13 @@ export async function chatHttp(req: Request): Promise<Response> {
       return fail(403,"CSRF_INVALID","invalid CSRF token",false,requestId);
     }
     // Admission can only be enabled after real executor/provider homologation.
-    if (process.env.AION_CHAT_ADMISSION_ENABLED !== "1") return fail(503,"CHAT_NOT_HOMOLOGATED","chat execution is not enabled",true,requestId);
+    if (process.env.AION_CHAT_ADMISSION_ENABLED !== "1" || !platformExecutorEnabled()) return fail(503,"CHAT_NOT_HOMOLOGATED","chat execution is not enabled",true,requestId);
     const response = await makeChatAdmission({pool,authenticate:async()=>({userId,csrfValid:true})})(req);
     const data = await response.json() as {code?:string};
+    if(response.status===202){
+      const publish=publishHostedQueue(rt,userId).catch(()=>undefined);
+      if(waitUntil)waitUntil(publish);else await publish;
+    }
     return response.status===202 ? jsonResponse(202,successBody(data,requestId)) :
       fail(response.status,data.code??"ADMISSION_UNAVAILABLE","message not accepted",response.status>=500,requestId);
   }
@@ -44,7 +50,7 @@ export async function chatHttp(req: Request): Promise<Response> {
     const response = await makeChatHistory({db:pool,cursorKey,authenticate:async()=>({userId})})(req);
     const data = await response.json() as {code?:string};
     if (response.status!==200) return fail(response.status,data.code??"HISTORY_UNAVAILABLE","history unavailable",response.status>=500,requestId);
-    return ok({...data,admissionEnabled:process.env.AION_CHAT_ADMISSION_ENABLED==="1"},requestId);
+    return ok({...data,admissionEnabled:process.env.AION_CHAT_ADMISSION_ENABLED==="1"&&platformExecutorEnabled()},requestId);
   }
   if (path === "/api/v1/chat/events") {
     const after=numberParam(url.searchParams,"after",0,0,2147483647);

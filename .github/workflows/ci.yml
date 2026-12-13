@@ -29,6 +29,10 @@ jobs:
         run: npm run test
       - name: Build
         run: npm run build
+      - name: SDK production dependency audit (report only; activation remains blocked)
+        run: |
+          npm audit --omit=dev --json > /tmp/aion-audit.json || true
+          node -e 'const a=require("/tmp/aion-audit.json");console.log("AION_AUDIT "+JSON.stringify(a.metadata?.vulnerabilities??{unavailable:true}));console.log("AION_AUDIT_HIGH "+JSON.stringify(Object.entries(a.vulnerabilities??{}).filter(([,v])=>["high","critical"].includes(v.severity)).map(([name,v])=>({name,severity:v.severity,isDirect:v.isDirect}))))'
       - name: Secret scan (bundle + tree must not contain env values)
         run: |
           if grep -RInE 'GOOGLE_CLIENT_SECRET=[^f]' .env.example; then

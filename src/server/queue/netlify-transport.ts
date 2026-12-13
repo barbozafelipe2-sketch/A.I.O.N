@@ -17,3 +17,8 @@ export function makeNetlifyWakeSender(config:{origin:string;apiKey:string;enable
     return {accepted:true};
   };
 }
+
+/** Official SDK exposes acknowledgement separately from HTTP status. */
+export function makeSdkWakeSender(client:{send(eventName:string,options:{data:Wake}):Promise<{sendStatus:string}>}){
+  return async(wake:Wake)=>({accepted:(await client.send("aion.chat.wake.v1",{data:wake})).sendStatus==="succeeded"});
+}

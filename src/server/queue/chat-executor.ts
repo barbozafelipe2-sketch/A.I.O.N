@@ -9,7 +9,7 @@ import type {DurableJournal,JournalEntry} from "../journal/journal.js";
 import {BrainStepResult,type BrainAdapter,type BrainStepInput,type BrainStepOutput} from "../models/brain-adapter.js";
 import type {Wake} from "./outbox.js";
 
-const wakeSchema=z.object({schemaVersion:z.literal(1),eventId:z.string().uuid(),taskId:z.string().uuid(),
+export const wakeSchema=z.object({schemaVersion:z.literal(1),eventId:z.string().uuid(),taskId:z.string().uuid(),
   expectedVersion:z.number().int().positive(),environment:z.enum(["test","staging","production"])}).strict();
 type Journal=DurableJournal&{getReceipt(operationId:string,attemptNo:number):Promise<JournalEntry|null>};
 type Price={version:string;inputPerMillionMicros:number;outputPerMillionMicros:number};
@@ -49,6 +49,9 @@ export class ChatExecutor{
       const {rows:[control]}=await db.query<{dispatch_enabled:boolean;control_epoch:number}>(
         "SELECT dispatch_enabled,control_epoch FROM system_controls WHERE user_id=$1 FOR UPDATE",[userId]);
       if(!control?.dispatch_enabled)return null;
+      // Single-owner scheduling: do not create a doomed reservation while a previous chat is in flight.
+      const {rows:[busy]}=await db.query<{busy:boolean}>("SELECT EXISTS(SELECT 1 FROM tasks WHERE user_id=$1 AND kind='CHAT' AND id<>$2 AND status IN ('RUNNING','RECONCILING')) AS busy",[userId,wake.taskId]);
+      if(busy?.busy)return null;
       const {rows:[scope]}=await db.query<{conversation_id:string}>(
         "SELECT conversation_id FROM tasks WHERE user_id=$1 AND id=$2 AND kind='CHAT'",[userId,wake.taskId]);
       if(!scope?.conversation_id||!await lockConversation(db,userId,scope.conversation_id))return null;
