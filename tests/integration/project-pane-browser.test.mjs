@@ -41,7 +41,7 @@ test("Project history stays read-only; authenticated create and rename handle ex
           if(writes.length===1)return route.fulfill({status:503,body:""});
           if(writes.length===2)return route.fulfill({status:409,body:""});
           listMode="created";
-          return route.fulfill({status:201,json:{data:{...item(created,"Organização"),slug:"organizacao-2"}}});
+          return route.fulfill({status:200,json:{data:{...item(created,"Organização"),slug:"organizacao-2"}}});
         }
         if(listMode==="created")return route.fulfill(json({items:[item(created,"Organização")],nextCursor:null}));
         if(listMode==="closed")return route.fulfill({status:404,body:""});

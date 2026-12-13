@@ -92,7 +92,7 @@ function ProjectCreate({csrfToken,onCreated,onClose}:{csrfToken:string;onCreated
       if(res.status===401||res.status===403){setClosed(true);setError("Sua sessão não autorizou a criação. Recarregue a página e entre novamente se necessário.");return;}
       if(res.status===409){setError("Esse identificador já está em uso. Confira a lista antes de criar outro projeto.");return;}
       if(res.status===400){setError("Os dados não foram aceitos. Confira os campos.");return;}
-      if(res.status!==201)throw Error("CREATION_UNCONFIRMED");
+      if(res.status!==200)throw Error("CREATION_UNCONFIRMED");
       const created=createdProjectSchema.parse(await res.json()).data;
       if(created.slug!==identifier)throw Error("CREATION_SCOPE_MISMATCH");
       if(!controller.signal.aborted)onCreated(created);
