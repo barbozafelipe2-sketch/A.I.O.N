@@ -7,12 +7,15 @@ const projectsSchema=z.object({data:z.object({items:z.array(projectSchema),nextC
 const historySchema=z.object({data:z.object({projectId:z.string().uuid(),items:z.array(messageSchema),nextCursor:z.string().nullable()})});
 type Project=z.infer<typeof projectSchema>;
 type Page<T>={items:T[];nextCursor:string|null};
-type State<T>={items:T[];nextCursor:string|null;status:"loading"|"ready"|"unavailable"|"disabled"};
+type State<T>={items:T[];nextCursor:string|null;retryCursor?:string;status:"loading"|"ready"|"unavailable"|"disabled"};
 
 async function getPage<T>(path:string,cursor:string|null,signal:AbortSignal,parse:(value:unknown)=>Page<T>){
   const url=new URL(path,window.location.origin);
   if(cursor)url.searchParams.set("cursor",cursor);
-  const res=await fetch(url,{credentials:"same-origin",cache:"no-store",signal});
+  let res:Response;
+  try{res=await fetch(url,{credentials:"same-origin",cache:"no-store",signal});}
+  catch{return {status:"transient" as const};}
+  if(res.status===429||res.status>=500)return {status:"transient" as const};
   if(res.status===404)return {status:"disabled" as const};
   if(!res.ok)throw Error("PROJECTS_UNAVAILABLE");
   return {status:"ready" as const,page:parse(await res.json())};
@@ -33,6 +36,12 @@ function usePage<T>(path:string,parse:(value:unknown)=>Page<T>,prepend=false){
         const result=await getPage(path,request.cursor,controller.signal,parse);
         if(controller.signal.aborted)return;
         if(result.status==="disabled"){setState({items:[],nextCursor:null,status:"disabled"});return;}
+        if(result.status==="transient"){
+          const cursor=request.cursor;
+          if(prepend&&cursor)setState(old=>({items:old.items,nextCursor:null,retryCursor:cursor,status:"unavailable"}));
+          else setState({items:[],nextCursor:null,status:"unavailable"});
+          return;
+        }
         setState(old=>({items:request.cursor?(prepend?[...result.page.items,...old.items]:[...old.items,...result.page.items]):result.page.items,
           nextCursor:result.page.nextCursor,status:"ready"}));
       }catch{
@@ -57,7 +66,8 @@ function ProjectHistory({project}:{project:Project}){
     <p className="text-sm text-slate-300">Somente leitura.</p>
     {state.status==="loading"&&<p role="status">Carregando histórico…</p>}
     {state.status==="disabled"&&<p role="status">Histórico indisponível para este projeto.</p>}
-    {state.status==="unavailable"&&<><p role="status">Não consegui consultar o histórico.</p><button type="button" className={secondary} onClick={()=>load(null)}>Tentar histórico de novo</button></>}
+    {state.status==="unavailable"&&<><p role="status">{state.retryCursor?"Não consegui carregar mensagens anteriores.":"Não consegui consultar o histórico."}</p>
+      <button type="button" className={secondary} onClick={()=>load(state.retryCursor??null)}>Tentar histórico de novo</button></>}
     {state.status==="ready"&&!state.items.length&&<p role="status">Nenhuma mensagem disponível neste projeto.</p>}
     {state.nextCursor&&<button type="button" className={secondary} onClick={()=>load(state.nextCursor)}>Carregar mensagens anteriores</button>}
     {!!state.items.length&&<ol className="mt-3 space-y-3">{state.items.map(m=>

@@ -32,6 +32,7 @@ test("Project history stays read-only; authenticated project changes require exp
     let createdVersion=1;
     const created="3a155bf5-9528-4966-8524-7472c9fb741d",writes=[];
     const methods=[];
+    const betaOlderCursors=[];
     let releaseSlow,slowArrived;
     const waiting=new Promise(resolve=>{releaseSlow=resolve;});
     const arrived=new Promise(resolve=>{slowArrived=resolve;});
@@ -84,6 +85,10 @@ test("Project history stays read-only; authenticated project changes require exp
       }
       if(url.pathname.includes(beta)){
         const old=url.searchParams.get("cursor")==="older-beta";
+        if(old){
+          betaOlderCursors.push(url.searchParams.get("cursor"));
+          if(betaOlderCursors.length===1)return route.fulfill({status:503,body:""});
+        }
         return route.fulfill(json({projectId:beta,items:[message(old?alpha:beta,old?"Beta anterior":"Beta atual",old?1:2)],nextCursor:old?null:"older-beta"}));
       }
       return route.fulfill({status:404,body:""});
@@ -118,7 +123,13 @@ test("Project history stays read-only; authenticated project changes require exp
     await page.getByText("Beta atual").waitFor();
     releaseSlow();
     await page.getByRole("button",{name:"Carregar mensagens anteriores"}).click();
+    await page.getByText("Não consegui carregar mensagens anteriores.").waitFor();
+    assert.equal(await page.getByText("Beta atual").count(),1);
+    assert.equal(await page.getByText("Beta anterior").count(),0);
+    await page.getByRole("button",{name:"Tentar histórico de novo"}).click();
     await page.getByText("Beta anterior").waitFor();
+    assert.deepEqual(betaOlderCursors,["older-beta","older-beta"]);
+    assert.equal(await page.getByText("Beta atual").count(),1);
     assert.equal(await page.getByText("Segredo do Alfa").count(),0);
     assert.equal(await page.getByRole("button",{name:"Enviar"}).count(),0);
     assert.ok(methods.length>0&&methods.every(x=>x==="GET"));
