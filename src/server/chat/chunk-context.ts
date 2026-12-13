@@ -95,7 +95,7 @@ export async function prepareExecutionContext(pool:AuthPool,p:Params):Promise<Re
       {role:"USER",text:JSON.stringify(children)}];
   }else{
     const digest=await priorSummary(pool,p,node.children[0]!,summaryLimit);
-    const answer=await buildChatContext(pool,{...p,text:digest,contentRef:null,continuationMessageId:p.resultRef,maxBytes:p.maxBytes-512});
+    const answer=await buildChatContext(pool,{...p,text:digest,contentRef:null,continuationMessageId:p.resultRef,maxBytes:Math.max(4096,p.maxBytes-512)});
     if(answer.kind!=="READY")return {kind:"BLOCKED",reason:"CHUNK_CONSOLIDATION_CONTEXT_LIMIT",inputRef};
     messages=[{role:"SYSTEM",text:"AION ANSWER. The current user message is a derived digest of all verified original chunks, not the verbatim request. Answer the extracted objective, retain uncertainty and explain gaps rather than claiming perfect recall. Original source remains available."},...answer.messages];
   }

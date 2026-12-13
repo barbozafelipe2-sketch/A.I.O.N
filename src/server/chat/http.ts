@@ -50,7 +50,7 @@ export async function chatHttp(req: Request, waitUntil?: (work:Promise<unknown>)
     const response = await makeChatHistory({db:pool,cursorKey,authenticate:async()=>({userId})})(req);
     const data = await response.json() as {code?:string};
     if (response.status!==200) return fail(response.status,data.code??"HISTORY_UNAVAILABLE","history unavailable",response.status>=500,requestId);
-    return ok({...data,admissionEnabled:process.env.AION_CHAT_ADMISSION_ENABLED==="1"&&platformExecutorEnabled()},requestId);
+    return ok({...data,admissionEnabled:process.env.AION_CHAT_ADMISSION_ENABLED==="1"&&platformExecutorEnabled(),storedTextEnabled:process.env.AION_STORED_TEXT_ENABLED==="1"&&Boolean(uploadService(rt))},requestId);
   }
   if (path === "/api/v1/chat/events") {
     const after=numberParam(url.searchParams,"after",0,0,2147483647);

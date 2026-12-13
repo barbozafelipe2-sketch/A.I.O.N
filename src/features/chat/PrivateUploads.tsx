@@ -10,7 +10,7 @@ async function call<T>(path:string,csrfToken:string,init?:RequestInit):Promise<T
   return body.data;
 }
 const sha=async(data:ArrayBuffer)=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",data)),n=>n.toString(16).padStart(2,"0")).join("");
-export function PrivateUploads({userId,csrfToken}:{userId:string;csrfToken:string}){
+export function PrivateUploads({userId,csrfToken,onSend}:{userId:string;csrfToken:string;onSend?:(artifactId:string)=>Promise<void>}){
   const key="aion.upload."+userId;
   const [id,setId]=useState(()=>{try{return sessionStorage.getItem(key)??"";}catch{return "";}});
   const [file,setFile]=useState<File|null>(null);
@@ -42,7 +42,7 @@ export function PrivateUploads({userId,csrfToken}:{userId:string;csrfToken:strin
         setProgress(n+"/"+upload.partCount+" partes confirmadas");
       }
       const result=await call<Upload>("/api/v1/uploads/"+upload.uploadId+"/complete",csrfToken,{method:"POST"});
-      if(result.status==="READY"){setReady(result);setStatus("Texto verificado e armazenado. O processamento pelo AION será habilitado na próxima etapa de contexto.");}
+      if(result.status==="READY"){setReady(result);setStatus("Texto verificado e armazenado.");}
       else setStatus("Arquivo indisponível: "+(result.reason??result.status));
     }catch(e){setStatus(e instanceof Error?e.message:"Upload indisponível. Preserve o ID para retomar.");}
     finally{running.current=false;setBusy(false);}
@@ -67,6 +67,7 @@ export function PrivateUploads({userId,csrfToken}:{userId:string;csrfToken:strin
       <button type="button" disabled={busy} onClick={()=>{remember("");setReady(null);setProgress("");setStatus("");}}>Novo upload</button>
       {progress&&<p aria-live="polite">{progress}</p>}{status&&<p role="status">{status}</p>}
       {ready&&<a href={"/api/v1/artifacts/"+ready.artifactId+"/content"} className="text-sky-300">Baixar texto privado verificado</a>}
+      {ready&&onSend&&<button type="button" disabled={busy} onClick={()=>void onSend(ready.artifactId)}>Enviar texto como mensagem ao AION</button>}
     </div>
   </details>;
 }

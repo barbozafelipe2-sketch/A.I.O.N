@@ -19,3 +19,7 @@ or truncated JSON are not invented. Each call uses separate accounting.
 AION_CHUNKED_CONTEXT_ENABLED, AION_STORED_TEXT_ENABLED and
 AION_CONTINUATION_ENABLED stay disabled pending hosted validation.
 No provider call, manual deployment or Agent Runner is made here.
+
+The chat UI can submit an owned READY text artifact using a stable client
+message ID. Segment pages track message versions, so a final segment
+committed after a prior read remains available after status changes.

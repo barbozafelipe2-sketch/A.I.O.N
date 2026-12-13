@@ -5,6 +5,7 @@ import type {AuthPool} from "../../src/server/auth/identity.js";
 import {PrivateObjectStore} from "../../src/server/storage/private-object-store.js";
 import {UploadService} from "../../src/server/storage/uploads.js";
 import {makeChatAdmission} from "../../src/server/chat/admission.js";
+import {buildChatContext} from "../../src/server/chat/context.js";
 const enabled=process.env.AION_AUTH_DB_TEST==="1",url=process.env.DATABASE_URL;
 if(enabled&&url!=="postgres://postgres:ci-password@localhost:5432/aion_ci")throw Error("DISPOSABLE_DB_REQUIRED");
 type Pool=AuthPool&{end():Promise<void>};
@@ -47,7 +48,12 @@ describe.runIf(enabled)("Private resumable upload",()=>{
       expect((await admit(owner,false)(req())).status).toBe(422);
       expect((await admit(other,true)(req())).status).toBe(404);
       const res=await admit(owner,true)(req());expect(res.status).toBe(202);
-      expect(await (await admit(owner,true)(req())).json()).toEqual(await res.json());
+      const receipt=await res.json() as {messageId:string};
+      expect(await (await admit(owner,true)(req())).json()).toEqual(receipt);
+      const {rows:[source]}=await db.query<{conversation_id:string;seq:number}>("SELECT conversation_id,seq FROM messages WHERE user_id=$1 AND id=$2",[owner,receipt.messageId]);
+      const context=await buildChatContext(db,{userId:owner,conversationId:source!.conversation_id,sourceId:receipt.messageId,sourceSeq:source!.seq,text:null,contentRef:u.artifactId,maxBytes:8192,openText:(userId,id)=>b.openText(userId,id)});
+      expect(context.kind).toBe("READY");
+      if(context.kind==="READY")expect(context.messages.at(-1)?.text).toBe("abc🦉def");
     }finally{await restarted.end();}
   });
   it("quarantines invalid UTF-8 and unscanned attachments and cancels only incomplete content",async()=>{
