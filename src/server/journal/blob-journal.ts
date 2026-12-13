@@ -44,6 +44,7 @@ export class BlobJournal implements DurableJournal{
   }
   appendIntent(input:JournalIntentInput){return this.put(makeEntry("INTENT",input,"RECORDED"));}
   getIntent(operationId:string,attemptNo:number){return this.read(blobKey(journalEventKey("INTENT",operationId,attemptNo)));}
+  getReceipt(operationId:string,attemptNo:number){return this.read(blobKey(journalEventKey("RECEIPT",operationId,attemptNo)));}
   async appendReceipt(input:{operationId:string;attemptNo:number;state:"CONFIRMED"|"UNCERTAIN";metadata?:Record<string,string|number|boolean>;recordedAt:number}){
     const intent=await this.getIntent(input.operationId,input.attemptNo);
     if(!intent)throw Error("JOURNAL_INTENT_REQUIRED");
