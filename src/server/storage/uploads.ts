@@ -16,7 +16,7 @@ type Row={id:string;artifact_id:string;purpose:string;mime_declared:string;actua
 type Part={part_no:number;byte_size:string;sha256:string;storage_key:string};
 type Policy={partBytes:number;maxUploadBytes:number;ownerQuotaBytes:number;ttlSeconds:number};
 export class UploadError extends Error{constructor(readonly status:number,readonly code:string){super(code);}}
-const accountTextManifestSql=`SELECT u.id FROM uploads u
+export const accountTextManifestSql=`SELECT u.id FROM uploads u
   JOIN users owner ON owner.id=u.user_id AND owner.status='ACTIVE'
   JOIN artifacts a ON a.user_id=u.user_id AND a.id=u.artifact_id AND a.project_id IS NULL
   JOIN artifact_versions v ON v.user_id=a.user_id AND v.artifact_id=a.id AND v.id=a.current_version_id

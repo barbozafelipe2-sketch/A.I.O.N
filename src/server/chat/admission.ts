@@ -1,3 +1,4 @@
+import {accountTextManifestSql} from "../storage/uploads.js";
 import { appendConversationEvent } from "./events.js";
 import { createHash } from "node:crypto";
 
@@ -97,7 +98,7 @@ async function accept(client: DbClient, userId: string, input: Awaited<ReturnTyp
     }
     if (contentRef) {
       const { rows: [owned] } = await client.query(
-        "SELECT a.id FROM artifacts a JOIN uploads u ON u.user_id=a.user_id AND u.artifact_id=a.id JOIN artifact_versions v ON v.user_id=a.user_id AND v.artifact_id=a.id AND v.id=a.current_version_id WHERE a.user_id=$1 AND a.id=$2 AND a.status='READY' AND u.status='READY' AND u.purpose='CHAT_TEXT' AND v.status='READY' AND v.storage_key='manifest:'||u.id::text",
+        accountTextManifestSql,
         [userId, contentRef]);
       if (!owned) throw new AdmissionError(404, "CONTENT_NOT_FOUND");
     }

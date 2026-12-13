@@ -70,7 +70,18 @@ describe.runIf(enabled)("Private resumable upload",()=>{
     await db.query("UPDATE artifacts SET project_id=$2 WHERE id=$1",[u.artifactId,project!.id]);
     await expect(read()).rejects.toMatchObject(denied);
     await expect(range()).rejects.toMatchObject(denied);
+    const admit=makeChatAdmission({pool:db,allowStoredText:true,authenticate:async()=>({userId:owner,csrfValid:true})});
+    const request=()=>new Request("https://aion.test/api/v1/chat/messages",{method:"POST",headers:{"content-type":"application/json"},
+      body:JSON.stringify({clientMessageId:randomUUID(),contentRef:u.artifactId})});
+    const count=async()=>{
+      const {rows:[result]}=await db.query("SELECT (SELECT count(*)::int FROM messages WHERE user_id=$1) AS messages,(SELECT count(*)::int FROM tasks WHERE user_id=$1) AS tasks,(SELECT count(*)::int FROM outbox WHERE user_id=$1) AS queued",[owner]);
+      return result;
+    };
+    const before=await count();
+    expect((await admit(request())).status).toBe(404);
+    expect(await count()).toEqual(before);
     await db.query("UPDATE artifacts SET project_id=NULL WHERE id=$1",[u.artifactId]);
+    expect((await admit(request())).status).toBe(202);
     await db.query("UPDATE users SET status='DISABLED' WHERE id=$1",[owner]);
     try{
       await expect(read()).rejects.toMatchObject(denied);
