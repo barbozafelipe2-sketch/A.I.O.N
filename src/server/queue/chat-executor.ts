@@ -18,7 +18,7 @@ type Journal=DurableJournal&{getReceipt(operationId:string,attemptNo:number):Pro
 type Price={version:string;inputPerMillionMicros:number;outputPerMillionMicros:number};
 type Permit=(request:{operationId:string;maxCostMicrousd:number;pricingVersion:string})=>Promise<boolean>;
 type Config={environment:Wake["environment"];ownerId:string;slotVersion:string;outputBudget:number;timeoutMs:number;
-  price:Price;limits:BudgetLimits;homologated:boolean;contextBytes?:number;autoContinue?:boolean;autoChunk?:boolean;openText?:OpenText;openRange?:OpenRange};
+  price:Price;limits:BudgetLimits;homologated:boolean;allowDispatch?:()=>boolean;contextBytes?:number;autoContinue?:boolean;autoChunk?:boolean;openText?:OpenText;openRange?:OpenRange};
 type Claim={userId:string;conversationId:string;taskId:string;sourceId:string;stepId:string;planId:string;
   operationId:string;taskFence:number;stepFence:number;worker:string;eventKey:string;text:string|null;contentRef:string|null;sourceSeq:number;historyBeforeSeq:number;planVersion:number;resultRef:string|null;epoch:number};
 type Ref={userId:string;operationId:string;attemptNo:number;reservationId:string};
@@ -136,7 +136,7 @@ export class ChatExecutor{
    * A single authorized step is attempted. No implicit provider retry. */
   async consume(raw:unknown){
     const parsed=wakeSchema.safeParse(raw);
-    if(!parsed.success||!this.cfg.homologated||parsed.data.environment!==this.cfg.environment)return "DISABLED_OR_INVALID" as const;
+    if(!parsed.success||!this.cfg.homologated||this.cfg.allowDispatch?.()===false||parsed.data.environment!==this.cfg.environment)return "DISABLED_OR_INVALID" as const;
     const c=await this.claim(parsed.data);if(!c)return "STALE" as const;
     let ref:Ref|undefined,authorized=false;
     try{
@@ -149,7 +149,7 @@ export class ChatExecutor{
       });
       if(context.kind==="BLOCKED"){await this.block(c,context.reason);return "BLOCKED" as const;}
       const brain=this.makeBrain(async request=>{
-        if(!ref||request.operationId!==c.operationId||request.pricingVersion!==this.cfg.price.version)return false;
+        if(this.cfg.allowDispatch?.()===false||!ref||request.operationId!==c.operationId||request.pricingVersion!==this.cfg.price.version)return false;
         const granted=await this.dispatch.authorize(ref,c,request.maxCostMicrousd,request.pricingVersion);
         if(granted)authorized=true;
         return granted;

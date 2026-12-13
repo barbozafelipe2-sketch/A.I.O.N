@@ -9,7 +9,7 @@ import { readConversationEvents } from "./events.js";
 import { readChatSegments } from "./segments.js";
 import { uploadService } from "../storage/upload-http.js";
 import {publishHostedQueue} from "../queue/hosted-queue.js";
-import {platformExecutorEnabled} from "../queue/platform-executor.js";
+import {paidExecutionEnabled} from "../queue/platform-executor.js";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function numberParam(params: URLSearchParams, key: string, fallback: number, min: number, max: number) {
@@ -37,7 +37,7 @@ export async function chatHttp(req: Request, waitUntil?: (work:Promise<unknown>)
       return fail(403,"CSRF_INVALID","invalid CSRF token",false,requestId);
     }
     // Admission can only be enabled after real executor/provider homologation.
-    if (process.env.AION_CHAT_ADMISSION_ENABLED !== "1" || !platformExecutorEnabled()) return fail(503,"CHAT_NOT_HOMOLOGATED","chat execution is not enabled",true,requestId);
+    if (!paidExecutionEnabled()) return fail(503,"CHAT_NOT_HOMOLOGATED","chat execution is not enabled",true,requestId);
     const deps={pool,allowStoredText:process.env.AION_STORED_TEXT_ENABLED==="1"&&Boolean(uploadService(rt)),authenticate:async()=>({userId,csrfValid:true})};
     const response=revision?await makeChatRevision(deps)(req,revision[1]!,revision[2]==="revisions"?"EDIT":"REGENERATE"):await makeChatAdmission(deps)(req);
     const data = await response.json() as {code?:string};
@@ -53,7 +53,7 @@ export async function chatHttp(req: Request, waitUntil?: (work:Promise<unknown>)
     const response = await makeChatHistory({db:pool,cursorKey,authenticate:async()=>({userId})})(req);
     const data = await response.json() as {code?:string};
     if (response.status!==200) return fail(response.status,data.code??"HISTORY_UNAVAILABLE","history unavailable",response.status>=500,requestId);
-    return ok({...data,admissionEnabled:process.env.AION_CHAT_ADMISSION_ENABLED==="1"&&platformExecutorEnabled(),storedTextEnabled:process.env.AION_STORED_TEXT_ENABLED==="1"&&Boolean(uploadService(rt))},requestId);
+    return ok({...data,admissionEnabled:paidExecutionEnabled(),storedTextEnabled:process.env.AION_STORED_TEXT_ENABLED==="1"&&Boolean(uploadService(rt))},requestId);
   }
   if (path === "/api/v1/chat/events") {
     const after=numberParam(url.searchParams,"after",0,0,2147483647);

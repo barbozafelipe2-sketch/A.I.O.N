@@ -7,6 +7,7 @@ import {makeChatHistory} from "../../src/server/chat/history.js";
 import {readConversationEvents} from "../../src/server/chat/events.js";
 import {createInternalMission,claimInternalMission,finishInternalStep} from "../../src/server/queue/internal-mission.js";
 import {PostgresControls} from "../../src/server/budget/postgres-controls.js";
+import {readPostgresBudget} from "../../src/server/budget/postgres-snapshot.js";
 import {ChatOutbox,recoverExpiredChat} from "../../src/server/queue/outbox.js";
 
 const enabled=process.env.AION_AUTH_DB_TEST==="1";
@@ -100,12 +101,17 @@ describe.runIf(enabled)("Phase 02 durable private slice",()=>{
     const success=outcomes.filter((x):x is PromiseFulfilledResult<Awaited<ReturnType<typeof a.reserve>>>=>x.status==="fulfilled");
     expect(success).toHaveLength(1);const hold=success[0]!.value;
     expect(hold.bucketIds).toHaveLength(3);
+    const snapshot=await readPostgresBudget(db,owner,limits);
+    expect(snapshot.dispatchEnabled).toBe(true);
+    expect(snapshot.buckets.map(b=>[b.reservedMicrousd,b.remainingMicrousd])).toEqual([[70,30],[70,30]]);
+    expect((await readPostgresBudget(db,other,limits)).buckets.map(b=>b.reservedMicrousd)).toEqual([0,0]);
     const {rows}=await db.query<{reserved_microusd:string}>("SELECT reserved_microusd FROM budget_buckets WHERE user_id=$1",[owner]);
     expect(rows.map(x=>Number(x.reserved_microusd))).toEqual([70,70,70]);
     await expect(a.releaseBeforeDispatch(other,hold.id)).rejects.toThrow();
     await b.releaseBeforeDispatch(owner,hold.id);await a.releaseBeforeDispatch(owner,hold.id);
     const result=await db.query<{reserved_microusd:string}>("SELECT reserved_microusd FROM budget_buckets WHERE user_id=$1",[owner]);
     expect(result.rows.map(x=>Number(x.reserved_microusd))).toEqual([0,0,0]);
+    expect((await readPostgresBudget(db,owner,limits)).buckets.map(b=>b.remainingMicrousd)).toEqual([100,100]);
     await db.query("UPDATE system_controls SET dispatch_enabled=false,control_epoch=2 WHERE user_id=$1",[owner]);
   });
 });

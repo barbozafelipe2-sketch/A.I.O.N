@@ -1,7 +1,7 @@
 import type {AuthPool} from "../auth/identity.js";
 import {GOOGLE_ISSUER} from "../auth/oidc.js";
 import {getRuntime,type Runtime} from "../http/runtime.js";
-import {composePlatformExecutor,platformExecutorEnabled} from "./platform-executor.js";
+import {composePlatformExecutor,platformExecutorEnabled,paidExecutionEnabled} from "./platform-executor.js";
 import {recoverExpiredChat} from "./outbox.js";
 import {wakeSchema} from "./chat-executor.js";
 
@@ -31,7 +31,7 @@ async function resolve(rt:Runtime,env:Record<string,string|undefined>){
 /** Called after committed admission or from an explicit maintenance wake.
  * No idle polling, no provider call; a lost publication remains in SQL. */
 export async function publishHostedQueue(rt:Runtime,ownerId:string,env:Record<string,string|undefined>=process.env){
-  if(!platformExecutorEnabled(env)||env.AION_CHAT_ADMISSION_ENABLED!=="1")return "DISABLED";
+  if(!paidExecutionEnabled(env))return "DISABLED";
   const services=await composePlatformExecutor(rt,ownerId,env);
   if(!services||!rt.authPool)return "DISABLED";
   const {rows:[state]}=await rt.authPool.query<{dispatch_enabled:boolean;busy:boolean}>(
@@ -63,6 +63,7 @@ export async function handleHostedEvent(name:string,data:unknown,env:Record<stri
     return publishHostedQueue(rt,s.ownerId,env);
   }
   if(!wake.success)return "INVALID_EVENT";
+  if(!paidExecutionEnabled(env))return "DISABLED";
   const outcome=await s.executor.consume(wake.data);
   if(outcome==="COMPLETED"||outcome==="PARTIAL"||outcome==="BLOCKED"||outcome==="CONTINUE_QUEUED")await publishHostedQueue(rt,s.ownerId,env);
   return outcome;
