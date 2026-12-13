@@ -173,6 +173,27 @@ export class UploadService{
         whole.update(b);controller.enqueue(b);
       }catch{controller.error(new Error("PRIVATE_CONTENT_UNAVAILABLE"));}
     }});
-    return {stream,bytes:m.bytes!,sha256:m.sha256};
+    return {stream,bytes:m.bytes!,sha256:m.sha256!};
   }
+  /** Read only the verified blob parts covering the requested original bytes. */
+  async readTextRange(userId:string,artifactId:string,offset:number,length:number,sourceHash:string){
+    const {rows:[u]}=await this.pool.query<{id:string}>("SELECT u.id FROM uploads u JOIN artifacts a ON a.user_id=u.user_id AND a.id=u.artifact_id JOIN artifact_versions v ON v.user_id=a.user_id AND v.artifact_id=a.id AND v.id=a.current_version_id WHERE u.user_id=$1 AND a.id=$2 AND a.status='READY' AND u.status='READY' AND u.purpose='CHAT_TEXT' AND v.status='READY' AND v.storage_key='manifest:'||u.id::text AND v.sha256=$3",[userId,artifactId,sourceHash]);
+    if(!u)throw new UploadError(404,"CONTENT_NOT_FOUND");
+    const r=await row(this.pool,userId,u.id),m=manifest(r);
+    if(m.sha256!==sourceHash||m.bytes!==Number(r.expected_bytes)||!Number.isSafeInteger(offset)||!Number.isSafeInteger(length)||offset<0||length<1||!Number.isSafeInteger(offset+length)||offset+length>m.bytes!)deny(409,"CONTENT_RANGE_INVALID");
+    const first=Math.floor(offset/m.partBytes)+1,last=Math.floor((offset+length-1)/m.partBytes)+1;
+    const {rows:ps}=await this.pool.query<Part>("SELECT part_no,byte_size,sha256,storage_key FROM upload_parts WHERE user_id=$1 AND upload_id=$2 AND part_no BETWEEN $3 AND $4 ORDER BY part_no",[userId,u.id,first,last]);
+    if(ps.length!==last-first+1||ps.some((p,i)=>p.part_no!==first+i||p.storage_key!==privateObjectKey({userId,objectId:u.id,partNo:p.part_no},p.sha256)||Number(p.byte_size)!==expectedPart(r,m,p.part_no)))deny(503,"MANIFEST_INVALID");
+    const result=new Uint8Array(length);let written=0;
+    for(const p of ps){
+      const data=await this.objects.read({userId,objectId:u.id,partNo:p.part_no},p.sha256);
+      if(!data||data.byteLength!==Number(p.byte_size))throw new UploadError(503,"CONTENT_INTEGRITY");
+      const start=(p.part_no-1)*m.partBytes;
+      const selected=data.subarray(Math.max(0,offset-start),Math.min(data.byteLength,offset+length-start));
+      result.set(selected,written);written+=selected.byteLength;
+    }
+    if(written!==length)deny(503,"CONTENT_RANGE_INCOMPLETE");
+    return result;
+  }
+
 }

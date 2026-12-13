@@ -31,7 +31,7 @@ export async function composePlatformExecutor(rt:Runtime,ownerId:string,env:Reco
   const uploads=env.AION_STORED_TEXT_ENABLED==="1"?uploadService(rt,env):null;
   if(price.maxInputTokens<8192)return null;
   const executor=new ChatExecutor(rt.authPool,netlifyIndependentJournal(),{environment:"production",ownerId,slotVersion,
-    outputBudget,timeoutMs:120000,price,limits:rt.config.budget,homologated:true,contextBytes:price.maxInputTokens-4096,autoContinue:env.AION_CONTINUATION_ENABLED==="1",...(uploads?{openText:(userId:string,id:string)=>uploads.openText(userId,id)}:{})},
+    outputBudget,timeoutMs:120000,price,limits:rt.config.budget,homologated:true,contextBytes:price.maxInputTokens-4096,autoContinue:env.AION_CONTINUATION_ENABLED==="1",autoChunk:env.AION_CHUNKED_CONTEXT_ENABLED==="1",...(uploads?{openText:(userId:string,id:string)=>uploads.openText(userId,id),openRange:(userId:string,id:string,offset:number,length:number,hash:string)=>uploads.readTextRange(userId,id,offset,length,hash)}:{})},
     permit=>new NetlifyGatewayBrain({baseUrl,key,modelId:"gpt-6.1-terra",slotVersion,price,homologated:true},permit));
   const client=new AsyncWorkloadsClient({baseUrl:rt.config.appOrigin,apiKey});
   return {executor,outbox:new ChatOutbox(rt.authPool,"production"),send:makeSdkWakeSender(client)};

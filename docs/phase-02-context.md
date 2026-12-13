@@ -1,21 +1,21 @@
 # F02 3/5 — context and segmented generation
 
-The current request is loaded from its original inline text or owned READY
-manifest and verified byte-for-byte. Previous same-conversation history is
-bounded by source sequence and per-call input allowance. Oversized original
-input is not truncated: a lossless UTF-8 chunk coverage manifest is persisted
-before any reservation and the task is blocked with an explicit reason.
-Multi-call processing of oversized input is not implemented by this patch.
+Original inline or owned READY text is verified byte-for-byte. Context is
+bounded by source sequence and per-call allowance. Oversized input is not
+truncated: a UTF-8 coverage manifest preserves offsets and hashes. Under
+AION_CHUNKED_CONTEXT_ENABLED=1, each range is processed in a distinct
+budgeted map step, adjacent digests are reduced in a bounded tree, and one
+answer is projected after all nodes succeed. ReadRange retrieves only
+relevant verified blob parts. Invalid/incomplete or oversized digests stop
+as PARTIAL; no perfect semantic retention by a model is claimed.
 
-Each validated response is committed as hashed ordered segments. A valid
-length-limited response can queue another step of the same task and
-generation when AION_CONTINUATION_ENABLED=1. Each continuation uses a fresh
-operation and reservation, includes the verified previous suffix, and rejects
-exact repeated segments and detectable tail repetition. Invalid JSON or
-non-response proposals stop as PARTIAL, not invented text. Recovery of
-settled output stays idempotent. Budget failures preserve existing segments.
+Valid length-limited output can queue a new operation of the same task and
+generation under AION_CONTINUATION_ENABLED=1. Hashed ordered segments are
+committed before each next call, prior suffix is verified, and repeated
+hashes or detectable tail overlap stop automatic concatenation. A lost
+receipt is recoverable without calling the model again. Unknown results
+or truncated JSON are not invented. Each call uses separate accounting.
 
-The UI reads segments via the owned paginated endpoint. AION_STORED_TEXT_ENABLED
-and AION_CONTINUATION_ENABLED remain off until hosted validation; no model,
-Netlify deploy or Agent Runner is invoked. No arbitrary total message length
-cap is introduced; physical storage and per-call bounds still apply.
+AION_CHUNKED_CONTEXT_ENABLED, AION_STORED_TEXT_ENABLED and
+AION_CONTINUATION_ENABLED stay disabled pending hosted validation.
+No provider call, manual deployment or Agent Runner is made here.

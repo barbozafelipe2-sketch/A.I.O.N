@@ -36,6 +36,8 @@ describe.runIf(enabled)("Private resumable upload",()=>{
       expect(results.map(r=>r.status)).toEqual(["READY","READY"]);
       const opened=await b.openText(owner,u.artifactId);
       expect(await new Response(opened.stream).text()).toBe("abc🦉def");
+      expect(new TextDecoder().decode(await b.readTextRange(owner,u.artifactId,3,4,hash(original)))).toBe("🦉");
+      await expect(b.readTextRange(other,u.artifactId,3,4,hash(original))).rejects.toMatchObject({status:404});
       await expect(b.openText(other,u.artifactId)).rejects.toMatchObject({status:404});
       await expect(b.cancel(owner,u.uploadId)).rejects.toMatchObject({status:409});
       const {rows:[count]}=await db.query<{n:number}>("SELECT count(*)::int AS n FROM artifact_versions WHERE artifact_id=$1",[u.artifactId]);

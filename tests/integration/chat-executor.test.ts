@@ -14,7 +14,7 @@ const {Pool:Pg}=createRequire(import.meta.url)("pg") as {Pool:new(o:{connectionS
 let db:Pool;
 const owner=randomUUID(),price={version:"fixture-price",inputPerMillionMicros:1000000,outputPerMillionMicros:2000000};
 const blobs=new Map<string,string>();
-let failReceipt=true,calls=0,continuation=false;
+let failReceipt=true,calls=0,continuation=false,chunking=false;
 const inputs:string[][]=[];
 const driver={get:async(k:string)=>blobs.get(k)??null,set:async(k:string,v:string)=>{
   if(failReceipt&&JSON.parse(v).kind==="RECEIPT")throw Error("fixture interruption before receipt");
@@ -24,15 +24,15 @@ const journal=new BlobJournal(driver);
 const cfg={environment:"test" as const,ownerId:owner,slotVersion:"fixture",outputBudget:100,timeoutMs:1000,price,
   limits:{dailyLimitMicrousd:1000,monthlyLimitMicrousd:1000,missionLimitMicrousd:1000},homologated:true};
 function executor(pool:AuthPool){
-  return new ChatExecutor(pool,journal,{...cfg,autoContinue:continuation},permit=>({
+  return new ChatExecutor(pool,journal,{...cfg,autoContinue:continuation,autoChunk:chunking,contextBytes:chunking?8192:24000,limits:chunking?{dailyLimitMicrousd:10000,monthlyLimitMicrousd:10000,missionLimitMicrousd:10000}:cfg.limits},permit=>({
     getCapabilities:async()=>({supportsCancellation:false,supportedEfforts:[]}),
     estimateMaxCost:async()=>({currency:"USD",maximumMicros:100}),
     normalizeUsage:()=>undefined,cancel:async()=>"UNSUPPORTED",
     generateStep:async input=>{
       if(!await permit({operationId:input.operationId,maxCostMicrousd:100,pricingVersion:price.version}))throw Error("denied");
       calls++;inputs.push(input.inputMessages.map(m=>m.text));
-      const part=continuation&&!input.inputMessages.some(m=>m.text==="First committed part.");
-      const text=part?"First committed part.":continuation?"Second committed part.":"[Fixture] Answer";
+      const part=continuation&&!chunking&&!input.inputMessages.some(m=>m.text==="First committed part.");
+      const text=chunking?(input.inputMessages[0]?.text.startsWith("AION ANSWER")?"Answer after all chunks":"Digest "+calls):part?"First committed part.":continuation?"Second committed part.":"[Fixture] Answer";
       return parseBrainStepResult(input.operationId,{operationId:input.operationId,status:part?"PARTIAL":"COMPLETE",
         proposals:[{kind:"RESPONSE",text,complete:!part}],contentSegments:[{text}],
         toolCalls:[],finishReason:part?"LENGTH":"STOP",usage:{input:10,output:5},startedAt:new Date().toISOString()});
@@ -84,5 +84,27 @@ describe.runIf(enabled)("Durable chat executor: no provider network",()=>{
     const {rows:s}=await db.query<{segment_no:number;content_text:string}>("SELECT segment_no,content_text FROM message_segments WHERE user_id=$1 AND message_id=$2 ORDER BY segment_no",[owner,r!.result_ref]);
     expect(s).toEqual([{segment_no:1,content_text:"First committed part."},{segment_no:2,content_text:"\nSecond committed part."}]);
   });
+
+  it("maps every original byte, consolidates bounded digests and projects only the final answer",async()=>{
+    continuation=false;chunking=true;failReceipt=false;
+    const original="0123456789".repeat(1000)+"🦉end";
+    const before=inputs.length;
+    const accept=makeChatAdmission({pool:db,authenticate:async()=>({userId:owner,csrfValid:true})});
+    const res=await accept(new Request("https://example.test/api/v1/chat/messages",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({clientMessageId:randomUUID(),text:original})}));
+    expect(res.status).toBe(202);const {taskId}=await res.json() as {taskId:string};
+    const outbox=new ChatOutbox(db,"test"),a=executor(db);
+    let outcome:string="CONTINUE_QUEUED",rounds=0;
+    while(outcome==="CONTINUE_QUEUED"&&rounds++<100){
+      const claim=await outbox.claim(owner);expect(claim?.wake.taskId).toBe(taskId);
+      outcome=await a.consume(claim!.wake);
+    }
+    expect(outcome).toBe("COMPLETED");
+    const seen=inputs.slice(before).filter(m=>m[0]?.startsWith("AION MAP")).map(m=>m[1]).join("");
+    expect(seen).toBe(original);
+    const {rows:[r]}=await db.query<{n:number;status:string;result_ref:string}>("SELECT t.status,t.result_ref,(SELECT count(*)::int FROM messages WHERE user_id=t.user_id AND reply_to_id=t.source_message_id) AS n FROM tasks t WHERE t.id=$1",[taskId]);
+    expect(r?.status).toBe("COMPLETED");expect(r?.n).toBe(1);
+    const {rows:[segment]}=await db.query<{content_text:string}>("SELECT content_text FROM message_segments WHERE user_id=$1 AND message_id=$2",[owner,r!.result_ref]);
+    expect(segment?.content_text).toBe("Answer after all chunks");
+  },30000);
 
 });
