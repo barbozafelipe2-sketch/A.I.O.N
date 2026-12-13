@@ -1,4 +1,5 @@
 import { useCallback,useEffect,useRef,useState,type FormEvent } from "react";
+import {PrivateUploads} from "./PrivateUploads.js";
 type Message={id:string;seq:number;role:string;status:string;preview:string|null;contentText:string|null;contentDeferred:boolean;generationId?:string|null;taskStatus?:string|null};
 type History={conversationId:string|null;messages:Message[];nextCursor:string|null;admissionEnabled:boolean};
 type Pending={clientMessageId:string;text:string};
@@ -54,8 +55,8 @@ export function PersistentChat({userId,csrfToken}:{userId:string;csrfToken:strin
   }
   async function expand(m:Message){
     try{
-      const data=await api<{text:string|null;generationId:string|null}>("/api/v1/chat/messages/"+m.id+"/content");
-      if(data.text===null){setError("O conteúdo segmentado ainda requer leitura dedicada.");return;}
+      const data=await api<{text:string|null;generationId:string|null;downloadPath?:string}>("/api/v1/chat/messages/"+m.id+"/content");
+      if(data.text===null){if(data.downloadPath&&/^\/api\/v1\/artifacts\/[0-9a-f-]{36}\/content$/i.test(data.downloadPath)){window.location.assign(data.downloadPath);return;}setError("O conteúdo segmentado ainda requer leitura dedicada.");return;}
       setMessages(current=>current.map(x=>x.id===m.id?{...x,contentText:data.text,contentDeferred:false}:x));
     }catch{setError("Não foi possível carregar o conteúdo privado.");}
   }
@@ -70,6 +71,7 @@ export function PersistentChat({userId,csrfToken}:{userId:string;csrfToken:strin
         {m.contentDeferred&&<button className="block text-sky-300" type="button" onClick={()=>void expand(m)}>Abrir conteúdo</button>}
         <small className="block text-slate-400">{m.taskStatus??m.status}</small></li>)}
     </ol>
+    <PrivateUploads userId={userId} csrfToken={csrfToken}/>
     <form onSubmit={e=>void submit(e)} className="grid gap-2">
       <label htmlFor="aion-message">Mensagem</label>
       <textarea id="aion-message" rows={4} value={draft} disabled={busy||!enabled} onChange={e=>setDraft(e.target.value)} className="rounded-lg border border-slate-600 bg-slate-900 p-3"/>

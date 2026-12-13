@@ -5,7 +5,7 @@ import {PrivateObjectStore,privateObjectKey} from "./private-object-store.js";
 
 const positive=z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const hash=z.string().regex(/^[a-f0-9]{64}$/);
-export const uploadInput=z.object({displayName:z.string().trim().min(1).max(240).refine(s=>!/[\\/\u0000-\u001f\u007f]/.test(s)),
+export const uploadInput=z.object({displayName:z.string().trim().min(1).max(240).refine(s=>!/[\\/]/.test(s)&&![...s].some(c=>c.charCodeAt(0)<32||c.charCodeAt(0)===127)),
   mimeType:z.string().min(1).max(120).regex(/^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/i),
   expectedBytes:positive,sha256:hash.optional(),purpose:z.enum(["CHAT_TEXT","ATTACHMENT"])}).strict();
 const manifestSchema=z.object({version:z.literal(1),partBytes:positive,partCount:positive,
