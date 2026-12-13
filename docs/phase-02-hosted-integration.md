@@ -24,8 +24,7 @@ environment is not runtime configuration), confirm database migrations and
 owner login, Gateway price/model/URL and Blobs, AWL API key, and the executor
 gates including AION_AWL_DEPENDENCIES_REVIEWED. Explicitly authorize any
 scheduled recovery policy/credits; the recovery event can be triggered
-through the authenticated router. Dispatch enablement still requires the
-durable control endpoint and actual owner authorization. All gates remain
+through the authenticated router. The durable control endpoint now requires actual owner authorization, recent reauth and AION_PAID_DISPATCH_HOMOLOGATED=1 for enablement; it refuses unresolved reservations/operations and replayed enables cannot undo a stop. Disable remains available without paid gates. The authenticated recovery route /api/v1/chat/queue/recover allows an explicit recovery sweep without an idle cron. All gates remain
 off. Hosted transport and provider smoke tests require the consolidated
 deploy. No guarantee of automatic recovery from a lost first publication
 without an external recovery wake.

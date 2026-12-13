@@ -56,5 +56,13 @@ describe.runIf(enabled)("Durable dispatch and settlement, no provider network",(
     expect(control).toMatchObject({dispatch_enabled:false,control_epoch:2});
     const {rows:buckets}=await db.query<{reserved_microusd:string;spent_microusd:string}>("SELECT reserved_microusd,spent_microusd FROM budget_buckets WHERE user_id=$1",[owner]);
     expect(buckets.map(x=>[Number(x.reserved_microusd),Number(x.spent_microusd)])).toEqual([[0,155],[0,155]]);
+    const controls=new PostgresControls(db,limits);
+    const enable={userId:owner,enabled:true,requestId:"fixture-enable",reason:null,enablePermitted:true};
+    await expect(controls.setDispatch({...enable,enablePermitted:false})).rejects.toThrow("DISPATCH_ACTIVATION_BLOCKED");
+    expect(await controls.setDispatch(enable)).toMatchObject({dispatchEnabled:true,controlEpoch:3});
+    const stop={userId:owner,enabled:false,requestId:"fixture-stop",reason:null,enablePermitted:false};
+    expect(await controls.setDispatch(stop)).toMatchObject({dispatchEnabled:false,controlEpoch:4});
+    expect(await controls.setDispatch(enable)).toMatchObject({dispatchEnabled:false,controlEpoch:4,replayed:true});
+    await expect(controls.setDispatch({...stop,reason:"changed"})).rejects.toThrow("IDEMPOTENCY_CONFLICT");
   });
 });

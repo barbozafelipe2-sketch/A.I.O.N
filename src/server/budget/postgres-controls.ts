@@ -1,3 +1,4 @@
+import {createHash} from "node:crypto";
 import type { AuthClient, AuthPool } from "../auth/identity.js";
 import { dailyBucketKey, monthlyBucketKey, type BudgetLimits, type BudgetScope } from "./ledger.js";
 type LockRow={id:string;amount_microusd:string;status:string;pricing_version:string;attempt_no:number;operation_id:string};
@@ -19,6 +20,34 @@ async function lockControl(db:AuthClient,userId:string){
  */
 export class PostgresControls {
   constructor(private readonly pool:AuthPool,private readonly limits:BudgetLimits){}
+  /** Owner mutation. Disable never depends on provider availability.
+   * Enable must be explicitly authorized by the authenticated HTTP boundary. */
+  async setDispatch(input:{userId:string;enabled:boolean;requestId:string;reason:string|null;enablePermitted:boolean}){
+    if(input.enabled&&!input.enablePermitted)throw new Error("DISPATCH_ACTIVATION_BLOCKED");
+    return tx(this.pool,async db=>{
+      const control=await lockControl(db,input.userId);
+      const route="POST /api/v1/control/dispatch";
+      const hash=createHash("sha256").update(JSON.stringify([input.enabled,input.reason])).digest("hex");
+      const {rows:[prior]}=await db.query<{payload_hash:string}>("SELECT payload_hash FROM api_idempotency WHERE user_id=$1 AND route_key=$2 AND request_id=$3",[input.userId,route,input.requestId]);
+      if(prior){
+        if(prior.payload_hash!==hash)throw Error("IDEMPOTENCY_CONFLICT");
+        // A replay reports current state, never re-applies a prior enable.
+        return {dispatchEnabled:control.dispatch_enabled,controlEpoch:control.control_epoch,replayed:true};
+      }
+      if(input.enabled){
+        await db.query("INSERT INTO execution_locks(lock_name) VALUES('brain') ON CONFLICT(lock_name) DO NOTHING");
+        const {rows:[brain]}=await db.query<{owner:string|null}>("SELECT owner FROM execution_locks WHERE lock_name='brain' FOR UPDATE");
+        const {rows:[pending]}=await db.query<{blocked:boolean}>("SELECT EXISTS(SELECT 1 FROM operations WHERE user_id=$1 AND status IN ('DISPATCHING','UNCERTAIN')) OR EXISTS(SELECT 1 FROM budget_reservations WHERE user_id=$1 AND status IN ('HELD','UNCERTAIN')) OR EXISTS(SELECT 1 FROM tasks WHERE user_id=$1 AND status='RECONCILING') AS blocked",[input.userId]);
+        if(!brain||brain.owner!==null||pending?.blocked!==false)throw Error("RECONCILIATION_REQUIRED");
+      }
+      const {rows:[next]}=await db.query<Control>("UPDATE system_controls SET dispatch_enabled=$2,control_epoch=control_epoch+1,reason=$3,changed_by=$1::text,updated_at=clock_timestamp() WHERE user_id=$1::uuid RETURNING dispatch_enabled,control_epoch",[input.userId,input.enabled,input.reason]);
+      if(!next)throw Error("CONTROL_MISSING");
+      const result={dispatchEnabled:next.dispatch_enabled,controlEpoch:next.control_epoch,replayed:false};
+      await db.query("INSERT INTO api_idempotency(user_id,route_key,request_id,payload_hash,response_ref,status) VALUES($1,$2,$3,$4,$5,'COMPLETE')",[input.userId,route,input.requestId,hash,JSON.stringify(result)]);
+      await db.query("INSERT INTO audit_events(user_id,actor_type,actor_id,event_type,resource_type,resource_id,safe_metadata,occurred_at) VALUES($1,'OWNER',$2,'DISPATCH_CONTROL_CHANGED','CONTROL',$2,$3::jsonb,clock_timestamp())",[input.userId,input.userId,JSON.stringify({enabled:next.dispatch_enabled,epoch:next.control_epoch})]);
+      return result;
+    });
+  }
   async reserve(input:{userId:string;operationId:string;attemptNo:number;quote:number;pricingVersion:string;expectedEpoch:number}):Promise<Hold>{
     if(amount(input.quote)===0||!input.pricingVersion||!Number.isInteger(input.attemptNo)||input.attemptNo<1||input.attemptNo>4)throw Error("INVALID_RESERVATION");
     return tx(this.pool,async db=>{

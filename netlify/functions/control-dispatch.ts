@@ -1,6 +1,8 @@
 import type { Config } from "@netlify/functions";
 import { safeHandler } from "../../src/server/http/handler.js";
 import { paidControlsPending } from "../../src/server/http/runtime.js";
+import {PostgresControls} from "../../src/server/budget/postgres-controls.js";
+import {composePlatformExecutor} from "../../src/server/queue/platform-executor.js";
 import { z } from "zod";
 import {
   hasRecentReauth,
@@ -34,7 +36,7 @@ export default safeHandler("/api/v1/control/dispatch", async (req: Request): Pro
   const auth = await requireSession(req, requestId);
   if ("response" in auth) return auth.response;
   const { rt, principal, session } = auth.authed;
-  if (paidControlsPending(rt)) return fail(503, "DEPENDENCY_UNAVAILABLE", "durable budget controls unavailable", true, requestId);
+  if (paidControlsPending(rt) && !rt.authPool) return fail(503, "DEPENDENCY_UNAVAILABLE", "durable budget controls unavailable", true, requestId);
   if (
     !verifyCsrfToken(
       rt.config.sessionSecret ?? "",
@@ -57,6 +59,21 @@ export default safeHandler("/api/v1/control/dispatch", async (req: Request): Pro
       false,
       requestId,
     );
+  }
+  if(rt.authPool){
+    // Explicit environment approval is additional to the owner's reauth and
+    // request; config flags alone never flip the durable control.
+    const permitted=parsed.data.enabled && process.env.AION_PAID_DISPATCH_HOMOLOGATED==="1" &&
+      Boolean(await composePlatformExecutor(rt,principal.userId));
+    if(parsed.data.enabled&&!permitted)return fail(503,"DISPATCH_ACTIVATION_BLOCKED","paid dispatch not homologated",false,requestId);
+    try{
+      const result=await new PostgresControls(rt.authPool,rt.config.budget).setDispatch({
+        userId:principal.userId,enabled:parsed.data.enabled,requestId:parsed.data.clientRequestId,reason:parsed.data.reason??null,enablePermitted:permitted});
+      return ok(result,requestId);
+    }catch(e){
+      if(e instanceof Error&&["IDEMPOTENCY_CONFLICT","RECONCILIATION_REQUIRED","DISPATCH_ACTIVATION_BLOCKED"].includes(e.message))return fail(409,e.message,"control change refused",false,requestId);
+      throw e;
+    }
   }
   const control = await rt.ledger.setDispatchEnabled(
     principal.userId,
