@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import process from "node:process";
@@ -39,7 +40,7 @@ test("Project history stays read-only; authenticated project changes require exp
       if(url.pathname==="/api/v1/missions/proof-status")
         return route.fulfill(json({items:[{id:alpha,createdAt:"2026-12-01T00:00:00.000Z"}]}));
       if(url.pathname==="/api/v1/missions/"+alpha+"/proof-status")
-        return route.fulfill(json({status:proofCompleted?"COMPLETED":"BLOCKED",completed:["READ"],timeline:[{step:"READ",committedAt:"2026-12-01T00:00:00.000Z"}],verified:false,guidance:proofCompleted?"REVIEW_PROOF":"READMIT_FROM_CURRENT_SOURCE"}));
+        return route.fulfill(json({version:3,status:proofCompleted?"COMPLETED":"BLOCKED",completed:["READ"],timeline:[{step:"READ",committedAt:"2026-12-01T00:00:00.000Z"}],verified:false,guidance:proofCompleted?"REVIEW_PROOF":"READMIT_FROM_CURRENT_SOURCE"}));
       if(url.pathname.startsWith("/api/v1/missions/"))return route.fulfill({status:404,body:""});
       if(url.pathname==="/api/v1/chat/messages")return route.fulfill(json({conversationId:null,messages:[],nextCursor:null,admissionEnabled:true}));
       if(url.pathname==="/api/v1/projects"){
@@ -197,7 +198,15 @@ test("Project history stays read-only; authenticated project changes require exp
     proofCompleted=true;
     await consult.click();
     await page.getByText("Estado: Encerrada sem prova verificada.").waitFor();
+    const [download]=await Promise.all([page.waitForEvent("download"),page.getByRole("button",{name:"Baixar resumo da prova"}).click()]);
+    assert.equal(download.suggestedFilename(),"aion-prova-24a1925b.json");
+    assert.deepEqual(JSON.parse(await readFile(await download.path(),"utf8")),{
+      schemaVersion:1,classification:"LOCAL_UNSIGNED_SUMMARY",missionId:alpha,
+      version:3,status:"COMPLETED",verified:false,guidance:"REVIEW_PROOF",
+      timeline:[{step:"READ",committedAt:"2026-12-01T00:00:00.000Z"}],
+    });
     await mission.fill(beta);
+    assert.equal(await page.getByRole("button",{name:"Baixar resumo da prova"}).count(),0);
     assert.equal(await page.getByText("Estado: Bloqueada.").count(),0);
     await consult.click();
     await page.getByText("Não encontrei uma prova de missão disponível.").waitFor();

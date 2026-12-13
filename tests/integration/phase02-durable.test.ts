@@ -15,7 +15,9 @@ import {fail,type AuthedRequest} from "../../src/server/http/handler.js";
 
 const enabled=process.env.AION_AUTH_DB_TEST==="1";
 const url=process.env.DATABASE_URL;
-if(enabled&&(!url||!/^postgres:\/\/postgres:ci-password@localhost:5432\/aion_ci$/.test(url)))throw Error("DISPOSABLE_DB_REQUIRED");
+const ciUrl="postgres://postgres:ci-password@localhost:5432/aion_ci";
+const smokeUrl=/^postgres:\/\/postgres:[a-f0-9]{48}@127\.0\.0\.1:\d{4,5}\/aion_mission_smoke$/;
+if(enabled&&url!==ciUrl&&(!url||!smokeUrl.test(url)))throw Error("DISPOSABLE_DB_REQUIRED");
 type Pool=AuthPool&{end():Promise<void>};
 const {Pool:Pg}=createRequire(import.meta.url)("pg") as {Pool:new(o:{connectionString:string})=>Pool};
 const owner=randomUUID(),other=randomUUID();

@@ -4,11 +4,11 @@ import {z} from "zod";
 const id=z.string().uuid();
 const stepKey=z.enum(["READ","TRANSFORM","VERIFY"]);
 const response=z.object({data:z.object({
-  status:z.enum(["QUEUED","RUNNING","PAUSED","BLOCKED","COMPLETED","CANCELLED"]),
+  version:z.number().int().positive(),status:z.enum(["QUEUED","RUNNING","PAUSED","BLOCKED","COMPLETED","CANCELLED"]),
   completed:z.array(stepKey).max(3),timeline:z.array(z.object({step:stepKey,committedAt:z.string().datetime()})).max(3),verified:z.boolean(),
   guidance:z.enum(["REVIEW_PROOF","READMIT_FROM_CURRENT_SOURCE"]).nullable(),
 })});
-type Proof=z.infer<typeof response>["data"];
+type Proof=z.infer<typeof response>["data"]&{missionId:string};
 const recentResponse=z.object({data:z.object({items:z.array(z.object({id,createdAt:z.string().datetime()})).max(12)})});
 type Recent=z.infer<typeof recentResponse>["data"]["items"];
 const statuses={QUEUED:"Na fila",RUNNING:"Em execução",PAUSED:"Pausada",BLOCKED:"Bloqueada",COMPLETED:"Concluída",CANCELLED:"Cancelada"};
@@ -48,12 +48,23 @@ export function MissionProofPane(){
       if(res.status===404){setNotice("Não encontrei uma prova de missão disponível.");return;}
       if(!res.ok)throw Error("MISSION_LOOKUP_UNAVAILABLE");
       const result=response.parse(await res.json());
-      if(!controller.signal.aborted)setProof(result.data);
+      if(!controller.signal.aborted)setProof({...result.data,missionId:missionId.data.toLowerCase()});
     }catch{
       if(!controller.signal.aborted)setNotice("Não consegui consultar a prova. Tente de novo.");
     }finally{
       if(active.current===controller){active.current=null;if(!controller.signal.aborted)setPending(false);}
     }
+  }
+  function downloadProof(){
+    if(!proof)return;
+    const summary={schemaVersion:1,classification:"LOCAL_UNSIGNED_SUMMARY",missionId:proof.missionId,
+      version:proof.version,status:proof.status,verified:proof.verified,guidance:proof.guidance,timeline:proof.timeline};
+    const file=new Blob([JSON.stringify(summary,null,2)+"\n"],{type:"application/json"});
+    const url=URL.createObjectURL(file);
+    const link=document.createElement("a");
+    link.href=url;link.download="aion-prova-"+proof.missionId.slice(0,8)+".json";
+    document.body.append(link);link.click();link.remove();
+    window.setTimeout(()=>URL.revokeObjectURL(url),1000);
   }
   return <section aria-labelledby="mission-proof-heading" className="rounded-lg border border-slate-600 p-4 text-left">
     <h2 id="mission-proof-heading" className="text-lg font-semibold">Prova de missão</h2>
@@ -80,6 +91,8 @@ export function MissionProofPane(){
         <p>Nenhuma etapa registrada.</p>}
       {proof.guidance==="REVIEW_PROOF"&&<p>A evidência precisa de revisão antes de considerar a missão concluída.</p>}
       {proof.guidance==="READMIT_FROM_CURRENT_SOURCE"&&<p>A origem mudou. Para executar novamente, será preciso iniciar uma nova missão com a versão atual.</p>}
+      <button type="button" onClick={downloadProof} className="rounded-lg border border-slate-500 px-3 py-2">Baixar resumo da prova</button>
+      <p className="text-sm text-slate-300">Arquivo local sem assinatura, conteúdo da origem ou dados da conta.</p>
     </section>}
   </section>;
 }

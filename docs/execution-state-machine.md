@@ -80,3 +80,8 @@ tasks, source data, result data and other accounts remain out of scope.
 The proof view shows a timestamp for each validated checkpoint. A terminal
 task whose evidence fails verification is labelled as ended without verified
 proof, never as a verified completion. No checkpoint payload is shown.
+
+For local testing, the owner can download the current proof summary as JSON
+without another server request. It carries the mission ID, version, status,
+verification, guidance and checkpoint timestamps; no source text, account
+data, raw checkpoint or result payload. It is unsigned and not a system receipt.
