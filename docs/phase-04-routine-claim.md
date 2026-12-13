@@ -59,3 +59,26 @@ the schedule. Use /enable separately. Renew expired consent by submitting a new 
 All mutations require CSRF. Repeating a successful management request returns the original
 receipt, not current state. Reusing its ID with different data returns a conflict.
 There is no write capability, project access, paid effect or worker in this API.
+
+## VIGIA local history worker
+
+Only the following explicit fields in the approved spec opt into this operation.
+The other draft fields and approval steps above remain required.
+
+    "operation": "COUNT_PRIOR_OCCURRENCES",
+    "objective": "Count prior scheduled occurrences of this routine",
+    "acceptanceCriteria": ["Return one nonnegative integer"]
+
+Counts earlier persisted SCHEDULED slots of this routine across revisions, including skipped
+and unsuccessful slots. It does not count successes or infer an operation from free text.
+GET /api/v1/routines/:id/results returns the latest 50 verified counts as decimal strings.
+
+Both AION_ROUTINE_SWEEP_ENABLED and AION_ROUTINE_WORKER_ENABLED must equal 1 for hosted
+execution. Keep off until private validation. Each scheduled invocation handles up to four
+claims. An exclusive 60-second lease and increasing fence guard the checkpoint. On the next
+eligible sweep after expiry a new attempt reconstructs the same input from the occurrence,
+revision and approval, and rechecks global controls. No external call is retried.
+Final count evidence, task, occurrence, step, event and outbox acknowledgement commit together.
+A revoked or expired approval blocks completion. Paused and cancellation-requested tasks
+are excluded. Disabling a routine stops future admissions only. Global dispatch off stops
+the worker. Other operations, general mission execution and hosted recovery remain pending.

@@ -106,7 +106,7 @@ const authorizedRoutine=`
 
 function project(row:Locked){
     const {objective,acceptanceCriteria,scope,latePolicy,maxLatenessSeconds,maxCatchUp,
-      enabled:_enabled,budgetMicrousd:_budget,...calendar} = intent.parse(row.spec);
+      enabled:_enabled,budgetMicrousd:_budget,operation:_operation,...calendar} = intent.parse(row.spec);
     if (latePolicy==="SKIP" && maxCatchUp!==undefined) throw Error("UNEXPECTED_CATCH_UP");
     const after = new Date(row.due.getTime()-1).toISOString();
     const now = new Date(Math.max(row.observed.getTime(),row.due.getTime())).toISOString();

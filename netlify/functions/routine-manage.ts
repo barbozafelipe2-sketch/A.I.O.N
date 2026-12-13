@@ -20,9 +20,9 @@ export default safeHandler("/api/v1/routines",async req=>{
   if(read){
     const {rows}=await rt.authPool.query(`SELECT r.id,r.name,r.version,r.enabled,r.next_due_at AS "nextDueAt",
       r.schedule_version AS "scheduleVersion",jsonb_strip_nulls(jsonb_build_object(
-        'objective',r.spec->'objective','acceptanceCriteria',r.spec->'acceptanceCriteria','scope',r.spec->'scope',
+        'operation',r.spec->'operation','objective',r.spec->'objective','acceptanceCriteria',r.spec->'acceptanceCriteria','scope',r.spec->'scope',
         'latePolicy',r.spec->'latePolicy','maxLatenessSeconds',r.spec->'maxLatenessSeconds','maxCatchUp',r.spec->'maxCatchUp',
-        'schedule',r.spec-ARRAY['enabled','budgetMicrousd','objective','acceptanceCriteria','scope','latePolicy','maxLatenessSeconds','maxCatchUp']
+        'schedule',r.spec-ARRAY['operation','enabled','budgetMicrousd','objective','acceptanceCriteria','scope','latePolicy','maxLatenessSeconds','maxCatchUp']
       )) AS spec,v.id AS "revisionId",v.spec_hash AS "specHash",
       a.status AS "approvalStatus",a.expires_at AS "expiresAt",a.expires_at<=clock_timestamp() AS expired
       FROM routines r JOIN routine_versions v ON v.user_id=r.user_id AND v.routine_id=r.id AND v.version_no=r.schedule_version

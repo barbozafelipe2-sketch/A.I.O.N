@@ -1,3 +1,4 @@
+import {historyOperation,historyObjective,historyCriterion} from "./history-contract.js";
 import {randomUUID} from "node:crypto";
 import {z} from "zod";
 import type {AuthPool} from "../auth/identity.js";
@@ -9,13 +10,15 @@ const common={clientRequestId:z.string().uuid()};
 const draft={
   ...common,name:z.string().trim().min(1).max(120),confirmScope:z.literal(true),
   spec:z.object({
+    operation:z.literal(historyOperation).optional(),
     schedule:z.union([utcRoutineProjection,civil]),
     objective:z.string().trim().min(1).max(1000),
     acceptanceCriteria:z.array(z.string().trim().min(1).max(300)).min(1).max(10),
     scope:z.object({read:z.literal(true)}).strict(),
     maxLatenessSeconds:z.number().int().min(0).max(2147483647),
     latePolicy:z.enum(["SKIP","CATCH_UP_BOUNDED"]),maxCatchUp:z.number().int().min(1).max(256).optional()
-  }).strict().refine(s=>(s.latePolicy==="SKIP")===(s.maxCatchUp===undefined)),
+  }).strict().refine(s=>(s.latePolicy==="SKIP")===(s.maxCatchUp===undefined))
+    .refine(s=>!s.operation || (s.objective===historyObjective && s.acceptanceCriteria.length===1 && s.acceptanceCriteria[0]===historyCriterion)),
 };
 export const commands={
   create:z.object(draft).strict(),

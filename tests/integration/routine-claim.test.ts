@@ -1,3 +1,5 @@
+import {claimHistory,finishHistory,runVigia,readHistoryResults} from "../../src/server/routines/vigia.js";
+import {historyOperation,historyObjective,historyCriterion} from "../../src/server/routines/history-contract.js";
 import {manageRoutine,RoutineInputError} from "../../src/server/routines/manage.js";
 import {sweepDue} from "../../src/server/routines/scheduler.js";
 import {randomUUID} from "node:crypto";
@@ -12,7 +14,7 @@ if(enabled && url!=="postgres://postgres:ci-password@localhost:5432/aion_ci")
   throw Error("DISPOSABLE_DB_REQUIRED");
 const {Pool}=createRequire(import.meta.url)("pg") as {Pool:new(o:{connectionString?:string})=>AuthPool & {end():Promise<void>}};
 const db=new Pool({connectionString:url});
-async function fixture(interval=false,civil=false){
+async function fixture(interval=false,civil=false,history=false){
   const owner=randomUUID(),id=randomUUID();
   const {rows:[clock]}=await db.query<{t:Date}>("SELECT clock_timestamp() AS t");
   const startAt=new Date(civil ? Math.floor(clock!.t.getTime()/60000)*60000 :
@@ -22,6 +24,7 @@ async function fixture(interval=false,civil=false){
   const spec={schemaVersion:1,kind:civil?"DAILY":interval?"INTERVAL":"ONCE",timezone,startAt,
     ...(civil?{localTime,dstFoldPolicy:"EARLIEST",dstGapPolicy:"SKIP"}:{}),
     enabled:true,scope:{read:true},objective:"Check",acceptanceCriteria:["Verified"],
+    ...(history?{operation:historyOperation,objective:historyObjective,acceptanceCriteria:[historyCriterion],budgetMicrousd:0}:{}),
     latePolicy:"CATCH_UP_BOUNDED",maxLatenessSeconds:600,maxCatchUp:1,
     ...(interval?{intervalMinutes:1}:{})};
   await db.query("INSERT INTO users(id,google_issuer,google_sub,display_name,status) VALUES($1,'https://accounts.google.com',$2,'Fixture','ACTIVE')",[owner,owner]);
@@ -45,6 +48,67 @@ async function fixture(interval=false,civil=false){
 }
 describe.runIf(enabled)("Transactional routine admission",()=>{
   afterAll(()=>db.end());
+  it("runs an approved API draft and returns its count only to the owner",async()=>{
+    const {owner}=await fixture();
+    const draft={clientRequestId:randomUUID(),confirmScope:true,name:"Count",spec:{
+      operation:historyOperation,objective:historyObjective,acceptanceCriteria:[historyCriterion],
+      scope:{read:true},maxLatenessSeconds:900,latePolicy:"CATCH_UP_BOUNDED",maxCatchUp:3,schedule:{schemaVersion:1,
+        kind:"INTERVAL",intervalMinutes:1,timezone:"UTC",startAt:"2001-01-01T00:00:00.000Z"}}};
+    const created=await manageRoutine(db,owner,null,"create",draft);
+    if(!created) throw Error("CREATE_FAILED");
+    const {id,revisionId,specHash}=created;
+    await manageRoutine(db,owner,id,"approve",{clientRequestId:randomUUID(),expectedVersion:1,revisionId,specHash,
+      confirmScope:true,expiresAt:new Date(Date.now()+3600000).toISOString()});
+    expect(await setRoutineEnabled(db,owner,id,2,true)).toEqual({enabled:true,version:3});
+    await db.query("UPDATE routines SET next_due_at=next_due_at-interval '3 minutes' WHERE id=$1",[id]);
+    expect(await claimDue(db,owner,id)).toHaveLength(3);
+    await runVigia(db,owner);
+    await runVigia(db,owner);
+    expect(await readHistoryResults(db,owner,id)).toMatchObject([{count:"2"},{count:"1"},{count:"0"}]);
+    expect(await readHistoryResults(db,randomUUID(),id)).toEqual([]);
+  });
+  it("recovers after a committed checkpoint and rejects a stale worker",async()=>{
+    const {owner,id}=await fixture(false,false,true);
+    const [task]=await claimDue(db,owner,id);
+    const first=await claimHistory(db,owner);
+    if(!first) throw Error("NO_CLAIM");
+    expect(await claimHistory(db,owner)).toBeNull();
+    await db.query("UPDATE tasks SET lease_until=now()-interval '1 second' WHERE id=$1",[task]);
+    const second=await claimHistory(db,owner);
+    if(!second) throw Error("NO_RECOVERY");
+    expect(second.fence).toBe(first.fence+1);
+    expect(await finishHistory(db,owner,first)).toBeNull();
+    const attempts=await Promise.all([finishHistory(db,owner,second),finishHistory(db,owner,second)]);
+    expect(attempts.filter(x=>x?.next==="COMPLETED")).toHaveLength(1);
+    expect((await db.query("SELECT id FROM checkpoints WHERE task_id=$1",[task])).rows).toHaveLength(2);
+    expect((await db.query("SELECT safe_metadata FROM audit_events WHERE resource_id=$1 AND event_type='ROUTINE_COUNT_RESULT'",[task])).rows)
+      .toEqual([{safe_metadata:{count:"0"}}]);
+  });
+  it("blocks if consent is revoked between claim and finish",async()=>{
+    const {owner,id}=await fixture(false,false,true);
+    await claimDue(db,owner,id);
+    const first=await claimHistory(db,owner);
+    if(!first) throw Error("NO_CLAIM");
+    await db.query("UPDATE approvals SET status='REVOKED' WHERE user_id=$1",[owner]);
+    expect((await finishHistory(db,owner,first))?.next).toBe("BLOCKED");
+    expect((await db.query("SELECT result_ref FROM tasks WHERE id=$1",[first.task])).rows).toEqual([{result_ref:null}]);
+  });
+  it("ignores free text, another owner, paused work and disabled dispatch",async()=>{
+    const plain=await fixture();
+    await claimDue(db,plain.owner,plain.id);
+    expect(await claimHistory(db,plain.owner)).toBeNull();
+    const {owner,id}=await fixture(false,false,true);
+    const [task]=await claimDue(db,owner,id);
+    expect(await claimHistory(db,randomUUID())).toBeNull();
+    await db.query("UPDATE tasks SET pause_requested_at=now() WHERE id=$1",[task]);
+    expect(await claimHistory(db,owner)).toBeNull();
+    await db.query("UPDATE tasks SET pause_requested_at=NULL WHERE id=$1",[task]);
+    await db.query("UPDATE system_controls SET dispatch_enabled=false WHERE user_id=$1",[owner]);
+    expect(await claimHistory(db,owner)).toBeNull();
+    await db.query("UPDATE system_controls SET dispatch_enabled=true WHERE user_id=$1",[owner]);
+    await runVigia(db,owner);
+    expect((await db.query("SELECT status FROM occurrences WHERE task_id=$1",[task])).rows).toEqual([{status:"COMPLETED"}]);
+  });
   it("deduplicates creates and approvals and pauses edits until new consent",async()=>{
     const {owner}=await fixture();
     const draft={clientRequestId:randomUUID(),confirmScope:true,name:"Daily review",
