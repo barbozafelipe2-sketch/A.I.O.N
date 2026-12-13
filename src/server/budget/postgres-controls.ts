@@ -48,16 +48,19 @@ export class PostgresControls {
       return result;
     });
   }
-  async reserve(input:{userId:string;operationId:string;attemptNo:number;quote:number;pricingVersion:string;expectedEpoch:number}):Promise<Hold>{
+  async reserve(input:{userId:string;operationId:string;attemptNo:number;quote:number;pricingVersion:string;expectedEpoch:number;lease?:{worker:string;taskFence:number;stepFence:number}}):Promise<Hold>{
     if(amount(input.quote)===0||!input.pricingVersion||!Number.isInteger(input.attemptNo)||input.attemptNo<1||input.attemptNo>4)throw Error("INVALID_RESERVATION");
     return tx(this.pool,async db=>{
       const control=await lockControl(db,input.userId);
       if(!control.dispatch_enabled||control.control_epoch!==input.expectedEpoch)throw Error("DISPATCH_DISABLED_OR_STALE");
       const {rows:[op]}=await db.query<{task_id:string;step_id:string;status:string}>("SELECT task_id,step_id,status FROM operations WHERE user_id=$1 AND id=$2",[input.userId,input.operationId]);
       if(!op)throw Error("OPERATION_MISSING");
-      const {rows:[task]}=await db.query<{root_task_id:string|null;kind:string}>("SELECT root_task_id,kind FROM tasks WHERE user_id=$1 AND id=$2 FOR UPDATE",[input.userId,op.task_id]);
+      const {rows:[task]}=await db.query<{root_task_id:string|null;kind:string;status:string;lease_owner:string|null;fence:number;valid:boolean;allowed:boolean}>("SELECT root_task_id,kind,status,lease_owner,fence,COALESCE(lease_until>clock_timestamp(),false) AS valid,(pause_requested_at IS NULL AND cancel_requested_at IS NULL) AS allowed FROM tasks WHERE user_id=$1 AND id=$2 FOR UPDATE",[input.userId,op.task_id]);
       if(!task)throw Error("TASK_MISSING");
-      await db.query("SELECT id FROM steps WHERE user_id=$1 AND task_id=$2 AND id=$3 FOR UPDATE",[input.userId,op.task_id,op.step_id]);
+      const {rows:[step]}=await db.query<{status:string;lease_owner:string|null;fence:number;valid:boolean}>("SELECT status,lease_owner,fence,COALESCE(lease_until>clock_timestamp(),false) AS valid FROM steps WHERE user_id=$1 AND task_id=$2 AND id=$3 FOR UPDATE",[input.userId,op.task_id,op.step_id]);
+      if(!step)throw Error("STEP_MISSING");
+      const l=input.lease;
+      if(l&&(task.status!=="RUNNING"||step.status!=="RUNNING"||!task.valid||!step.valid||!task.allowed||task.lease_owner!==l.worker||step.lease_owner!==l.worker||task.fence!==l.taskFence||step.fence!==l.stepFence))throw Error("RESERVATION_LEASE_LOST");
       const {rows:[lockedOp]}=await db.query<{status:string}>("SELECT status FROM operations WHERE user_id=$1 AND id=$2 FOR UPDATE",[input.userId,input.operationId]);
       if(!lockedOp||!["PREPARED","NOT_EXECUTED"].includes(lockedOp.status))throw Error("OPERATION_NOT_READY");
       const {rows:[previous]}=await db.query<LockRow>("SELECT id,amount_microusd,status,pricing_version,attempt_no,operation_id FROM budget_reservations WHERE user_id=$1 AND operation_id=$2 AND attempt_no=$3",[input.userId,input.operationId,input.attemptNo]);

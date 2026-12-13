@@ -185,7 +185,7 @@ export class ChatExecutor{
       if(!quote)throw Error("PRICE_UNAVAILABLE");
       quoteAmount=quote.maximumMicros;
       const hold=await this.controls.reserve({userId:c.userId,operationId:c.operationId,attemptNo:1,quote:quote.maximumMicros,
-        pricingVersion:this.cfg.price.version,expectedEpoch:c.epoch});
+        pricingVersion:this.cfg.price.version,expectedEpoch:c.epoch,lease:c});
       ref={userId:c.userId,operationId:c.operationId,attemptNo:1,reservationId:hold.id};
       await this.journal.appendIntent({operationId:c.operationId,attemptNo:1,maxCostMicrousd:hold.amount,recordedAt:Date.now(),
         metadata:{reservationId:hold.id,pricingVersion:this.cfg.price.version}});

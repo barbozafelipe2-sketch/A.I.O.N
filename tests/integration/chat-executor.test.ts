@@ -6,6 +6,7 @@ import {BlobJournal} from "../../src/server/journal/blob-journal.js";
 import {ChatExecutor} from "../../src/server/queue/chat-executor.js";
 import {ChatOutbox} from "../../src/server/queue/outbox.js";
 import {resumePreEffect} from "../../src/server/queue/pre-effect-recovery.js";
+import {PostgresControls} from "../../src/server/budget/postgres-controls.js";
 import {makeChatAdmission} from "../../src/server/chat/admission.js";
 import {makeChatRevision} from "../../src/server/chat/revisions.js";
 import {makeChatHistory} from "../../src/server/chat/history.js";
@@ -182,6 +183,7 @@ describe.runIf(enabled)("Durable chat executor: no provider network",()=>{
     expect(held?.status).toBe("WAITING_BUDGET");expect(held?.active_plan_version).toBe(2);
     const {rows:[prior]}=await db.query<{id:string;n:number}>("SELECT o.id,(SELECT count(*)::int FROM operation_attempts a WHERE a.operation_id=o.id) AS n FROM operations o JOIN steps s ON s.id=o.step_id WHERE o.task_id=$1 AND s.step_key='brain:2'",[taskId]);
     expect(prior?.n).toBe(0);
+    await expect(new PostgresControls(db,limits).reserve({userId:owner,operationId:prior!.id,attemptNo:1,quote:100,pricingVersion:price.version,expectedEpoch:1,lease:{worker:"stale",taskFence:1,stepFence:1}})).rejects.toThrow("RESERVATION_LEASE_LOST");
     expect(await resumePreEffect(db,owner,taskId,low)).toBe(false);
     const resumes=await Promise.all([resumePreEffect(db,owner,taskId,limits),resumePreEffect(db,owner,taskId,limits)]);
     expect(resumes.filter(Boolean)).toHaveLength(1);
