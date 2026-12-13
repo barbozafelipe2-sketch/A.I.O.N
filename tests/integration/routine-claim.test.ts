@@ -1,8 +1,9 @@
+import {sweepDue} from "../../src/server/routines/scheduler.js";
 import {randomUUID} from "node:crypto";
 import {createRequire} from "node:module";
 import {afterAll,describe,expect,it} from "vitest";
 import type {AuthPool} from "../../src/server/auth/identity.js";
-import {claimDue} from "../../src/server/routines/claim-due.js";
+import {claimDue,setRoutineEnabled} from "../../src/server/routines/claim-due.js";
 
 const enabled=process.env.AION_AUTH_DB_TEST==="1";
 const url=process.env.DATABASE_URL;
@@ -43,6 +44,40 @@ async function fixture(interval=false,civil=false){
 }
 describe.runIf(enabled)("Transactional routine admission",()=>{
   afterAll(()=>db.end());
+  it("pauses, resumes and admits only once across simultaneous sweeps",async()=>{
+    const {owner,id}=await fixture();
+    expect(await setRoutineEnabled(db,randomUUID(),id,1,false)).toBeNull();
+    expect(await setRoutineEnabled(db,owner,id,1,false)).toEqual({enabled:false,version:2});
+    expect(await setRoutineEnabled(db,owner,id,2,false)).toEqual({enabled:false,version:2});
+    expect(await sweepDue(db,owner)).toEqual({checked:0,queued:0,failed:0});
+    expect(await setRoutineEnabled(db,owner,id,1,true)).toBeNull();
+    expect(await setRoutineEnabled(db,owner,id,2,true)).toEqual({enabled:true,version:3});
+    expect((await sweepDue(db,randomUUID())).checked).toBe(0);
+    const results=await Promise.all([sweepDue(db,owner),sweepDue(db,owner)]);
+    expect(results.reduce((n,r)=>n+r.queued,0)).toBe(1);
+    expect((await db.query("SELECT id FROM audit_events WHERE user_id=$1 AND resource_id=$2",[owner,id])).rows).toHaveLength(2);
+  });
+  it("allows a safety stop after revocation but refuses a restart",async()=>{
+    const {owner,id}=await fixture();
+    await db.query("UPDATE approvals SET status='REVOKED' WHERE user_id=$1",[owner]);
+    expect(await setRoutineEnabled(db,owner,id,1,false)).toEqual({enabled:false,version:2});
+    expect(await setRoutineEnabled(db,owner,id,2,true)).toBeNull();
+  });
+  it("isolates a bad cursor within one owner's batch",async()=>{
+    const {owner,id}=await fixture();
+    const bad=randomUUID(),rev=randomUUID(),approval=randomUUID();
+    await db.query(`INSERT INTO routines(id,user_id,name,spec,timezone,enabled,next_due_at,late_policy,max_lateness_seconds,scope,budget_microusd)
+      SELECT $2,user_id,name,spec,timezone,true,next_due_at-interval '1 minute',late_policy,max_lateness_seconds,scope,0
+      FROM routines WHERE id=$1`,[id,bad]);
+    await db.query(`INSERT INTO routine_versions(id,user_id,routine_id,version_no,spec_hash,spec,scope_snapshot,approval_ref)
+      SELECT $2,user_id,$3,1,spec_hash,spec,scope_snapshot,$4 FROM routine_versions WHERE routine_id=$1`,[id,rev,bad,approval]);
+    await db.query(`INSERT INTO approvals(id,user_id,task_id,action,resource,params_hash,max_cost_microusd,
+      consumed_cost_microusd,nonce_hash,status,expires_at,approved_at)
+      SELECT $2,user_id,task_id,action,$3,params_hash,0,0,$4,status,expires_at,approved_at FROM approvals WHERE user_id=$1`,
+      [owner,approval,rev,randomUUID()]);
+    expect(await sweepDue(db,owner)).toEqual({checked:2,queued:1,failed:1});
+    expect((await db.query("SELECT routine_id FROM occurrences WHERE user_id=$1",[owner])).rows).toEqual([{routine_id:id}]);
+  });
   it("queues a civil slot with its offset and approval snapshot",async()=>{
     const {owner,id,startAt}=await fixture(false,true);
     expect(await claimDue(db,owner,id)).toHaveLength(1);

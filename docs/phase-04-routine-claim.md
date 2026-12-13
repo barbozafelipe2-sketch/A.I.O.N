@@ -11,7 +11,7 @@ must use the same database representation and issue a fresh approval for every n
 Older unapproved versions stay blocked. This persistent activation check does not consume a
 dispatch or authorize any downstream effect. The worker must separately recheck permissions,
 revocation, cost and dispatch limits. The outbox carries the approval and version IDs and
-nominal projection, including civil adjustment and offset. No activation API ships here.
+nominal projection, including civil adjustment and offset. Activation requires an existing approval. The control API cannot issue one.
 
 The database clock defines a complete recovery window (SKIP or CATCH_UP_BOUNDED).
 Up to 256 UTC slots or 12 civil date projections including lookahead are evaluated per claim.
@@ -20,6 +20,24 @@ isolate errors and handle oversized windows separately. A null next_due_at means
 Writers must lock the routine before comparing instants across revisions. An empty result
 means no new tasks. A queued occurrence has not executed.
 
-ROUTINE_OCCURRENCE_QUEUED remains separate from chat. Scheduled functions, conditions,
+ROUTINE_OCCURRENCE_QUEUED remains separate from chat. Conditions,
 coalescing, effect dispatch, worker recovery and hosted acceptance are pending.
 Integration coverage in tests/integration/routine-claim.test.ts uses the disposable CI database.
+
+## F04-05 controls and scheduled admission
+
+POST /api/v1/routines/:id/enable and /disable take only expectedVersion (positive integer).
+Both require owner session and X-CSRF-Token. Enable also requires recent reauthentication,
+a pre-existing version with enabled=true in the signed intent, a valid cursor and approval,
+and open global dispatch. A stale version returns 409. Same-state requests with the current
+version do not write. Disable preserves pending tasks, cursor and approved spec. Resume applies
+the original lateness policy. Create/version/approve UI and API are still pending.
+
+routine-sweep declares a provisional 15-minute Netlify schedule. Leave AION_ROUTINE_SWEEP_ENABLED
+unset until private hosted testing. Disabled invocations exit before opening the database.
+The schedule itself may still invoke the function after deployment. With the flag set to 1,
+the function uses the authenticated database configuration and OWNER_GOOGLE_SUB, rotates
+through at most eight candidates per invocation, and rechecks each under lock. Candidate
+selection currently ranks the owner's due set. Add a due index and benchmark before scaling.
+Partial failures are reported after processing peers. No worker, payment or AI call runs here.
+For rollback remove the flag, disable routines if needed and inspect already queued tasks.

@@ -23,41 +23,14 @@ export async function claimDue(pool:AuthPool, owner:string, routine:string) {
   try {
     await db.query("BEGIN");
     const {rows:[row]} = await db.query<Locked>(`
-      SELECT r.id,r.name,v.spec,v.approval_ref,v.id AS revision,r.schedule_version,
-             r.next_due_at AS due,statement_timestamp() AS observed
-      FROM routines r
-      JOIN users u ON u.id=r.user_id AND u.status='ACTIVE'
-      JOIN system_controls c ON c.user_id=r.user_id AND c.dispatch_enabled
-      JOIN routine_versions v ON v.user_id=r.user_id AND v.routine_id=r.id
-        AND v.version_no=r.schedule_version AND v.spec=r.spec AND v.scope_snapshot=r.scope
-      JOIN approvals a ON a.id=v.approval_ref AND a.user_id=r.user_id
-        AND a.action='ROUTINE_ACTIVATE' AND a.resource=v.id::text AND a.params_hash=v.spec_hash
-        AND v.spec_hash=encode(sha256(convert_to(v.spec::text,'UTF8')),'hex')
-        AND a.status='APPROVED' AND a.approved_at<=statement_timestamp()
-        AND a.expires_at>statement_timestamp() AND a.consumed_at IS NULL
-        AND a.max_cost_microusd=0 AND a.consumed_cost_microusd=0
-        AND a.consumed_dispatches<a.max_dispatches
-      WHERE r.user_id=$1 AND r.id=$2 AND r.enabled AND r.next_due_at<=statement_timestamp()
-        AND r.next_due_at=date_trunc('milliseconds',r.next_due_at)
-        AND r.project_id IS NULL AND r.budget_microusd=0 AND r.timezone=r.spec->>'timezone'
-        AND r.spec->>'kind' IN ('ONCE','INTERVAL','DAILY','WEEKLY','MONTHLY') AND r.spec->'scope'=r.scope
-        AND r.spec->>'latePolicy'=r.late_policy
-        AND r.spec->>'maxLatenessSeconds'=r.max_lateness_seconds::text
+      ${authorizedRoutine}
+      AND r.enabled AND r.next_due_at<=statement_timestamp()
       FOR UPDATE OF r SKIP LOCKED FOR SHARE OF u,c,v,a SKIP LOCKED`,[owner,routine]);
     if (!row) {
       await db.query("COMMIT");
       return [];
     }
-    const {objective,acceptanceCriteria,scope,latePolicy,maxLatenessSeconds,maxCatchUp,
-      enabled:_enabled,budgetMicrousd:_budget,...calendar} = intent.parse(row.spec);
-    if (latePolicy==="SKIP" && maxCatchUp!==undefined) throw Error("UNEXPECTED_CATCH_UP");
-    const after = new Date(row.due.getTime()-1).toISOString();
-    const now = row.observed.toISOString();
-    const {window,slot} = calendar.kind==="ONCE" || calendar.kind==="INTERVAL"
-      ? utcWindow(calendar,after,row.due,now) : civilWindow(calendar,row.due,now);
-    const decisions = classifyLateOccurrenceWindow({after,now,occurrences:window,
-      policy:latePolicy==="SKIP" ? {kind:latePolicy,maxLatenessSeconds}
-        : {kind:latePolicy,maxLatenessSeconds,maxCatchUp:maxCatchUp ?? 0}});
+    const {objective,acceptanceCriteria,scope,window,decisions,slot}=project(row);
     const tasks:string[] = [];
     for (const {scheduledFor,timeIdentity,disposition} of decisions) {
       const key = row.id+":SCHEDULED:"+timeIdentity;
@@ -106,4 +79,77 @@ function utcWindow(calendar:unknown,after:string,due:Date,now:string){
     slot = nextUtcRoutineOccurrence(calendar,slot.scheduledFor);
   }
   return {window,slot};
+}
+
+const authorizedRoutine=`
+      SELECT r.id,r.name,v.spec,v.approval_ref,v.id AS revision,r.schedule_version,
+             r.next_due_at AS due,statement_timestamp() AS observed
+      FROM routines r
+      JOIN users u ON u.id=r.user_id AND u.status='ACTIVE'
+      JOIN system_controls c ON c.user_id=r.user_id AND c.dispatch_enabled
+      JOIN routine_versions v ON v.user_id=r.user_id AND v.routine_id=r.id
+        AND v.version_no=r.schedule_version AND v.spec=r.spec AND v.scope_snapshot=r.scope
+      JOIN approvals a ON a.id=v.approval_ref AND a.user_id=r.user_id
+        AND a.action='ROUTINE_ACTIVATE' AND a.resource=v.id::text AND a.params_hash=v.spec_hash
+        AND v.spec_hash=encode(sha256(convert_to(v.spec::text,'UTF8')),'hex')
+        AND a.status='APPROVED' AND a.approved_at<=statement_timestamp()
+        AND a.expires_at>statement_timestamp() AND a.consumed_at IS NULL
+        AND a.max_cost_microusd=0 AND a.consumed_cost_microusd=0
+        AND a.consumed_dispatches<a.max_dispatches
+      WHERE r.user_id=$1 AND r.id=$2 AND r.next_due_at IS NOT NULL
+        AND r.next_due_at=date_trunc('milliseconds',r.next_due_at)
+        AND r.project_id IS NULL AND r.budget_microusd=0 AND r.timezone=r.spec->>'timezone'
+        AND r.spec->>'kind' IN ('ONCE','INTERVAL','DAILY','WEEKLY','MONTHLY') AND r.spec->'scope'=r.scope
+        AND r.spec->>'latePolicy'=r.late_policy
+        AND r.spec->>'maxLatenessSeconds'=r.max_lateness_seconds::text
+`;
+
+function project(row:Locked){
+    const {objective,acceptanceCriteria,scope,latePolicy,maxLatenessSeconds,maxCatchUp,
+      enabled:_enabled,budgetMicrousd:_budget,...calendar} = intent.parse(row.spec);
+    if (latePolicy==="SKIP" && maxCatchUp!==undefined) throw Error("UNEXPECTED_CATCH_UP");
+    const after = new Date(row.due.getTime()-1).toISOString();
+    const now = new Date(Math.max(row.observed.getTime(),row.due.getTime())).toISOString();
+    const {window,slot} = calendar.kind==="ONCE" || calendar.kind==="INTERVAL"
+      ? utcWindow(calendar,after,row.due,now) : civilWindow(calendar,row.due,now);
+    const decisions = classifyLateOccurrenceWindow({after,now,occurrences:window,
+      policy:latePolicy==="SKIP" ? {kind:latePolicy,maxLatenessSeconds}
+        : {kind:latePolicy,maxLatenessSeconds,maxCatchUp:maxCatchUp ?? 0}});
+    return {objective,acceptanceCriteria,scope,window,decisions,slot};
+}
+
+// Only changes the admission switch. The approved spec and cursor are immutable here.
+export async function setRoutineEnabled(pool:AuthPool,owner:string,id:string,expectedVersion:number,enabled:boolean){
+  const db=await pool.connect();
+  try {
+    await db.query("BEGIN");
+    const {rows:[state]}=await db.query<{enabled:boolean;version:number}>(`
+      SELECT r.enabled,r.version FROM routines r JOIN users u ON u.id=r.user_id
+      WHERE r.user_id=$1 AND r.id=$2 AND u.status='ACTIVE' FOR UPDATE OF r FOR SHARE OF u`,[owner,id]);
+    const reject=async()=>{
+      await db.query("ROLLBACK");
+      return null;
+    };
+    if(!state || state.version!==expectedVersion) return await reject();
+    if(enabled){
+      const {rows:[row]}=await db.query<Locked>(authorizedRoutine+" FOR SHARE OF c,v,a",[owner,id]);
+      if(!row) return await reject();
+      try { project(row); } catch { return await reject(); }
+      const live=await db.query("SELECT id FROM approvals WHERE id=$1 AND expires_at>clock_timestamp()",[row.approval_ref]);
+      if(!live.rows.length) return await reject();
+    }
+    if(state.enabled!==enabled){
+      await db.query(`UPDATE routines SET enabled=$3,version=version+1,updated_at=clock_timestamp()
+        WHERE id=$2 AND user_id=$1`,[owner,id,enabled]);
+      await db.query(`INSERT INTO audit_events(user_id,actor_type,actor_id,event_type,resource_type,resource_id,safe_metadata,occurred_at)
+        VALUES($1,'USER',$2,$3,'ROUTINE',$4,$5::jsonb,clock_timestamp())`,
+        [owner,owner,enabled?"ROUTINE_ENABLED":"ROUTINE_DISABLED",id,JSON.stringify({version:state.version+1})]);
+      state.version++;
+    }
+    await db.query("COMMIT");
+    return {enabled,version:state.version};
+  } catch(error) {
+    await db.query("ROLLBACK").catch(()=>undefined);
+    throw error;
+  } finally {db.release();}
 }
