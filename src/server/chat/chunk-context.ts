@@ -41,7 +41,7 @@ export function readInternalNode(ref:string|null){
   if(!ref)return null;const value=JSON.parse(ref) as {chunkNode?:unknown};
   return value.chunkNode===undefined?null:nodeSchema.parse(value.chunkNode);
 }
-type Params={userId:string;conversationId:string;taskId:string;sourceId:string;sourceSeq:number;planVersion:number;text:string|null;
+type Params={userId:string;conversationId:string;taskId:string;sourceId:string;sourceSeq:number;historyBeforeSeq?:number;planVersion:number;text:string|null;
   contentRef:string|null;resultRef:string|null;maxBytes:number;outputBudget:number;autoChunk:boolean;openText?:OpenText;openRange?:OpenRange};
 type Ready={kind:"READY";messages:readonly Msg[];inputRef:object;contextHash:string;outputBudget:number};
 type Blocked={kind:"BLOCKED";inputRef:object;reason:string};

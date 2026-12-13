@@ -3,6 +3,7 @@ import { verifyCsrfToken } from "../auth/session.js";
 import { fail, jsonResponse, newRequestId, ok, requireSession } from "../http/handler.js";
 import { successBody } from "../../shared/contracts/api.js";
 import { makeChatAdmission } from "./admission.js";
+import {makeChatRevision} from "./revisions.js";
 import { makeChatHistory } from "./history.js";
 import { readConversationEvents } from "./events.js";
 import { readChatSegments } from "./segments.js";
@@ -30,13 +31,15 @@ export async function chatHttp(req: Request, waitUntil?: (work:Promise<unknown>)
   const url = new URL(req.url);
   const path = url.pathname;
   if (req.method === "POST") {
-    if (path !== "/api/v1/chat/messages") return fail(405,"METHOD_NOT_ALLOWED","GET required",false,requestId);
+    const revision=path.match(/^\/api\/v1\/chat\/messages\/([^/]+)\/(revisions|regenerate)$/);
+    if(path!=="/api/v1/chat/messages"&&(!revision||!uuid.test(revision[1]!)))return fail(405,"METHOD_NOT_ALLOWED","GET required",false,requestId);
     if (!verifyCsrfToken(rt.config.sessionSecret,session.id,req.headers.get("x-csrf-token"))) {
       return fail(403,"CSRF_INVALID","invalid CSRF token",false,requestId);
     }
     // Admission can only be enabled after real executor/provider homologation.
     if (process.env.AION_CHAT_ADMISSION_ENABLED !== "1" || !platformExecutorEnabled()) return fail(503,"CHAT_NOT_HOMOLOGATED","chat execution is not enabled",true,requestId);
-    const response = await makeChatAdmission({pool,allowStoredText:process.env.AION_STORED_TEXT_ENABLED==="1"&&Boolean(uploadService(rt)),authenticate:async()=>({userId,csrfValid:true})})(req);
+    const deps={pool,allowStoredText:process.env.AION_STORED_TEXT_ENABLED==="1"&&Boolean(uploadService(rt)),authenticate:async()=>({userId,csrfValid:true})};
+    const response=revision?await makeChatRevision(deps)(req,revision[1]!,revision[2]==="revisions"?"EDIT":"REGENERATE"):await makeChatAdmission(deps)(req);
     const data = await response.json() as {code?:string};
     if(response.status===202){
       const publish=publishHostedQueue(rt,userId).catch(()=>undefined);

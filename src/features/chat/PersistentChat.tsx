@@ -1,6 +1,6 @@
 import { useCallback,useEffect,useRef,useState,type FormEvent } from "react";
 import {PrivateUploads} from "./PrivateUploads.js";
-type Message={id:string;seq:number;version:number;role:string;status:string;preview:string|null;contentText:string|null;contentDeferred:boolean;generationId?:string|null;taskStatus?:string|null;taskReason?:string|null};
+type Message={id:string;seq:number;version:number;role:string;status:string;preview:string|null;contentText:string|null;contentDeferred:boolean;generationId?:string|null;taskStatus?:string|null;taskReason?:string|null;revisionOfId?:string|null;superseded?:boolean;replyToId?:string|null};
 type History={conversationId:string|null;messages:Message[];nextCursor:string|null;admissionEnabled:boolean;storedTextEnabled?:boolean};
 type Pending={clientMessageId:string;text:string};
 async function api<T>(path:string,init?:RequestInit):Promise<T>{
@@ -19,6 +19,8 @@ export function PersistentChat({userId,csrfToken}:{userId:string;csrfToken:strin
   const [cursor,setCursor]=useState<string|null>(null);
   const [enabled,setEnabled]=useState(false),[storedEnabled,setStoredEnabled]=useState(false);
   const [busy,setBusy]=useState(false);
+  const [edit,setEdit]=useState<{id:string;version:number;text:string}|null>(null);
+  const revisionIds=useRef(new Map<string,string>());
   const [error,setError]=useState("");
   const flight=useRef(false);
   const storedIds=useRef(new Map<string,string>());
@@ -67,6 +69,32 @@ export function PersistentChat({userId,csrfToken}:{userId:string;csrfToken:strin
     catch{setError("Envio do texto não confirmado. Retome pelo mesmo arquivo.");}
     finally{flight.current=false;if(mounted.current)setBusy(false);}
   }
+  async function beginEdit(m:Message){
+    if(m.role!=="USER"||m.superseded||flight.current)return;
+    try{
+      const content=m.contentText!==null?m.contentText:(await api<{text:string|null}>("/api/v1/chat/messages/"+m.id+"/content")).text;
+      if(content===null){setError("Texto armazenado em arquivo: use um novo upload para a revisão.");return;}
+      setEdit({id:m.id,version:m.version,text:content});
+    }catch{setError("Não foi possível abrir a versão original.");}
+  }
+  async function revise(m:{id:string;version:number},action:"revisions"|"regenerate",text?:string){
+    if(!enabled||flight.current)return;
+    const key=JSON.stringify([m.id,m.version,action,text??null]);
+    // Store only a stable request ID and digest, not another plaintext copy.
+    const digest=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(key))),n=>n.toString(16).padStart(2,"0")).join("");
+    if(flight.current)return;
+    const cacheKey="aion.revision."+userId+"."+digest;
+    let clientMessageId=revisionIds.current.get(digest)??crypto.randomUUID();
+    try{clientMessageId=sessionStorage.getItem(cacheKey)??clientMessageId;sessionStorage.setItem(cacheKey,clientMessageId);}catch{/* retain in memory */}
+    revisionIds.current.set(digest,clientMessageId);
+    const body=JSON.stringify({clientMessageId,expectedVersion:m.version,...(action==="revisions"?{text}:{})});
+    if(new TextEncoder().encode(body).byteLength>24000){setError("Texto extenso: use upload em partes para uma nova revisão.");return;}
+    flight.current=true;setBusy(true);setError("");
+    try{await api("/api/v1/chat/messages/"+m.id+"/"+action,{method:"POST",headers:{"content-type":"application/json","x-csrf-token":csrfToken},body});
+      if(mounted.current)setEdit(null);await load();
+    }catch(e){if(mounted.current)setError("Revisão não confirmada: "+(e instanceof Error?e.message:"indisponível")+". Atualize ou repita o mesmo pedido.");}
+    finally{flight.current=false;if(mounted.current)setBusy(false);}
+  }
   async function expand(m:Message){
     if(reading.current.has(m.id))return;
     reading.current.add(m.id);
@@ -91,8 +119,17 @@ export function PersistentChat({userId,csrfToken}:{userId:string;csrfToken:strin
     <ol aria-label="Histórico" className="max-h-[55vh] overflow-auto space-y-3" aria-live="polite">
       {messages.map(m=><li key={m.id} className="whitespace-pre-wrap break-words"><strong>{m.role==="USER"?"Você":"A.I.O.N."}: </strong>{segments[m.id]&&segments[m.id]?.generationId===m.generationId?segments[m.id]?.text:m.contentText??m.preview??""}
         {m.contentDeferred&&(!segments[m.id]||segments[m.id]?.generationId!==m.generationId||segments[m.id]?.hasMore||segments[m.id]?.version!==m.version||m.status==="STREAMING")&&<button className="block text-sky-300" type="button" onClick={()=>void expand(m)}>{segments[m.id]?"Carregar novos segmentos":"Abrir conteúdo"}</button>}
+        {m.superseded?<small className="block text-slate-400">Versão anterior preservada</small>:m.revisionOfId?<small className="block text-sky-300">Versão revisada</small>:null}
+        {enabled&&!busy&&!m.superseded&&m.role==="USER"&&["COMPLETED","PARTIAL","BLOCKED","FAILED","CANCELLED"].includes(m.taskStatus??"")&&<button type="button" className="block text-sky-300" onClick={()=>void beginEdit(m)}>Editar (criar nova versão)</button>}
+        {enabled&&!busy&&!m.superseded&&m.role==="ASSISTANT"&&["COMPLETE","PARTIAL"].includes(m.status)&&<button type="button" className="block text-sky-300" onClick={()=>void revise(m,"regenerate")}>Regenerar (nova execução)</button>}
         <small className="block text-slate-400">{m.taskStatus??m.status}{m.taskReason==="CONTEXT_CHUNK_NEXT"?" — Processando trechos do texto original":m.taskReason==="CHUNK_OUTPUT_REQUIRES_REVIEW"?" — Texto preservado; consolidação incompleta":m.taskReason==="CONTEXT_REQUIRES_CHUNKING"?" — Entrada requer processamento em partes":m.taskReason==="RESPONSE_CONTINUATION"?" — Continuando resposta":""}</small></li>)}
     </ol>
+    {edit&&<div className="grid gap-2 rounded-lg border border-slate-600 p-3">
+      <label htmlFor="aion-edit">Revisar mensagem — original preservado</label>
+      <textarea id="aion-edit" rows={4} value={edit.text} disabled={busy} onChange={e=>setEdit({...edit,text:e.target.value})} className="rounded-lg bg-slate-900 p-3"/>
+      <button type="button" disabled={busy||!edit.text.trim()} onClick={()=>void revise(edit,"revisions",edit.text)}>Salvar revisão e gerar resposta</button>
+      <button type="button" disabled={busy} onClick={()=>setEdit(null)}>Cancelar edição</button>
+    </div>}
     <PrivateUploads userId={userId} csrfToken={csrfToken} onSend={enabled&&storedEnabled&&!busy?sendStored:undefined}/>
     <form onSubmit={e=>void submit(e)} className="grid gap-2">
       <label htmlFor="aion-message">Mensagem</label>

@@ -25,9 +25,10 @@ export async function scanContextText(stream:ReadableStream<Uint8Array>,maxInlin
   if(offset!==total||decoded!==total)throw Error("CONTEXT_COVERAGE_MISMATCH");
   return {text:inline,bytes:total,sha256:whole.digest("hex"),chunks};
 }
-export async function buildChatContext(pool:AuthPool,input:{userId:string;conversationId:string;sourceId:string;sourceSeq:number;
+export async function buildChatContext(pool:AuthPool,input:{userId:string;conversationId:string;sourceId:string;sourceSeq:number;historyBeforeSeq?:number;
   text:string|null;contentRef:string|null;maxBytes:number;openText?:OpenText;continuationMessageId?:string|null}){
-  const max=input.maxBytes;
+  const max=input.maxBytes,before=input.historyBeforeSeq??input.sourceSeq;
+  if(!Number.isSafeInteger(before)||before<1||before>input.sourceSeq)throw Error("CONTEXT_HISTORY_SCOPE_INVALID");
   if(!Number.isSafeInteger(max)||max<4096)throw Error("CONTEXT_BUDGET_INVALID");
   if((input.text===null)===(input.contentRef===null))throw Error("CONTEXT_SOURCE_INVALID");
   const original=input.text!==null?{stream:new Response(input.text).body!,bytes:size(input.text),sha256:hash(input.text)}:await input.openText?.(input.userId,input.contentRef!);
@@ -58,8 +59,8 @@ export async function buildChatContext(pool:AuthPool,input:{userId:string;conver
   }
   if(measure([system,current,...continuation])>max)return chunkRequired();
   const {rows}=await pool.query<{id:string;role:string;content_text:string|null;generation_id:string|null}>(
-    "SELECT id,role,CASE WHEN octet_length(content_text)<=$4 THEN content_text ELSE NULL END AS content_text,generation_id FROM messages WHERE user_id=$1 AND conversation_id=$2 AND seq<$3 AND ((role='USER' AND status='RECEIVED') OR (role='ASSISTANT' AND status='COMPLETE')) ORDER BY seq DESC LIMIT 24",
-    [input.userId,input.conversationId,input.sourceSeq,max]);
+    "SELECT m.id,m.role,CASE WHEN octet_length(m.content_text)<=$4 THEN m.content_text ELSE NULL END AS content_text,m.generation_id FROM messages m WHERE m.user_id=$1 AND m.conversation_id=$2 AND m.seq<$3 AND ((m.role='USER' AND m.status='RECEIVED') OR (m.role='ASSISTANT' AND m.status='COMPLETE')) AND NOT EXISTS(SELECT 1 FROM messages n WHERE n.user_id=m.user_id AND n.conversation_id=m.conversation_id AND n.seq<$3 AND n.revision_of_id=m.id) AND NOT EXISTS(SELECT 1 FROM messages n WHERE n.user_id=m.user_id AND n.conversation_id=m.conversation_id AND n.seq<$3 AND n.role='USER' AND n.revision_of_id=m.reply_to_id) ORDER BY m.seq DESC LIMIT 24",
+    [input.userId,input.conversationId,before,max]);
   const history:Msg[]=[],historyIds:string[]=[];let omitted=0;
   for(const r of rows){
     let text=r.content_text;

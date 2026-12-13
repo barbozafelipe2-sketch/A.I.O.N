@@ -6,6 +6,8 @@ import {BlobJournal} from "../../src/server/journal/blob-journal.js";
 import {ChatExecutor} from "../../src/server/queue/chat-executor.js";
 import {ChatOutbox} from "../../src/server/queue/outbox.js";
 import {makeChatAdmission} from "../../src/server/chat/admission.js";
+import {makeChatRevision} from "../../src/server/chat/revisions.js";
+import {makeChatHistory} from "../../src/server/chat/history.js";
 import {parseBrainStepResult,type BrainAdapter} from "../../src/server/models/brain-adapter.js";
 const enabled=process.env.AION_AUTH_DB_TEST==="1",url=process.env.DATABASE_URL;
 if(enabled&&url!=="postgres://postgres:ci-password@localhost:5432/aion_ci")throw Error("DISPOSABLE_DB_REQUIRED");
@@ -105,6 +107,62 @@ describe.runIf(enabled)("Durable chat executor: no provider network",()=>{
     expect(r?.status).toBe("COMPLETED");expect(r?.n).toBe(1);
     const {rows:[segment]}=await db.query<{content_text:string}>("SELECT content_text FROM message_segments WHERE user_id=$1 AND message_id=$2",[owner,r!.result_ref]);
     expect(segment?.content_text).toBe("Answer after all chunks");
+  },30000);
+
+  it("edits and regenerates immutable versions with scoped context and idempotent accounting",async()=>{
+    chunking=false;continuation=false;failReceipt=false;
+    const revisedExecutor=()=>new ChatExecutor(db,journal,{...cfg,limits:{dailyLimitMicrousd:10000,monthlyLimitMicrousd:10000,missionLimitMicrousd:10000}},permit=>({
+      getCapabilities:async()=>({supportsCancellation:false,supportedEfforts:[]}),
+      estimateMaxCost:async()=>({currency:"USD",maximumMicros:100}),normalizeUsage:()=>undefined,cancel:async()=>"UNSUPPORTED",
+      generateStep:async input=>{
+        expect(input.tools).toEqual([]);
+        expect(await permit({operationId:input.operationId,maxCostMicrousd:100,pricingVersion:price.version})).toBe(true);
+        inputs.push(input.inputMessages.map(m=>m.text));calls++;
+        return parseBrainStepResult(input.operationId,{operationId:input.operationId,status:"COMPLETE",proposals:[{kind:"RESPONSE",text:"Answer "+calls,complete:true}],contentSegments:[],toolCalls:[],finishReason:"STOP",usage:{input:10,output:5},startedAt:new Date().toISOString()});
+      }
+    }));
+    const a=revisedExecutor(),outbox=new ChatOutbox(db,"test");
+    const accept=makeChatAdmission({pool:db,authenticate:async()=>({userId:owner,csrfValid:true})});
+    const send=async(text:string)=>{const r=await accept(new Request("https://example.test/api/v1/chat/messages",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({clientMessageId:randomUUID(),text})}));expect(r.status).toBe(202);return await r.json() as {messageId:string;taskId:string};};
+    const run=async(taskId:string)=>{const claim=await outbox.claim(owner);expect(claim?.wake.taskId).toBe(taskId);expect(await a.consume(claim!.wake)).toBe("COMPLETED");expect(await a.consume(claim!.wake)).toBe("STALE");const {rows:[r]}=await db.query<{result_ref:string}>("SELECT result_ref FROM tasks WHERE id=$1",[taskId]);return r!.result_ref;};
+    const original=await send("Original revision prompt");const oldAnswer=await run(original.taskId);
+    const later=await send("LATER TURN MUST NOT ENTER REVISION");await run(later.taskId);
+    const read=async(id:string)=>(await db.query<{id:string;version:number;content_text:string;revision_of_id:string|null;reply_to_id:string|null}>("SELECT id,version,content_text,revision_of_id,reply_to_id FROM messages WHERE user_id=$1 AND id=$2",[owner,id])).rows[0]!;
+    const old=await read(oldAnswer),prompt=await read(original.messageId);
+    const revise=makeChatRevision({pool:db,authenticate:async()=>({userId:owner,csrfValid:true})});
+    const req=(body:object)=>new Request("https://example.test/api/v1/chat/revision",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body)});
+    const regenBody={clientMessageId:randomUUID(),expectedVersion:old.version};
+    const [r1,r2]=await Promise.all([revise(req(regenBody),oldAnswer,"REGENERATE"),revise(req(regenBody),oldAnswer,"REGENERATE")]);
+    expect(r1.status).toBe(202);expect(r2.status).toBe(202);
+    const regen=await r1.json() as {messageId:string;taskId:string};expect(await r2.json()).toEqual(regen);
+    expect(regen.messageId).toBe(original.messageId);
+    expect((await revise(req({...regenBody,clientMessageId:randomUUID()}),oldAnswer,"REGENERATE")).status).toBe(409);
+    const newAnswer=await run(regen.taskId);
+    expect((await read(newAnswer)).revision_of_id).toBe(oldAnswer);
+    expect((await read(newAnswer)).reply_to_id).toBe(original.messageId);
+    expect(await read(oldAnswer)).toEqual(old);
+    expect(inputs.at(-1)).not.toContain("LATER TURN MUST NOT ENTER REVISION");
+    expect((await revise(req(regenBody),oldAnswer,"REGENERATE")).status).toBe(202);
+    expect((await revise(req({...regenBody,clientMessageId:randomUUID()}),oldAnswer,"REGENERATE")).status).toBe(409);
+    const editBody={clientMessageId:randomUUID(),expectedVersion:prompt.version,text:"Edited prompt"};
+    const e=await revise(req(editBody),original.messageId,"EDIT");expect(e.status).toBe(202);
+    const edited=await e.json() as {messageId:string;taskId:string};
+    expect(await (await revise(req(editBody),original.messageId,"EDIT")).json()).toEqual(edited);
+    expect((await revise(req({...editBody,text:"Different"}),original.messageId,"EDIT")).status).toBe(409);
+    expect((await read(edited.messageId)).revision_of_id).toBe(original.messageId);
+    expect(await read(original.messageId)).toEqual(prompt);
+    const editedAnswer=await run(edited.taskId);
+    expect((await read(editedAnswer)).reply_to_id).toBe(edited.messageId);
+    expect(inputs.at(-1)).toContain("Edited prompt");expect(inputs.at(-1)).not.toContain("LATER TURN MUST NOT ENTER REVISION");
+    const history=await makeChatHistory({db,cursorKey:Buffer.alloc(32,2),authenticate:async()=>({userId:owner})})(new Request("https://example.test/api/v1/chat/messages?limit=50"));
+    const data=await history.json() as {messages:{id:string;superseded:boolean}[]};
+    expect(data.messages.find(x=>x.id===oldAnswer)?.superseded).toBe(true);
+    expect(data.messages.find(x=>x.id===newAnswer)?.superseded).toBe(true);
+    expect(data.messages.find(x=>x.id===editedAnswer)?.superseded).toBe(false);
+    const {rows:[cost]}=await db.query<{n:number;total:string}>("SELECT count(*)::int AS n,sum(l.amount_microusd) AS total FROM cost_ledger l JOIN operations o ON o.id=l.operation_id WHERE l.user_id=$1 AND o.task_id=ANY($2::uuid[])",[owner,[regen.taskId,edited.taskId]]);
+    expect(cost?.n).toBe(2);expect(Number(cost?.total)).toBe(40);
+    const outsider=makeChatRevision({pool:db,authenticate:async()=>({userId:randomUUID(),csrfValid:true})});
+    expect((await outsider(req(editBody),original.messageId,"EDIT")).status).toBe(404);
   },30000);
 
 });

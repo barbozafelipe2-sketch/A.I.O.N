@@ -20,7 +20,7 @@ type Permit=(request:{operationId:string;maxCostMicrousd:number;pricingVersion:s
 type Config={environment:Wake["environment"];ownerId:string;slotVersion:string;outputBudget:number;timeoutMs:number;
   price:Price;limits:BudgetLimits;homologated:boolean;contextBytes?:number;autoContinue?:boolean;autoChunk?:boolean;openText?:OpenText;openRange?:OpenRange};
 type Claim={userId:string;conversationId:string;taskId:string;sourceId:string;stepId:string;planId:string;
-  operationId:string;taskFence:number;stepFence:number;worker:string;eventKey:string;text:string|null;contentRef:string|null;sourceSeq:number;planVersion:number;resultRef:string|null;epoch:number};
+  operationId:string;taskFence:number;stepFence:number;worker:string;eventKey:string;text:string|null;contentRef:string|null;sourceSeq:number;historyBeforeSeq:number;planVersion:number;resultRef:string|null;epoch:number};
 type Ref={userId:string;operationId:string;attemptNo:number;reservationId:string};
 const sha=(s:string)=>createHash("sha256").update(s,"utf8").digest("hex");
 const stagedSchema=z.object({version:z.literal(1),operationId:z.string().uuid(),reservationId:z.string().uuid(),
@@ -58,8 +58,8 @@ export class ChatExecutor{
       const {rows:[scope]}=await db.query<{conversation_id:string}>(
         "SELECT conversation_id FROM tasks WHERE user_id=$1 AND id=$2 AND kind='CHAT'",[userId,wake.taskId]);
       if(!scope?.conversation_id||!await lockConversation(db,userId,scope.conversation_id))return null;
-      const {rows:[task]}=await db.query<{id:string;source_message_id:string;content_text:string|null;content_ref:string|null;seq:number;event_key:string;active_plan_version:number|null;result_ref:string|null}>(`
-        SELECT t.id,t.source_message_id,m.content_text,m.content_ref,m.seq,o.event_key,t.active_plan_version,t.result_ref FROM tasks t
+      const {rows:[task]}=await db.query<{id:string;source_message_id:string;content_text:string|null;content_ref:string|null;seq:number;history_before:number;event_key:string;active_plan_version:number|null;result_ref:string|null}>(`
+        SELECT t.id,t.source_message_id,m.content_text,m.content_ref,m.seq,COALESCE((t.acceptance->>'historyBeforeSeq')::int,m.seq) AS history_before,o.event_key,t.active_plan_version,t.result_ref FROM tasks t
         JOIN messages m ON m.id=t.source_message_id AND m.user_id=t.user_id AND m.conversation_id=t.conversation_id
         JOIN outbox o ON o.aggregate_id=t.id AND o.user_id=t.user_id
         JOIN users u ON u.id=t.user_id
@@ -101,7 +101,7 @@ export class ChatExecutor{
       if(!t)throw Error("TASK_MISSING");
       await appendConversationEvent(db,{userId,conversationId:scope.conversation_id,eventType:"TASK_RUNNING",entityId:task.id,entityVersion:t.version});
       return {userId,conversationId:scope.conversation_id,taskId:task.id,sourceId:task.source_message_id,stepId:s.id,planId:p.id,
-        operationId:op.id,taskFence:t.fence,stepFence:s.fence,worker,eventKey:task.event_key,text:task.content_text,contentRef:task.content_ref,sourceSeq:task.seq,planVersion,resultRef:task.result_ref,epoch:control.control_epoch};
+        operationId:op.id,taskFence:t.fence,stepFence:s.fence,worker,eventKey:task.event_key,text:task.content_text,contentRef:task.content_ref,sourceSeq:task.seq,historyBeforeSeq:task.history_before,planVersion,resultRef:task.result_ref,epoch:control.control_epoch};
     });
   }
   private async stage(c:Claim,ref:Ref,result:BrainStepOutput,actualMicrousd:number){
@@ -202,8 +202,8 @@ export class ChatExecutor{
     return tx(this.pool,async db=>{
       const {rows:[scope]}=await db.query<{conversation_id:string}>("SELECT conversation_id FROM tasks WHERE user_id=$1 AND id=$2",[userId,taskId]);
       if(!scope?.conversation_id||!await lockConversation(db,userId,scope.conversation_id))throw Error("CONVERSATION_MISSING");
-      const {rows:[task]}=await db.query<{status:string;source_message_id:string;result_ref:string|null;active_plan_version:number;cancel_requested_at:Date|null;pause_requested_at:Date|null}>(
-        "SELECT status,source_message_id,result_ref,active_plan_version,cancel_requested_at,pause_requested_at FROM tasks WHERE user_id=$1 AND id=$2 AND kind='CHAT' FOR UPDATE",[userId,taskId]);
+      const {rows:[task]}=await db.query<{status:string;source_message_id:string;result_ref:string|null;revision_of_response_id:string|null;active_plan_version:number;cancel_requested_at:Date|null;pause_requested_at:Date|null}>(
+        "SELECT status,source_message_id,result_ref,acceptance->>'revisionOfResponseId' AS revision_of_response_id,active_plan_version,cancel_requested_at,pause_requested_at FROM tasks WHERE user_id=$1 AND id=$2 AND kind='CHAT' FOR UPDATE",[userId,taskId]);
       if(!task)throw Error("TASK_MISSING");
       if(task.active_plan_version!==row.plan_version||["COMPLETED","PARTIAL","QUEUED"].includes(task.status))return "ALREADY_COMMITTED" as const;
       if(!["RUNNING","RECONCILING"].includes(task.status)||task.cancel_requested_at||task.pause_requested_at)return "RECONCILING" as const;
@@ -235,11 +235,15 @@ export class ChatExecutor{
         const {rows:[last]}=await db.query<{segment_no:number}>("SELECT segment_no FROM message_segments WHERE user_id=$1 AND message_id=$2 ORDER BY segment_no DESC LIMIT 1",[userId,messageId]);
         if(!last)throw Error("CONTINUATION_SEGMENTS_MISSING");nextNo=last.segment_no+1;
       }else{
+        if(task.revision_of_response_id){
+          const {rows:[target]}=await db.query("SELECT id FROM messages WHERE user_id=$1 AND conversation_id=$2 AND id=$3 AND role='ASSISTANT' AND reply_to_id=$4 AND status IN ('COMPLETE','PARTIAL')",[userId,scope.conversation_id,task.revision_of_response_id,task.source_message_id]);
+          if(!target)throw Error("REGENERATION_TARGET_CHANGED");
+        }
         generationId=randomUUID();
         const {rows:[m]}=await db.query<{id:string}>(`
-          INSERT INTO messages(user_id,conversation_id,reply_to_id,role,content_text,generation_id,status,seq)
-          SELECT $1,$2,$3,'ASSISTANT',$4,$5,'STREAMING',COALESCE(MAX(seq),0)+1 FROM messages WHERE user_id=$1 AND conversation_id=$2 RETURNING id
-        `,[userId,scope.conversation_id,task.source_message_id,valid?pieces[0]!.slice(0,240):"",generationId]);
+          INSERT INTO messages(user_id,conversation_id,reply_to_id,role,content_text,generation_id,revision_of_id,status,seq)
+          SELECT $1,$2,$3,'ASSISTANT',$4,$5,$6,'STREAMING',COALESCE(MAX(seq),0)+1 FROM messages WHERE user_id=$1 AND conversation_id=$2 RETURNING id
+        `,[userId,scope.conversation_id,task.source_message_id,valid?pieces[0]!.slice(0,240):"",generationId,task.revision_of_response_id]);
         if(!m)throw Error("REPLY_MISSING");messageId=m.id;
       }
       let duplicate=false;

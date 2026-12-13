@@ -1,7 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 
 type Row = {
-  id: string; seq: number; role: string; status: string; task_status: string | null; task_reason: string | null; project_id: string | null;
+  id: string; seq: number; role: string; status: string; task_status: string | null; task_reason: string | null; superseded: boolean; project_id: string | null;
   reply_to_id: string | null; revision_of_id: string | null; content_text: string | null;
   content_ref: string | null; generation_id: string | null; version: number; created_at: Date; updated_at: Date;
 };
@@ -51,7 +51,8 @@ export function makeChatHistory(deps: ReadDependencies) {
       const { rows } = await deps.db.query<Row>(`
         SELECT m.id,m.seq,m.role,m.status,m.project_id,m.reply_to_id,m.revision_of_id,m.content_text,m.content_ref,m.generation_id,m.version,m.created_at,m.updated_at,
           (SELECT t.status FROM tasks t WHERE t.user_id=m.user_id AND t.source_message_id=m.id AND t.kind='CHAT' ORDER BY t.created_at DESC,t.id DESC LIMIT 1) AS task_status,
-          (SELECT t.reason_code FROM tasks t WHERE t.user_id=m.user_id AND t.source_message_id=m.id AND t.kind='CHAT' ORDER BY t.created_at DESC,t.id DESC LIMIT 1) AS task_reason
+          (SELECT t.reason_code FROM tasks t WHERE t.user_id=m.user_id AND t.source_message_id=m.id AND t.kind='CHAT' ORDER BY t.created_at DESC,t.id DESC LIMIT 1) AS task_reason,
+          (EXISTS(SELECT 1 FROM messages n WHERE n.user_id=m.user_id AND n.conversation_id=m.conversation_id AND n.revision_of_id=m.id) OR EXISTS(SELECT 1 FROM messages n WHERE n.user_id=m.user_id AND n.conversation_id=m.conversation_id AND n.role='USER' AND n.revision_of_id=m.reply_to_id)) AS superseded
         FROM messages m WHERE m.user_id=$1 AND m.conversation_id=$2 AND ($3::int IS NULL OR m.seq < $3)
         ORDER BY m.seq DESC LIMIT $4
       `, [userId, conversation.id, before, limit + 1]);
@@ -71,7 +72,7 @@ export function makeChatHistory(deps: ReadDependencies) {
           replyToId: row.reply_to_id, revisionOfId: row.revision_of_id, version: row.version,
           createdAt: row.created_at.toISOString(), updatedAt: row.updated_at.toISOString(),
           preview: text?.slice(0, 240) ?? null, contentText: privateContent ? null : text,
-          contentDeferred: privateContent, generationId: row.generation_id, taskStatus: row.task_status, taskReason: row.task_reason,
+          contentDeferred: privateContent, generationId: row.generation_id, taskStatus: row.task_status, taskReason: row.task_reason, superseded: row.superseded,
         };
       });
       return response({ conversationId: conversation.id, messages, nextCursor });
