@@ -149,9 +149,9 @@ type MissionAction="PAUSE"|"RESUME"|"CANCEL";
 
 /** Private fixture progress only; use the authenticated owner identity, never a body-supplied ID. */
 export async function readInternalMission(pool:AuthPool,ownerId:string,taskId:string){
-  const {rows}=await pool.query<{status:MissionState;version:number;result_ref:string|null;result_version:number|null;
+  const {rows}=await pool.query<{status:MissionState;version:number;result_ref:string|null;result_version:number|null;reason_code:string|null;
     step_key:Key|null;checkpoint_id:string|null;manifest_ref:string|null}>(`
-    SELECT t.status,t.version,t.result_ref,t.result_version,s.step_key,s.checkpoint_id,s.manifest_ref
+    SELECT t.status,t.version,t.result_ref,t.result_version,t.reason_code,s.step_key,s.checkpoint_id,s.manifest_ref
     FROM tasks t LEFT JOIN LATERAL (
       SELECT s.step_key,c.id AS checkpoint_id,c.manifest_ref
       FROM plan_versions p JOIN steps s ON s.user_id=p.user_id AND s.task_id=p.task_id AND s.plan_version_id=p.id
@@ -180,7 +180,11 @@ export async function readInternalMission(pool:AuthPool,ownerId:string,taskId:st
     if(key==="VERIFY")proof=checkpoint.checkpoint_id===task.result_ref;
     completed.push(key);
   }
-  return {status:task.status,version:task.version,completed,verified:task.status==="COMPLETED"&&task.result_version===1&&proof};
+  const verified=task.status==="COMPLETED"&&task.result_version===1&&proof;
+  const guidance=task.status==="COMPLETED"&&!verified?"REVIEW_PROOF":
+    task.status==="BLOCKED"&&task.reason_code==="MISSION_SOURCE_CHANGED"?"READMIT_FROM_CURRENT_SOURCE":
+    task.status==="BLOCKED"?"REVIEW_PROOF":null;
+  return {status:task.status,version:task.version,completed,verified,guidance};
 }
 
 /** Only the DB-only proof supports immediate revocation: its task lock serializes

@@ -26,6 +26,7 @@ export default safeHandler("/api/session", async (req: Request): Promise<Respons
   return ok(
     {
       user: { id: session.userId, email: user?.email ?? null },
+      ...(rt.authPool&&process.env.AION_MISSION_PROOF_STATUS_ENABLED==="1"?{missionProofEnabled:true}:{}),
       reauth: { recent: hasRecentReauth(session, now) },
       csrfToken: issueCsrfToken(rt.config.sessionSecret ?? "", session.id),
     },

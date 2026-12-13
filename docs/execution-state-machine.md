@@ -56,3 +56,9 @@ The optional read-only lab proof status route requires an authenticated owner
 and `AION_MISSION_PROOF_STATUS_ENABLED=1` (off by default). It returns status,
 version, completed step keys and verification only; not checkpoints, source
 digests, receipts, or commands. Chat task reads remain scoped to CHAT only.
+
+Proof status optionally provides one of two safe guidance values:
+`READMIT_FROM_CURRENT_SOURCE` when the pinned source changed, and
+`REVIEW_PROOF` for other blocked or unverified completed missions.
+Raw internal reasons are never included. Guidance does not perform a retry
+or start a mission.

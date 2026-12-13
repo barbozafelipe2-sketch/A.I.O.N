@@ -92,7 +92,7 @@ describe.runIf(enabled)("Phase 02 durable private slice",()=>{
       expect(await readInternalMission(db,owner,task)).toMatchObject({status:"COMPLETED",completed:["READ","TRANSFORM","VERIFY"],verified:true});
       const {rows:[intermediate]}=await db.query<{checkpoint_ref:string}>("SELECT checkpoint_ref FROM steps WHERE user_id=$1 AND task_id=$2 AND step_key='READ'",[owner,task]);
       await db.query("UPDATE tasks SET result_ref=$3 WHERE user_id=$1 AND id=$2",[owner,task,intermediate!.checkpoint_ref]);
-      expect(await readInternalMission(db,owner,task)).toMatchObject({status:"COMPLETED",verified:false});
+      expect(await readInternalMission(db,owner,task)).toMatchObject({status:"COMPLETED",verified:false,guidance:"REVIEW_PROOF"});
       await db.query("UPDATE tasks SET result_ref=$3 WHERE user_id=$1 AND id=$2",[owner,task,r!.result_ref]);
       await db.query("UPDATE checkpoints SET manifest_ref=$3 WHERE user_id=$1 AND id=$2",[owner,r!.result_ref,JSON.stringify({words:3,verified:true})]);
       expect(await readInternalMission(db,owner,task)).toMatchObject({status:"COMPLETED",completed:["READ","TRANSFORM"],verified:false});
@@ -144,7 +144,7 @@ describe.runIf(enabled)("Phase 02 durable private slice",()=>{
     expect(await finishInternalStep(db,transform!)).toEqual({kind:"BLOCKED"});
     expect(await finishInternalStep(db,transform!)).toEqual({kind:"STALE"});
     expect(await readInternalMission(db,owner,first)).toMatchObject({status:"BLOCKED",completed:[],verified:false});
-    expect(await readInternalMission(db,owner,second)).toMatchObject({status:"BLOCKED",completed:["READ"],verified:false});
+    expect(await readInternalMission(db,owner,second)).toMatchObject({status:"BLOCKED",completed:["READ"],verified:false,guidance:"READMIT_FROM_CURRENT_SOURCE"});
     expect(await claimInternalMission(db,owner,second,"fixture-retry")).toBeNull();
   });
   it("does not claim old-plan steps or commit an old-plan lease",async()=>{
@@ -197,8 +197,15 @@ describe.runIf(enabled)("Phase 02 durable private slice",()=>{
     expect(response.status).toBe(200);
     expect(response.headers.get("cache-control")).toBe("no-store");
     const {data}=await response.json() as {data:object};
-    expect(Object.keys(data).sort()).toEqual(["completed","status","verified","version"]);
-    expect(data).toMatchObject({status:"QUEUED",completed:["READ"],verified:false});
+    expect(Object.keys(data).sort()).toEqual(["completed","guidance","status","verified","version"]);
+    expect(data).toMatchObject({status:"QUEUED",completed:["READ"],verified:false,guidance:null});
+    await db.query("UPDATE tasks SET status='BLOCKED',reason_code='PRIVATE FIXTURE DETAIL' WHERE user_id=$1 AND id=$2",[owner,mission]);
+    const blocked=await api(request(mission));
+    const body=await blocked.text();
+    expect(body).not.toContain("PRIVATE FIXTURE DETAIL");
+    expect(JSON.parse(body)).toMatchObject({data:{status:"BLOCKED",guidance:"REVIEW_PROOF"}});
+    await db.query("UPDATE tasks SET reason_code='MISSION_SOURCE_CHANGED' WHERE user_id=$1 AND id=$2",[owner,mission]);
+    expect(await (await api(request(mission))).json()).toMatchObject({data:{guidance:"READMIT_FROM_CURRENT_SOURCE"}});
   });
   it("reserves once across workers and releases only undispatched attempts",async()=>{
     const task=await createInternalMission(db,owner,sourceId);

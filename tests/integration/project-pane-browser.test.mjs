@@ -24,7 +24,7 @@ test("Project history stays read-only; authenticated project changes require exp
     browser=await chromium.launch({executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,args:["--no-sandbox"]});
     const page=await browser.newPage({viewport:{width:390,height:844}});
     page.setDefaultTimeout(7000);
-    let listMode="closed",holdAlpha=false,authenticated=false;
+    let listMode="closed",holdAlpha=false,authenticated=false,missionProofEnabled=false;
     const renames=[],archives=[];
     let createdVersion=1;
     const created="3a155bf5-9528-4966-8524-7472c9fb741d",writes=[];
@@ -34,7 +34,10 @@ test("Project history stays read-only; authenticated project changes require exp
     const arrived=new Promise(resolve=>{slowArrived=resolve;});
     await page.route("**/api/**",async route=>{
       const url=new URL(route.request().url());methods.push(route.request().method());
-      if(url.pathname==="/api/session")return route.fulfill(authenticated?json({user:{id:alpha},csrfToken:"fixture-csrf"}):{status:401,body:""});
+      if(url.pathname==="/api/session")return route.fulfill(authenticated?json({user:{id:alpha},csrfToken:"fixture-csrf",missionProofEnabled}):{status:401,body:""});
+      if(url.pathname==="/api/v1/missions/"+alpha+"/proof-status")
+        return route.fulfill(json({status:"BLOCKED",completed:["READ"],verified:false,guidance:"READMIT_FROM_CURRENT_SOURCE"}));
+      if(url.pathname.startsWith("/api/v1/missions/"))return route.fulfill({status:404,body:""});
       if(url.pathname==="/api/v1/chat/messages")return route.fulfill(json({conversationId:null,messages:[],nextCursor:null,admissionEnabled:true}));
       if(url.pathname==="/api/v1/projects"){
         if(route.request().method()==="POST"){
@@ -173,5 +176,22 @@ test("Project history stays read-only; authenticated project changes require exp
       {token:"fixture-csrf",origin,body:{expectedVersion:2,fields:{status:"ARCHIVED"}}},
     ]);
     assert.ok(!methods.includes("DELETE"));
+    assert.equal(await page.getByRole("button",{name:"Prova de missão"}).count(),0);
+    missionProofEnabled=true;await page.reload();
+    await page.getByRole("button",{name:"Prova de missão"}).click();
+    const marker=methods.length;
+    const mission=page.getByRole("textbox",{name:"Identificador da missão"});
+    const consult=page.getByRole("button",{name:"Consultar prova"});
+    await mission.fill("invalid");await consult.click();
+    await page.getByText("Informe um identificador de missão válido.").waitFor();
+    assert.equal(methods.length,marker);
+    await mission.fill(alpha);await consult.click();
+    await page.getByText("Estado: Bloqueada.").waitFor();
+    await page.getByText(/A origem mudou/).waitFor();
+    await mission.fill(beta);
+    assert.equal(await page.getByText("Estado: Bloqueada.").count(),0);
+    await consult.click();
+    await page.getByText("Não encontrei uma prova de missão disponível.").waitFor();
+    assert.ok(methods.slice(marker).every(method=>method==="GET"));
   }finally{await browser?.close();await new Promise(resolve=>server.close(resolve));}
 });

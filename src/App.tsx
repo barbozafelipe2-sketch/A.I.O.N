@@ -1,18 +1,21 @@
 import { useEffect, useState } from "react";
+import { MissionProofPane } from "./features/missions/MissionProofPane.js";
 import { ProjectsPane } from "./features/projects/ProjectsPane.js";
 import { PersistentChat } from "./features/chat/PersistentChat.js";
 
 import { readSession, type SessionState } from "./features/session-state.js";
 
-function Workspace({userId,csrfToken}:{userId:string;csrfToken:string}){
-  const [focus,setFocus]=useState<"chat"|"projects">("chat");
+function Workspace({userId,csrfToken,missionProofEnabled}:{userId:string;csrfToken:string;missionProofEnabled?:boolean}){
+  const [focus,setFocus]=useState<"chat"|"projects"|"missions">("chat");
   return <div className="w-full space-y-4">
     <nav aria-label="Área do A.I.O.N." className="flex justify-center gap-3">
       <button type="button" aria-pressed={focus==="chat"} onClick={()=>setFocus("chat")}>Chat</button>
       <button type="button" aria-pressed={focus==="projects"} onClick={()=>setFocus("projects")}>Projetos</button>
+      {missionProofEnabled&&<button type="button" aria-pressed={focus==="missions"} onClick={()=>setFocus("missions")}>Prova de missão</button>}
     </nav>
     <div hidden={focus!=="chat"}><PersistentChat userId={userId} csrfToken={csrfToken}/></div>
     {focus==="projects"&&<ProjectsPane csrfToken={csrfToken}/>}
+    {focus==="missions"&&missionProofEnabled&&<MissionProofPane/>}
   </div>;
 }
 
@@ -61,7 +64,7 @@ export default function App() {
       )}
 
       {session.kind === "authenticated" && (
-        <Workspace key={session.userId} userId={session.userId} csrfToken={session.csrfToken} />
+        <Workspace key={session.userId} userId={session.userId} csrfToken={session.csrfToken} missionProofEnabled={session.missionProofEnabled} />
       )}
 
       {session.kind === "unavailable" && (
