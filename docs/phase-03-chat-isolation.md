@@ -24,3 +24,13 @@ rechecks both lifecycle states in the same database snapshot as the messages,
 including cursor requests. Pages are signed against both account and project. The route returns only bounded inline text from the
 project-tagged slice. It excludes attachment records, generated segments and
 events; it does not admit new messages or run the model.
+
+## Local restore acceptance (synthetic only)
+
+`bash tests/integration/run-local-mission-proof.sh --with-project-restore`
+round-trips the disposable database through `pg_dump` and `pg_restore`
+into a second database in the same loopback-only cluster. The actual history
+handler must give the same project pages and signed cursor before and after
+restore, deny another synthetic account, and keep archived rows retained but
+inaccessible. This adds local F03 step 9 evidence only. Hosted backups,
+production data and Blobs/object storage recovery are not verified.

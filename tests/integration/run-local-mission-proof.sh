@@ -2,10 +2,20 @@
 # Fresh real PostgreSQL for deterministic missions, optional browser with synthetic HTTP.
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
-case "${1:-}" in
-  ""|--with-browser) ;;
-  *) echo "Usage: bash tests/integration/run-local-mission-proof.sh [--with-browser]" >&2; exit 2 ;;
-esac
+browser=false
+project_restore=false
+for arg in "$@"; do
+  case "$arg" in
+    --with-browser) browser=true ;;
+    --with-project-restore) project_restore=true ;;
+    *) echo "Usage: bash tests/integration/run-local-mission-proof.sh [--with-browser] [--with-project-restore]" >&2; exit 2 ;;
+  esac
+done
+if "$project_restore"; then
+  for bin in pg_dump pg_restore; do
+    command -v "$bin" >/dev/null || { echo "$bin is required for the project restore." >&2; exit 2; }
+  done
+fi
 for bin in node npm initdb pg_ctl createdb; do
   command -v "$bin" >/dev/null || { echo "$bin is required." >&2; exit 2; }
 done
@@ -42,7 +52,11 @@ export DATABASE_URL="postgres://postgres:${PGPASSWORD}@127.0.0.1:${port}/aion_mi
 export AION_AUTH_DB_TEST=1
 npm run db:migrate
 npm exec -- vitest run --no-file-parallelism tests/integration/phase02-durable.test.ts tests/integration/phase02-golden-local.test.ts
-if [ "${1:-}" = "--with-browser" ]; then
+if "$project_restore"; then
+  echo "Mode: REAL local PostgreSQL logical backup/restore; synthetic project data and HTTP session."
+  AION_PROJECT_RESTORE_FIXTURE=1 npm exec -- vitest run --no-file-parallelism tests/integration/project-history-restore.test.ts
+fi
+if "$browser"; then
   echo "Mode: REAL local Chromium; synthetic session and HTTP responses; not hosted end-to-end."
   node --test tests/integration/project-pane-browser.test.mjs
 else
