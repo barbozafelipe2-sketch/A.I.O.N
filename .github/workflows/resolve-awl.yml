@@ -1,0 +1,34 @@
+name: Resolve official Async Workloads lock
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/resolve-awl.yml']
+permissions:
+  contents: read
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Resolve official npm package without scripts
+        run: |
+          cp package-lock.json /tmp/aion-before-lock.json
+          npm install --package-lock-only --ignore-scripts --save-exact --no-audit --no-fund --registry=https://registry.npmjs.org @netlify/async-workloads
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          import crypto from 'node:crypto';
+          const before=JSON.parse(fs.readFileSync('/tmp/aion-before-lock.json','utf8'));
+          const after=JSON.parse(fs.readFileSync('package-lock.json','utf8'));
+          const pkg=JSON.parse(fs.readFileSync('package.json','utf8'));
+          const changed=Object.fromEntries(Object.entries(after.packages).filter(([k,v])=>JSON.stringify(v)!==JSON.stringify(before.packages[k])));
+          const removed=Object.keys(before.packages).filter(k=>!(k in after.packages));
+          const output=Buffer.from(JSON.stringify({pkg,changed,removed,lockHash:crypto.createHash('sha256').update(fs.readFileSync('package-lock.json')).digest('hex')})).toString('base64');
+          for(let i=0;i<output.length;i+=3000)console.log('AION_LOCK_CHUNK '+String(i/3000)+' '+output.slice(i,i+3000));
+          console.log('AION_LOCK_END '+Math.ceil(output.length/3000));
+          JS
+      - name: Verify resolved package installation without scripts
+        run: npm ci --ignore-scripts --no-audit --no-fund
