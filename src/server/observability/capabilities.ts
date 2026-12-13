@@ -3,8 +3,8 @@ import type { ServerConfig } from "../config/env.js";
 /**
  * Capability reporting (Blueprint 1.0, cap. 20.6.5 + F01-T12): a capability
  * that is not homologated is reported UNAVAILABLE — never presented as real.
- * Fase 01 ships NO cognitive endpoint: every model slot is a candidate
- * pending Fase 00 homologation.
+ * A configured route is not proof that its provider accepts the request.
+ * This report does not perform network probes or certify hosted login.
  */
 
 export interface CapabilityReport {
@@ -22,19 +22,19 @@ export function capabilityReport(config: ServerConfig, now: number, authReady = 
       status:
         authReady && config.capabilities.find((c) => c.capability === "google-login")?.status ===
         "AVAILABLE"
-          ? "AVAILABLE"
+          ? "DEGRADED"
           : "UNAVAILABLE",
       reason:
         authReady && config.capabilities.find((c) => c.capability === "google-login")?.status ===
         "AVAILABLE"
-          ? "OAuth configuration and durable identity store connected"
+          ? "OAuth setup detected; callback acceptance and login not verified by this check"
           : "blocked: identity configuration or durable store unavailable",
       checkedAt,
     },
     {
       name: "model-brain",
       status: "UNAVAILABLE",
-      reason: "candidate slot not homologated (Fase 00 gate); no cognitive endpoint in Fase 01",
+      reason: "model execution not verified by this check (Fase 00 homologation gate)",
       checkedAt,
     },
     {

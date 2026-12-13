@@ -42,7 +42,7 @@ export function makeChatRevision(deps:{pool:AuthPool;allowStoredText?:boolean;au
       const db=await deps.pool.connect();
       try{
         await db.query("BEGIN");
-        const {rows:[scope]}=await db.query<{conversation_id:string}>("SELECT m.conversation_id FROM messages m JOIN conversations c ON c.user_id=m.user_id AND c.id=m.conversation_id WHERE m.user_id=$1 AND m.id=$2 AND c.kind='MAIN'",[userId,targetId]);
+        const {rows:[scope]}=await db.query<{conversation_id:string}>("SELECT m.conversation_id FROM messages m JOIN conversations c ON c.user_id=m.user_id AND c.id=m.conversation_id WHERE m.user_id=$1 AND m.id=$2 AND m.project_id IS NULL AND c.kind='MAIN'",[userId,targetId]);
         if(!scope||!await lockConversation(db,userId,scope.conversation_id))throw new RevisionError(404,"MESSAGE_NOT_FOUND");
         const conversationId=scope.conversation_id;
         const {rows:[prior]}=await db.query<{payload_hash:string;response_ref:string|null}>("SELECT payload_hash,response_ref FROM api_idempotency WHERE user_id=$1 AND route_key=$2 AND request_id=$3",[userId,route,data.clientMessageId]);
@@ -51,25 +51,25 @@ export function makeChatRevision(deps:{pool:AuthPool;allowStoredText?:boolean;au
           if(!prior.response_ref)throw Error("REVISION_RECEIPT_MISSING");
           await db.query("COMMIT");return response(JSON.parse(prior.response_ref) as Receipt,202);
         }
-        const {rows:[target]}=await db.query<Source>("SELECT id,seq,role,status,version,reply_to_id,content_text,content_ref FROM messages WHERE user_id=$1 AND conversation_id=$2 AND id=$3 FOR UPDATE",[userId,conversationId,targetId]);
+        const {rows:[target]}=await db.query<Source>("SELECT id,seq,role,status,version,reply_to_id,content_text,content_ref FROM messages WHERE user_id=$1 AND conversation_id=$2 AND project_id IS NULL AND id=$3 FOR UPDATE",[userId,conversationId,targetId]);
         if(!target||target.role!==(action==="EDIT"?"USER":"ASSISTANT"))throw new RevisionError(404,"MESSAGE_NOT_FOUND");
         if(target.version!==data.expectedVersion)throw new RevisionError(409,"REVISION_VERSION_CHANGED");
-        const {rows:[superseded]}=await db.query("SELECT id FROM messages WHERE user_id=$1 AND conversation_id=$2 AND revision_of_id=$3 LIMIT 1",[userId,conversationId,targetId]);
+        const {rows:[superseded]}=await db.query("SELECT id FROM messages WHERE user_id=$1 AND conversation_id=$2 AND project_id IS NULL AND revision_of_id=$3 LIMIT 1",[userId,conversationId,targetId]);
         if(superseded)throw new RevisionError(409,"REVISION_SUPERSEDED");
         let source=target;
         if(action==="REGENERATE"){
           if(!target.reply_to_id||!["COMPLETE","PARTIAL"].includes(target.status))throw new RevisionError(409,"RESPONSE_NOT_FINAL");
-          const {rows:[prompt]}=await db.query<Source>("SELECT id,seq,role,status,version,reply_to_id,content_text,content_ref FROM messages WHERE user_id=$1 AND conversation_id=$2 AND id=$3 AND role='USER'",[userId,conversationId,target.reply_to_id]);
+          const {rows:[prompt]}=await db.query<Source>("SELECT id,seq,role,status,version,reply_to_id,content_text,content_ref FROM messages WHERE user_id=$1 AND conversation_id=$2 AND project_id IS NULL AND id=$3 AND role='USER'",[userId,conversationId,target.reply_to_id]);
           if(!prompt)throw new RevisionError(404,"SOURCE_NOT_FOUND");
           source=prompt;
-          const {rows:[completed]}=await db.query("SELECT id FROM tasks WHERE user_id=$1 AND conversation_id=$2 AND source_message_id=$3 AND result_ref=$4 AND kind='CHAT' AND status IN ('COMPLETED','PARTIAL')",[userId,conversationId,source.id,targetId]);
+          const {rows:[completed]}=await db.query("SELECT id FROM tasks WHERE user_id=$1 AND conversation_id=$2 AND source_message_id=$3 AND result_ref=$4 AND kind='CHAT' AND project_id IS NULL AND status IN ('COMPLETED','PARTIAL')",[userId,conversationId,source.id,targetId]);
           if(!completed)throw new RevisionError(409,"RESPONSE_NOT_FINAL");
         }
-        const {rows:[newPrompt]}=await db.query("SELECT id FROM messages WHERE user_id=$1 AND conversation_id=$2 AND revision_of_id=$3 LIMIT 1",[userId,conversationId,source.id]);
+        const {rows:[newPrompt]}=await db.query("SELECT id FROM messages WHERE user_id=$1 AND conversation_id=$2 AND project_id IS NULL AND revision_of_id=$3 LIMIT 1",[userId,conversationId,source.id]);
         if(newPrompt)throw new RevisionError(409,"SOURCE_SUPERSEDED");
-        const {rows:[active]}=await db.query("SELECT id FROM tasks WHERE user_id=$1 AND conversation_id=$2 AND source_message_id=$3 AND kind='CHAT' AND status NOT IN "+terminal+" LIMIT 1",[userId,conversationId,source.id]);
+        const {rows:[active]}=await db.query("SELECT id FROM tasks WHERE user_id=$1 AND conversation_id=$2 AND source_message_id=$3 AND kind='CHAT' AND project_id IS NULL AND status NOT IN "+terminal+" LIMIT 1",[userId,conversationId,source.id]);
         if(active)throw new RevisionError(409,"SOURCE_TASK_ACTIVE");
-        const {rows:[original]}=await db.query<{history_before:number|null}>("SELECT (acceptance->>'historyBeforeSeq')::int AS history_before FROM tasks WHERE user_id=$1 AND conversation_id=$2 AND source_message_id=$3 AND kind='CHAT' ORDER BY created_at,id LIMIT 1",[userId,conversationId,source.id]);
+        const {rows:[original]}=await db.query<{history_before:number|null}>("SELECT (acceptance->>'historyBeforeSeq')::int AS history_before FROM tasks WHERE user_id=$1 AND conversation_id=$2 AND source_message_id=$3 AND kind='CHAT' AND project_id IS NULL ORDER BY created_at,id LIMIT 1",[userId,conversationId,source.id]);
         if(!original)throw new RevisionError(409,"SOURCE_TASK_MISSING");
         const historyBeforeSeq=original.history_before??source.seq;
         if(!Number.isSafeInteger(historyBeforeSeq)||historyBeforeSeq<1||historyBeforeSeq>source.seq)throw Error("REVISION_SCOPE_INVALID");

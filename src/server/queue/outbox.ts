@@ -62,10 +62,10 @@ export class ChatOutbox{
  */
 export async function recoverExpiredChat(pool:AuthPool,userId:string,taskId:string){
   return tx(pool,async db=>{
-    const {rows:[scope]}=await db.query<{conversation_id:string}>("SELECT conversation_id FROM tasks WHERE user_id=$1 AND id=$2 AND kind='CHAT'",[userId,taskId]);
+    const {rows:[scope]}=await db.query<{conversation_id:string}>("SELECT conversation_id FROM tasks WHERE user_id=$1 AND id=$2 AND kind='CHAT' AND project_id IS NULL",[userId,taskId]);
     if(!scope?.conversation_id||!await lockConversation(db,userId,scope.conversation_id))return "STALE" as const;
     const {rows:[task]}=await db.query<{version:number}>(`
-      SELECT version FROM tasks WHERE user_id=$1 AND id=$2 AND kind='CHAT' AND conversation_id=$3
+      SELECT version FROM tasks WHERE user_id=$1 AND id=$2 AND kind='CHAT' AND project_id IS NULL AND conversation_id=$3
       AND status='RUNNING' AND lease_owner LIKE 'aion-chat-%' AND lease_until<=clock_timestamp() FOR UPDATE
     `,[userId,taskId,scope.conversation_id]);
     if(!task)return "STALE" as const;

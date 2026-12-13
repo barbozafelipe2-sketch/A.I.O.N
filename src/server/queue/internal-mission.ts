@@ -122,3 +122,58 @@ export async function finishInternalStep(pool:AuthPool,claim:Claim){
     return {kind:next,checkpointId:checkpoint.id} as const;
   });
 }
+
+type MissionState="QUEUED"|"RUNNING"|"PAUSED"|"COMPLETED"|"CANCELLED";
+type MissionAction="PAUSE"|"RESUME"|"CANCEL";
+
+/** Private fixture progress only; use the authenticated owner identity, never a body-supplied ID. */
+export async function readInternalMission(pool:AuthPool,ownerId:string,taskId:string){
+  const {rows:[row]}=await pool.query<{status:MissionState;version:number;completed:Key[];verified:boolean}>(`
+    SELECT t.status,t.version,ARRAY(SELECT s.step_key FROM steps s WHERE s.user_id=t.user_id
+      AND s.task_id=t.id AND s.status='DONE' AND s.checkpoint_ref IS NOT NULL
+      ORDER BY CASE s.step_key WHEN 'READ' THEN 1 WHEN 'TRANSFORM' THEN 2 ELSE 3 END) AS completed,
+      (t.status='COMPLETED' AND t.result_ref IS NOT NULL) AS verified
+    FROM tasks t WHERE t.user_id=$1 AND t.id=$2 AND t.kind='MISSION' AND t.authorized_scope->>'kind'=$3
+  `,[ownerId,taskId,kind]);
+  return row??null;
+}
+
+/** Only the DB-only proof supports immediate revocation: its task lock serializes
+ * checkpoint commits against control. Never apply these semantics to external effects. */
+export async function controlInternalMission(pool:AuthPool,input:{ownerId:string;taskId:string;expectedVersion:number;action:MissionAction}){
+  const {ownerId,taskId,expectedVersion,action}=input;
+  if(!Number.isSafeInteger(expectedVersion)||expectedVersion<1||!["PAUSE","RESUME","CANCEL"].includes(action))throw Error("INVALID_MISSION_CONTROL");
+  return tx(pool,async db=>{
+    const {rows:[task]}=await db.query<{status:MissionState;version:number;lease_owner:string|null}>(`
+      SELECT status,version,lease_owner FROM tasks WHERE user_id=$1 AND id=$2
+      AND kind='MISSION' AND authorized_scope->>'kind'=$3 FOR UPDATE
+    `,[ownerId,taskId,kind]);
+    if(!task)return {kind:"NOT_FOUND"} as const;
+    if(task.version!==expectedVersion)return {kind:"STALE"} as const;
+    const target=action==="PAUSE"?"PAUSED":action==="RESUME"?"QUEUED":"CANCELLED";
+    if(task.status===target&&action!=="RESUME")return {kind:"UNCHANGED",version:task.version} as const;
+    const allowed=action==="RESUME"?task.status==="PAUSED":
+      action==="PAUSE"?task.status==="QUEUED"||task.status==="RUNNING":
+      ["QUEUED","RUNNING","PAUSED"].includes(task.status);
+    if(!allowed||!canTransition(task.status,target,{authorized:true,reason:"owner fixture control",conditionResolved:true,cancellationConfirmed:true}))
+      return {kind:"INVALID_STATE"} as const;
+    if((task.status==="RUNNING"&&!/^fixture-[a-z0-9-]{1,64}$/.test(task.lease_owner??""))||
+      (await db.query("SELECT 1 FROM operations WHERE user_id=$1 AND task_id=$2 LIMIT 1",[ownerId,taskId])).rows.length)
+      return {kind:"UNSAFE_EFFECT"} as const;
+    if(action!=="RESUME")await db.query(`
+      UPDATE steps SET status=$3::varchar,lease_owner=NULL,lease_until=NULL,fence=fence+1,version=version+1,updated_at=clock_timestamp()
+      WHERE user_id=$1 AND task_id=$2 AND (status='RUNNING' OR ($3::varchar='CANCELLED' AND status='READY'))
+    `,[ownerId,taskId,action==="CANCEL"?"CANCELLED":"READY"]);
+    const {rows:[updated]}=await db.query<{version:number}>(`
+      UPDATE tasks SET status=$3::varchar,lease_owner=NULL,lease_until=NULL,fence=fence+1,version=version+1,
+      updated_at=clock_timestamp(),pause_requested_at=CASE WHEN $3::varchar='PAUSED' THEN clock_timestamp() ELSE NULL END,
+      cancel_requested_at=CASE WHEN $3::varchar='CANCELLED' THEN clock_timestamp() ELSE NULL END
+      WHERE user_id=$1 AND id=$2 RETURNING version
+    `,[ownerId,taskId,target]);
+    if(!updated)throw Error("MISSION_UPDATE_MISSING");
+    await db.query(`INSERT INTO audit_events(user_id,actor_type,actor_id,event_type,resource_type,resource_id,safe_metadata,occurred_at)
+      VALUES($1::uuid,'OWNER',($1::uuid)::text,'INTERNAL_MISSION_CONTROL','TASK',$2,$3::jsonb,clock_timestamp())`,
+    [ownerId,taskId,JSON.stringify({action,status:target,version:updated.version})]);
+    return {kind:"UPDATED",status:target,version:updated.version} as const;
+  });
+}

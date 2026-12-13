@@ -69,7 +69,7 @@ export async function chatHttp(req: Request, waitUntil?: (work:Promise<unknown>)
     const id=message[1]!;
     if(message[2]==="content") {
       const {rows:[row]}=await pool.query<{content_text:string|null;content_ref:string|null;generation_id:string|null;status:string}>(
-        "SELECT content_text,content_ref,generation_id,status FROM messages WHERE user_id=$1 AND id=$2",[userId,id]);
+        "SELECT content_text,content_ref,generation_id,status FROM messages WHERE user_id=$1 AND id=$2 AND project_id IS NULL",[userId,id]);
       if(!row) return fail(404,"NOT_FOUND","message not found",false,requestId);
       if(row.content_ref!==null) {
         if(!uuid.test(row.content_ref)||!uploadService(rt))return fail(503,"PRIVATE_STORAGE_PENDING","private object reader unavailable",true,requestId);
@@ -88,7 +88,7 @@ export async function chatHttp(req: Request, waitUntil?: (work:Promise<unknown>)
   const task=path.match(/^\/api\/v1\/tasks\/([^/]+)$/);
   if(task && uuid.test(task[1]!)) {
     const {rows:[row]}=await pool.query<{id:string;status:string;version:number;reasonCode:string|null;resultRef:string|null}>(
-      'SELECT id,status,version,reason_code AS "reasonCode",result_ref AS "resultRef" FROM tasks WHERE user_id=$1 AND id=$2',[userId,task[1]]);
+      'SELECT id,status,version,reason_code AS "reasonCode",result_ref AS "resultRef" FROM tasks WHERE user_id=$1 AND id=$2 AND project_id IS NULL',[userId,task[1]]);
     return row?ok(row,requestId):fail(404,"NOT_FOUND","task not found",false,requestId);
   }
   return fail(404,"NOT_FOUND","route not found",false,requestId);

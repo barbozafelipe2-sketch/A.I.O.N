@@ -23,7 +23,7 @@
 | `GET /api/auth/google/callback` | state OIDC | Consome o state, verifica o token, aplica a allowlist, rotaciona sessões e emite o cookie (302) |
 | `GET /api/session` | sessão | Usuário mínimo + estado de reautenticação + token CSRF. Nunca devolve tokens/segredos |
 | `POST /api/auth/logout` | sessão + CSRF | Revoga a sessão atual e limpa o cookie |
-| `GET /api/v1/capabilities` | sessão | Estados honestos das capacidades (slots de modelo = UNAVAILABLE até homologação) |
+| `GET /api/v1/capabilities` | sessão | Estados das capacidades. Google OAuth detectado sem prova deste check = DEGRADED; slots de modelo não homologados = UNAVAILABLE |
 | `GET /api/v1/budget` | sessão | Limites, reservado, gasto e restante por bucket + estado do kill switch |
 | `POST /api/v1/control/dispatch` | sessão + CSRF | Kill switch. **Desligar é imediato**; religar exige reautenticação recente (403 REAUTH_REQUIRED sem ela) |
 

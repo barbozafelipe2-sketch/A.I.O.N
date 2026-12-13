@@ -43,9 +43,11 @@ describe("capability honesty (F01-T12)", () => {
     expect(byName["durable-execution"]).toBe("UNAVAILABLE");
     // Configuration alone must not advertise remote login as operational.
     expect(byName["google-login"]).toBe("UNAVAILABLE");
-    const ready = Object.fromEntries(capabilityReport(res.config, Date.now(), true)
-      .map((c) => [c.name, c.status]));
-    expect(ready["google-login"]).toBe("AVAILABLE");
+    const configured=capabilityReport(res.config, Date.now(), true);
+    const ready = Object.fromEntries(configured.map((c) => [c.name, c.status]));
+    expect(ready["google-login"]).toBe("DEGRADED");
+    expect(configured.find(c=>c.name==="google-login")?.reason).toMatch(/not verified/);
+    expect(JSON.stringify(configured)).not.toContain("fixture-session-secret");
     expect(ready["model-brain"]).toBe("UNAVAILABLE");
     expect(ready["durable-execution"]).toBe("UNAVAILABLE");
   });

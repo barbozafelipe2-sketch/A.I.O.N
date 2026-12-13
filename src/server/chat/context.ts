@@ -25,12 +25,18 @@ export async function scanContextText(stream:ReadableStream<Uint8Array>,maxInlin
   if(offset!==total||decoded!==total)throw Error("CONTEXT_COVERAGE_MISMATCH");
   return {text:inline,bytes:total,sha256:whole.digest("hex"),chunks};
 }
-export async function buildChatContext(pool:AuthPool,input:{userId:string;conversationId:string;sourceId:string;sourceSeq:number;historyBeforeSeq?:number;
+export async function buildChatContext(pool:AuthPool,input:{userId:string;conversationId:string;sourceId:string;sourceSeq:number;projectId?:string|null;historyBeforeSeq?:number;
   text:string|null;contentRef:string|null;maxBytes:number;openText?:OpenText;continuationMessageId?:string|null}){
   const max=input.maxBytes,before=input.historyBeforeSeq??input.sourceSeq;
   if(!Number.isSafeInteger(before)||before<1||before>input.sourceSeq)throw Error("CONTEXT_HISTORY_SCOPE_INVALID");
   if(!Number.isSafeInteger(max)||max<4096)throw Error("CONTEXT_BUDGET_INVALID");
   if((input.text===null)===(input.contentRef===null))throw Error("CONTEXT_SOURCE_INVALID");
+  if(input.projectId){
+    const {rows:[owned]}=await pool.query(`SELECT m.id FROM messages m JOIN projects p ON p.id=m.project_id AND p.user_id=m.user_id
+      WHERE m.user_id=$1 AND m.conversation_id=$2 AND m.id=$3 AND p.id=$4 AND p.status='ACTIVE'`,
+    [input.userId,input.conversationId,input.sourceId,input.projectId]);
+    if(!owned)throw Error("PROJECT_CONTEXT_NOT_FOUND");
+  }
   const original=input.text!==null?{stream:new Response(input.text).body!,bytes:size(input.text),sha256:hash(input.text)}:await input.openText?.(input.userId,input.contentRef!);
   if(!original)throw Error("PRIVATE_CONTENT_UNAVAILABLE");
   const scan=await scanContextText(original.stream,max,Math.max(4,Math.floor((max-2048)/6)));
@@ -43,8 +49,8 @@ export async function buildChatContext(pool:AuthPool,input:{userId:string;conver
   const continuation:Msg[]=[];let lastSegmentNo=0;
   if(input.continuationMessageId){
     const {rows}=await pool.query<{segment_no:number;content_text:string|null;sha256:string}>(
-      "SELECT s.segment_no,s.content_text,s.sha256 FROM message_segments s JOIN messages m ON m.user_id=s.user_id AND m.id=s.message_id WHERE s.user_id=$1 AND s.message_id=$2 AND m.conversation_id=$3 AND m.reply_to_id=$4 ORDER BY s.segment_no DESC LIMIT 8",
-      [input.userId,input.continuationMessageId,input.conversationId,input.sourceId]);
+      "SELECT s.segment_no,s.content_text,s.sha256 FROM message_segments s JOIN messages m ON m.user_id=s.user_id AND m.id=s.message_id WHERE s.user_id=$1 AND s.message_id=$2 AND m.conversation_id=$3 AND m.reply_to_id=$4 AND m.project_id IS NOT DISTINCT FROM $5::uuid ORDER BY s.segment_no DESC LIMIT 8",
+      [input.userId,input.continuationMessageId,input.conversationId,input.sourceId,input.projectId??null]);
     if(!rows.length)throw Error("CONTINUATION_SEGMENTS_MISSING");
     lastSegmentNo=rows[0]!.segment_no;let expected=lastSegmentNo;
     const next:Msg={role:"SYSTEM",text:"Continue after the committed answer segments below. Write only new material. Do not repeat the introduction or prior text. Report a gap if continuation is impossible."};
@@ -59,8 +65,8 @@ export async function buildChatContext(pool:AuthPool,input:{userId:string;conver
   }
   if(measure([system,current,...continuation])>max)return chunkRequired();
   const {rows}=await pool.query<{id:string;role:string;content_text:string|null;generation_id:string|null}>(
-    "SELECT m.id,m.role,CASE WHEN octet_length(m.content_text)<=$4 THEN m.content_text ELSE NULL END AS content_text,m.generation_id FROM messages m WHERE m.user_id=$1 AND m.conversation_id=$2 AND m.seq<$3 AND ((m.role='USER' AND m.status='RECEIVED') OR (m.role='ASSISTANT' AND m.status='COMPLETE')) AND NOT EXISTS(SELECT 1 FROM messages n WHERE n.user_id=m.user_id AND n.conversation_id=m.conversation_id AND n.seq<$3 AND n.revision_of_id=m.id) AND NOT EXISTS(SELECT 1 FROM messages n WHERE n.user_id=m.user_id AND n.conversation_id=m.conversation_id AND n.seq<$3 AND n.role='USER' AND n.revision_of_id=m.reply_to_id) ORDER BY m.seq DESC LIMIT 24",
-    [input.userId,input.conversationId,before,max]);
+    "SELECT m.id,m.role,CASE WHEN octet_length(m.content_text)<=$4 THEN m.content_text ELSE NULL END AS content_text,m.generation_id FROM messages m WHERE m.user_id=$1 AND m.conversation_id=$2 AND m.seq<$3 AND m.project_id IS NOT DISTINCT FROM $5::uuid AND ((m.role='USER' AND m.status='RECEIVED') OR (m.role='ASSISTANT' AND m.status='COMPLETE')) AND NOT EXISTS(SELECT 1 FROM messages n WHERE n.user_id=m.user_id AND n.conversation_id=m.conversation_id AND n.seq<$3 AND n.project_id IS NOT DISTINCT FROM m.project_id AND n.revision_of_id=m.id) AND NOT EXISTS(SELECT 1 FROM messages n WHERE n.user_id=m.user_id AND n.conversation_id=m.conversation_id AND n.seq<$3 AND n.project_id IS NOT DISTINCT FROM m.project_id AND n.role='USER' AND n.revision_of_id=m.reply_to_id) ORDER BY m.seq DESC LIMIT 24",
+    [input.userId,input.conversationId,before,max,input.projectId??null]);
   const history:Msg[]=[],historyIds:string[]=[];let omitted=0;
   for(const r of rows){
     let text=r.content_text;

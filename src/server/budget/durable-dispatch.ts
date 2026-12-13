@@ -1,5 +1,5 @@
 import type {AuthClient,AuthPool} from "../auth/identity.js";
-import {verifyEntryHash,type DurableJournal,type JournalEntry} from "../journal/journal.js";
+import {validLateReceipt,verifyEntryHash,type DurableJournal,type JournalEntry} from "../journal/journal.js";
 type Journal=DurableJournal&{getReceipt(operationId:string,attemptNo:number):Promise<JournalEntry|null>};
 type Ref={userId:string;operationId:string;attemptNo:number;reservationId:string};
 type Lease={worker:string;taskFence:number;stepFence:number};
@@ -87,7 +87,15 @@ export class DurableDispatch{
    * This records the expense, not task completion or verified model output.
    */
   async settle(ref:Ref):Promise<{duplicate:boolean;overrun:boolean}>{
-    const receipt=assertEvidence(await this.journal.getReceipt(ref.operationId,ref.attemptNo),ref,"RECEIPT");
+    const original=assertEvidence(await this.journal.getReceipt(ref.operationId,ref.attemptNo),ref,"RECEIPT");
+    let receipt=original;
+    if(original.state==="UNCERTAIN"){
+      const late=await this.journal.getLateReceipt?.(ref.operationId,ref.attemptNo);
+      if(!late)throw Error("CONFIRMED_COST_REQUIRED");
+      const intent=assertEvidence(await this.journal.getIntent(ref.operationId,ref.attemptNo),ref,"INTENT");
+      if(!validLateReceipt(late,original,intent))throw Error("LATE_RECEIPT_EVIDENCE_INVALID");
+      receipt=late;
+    }
     const actual=receipt.metadata.actualMicrousd,accuracy=receipt.metadata.accuracy;
     if(receipt.state!=="CONFIRMED"||typeof actual!=="number"||!Number.isSafeInteger(actual)||actual<0||
       (accuracy!=="REPORTED"&&accuracy!=="VERIFIED"&&accuracy!=="ESTIMATED"))throw Error("CONFIRMED_COST_REQUIRED");

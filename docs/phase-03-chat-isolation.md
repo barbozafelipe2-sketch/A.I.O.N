@@ -1,0 +1,25 @@
+# Phase 03: Main Chat isolation before project chat
+
+Main Chat remains unscoped (`project_id IS NULL`). It does not display or feed
+project messages to the model, and revisions in another scope cannot supersede
+its history. The hosted chat worker and local fixture worker are still Main
+Chat only. Project chat admission rejects `projectId`, including for an owned
+active project, rather than silently falling back to Main Chat.
+
+The internal context builder supports an explicit project context only when the
+source belongs to an active project owned by the authenticated user in the
+selected conversation. Historical and continuation messages match that exact
+project. This is not an activated project chat surface. Before activation, add
+an authenticated project admission contract, transactional project lifecycle
+checks, project-scoped event and response reads, and threaded handling of
+project identity across attachments, chunk manifests, edits and all recovery
+paths.
+
+## Read-only project history (off by default)
+
+`GET /api/v1/projects/:id/chat/history?limit=25&cursor=…` requires both
+`AION_PROJECTS_ENABLED=1` and `AION_PROJECT_HISTORY_ENABLED=1`, an authenticated
+session, and an active project owned by that account. Pages are signed against
+both account and project. The route returns only bounded inline text from the
+project-tagged slice. It excludes attachment records, generated segments and
+events; it does not admit new messages or run the model.

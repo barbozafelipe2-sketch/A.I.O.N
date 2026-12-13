@@ -41,14 +41,30 @@ export async function publishHostedQueue(rt:Runtime,ownerId:string,env:Record<st
   return services.outbox.publishOne(ownerId,services.send);
 }
 type Services=NonNullable<Awaited<ReturnType<typeof resolve>>>;
-export async function sweepHostedQueue(s:Services){
-  const {rows:expired}=await s.pool.query<{id:string}>("SELECT id FROM tasks WHERE user_id=$1 AND kind='CHAT' AND status='RUNNING' AND lease_owner LIKE 'aion-chat-%' AND lease_until<=clock_timestamp() ORDER BY lease_until LIMIT 4",[s.ownerId]);
-  for(const t of expired)if(!await resumePreEffect(s.pool,s.ownerId,t.id,s.limits))await recoverExpiredChat(s.pool,s.ownerId,t.id);
-  const {rows:waiting}=await s.pool.query<{id:string}>("SELECT id FROM tasks WHERE user_id=$1 AND kind='CHAT' AND status='WAITING_BUDGET' ORDER BY created_at LIMIT 4",[s.ownerId]);
-  for(const t of waiting)await resumePreEffect(s.pool,s.ownerId,t.id,s.limits);
-  const {rows:staged}=await s.pool.query<{id:string}>("SELECT DISTINCT t.id FROM tasks t JOIN checkpoints c ON c.user_id=t.user_id AND c.task_id=t.id WHERE t.user_id=$1 AND t.kind='CHAT' AND t.status='RECONCILING' LIMIT 4",[s.ownerId]);
-  for(const t of staged)await s.executor.recover(t.id);
-  await redriveLostWakes(s.pool,s.ownerId);
+type RecoveryServices=Pick<Services,"pool"|"ownerId"|"limits">&{executor:Pick<Services["executor"],"recover">};
+const recoveryDefaults={resume:resumePreEffect,expire:recoverExpiredChat,redrive:redriveLostWakes};
+export async function sweepHostedQueue(s:RecoveryServices,{resume,expire,redrive}=recoveryDefaults){
+  const counts={attempted:0,failed:0};
+  // A corrupt checkpoint or transient failure must not prevent unrelated,
+  // admitted tasks from being checked. No repeated attempts within this sweep.
+  async function processBatch(query:string,visit:(id:string)=>Promise<unknown>){
+    let rows:{id:string}[];
+    try{({rows}=await s.pool.query<{id:string}>(query,[s.ownerId]));}
+    catch{counts.failed++;return;}
+    for(const {id} of rows){
+      counts.attempted++;
+      try{await visit(id);}catch{counts.failed++;}
+    }
+  }
+  await processBatch("SELECT id FROM tasks WHERE user_id=$1 AND kind='CHAT' AND status='RUNNING' AND lease_owner LIKE 'aion-chat-%' AND lease_until<=clock_timestamp() ORDER BY lease_until LIMIT 4",async id=>{
+    if(!await resume(s.pool,s.ownerId,id,s.limits))await expire(s.pool,s.ownerId,id);
+  });
+  await processBatch("SELECT id FROM tasks WHERE user_id=$1 AND kind='CHAT' AND status='WAITING_BUDGET' ORDER BY created_at LIMIT 4",
+    id=>resume(s.pool,s.ownerId,id,s.limits));
+  await processBatch("SELECT DISTINCT t.id FROM tasks t JOIN checkpoints c ON c.user_id=t.user_id AND c.task_id=t.id WHERE t.user_id=$1 AND t.kind='CHAT' AND t.status='RECONCILING' LIMIT 4",
+    id=>s.executor.recover(id));
+  try{await redrive(s.pool,s.ownerId);}catch{counts.failed++;}
+  return counts;
 }
 /** No event-supplied owner or prompt is trusted. SDK performs transport
  * authentication; the executor checks the version and ownership in SQL. */
@@ -62,8 +78,9 @@ export async function handleHostedEvent(name:string,data:unknown,env:Record<stri
   const rt=getRuntime(env),s=await resolve(rt,env);
   if(!s)return "DISABLED";
   if(isSweep){
-    await sweepHostedQueue(s);
-    return publishHostedQueue(rt,s.ownerId,env);
+    const recovery=await sweepHostedQueue(s);
+    const publication=await publishHostedQueue(rt,s.ownerId,env);
+    return recovery.failed?"RECOVERY_PARTIAL":publication;
   }
   if(!wake.success)return "INVALID_EVENT";
   if(!paidExecutionEnabled(env))return "DISABLED";

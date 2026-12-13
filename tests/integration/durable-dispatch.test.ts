@@ -44,7 +44,19 @@ describe.runIf(enabled)("Durable dispatch and settlement, no provider network",(
     await a.markUncertain(first.ref);
     expect(await b.authorize(second.ref,lease,100,"fixture-price")).toBe(false);
     await expect(a.settle(first.ref)).rejects.toThrow("JOURNAL_EVIDENCE_REQUIRED");
-    await journal.appendReceipt({operationId:first.ref.operationId,attemptNo:1,state:"CONFIRMED",recordedAt:2,metadata:{reservationId:first.ref.reservationId,pricingVersion:"fixture-price",actualMicrousd:35,accuracy:"REPORTED"}});
+    const original=await journal.appendReceipt({operationId:first.ref.operationId,attemptNo:1,state:"UNCERTAIN",recordedAt:2,
+      metadata:{reservationId:first.ref.reservationId,pricingVersion:"fixture-price"}});
+    await expect(a.settle(first.ref)).rejects.toThrow("CONFIRMED_COST_REQUIRED");
+    expect(await b.authorize(second.ref,lease,100,"fixture-price")).toBe(false);
+    const late={operationId:first.ref.operationId,attemptNo:1,recordedAt:3,reservationId:first.ref.reservationId,
+      pricingVersion:"fixture-price",actualMicrousd:35,accuracy:"REPORTED" as const,resultHash:"a".repeat(64)};
+    await expect(journal.appendLateReceipt({...late,reservationId:second.ref.reservationId})).rejects.toThrow("LATE_RECEIPT_EVIDENCE_INVALID");
+    await expect(journal.appendLateReceipt({...late,resultHash:"bad"})).rejects.toThrow("LATE_RECEIPT_EVIDENCE_INVALID");
+    const proof=await journal.appendLateReceipt(late);
+    expect(await journal.appendLateReceipt({...late,recordedAt:4})).toEqual(proof);
+    await expect(journal.appendLateReceipt({...late,actualMicrousd:36})).rejects.toThrow("JOURNAL_CONFLICT");
+    expect(await journal.getReceipt(first.ref.operationId,1)).toEqual(original);
+    expect(proof.metadata.uncertainReceiptHash).toBe(original.hash);
     const settled=await Promise.all([a.settle(first.ref),b.settle(first.ref)]);
     expect(settled.filter(x=>!x.duplicate)).toHaveLength(1);
     const {rows:[cost]}=await db.query<{n:number;total:string}>("SELECT count(*)::int AS n,sum(amount_microusd) AS total FROM cost_ledger WHERE user_id=$1",[owner]);

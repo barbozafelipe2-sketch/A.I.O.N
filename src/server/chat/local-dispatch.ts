@@ -31,14 +31,14 @@ export async function claimLocalChat(pool: Pool, userId: string, taskId: string,
   return transaction(pool, async db => {
     const { rows: [conversation] } = await db.query<{ id: string }>(`
       SELECT c.id FROM conversations c JOIN tasks t ON t.user_id=c.user_id AND t.conversation_id=c.id
-      WHERE t.user_id=$1 AND t.id=$2 AND t.kind='CHAT'
+      WHERE t.user_id=$1 AND t.id=$2 AND t.kind='CHAT' AND t.project_id IS NULL
       FOR UPDATE OF c
     `, [userId, taskId]);
     if (!conversation) return null;
     const { rows: [claim] } = await db.query<{ fence: number; version: number }>(`
       WITH ready AS (
         SELECT t.id FROM tasks t INNER JOIN outbox o ON o.aggregate_id=t.id AND o.user_id=t.user_id
-        WHERE t.user_id=$1 AND t.id=$2 AND t.kind='CHAT' AND t.available_at<=clock_timestamp()
+        WHERE t.user_id=$1 AND t.id=$2 AND t.kind='CHAT' AND t.project_id IS NULL AND t.available_at<=clock_timestamp()
           AND t.cancel_requested_at IS NULL AND t.pause_requested_at IS NULL
           AND (t.status='QUEUED' OR (t.status='RUNNING' AND t.lease_owner LIKE 'fixture-%'
             AND t.lease_until<=clock_timestamp()))
@@ -65,8 +65,8 @@ export async function finishLocalChat(pool: Pool, lease: LocalChatLease) {
     const { rows: [target] } = await db.query<{ conversation_id: string; source_message_id: string }>(`
       SELECT t.conversation_id,t.source_message_id FROM tasks t
       JOIN conversations c ON c.id=t.conversation_id AND c.user_id=t.user_id
-      JOIN messages m ON m.id=t.source_message_id AND m.user_id=t.user_id AND m.conversation_id=c.id
-      WHERE t.user_id=$1 AND t.id=$2 AND t.kind='CHAT' AND c.kind='MAIN' AND m.role='USER'
+      JOIN messages m ON m.id=t.source_message_id AND m.user_id=t.user_id AND m.conversation_id=c.id AND m.project_id IS NULL
+      WHERE t.user_id=$1 AND t.id=$2 AND t.kind='CHAT' AND t.project_id IS NULL AND c.kind='MAIN' AND m.role='USER'
       FOR UPDATE OF c
     `, [userId, taskId]);
     if (!target) return { kind: "STALE" } as const;

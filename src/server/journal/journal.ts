@@ -18,7 +18,7 @@ import { createHash } from "node:crypto";
  * No secret is ever written to the journal.
  */
 
-export type JournalEntryKind = "INTENT" | "RECEIPT";
+export type JournalEntryKind = "INTENT" | "RECEIPT" | "LATE_RECEIPT";
 export type JournalEntryState = "RECORDED" | "CONFIRMED" | "UNCERTAIN";
 
 export interface JournalEntry {
@@ -43,6 +43,13 @@ export interface JournalIntentInput {
   recordedAt: number;
 }
 
+/** A confirmed output durably staged by the trusted executor. No output text
+ * or caller-supplied transport fields are accepted into this protocol. */
+export type LateReceiptInput={
+  operationId:string;attemptNo:number;recordedAt:number;reservationId:string;
+  pricingVersion:string;actualMicrousd:number;accuracy:"ESTIMATED"|"REPORTED"|"VERIFIED";resultHash:string;
+};
+
 export interface DurableJournal {
   appendIntent(input: JournalIntentInput): Promise<JournalEntry>;
   getIntent(operationId: string, attemptNo: number): Promise<JournalEntry | null>;
@@ -53,6 +60,8 @@ export interface DurableJournal {
     metadata?: Record<string, string | number | boolean>;
     recordedAt: number;
   }): Promise<JournalEntry>;
+  appendLateReceipt?(input:LateReceiptInput):Promise<JournalEntry>;
+  getLateReceipt?(operationId:string,attemptNo:number):Promise<JournalEntry|null>;
   listSince(sinceMs: number): Promise<JournalEntry[]>;
 }
 
@@ -160,4 +169,23 @@ export function verifyEntryHash(entry: JournalEntry): boolean {
   const { hash, ...rest } = entry;
   void hash;
   return entryHash(rest) === entry.hash;
+}
+
+/** A late receipt adds proof; it never replaces the original uncertainty. */
+export function validLateReceipt(late:JournalEntry,uncertain:JournalEntry,intent:JournalEntry):boolean{
+  const {metadata:m}=late;
+  return [late,uncertain,intent].every(e=>verifyEntryHash(e)&&e.eventKey===journalEventKey(e.kind,e.operationId,e.attemptNo)
+    &&e.operationId===intent.operationId&&e.attemptNo===intent.attemptNo&&e.maxCostMicrousd===intent.maxCostMicrousd)
+    &&intent.kind==="INTENT"&&intent.state==="RECORDED"
+    &&uncertain.kind==="RECEIPT"&&uncertain.state==="UNCERTAIN"
+    &&late.kind==="LATE_RECEIPT"&&late.state==="CONFIRMED"
+    &&m.uncertainReceiptHash===uncertain.hash&&m.intentHash===intent.hash
+    &&intent.recordedAt<=uncertain.recordedAt&&uncertain.recordedAt<=late.recordedAt
+    &&typeof m.reservationId==="string"&&m.reservationId.length>0
+    &&m.reservationId===intent.metadata.reservationId&&m.reservationId===uncertain.metadata.reservationId
+    &&typeof m.pricingVersion==="string"&&m.pricingVersion.length>0
+    &&m.pricingVersion===intent.metadata.pricingVersion&&m.pricingVersion===uncertain.metadata.pricingVersion
+    &&typeof m.resultHash==="string"&&/^[a-f0-9]{64}$/.test(m.resultHash)
+    &&typeof m.actualMicrousd==="number"&&Number.isSafeInteger(m.actualMicrousd)&&m.actualMicrousd>=0
+    &&(m.accuracy==="ESTIMATED"||m.accuracy==="REPORTED"||m.accuracy==="VERIFIED");
 }

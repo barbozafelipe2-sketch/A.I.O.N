@@ -21,3 +21,15 @@ scheduling and late receipt reconciliation are still incomplete.
 The kill switch increments its durable epoch. Environment paid gates are
 revalidated before new claims/permits, without treating a stop as proof of
 cancellation. Recovery remains distinct from new execution.
+
+### Private deterministic mission fixture
+
+The Phase 02 DB-only proof exposes no hosted mission endpoint. Its internal
+owner-scoped observation returns only status, version, committed step keys and
+verification state. Internal pause, resume and cancel require the observed
+version and the principal's user ID. The task lock serializes controls against
+checkpoint commits; if pause wins, the old worker loses its fence and the
+uncommitted step can be claimed after resume. Cancellation preserves completed
+checkpoints and cancels only unfinished steps. Tasks with operation records
+are not eligible for these controls: external or uncertain effects require
+separate reconciliation and cannot inherit these transitions.

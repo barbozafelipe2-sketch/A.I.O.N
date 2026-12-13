@@ -49,9 +49,9 @@ export async function resumePreEffect(pool:AuthPool,userId:string,taskId:string,
   return tx(pool,async db=>{
     const {rows:[control]}=await db.query<{dispatch_enabled:boolean}>("SELECT dispatch_enabled FROM system_controls WHERE user_id=$1 FOR UPDATE",[userId]);
     if(!control?.dispatch_enabled)return false;
-    const {rows:[scope]}=await db.query<{conversation_id:string}>("SELECT conversation_id FROM tasks WHERE user_id=$1 AND id=$2 AND kind='CHAT'",[userId,taskId]);
+    const {rows:[scope]}=await db.query<{conversation_id:string}>("SELECT conversation_id FROM tasks WHERE user_id=$1 AND id=$2 AND kind='CHAT' AND project_id IS NULL",[userId,taskId]);
     if(!scope?.conversation_id||!await lockConversation(db,userId,scope.conversation_id))return false;
-    const {rows:[t]}=await db.query<{status:string}>("SELECT status FROM tasks WHERE user_id=$1 AND id=$2 AND conversation_id=$3 AND kind='CHAT' AND root_task_id IS NULL AND pause_requested_at IS NULL AND cancel_requested_at IS NULL AND (status='WAITING_BUDGET' OR (status='RUNNING' AND lease_owner LIKE 'aion-chat-%' AND lease_until<=clock_timestamp())) FOR UPDATE",[userId,taskId,scope.conversation_id]);
+    const {rows:[t]}=await db.query<{status:string}>("SELECT status FROM tasks WHERE user_id=$1 AND id=$2 AND conversation_id=$3 AND kind='CHAT' AND project_id IS NULL AND root_task_id IS NULL AND pause_requested_at IS NULL AND cancel_requested_at IS NULL AND (status='WAITING_BUDGET' OR (status='RUNNING' AND lease_owner LIKE 'aion-chat-%' AND lease_until<=clock_timestamp())) FOR UPDATE",[userId,taskId,scope.conversation_id]);
     if(!t)return false;
     const p=await prepared(db,userId,taskId);if(!p)return false;
     if(t.status==="WAITING_BUDGET"){

@@ -50,10 +50,10 @@ export function makeChatHistory(deps: ReadDependencies) {
       }
       const { rows } = await deps.db.query<Row>(`
         SELECT m.id,m.seq,m.role,m.status,m.project_id,m.reply_to_id,m.revision_of_id,m.content_text,m.content_ref,m.generation_id,m.version,m.created_at,m.updated_at,
-          (SELECT t.status FROM tasks t WHERE t.user_id=m.user_id AND t.source_message_id=m.id AND t.kind='CHAT' ORDER BY t.created_at DESC,t.id DESC LIMIT 1) AS task_status,
-          (SELECT t.reason_code FROM tasks t WHERE t.user_id=m.user_id AND t.source_message_id=m.id AND t.kind='CHAT' ORDER BY t.created_at DESC,t.id DESC LIMIT 1) AS task_reason,
-          (EXISTS(SELECT 1 FROM messages n WHERE n.user_id=m.user_id AND n.conversation_id=m.conversation_id AND n.revision_of_id=m.id) OR EXISTS(SELECT 1 FROM messages n WHERE n.user_id=m.user_id AND n.conversation_id=m.conversation_id AND n.role='USER' AND n.revision_of_id=m.reply_to_id)) AS superseded
-        FROM messages m WHERE m.user_id=$1 AND m.conversation_id=$2 AND ($3::int IS NULL OR m.seq < $3)
+          (SELECT t.status FROM tasks t WHERE t.user_id=m.user_id AND t.source_message_id=m.id AND t.kind='CHAT' AND t.project_id IS NULL ORDER BY t.created_at DESC,t.id DESC LIMIT 1) AS task_status,
+          (SELECT t.reason_code FROM tasks t WHERE t.user_id=m.user_id AND t.source_message_id=m.id AND t.kind='CHAT' AND t.project_id IS NULL ORDER BY t.created_at DESC,t.id DESC LIMIT 1) AS task_reason,
+          (EXISTS(SELECT 1 FROM messages n WHERE n.user_id=m.user_id AND n.conversation_id=m.conversation_id AND n.project_id IS NULL AND n.revision_of_id=m.id) OR EXISTS(SELECT 1 FROM messages n WHERE n.user_id=m.user_id AND n.conversation_id=m.conversation_id AND n.project_id IS NULL AND n.role='USER' AND n.revision_of_id=m.reply_to_id)) AS superseded
+        FROM messages m WHERE m.user_id=$1 AND m.conversation_id=$2 AND m.project_id IS NULL AND ($3::int IS NULL OR m.seq < $3)
         ORDER BY m.seq DESC LIMIT $4
       `, [userId, conversation.id, before, limit + 1]);
       const page = rows.slice(0, limit);

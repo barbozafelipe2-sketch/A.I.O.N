@@ -1,7 +1,7 @@
 import {createHash} from "node:crypto";
 import {getStore} from "@netlify/blobs";
 import {z} from "zod";
-import {journalEventKey,verifyEntryHash,type DurableJournal,type JournalEntry,type JournalIntentInput} from "./journal.js";
+import {journalEventKey,validLateReceipt,verifyEntryHash,type DurableJournal,type JournalEntry,type JournalIntentInput,type LateReceiptInput} from "./journal.js";
 
 type Driver={
   get(key:string,options:{type:"text";consistency:"strong"}):Promise<string|null>;
@@ -9,7 +9,7 @@ type Driver={
   list():Promise<{blobs:{key:string}[]}>;
 };
 const metadata=z.record(z.union([z.string().max(256),z.number().finite(),z.boolean()]));
-const schema=z.object({eventKey:z.string(),kind:z.enum(["INTENT","RECEIPT"]),operationId:z.string().uuid(),
+const schema=z.object({eventKey:z.string(),kind:z.enum(["INTENT","RECEIPT","LATE_RECEIPT"]),operationId:z.string().uuid(),
   attemptNo:z.number().int().min(1).max(4),hash:z.string().regex(/^[a-f0-9]{64}$/),
   maxCostMicrousd:z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
   state:z.enum(["RECORDED","CONFIRMED","UNCERTAIN"]),recordedAt:z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),metadata}).strict();
@@ -19,7 +19,7 @@ function normalized(meta:Record<string,string|number|boolean>={}){
   for(const k of Object.keys(parsed))if(/secret|token|password|authorization|cookie|prompt|text|url|api.?key/i.test(k))throw Error("UNSAFE_JOURNAL_METADATA");
   return Object.fromEntries(Object.entries(parsed).sort(([a],[b])=>a.localeCompare(b)));
 }
-function makeEntry(kind:"INTENT"|"RECEIPT",input:JournalIntentInput,state:JournalEntry["state"]):JournalEntry{
+function makeEntry(kind:JournalEntry["kind"],input:JournalIntentInput,state:JournalEntry["state"]):JournalEntry{
   const base={eventKey:journalEventKey(kind,input.operationId,input.attemptNo),kind,operationId:input.operationId,
     attemptNo:input.attemptNo,maxCostMicrousd:input.maxCostMicrousd,state,recordedAt:input.recordedAt,metadata:normalized(input.metadata)};
   return schema.parse({...base,hash:createHash("sha256").update(JSON.stringify(base)).digest("hex")});
@@ -49,6 +49,16 @@ export class BlobJournal implements DurableJournal{
     const intent=await this.getIntent(input.operationId,input.attemptNo);
     if(!intent)throw Error("JOURNAL_INTENT_REQUIRED");
     return this.put(makeEntry("RECEIPT",{...input,maxCostMicrousd:intent.maxCostMicrousd},input.state));
+  }
+  getLateReceipt(operationId:string,attemptNo:number){return this.read(blobKey(journalEventKey("LATE_RECEIPT",operationId,attemptNo)));}
+  async appendLateReceipt(input:LateReceiptInput){
+    const {operationId,attemptNo,recordedAt,reservationId,pricingVersion,actualMicrousd,accuracy,resultHash}=input;
+    const [intent,uncertain]=await Promise.all([this.getIntent(operationId,attemptNo),this.getReceipt(operationId,attemptNo)]);
+    if(!intent||!uncertain)throw Error("LATE_RECEIPT_REFERENCE_REQUIRED");
+    const entry=makeEntry("LATE_RECEIPT",{operationId,attemptNo,recordedAt,maxCostMicrousd:intent.maxCostMicrousd,
+      metadata:{reservationId,pricingVersion,actualMicrousd,accuracy,resultHash,intentHash:intent.hash,uncertainReceiptHash:uncertain.hash}},"CONFIRMED");
+    if(!validLateReceipt(entry,uncertain,intent))throw Error("LATE_RECEIPT_EVIDENCE_INVALID");
+    return this.put(entry);
   }
   async listSince(sinceMs:number){
     const result:JournalEntry[]=[];

@@ -5,7 +5,7 @@ import type {AuthPool} from "../../src/server/auth/identity.js";
 import {makeChatAdmission} from "../../src/server/chat/admission.js";
 import {makeChatHistory} from "../../src/server/chat/history.js";
 import {readConversationEvents} from "../../src/server/chat/events.js";
-import {createInternalMission,claimInternalMission,finishInternalStep} from "../../src/server/queue/internal-mission.js";
+import {createInternalMission,claimInternalMission,finishInternalStep,readInternalMission,controlInternalMission} from "../../src/server/queue/internal-mission.js";
 import {PostgresControls} from "../../src/server/budget/postgres-controls.js";
 import {readPostgresBudget} from "../../src/server/budget/postgres-snapshot.js";
 import {ChatOutbox,recoverExpiredChat} from "../../src/server/queue/outbox.js";
@@ -87,10 +87,46 @@ describe.runIf(enabled)("Phase 02 durable private slice",()=>{
       expect(JSON.parse(c!.manifest_ref)).toMatchObject({words:3,verified:true});
     }finally{await restarted.end();}
   });
+  it("controls only the owned private fixture and preserves committed checkpoints",async()=>{
+    const taskId=await createInternalMission(db,owner,sourceId);
+    const start=await readInternalMission(db,owner,taskId);
+    expect(start).toMatchObject({status:"QUEUED",completed:[],verified:false});
+    const apply=(action:"PAUSE"|"RESUME"|"CANCEL",expectedVersion:number,ownerId=owner)=>
+      controlInternalMission(db,{taskId,ownerId,action,expectedVersion});
+    expect(await readInternalMission(db,other,taskId)).toBeNull();
+    expect(await apply("CANCEL",start!.version,other)).toEqual({kind:"NOT_FOUND"});
+    expect(await readInternalMission(db,owner,chatTaskId)).toBeNull();
+    const read=await claimInternalMission(db,owner,taskId,"fixture-reader");
+    await finishInternalStep(db,read!);
+    const transform=await claimInternalMission(db,owner,taskId,"fixture-transformer");
+    expect(transform?.key).toBe("TRANSFORM");
+    const running=await readInternalMission(db,owner,taskId);
+    const competing=await Promise.all([apply("PAUSE",running!.version),apply("PAUSE",running!.version)]);
+    expect(competing.map(v=>v.kind).sort()).toEqual(["STALE","UPDATED"]);
+    expect((await finishInternalStep(db,transform!)).kind).toBe("STALE");
+    expect(await claimInternalMission(db,owner,taskId,"fixture-paused")).toBeNull();
+    const paused=await readInternalMission(db,owner,taskId);
+    expect(paused).toMatchObject({status:"PAUSED",completed:["READ"],verified:false});
+    expect((await apply("RESUME",paused!.version)).kind).toBe("UPDATED");
+    const next=await claimInternalMission(db,owner,taskId,"fixture-resumed");
+    expect(next?.key).toBe("TRANSFORM");
+    expect((await finishInternalStep(db,next!)).kind).toBe("QUEUED");
+    const beforeCancel=await readInternalMission(db,owner,taskId);
+    expect((await apply("CANCEL",beforeCancel!.version)).kind).toBe("UPDATED");
+    const cancelled=await readInternalMission(db,owner,taskId);
+    expect(cancelled).toMatchObject({status:"CANCELLED",completed:["READ","TRANSFORM"],verified:false});
+    expect((await apply("RESUME",cancelled!.version)).kind).toBe("INVALID_STATE");
+    expect(await claimInternalMission(db,owner,taskId,"fixture-cancelled")).toBeNull();
+    const {rows}=await db.query<{status:string}>("SELECT status FROM steps WHERE task_id=$1 AND step_key='VERIFY'",[taskId]);
+    expect(rows).toEqual([{status:"CANCELLED"}]);
+  });
   it("reserves once across workers and releases only undispatched attempts",async()=>{
     const task=await createInternalMission(db,owner,sourceId);
     const {rows:[step]}=await db.query<{id:string}>("SELECT id FROM steps WHERE task_id=$1 AND step_key='READ'",[task]);
     const {rows:[op]}=await db.query<{id:string}>("INSERT INTO operations(user_id,task_id,step_id,tool_id,tool_version,params_hash,risk,status,correlation_key) VALUES($1,$2,$3,'fixture',1,'hash','LOW','PREPARED',$4) RETURNING id",[owner,task,step!.id,randomUUID()]);
+    const before=await readInternalMission(db,owner,task);
+    expect(await controlInternalMission(db,{ownerId:owner,taskId:task,action:"CANCEL",expectedVersion:before!.version})).toEqual({kind:"UNSAFE_EFFECT"});
+    expect(await readInternalMission(db,owner,task)).toEqual(before);
     const limits={dailyLimitMicrousd:100,monthlyLimitMicrousd:100,missionLimitMicrousd:100};
     const a=new PostgresControls(db,limits);
     const input={userId:owner,operationId:op!.id,attemptNo:1,quote:70,pricingVersion:"fixture",expectedEpoch:1};

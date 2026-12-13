@@ -49,7 +49,7 @@ describe.runIf(enabled)("Durable chat executor: no provider network",()=>{
     await db.query("INSERT INTO system_controls(user_id,dispatch_enabled,control_epoch,changed_by) VALUES($1,true,1,'fixture')",[owner]);
   });
   afterAll(async()=>{if(db)await db.end();});
-  it("recovers staged output after receipt failure, never repeats the model or charge",async()=>{
+  it("recovers staged output alongside an immutable uncertain receipt, never repeats the model or charge",async()=>{
     const accept=makeChatAdmission({pool:db,authenticate:async()=>({userId:owner,csrfValid:true})});
     const res=await accept(new Request("https://example.test/api/v1/chat/messages",{method:"POST",headers:{"content-type":"application/json"},
       body:JSON.stringify({clientMessageId:randomUUID(),text:"fixture"})}));
@@ -64,10 +64,18 @@ describe.runIf(enabled)("Durable chat executor: no provider network",()=>{
     const restarted=new Pg({connectionString:url!});
     try{
       failReceipt=false;
+      const {rows:[held]}=await db.query<{operation_id:string;reservation_id:string}>(
+        "SELECT o.id AS operation_id,r.id AS reservation_id FROM operations o JOIN budget_reservations r ON r.user_id=o.user_id AND r.operation_id=o.id WHERE o.user_id=$1 AND o.task_id=$2 AND r.status='UNCERTAIN'",[owner,taskId]);
+      expect(held).toBeTruthy();
+      const uncertain=await journal.appendReceipt({operationId:held!.operation_id,attemptNo:1,state:"UNCERTAIN",recordedAt:Date.now(),
+        metadata:{reservationId:held!.reservation_id,pricingVersion:price.version}});
       const b=executor(restarted);
       const recovered=await Promise.all([b.recover(taskId),b.recover(taskId)]);
       expect(recovered.sort()).toEqual(["ALREADY_COMMITTED","COMPLETED"]);
       expect(await b.consume(claim!.wake)).toBe("STALE");expect(calls).toBe(1);
+      expect(await journal.getReceipt(held!.operation_id,1)).toEqual(uncertain);
+      const late=await journal.getLateReceipt(held!.operation_id,1);
+      expect(late?.metadata).toMatchObject({uncertainReceiptHash:uncertain.hash,reservationId:held!.reservation_id,actualMicrousd:20});
       const {rows:[r]}=await db.query<{status:string;n:number;cost:string}>("SELECT t.status,(SELECT count(*)::int FROM messages WHERE user_id=t.user_id AND reply_to_id=t.source_message_id) AS n,(SELECT sum(amount_microusd) FROM cost_ledger WHERE user_id=t.user_id) AS cost FROM tasks t WHERE t.id=$1",[taskId]);
       expect(r?.status).toBe("COMPLETED");expect(r?.n).toBe(1);expect(Number(r?.cost)).toBe(20);
     }finally{await restarted.end();}
@@ -87,6 +95,30 @@ describe.runIf(enabled)("Durable chat executor: no provider network",()=>{
     expect(r?.status).toBe("COMPLETED");
     const {rows:s}=await db.query<{segment_no:number;content_text:string}>("SELECT segment_no,content_text FROM message_segments WHERE user_id=$1 AND message_id=$2 ORDER BY segment_no",[owner,r!.result_ref]);
     expect(s).toEqual([{segment_no:1,content_text:"First committed part."},{segment_no:2,content_text:"\nSecond committed part."}]);
+  });
+
+  it("recovers a staged continuation even when its previous checkpoint is already done",async()=>{
+    continuation=true;chunking=false;failReceipt=false;
+    const before=calls;
+    const accept=makeChatAdmission({pool:db,authenticate:async()=>({userId:owner,csrfValid:true})});
+    const res=await accept(new Request("https://fixture.invalid/api/v1/chat/messages",{method:"POST",headers:{"content-type":"application/json"},
+      body:JSON.stringify({clientMessageId:randomUUID(),text:"Resume after second segment is staged"})}));
+    expect(res.status).toBe(202);
+    const {taskId}=await res.json() as {taskId:string};
+    const outbox=new ChatOutbox(db,"test"),worker=executor(db,{dailyLimitMicrousd:10000,monthlyLimitMicrousd:10000,missionLimitMicrousd:1000});
+    const first=await outbox.claim(owner);
+    expect(first?.wake.taskId).toBe(taskId);
+    expect(await worker.consume(first!.wake)).toBe("CONTINUE_QUEUED");
+    const second=await outbox.claim(owner);
+    expect(second?.wake.taskId).toBe(taskId);
+    failReceipt=true;
+    try{expect(await worker.consume(second!.wake)).toBe("RECONCILING");}finally{failReceipt=false;}
+    expect((await Promise.all([worker.recover(taskId),worker.recover(taskId)])).sort()).toEqual(["ALREADY_COMMITTED","COMPLETED"]);
+    expect(await worker.consume(second!.wake)).toBe("STALE");
+    expect(calls-before).toBe(2);
+    const {rows:[row]}=await db.query<{result_ref:string}>("SELECT result_ref FROM tasks WHERE user_id=$1 AND id=$2",[owner,taskId]);
+    expect((await db.query("SELECT content_text FROM message_segments WHERE user_id=$1 AND message_id=$2 ORDER BY segment_no",[owner,row!.result_ref])).rows)
+      .toEqual([{content_text:"First committed part."},{content_text:"\nSecond committed part."}]);
   });
 
   it("maps every original byte, consolidates bounded digests and projects only the final answer",async()=>{

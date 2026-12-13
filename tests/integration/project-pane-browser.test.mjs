@@ -1,0 +1,146 @@
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { createRequire } from "node:module";
+import process from "node:process";
+import { test } from "node:test";
+
+const require=createRequire(import.meta.url);
+const {build}=require("esbuild");
+const {chromium}=require(process.env.AION_TEST_PLAYWRIGHT_PACKAGE??"playwright");
+const alpha="24a1925b-0372-4514-8cc9-7f387682755a",beta="83722be5-bc5f-42c0-ace3-89f13882d873";
+const item=(id,name)=>({id,name,description:null,status:"ACTIVE",version:1});
+const message=(id,text,seq)=>({id,role:"USER",text,seq});
+const json=data=>({status:200,json:{data}});
+
+test("Project history stays read-only; authenticated create and rename handle explicit recovery",async()=>{
+  const bundle=await build({entryPoints:["src/main.tsx"],bundle:true,write:false,jsx:"automatic",loader:{".css":"empty"}});
+  const server=createServer((req,res)=>{
+    if(req.url==="/bundle.js")return res.writeHead(200,{"content-type":"text/javascript"}).end(bundle.outputFiles[0].contents);
+    return res.writeHead(200,{"content-type":"text/html"}).end('<!doctype html><html lang="pt-BR"><div id="root"></div><script src="/bundle.js"></script></html>');
+  });
+  await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
+  let browser;
+  try{
+    browser=await chromium.launch({executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,args:["--no-sandbox"]});
+    const page=await browser.newPage({viewport:{width:390,height:844}});
+    page.setDefaultTimeout(7000);
+    let listMode="closed",holdAlpha=false,authenticated=false;
+    const renames=[];
+    const created="3a155bf5-9528-4966-8524-7472c9fb741d",writes=[];
+    const methods=[];
+    let releaseSlow,slowArrived;
+    const waiting=new Promise(resolve=>{releaseSlow=resolve;});
+    const arrived=new Promise(resolve=>{slowArrived=resolve;});
+    await page.route("**/api/**",async route=>{
+      const url=new URL(route.request().url());methods.push(route.request().method());
+      if(url.pathname==="/api/session")return route.fulfill(authenticated?json({user:{id:alpha},csrfToken:"fixture-csrf"}):{status:401,body:""});
+      if(url.pathname==="/api/v1/chat/messages")return route.fulfill(json({conversationId:null,messages:[],nextCursor:null,admissionEnabled:true}));
+      if(url.pathname==="/api/v1/projects"){
+        if(route.request().method()==="POST"){
+          writes.push({token:route.request().headers()["x-csrf-token"],origin:route.request().headers().origin,body:route.request().postDataJSON()});
+          if(writes.length===1)return route.fulfill({status:503,body:""});
+          if(writes.length===2)return route.fulfill({status:409,body:""});
+          listMode="created";
+          return route.fulfill({status:201,json:{data:{...item(created,"Organização"),slug:"organizacao-2"}}});
+        }
+        if(listMode==="created")return route.fulfill(json({items:[item(created,"Organização")],nextCursor:null}));
+        if(listMode==="closed")return route.fulfill({status:404,body:""});
+        if(listMode==="empty")return route.fulfill(json({items:[],nextCursor:null}));
+        return route.fulfill(json({items:[item(alpha,"Alfa"),item(beta,"Beta")],nextCursor:null}));
+      }
+      if(url.pathname==="/api/v1/projects/"+beta){
+        if(route.request().method()==="GET")return route.fulfill(json({...item(beta,"Beta atualizado"),version:2}));
+        if(route.request().method()==="PATCH"){
+          renames.push({token:route.request().headers()["x-csrf-token"],origin:route.request().headers().origin,body:route.request().postDataJSON()});
+          return route.fulfill(renames.length===1?{status:409,body:""}:json({...item(beta,"Beta definitivo"),version:3}));
+        }
+      }
+      if(url.pathname.includes(created))return route.fulfill(json({projectId:created,items:[],nextCursor:null}));
+      if(url.pathname.includes(alpha)){
+        const shouldHold=holdAlpha;
+        if(shouldHold){slowArrived();await waiting;}
+        try{return await route.fulfill(json({projectId:alpha,items:[message(alpha,"Segredo do Alfa",3)],nextCursor:null}));}
+        catch(error){if(!page.isClosed()&&!shouldHold)throw error;return;}
+      }
+      if(url.pathname.includes(beta)){
+        const old=url.searchParams.get("cursor")==="older-beta";
+        return route.fulfill(json({projectId:beta,items:[message(old?alpha:beta,old?"Beta anterior":"Beta atual",old?1:2)],nextCursor:old?null:"older-beta"}));
+      }
+      return route.fulfill({status:404,body:""});
+    });
+    const origin="http://127.0.0.1:"+server.address().port;
+    await page.goto(origin);
+    await page.getByRole("link",{name:"Entrar com Google"}).waitFor();
+    assert.equal(await page.getByRole("button",{name:"Projetos"}).count(),0);
+    authenticated=true;await page.reload();
+    await page.getByRole("button",{name:"Projetos"}).click();
+    await page.getByText("Projetos ainda não estão disponíveis.").waitFor();
+    assert.equal(await page.getByRole("button",{name:"Novo projeto"}).count(),0);
+    listMode="empty";
+    await page.getByRole("button",{name:"Chat",exact:true}).click();
+    await page.getByRole("textbox",{name:"Mensagem"}).fill("Rascunho no Main Chat");
+    await page.getByRole("button",{name:"Projetos"}).click();
+    await page.getByText("Nenhum projeto ativo.").waitFor();
+    listMode="ready";
+    await page.getByRole("button",{name:"Chat",exact:true}).click();
+    assert.equal(await page.getByRole("textbox",{name:"Mensagem"}).inputValue(),"Rascunho no Main Chat");
+    await page.getByRole("button",{name:"Projetos"}).click();
+    await page.getByRole("button",{name:"Alfa"}).click();
+    await page.getByText("Segredo do Alfa").waitFor();
+    await page.getByRole("button",{name:"Beta"}).click();
+    assert.equal(await page.getByText("Segredo do Alfa").count(),0);
+    await page.getByText("Beta atual").waitFor();
+    holdAlpha=true;
+    await page.getByRole("button",{name:"Alfa"}).click();
+    await Promise.race([arrived,new Promise((_,reject)=>{const timeout=setTimeout(()=>reject(Error("Slow response did not start")),7000);timeout.unref();})]);
+    assert.equal(await page.getByText("Beta atual").count(),0);
+    await page.getByRole("button",{name:"Beta"}).click();
+    await page.getByText("Beta atual").waitFor();
+    releaseSlow();
+    await page.getByRole("button",{name:"Carregar mensagens anteriores"}).click();
+    await page.getByText("Beta anterior").waitFor();
+    assert.equal(await page.getByText("Segredo do Alfa").count(),0);
+    assert.equal(await page.getByRole("button",{name:"Enviar"}).count(),0);
+    assert.ok(methods.length>0&&methods.every(x=>x==="GET"));
+    await page.getByRole("button",{name:"Renomear projeto selecionado"}).click();
+    const desired=page.getByRole("textbox",{name:"Novo nome do projeto"});
+    await desired.fill("Beta definitivo");
+    const save=page.getByRole("button",{name:"Salvar novo nome"});
+    await save.click();
+    await page.getByText(/O projeto mudou/).waitFor();
+    assert.equal(await save.isEnabled(),false);
+    assert.equal(renames.length,1);
+    await page.getByRole("button",{name:"Consultar versão atual"}).click();
+    await page.getByText("Nome atual: Beta atualizado").waitFor();
+    assert.equal(await desired.inputValue(),"Beta definitivo");
+    assert.equal(renames.length,1);
+    await save.click();
+    await page.getByRole("heading",{name:"Histórico de Beta definitivo"}).waitFor();
+    await page.getByText("Beta anterior").waitFor();
+    assert.deepEqual(renames,[
+      {token:"fixture-csrf",origin,body:{expectedVersion:1,fields:{name:"Beta definitivo"}}},
+      {token:"fixture-csrf",origin,body:{expectedVersion:2,fields:{name:"Beta definitivo"}}},
+    ]);
+    await page.getByRole("button",{name:"Novo projeto"}).click();
+    await page.getByRole("textbox",{name:"Nome do projeto"}).fill("Organização");
+    await page.getByRole("textbox",{name:"Identificador do projeto"}).fill("invalid SLUG");
+    await page.getByRole("button",{name:"Criar projeto"}).click();
+    await page.getByRole("alert").getByText(/letras minúsculas/).waitFor();
+    assert.equal(writes.length,0);
+    const identifier=page.getByRole("textbox",{name:"Identificador do projeto"});
+    await identifier.fill("organizacao");
+    await page.getByRole("textbox",{name:"Descrição (opcional)"}).fill("Dados sintéticos");
+    await page.getByRole("button",{name:"Criar projeto"}).click();
+    await page.getByRole("alert").getByText(/Não consegui confirmar/).waitFor();
+    assert.equal(writes.length,1);
+    assert.equal(await identifier.inputValue(),"organizacao");
+    await page.getByRole("button",{name:"Criar projeto"}).click();
+    await page.getByRole("alert").getByText(/já está em uso/).waitFor();
+    assert.equal(writes.length,2);assert.deepEqual(writes[0],writes[1]);
+    await identifier.fill("organizacao-2");
+    await page.getByRole("button",{name:"Criar projeto"}).click();
+    await page.getByRole("heading",{name:"Histórico de Organização"}).waitFor();
+    assert.deepEqual(writes[0],{token:"fixture-csrf",origin,body:{name:"Organização",slug:"organizacao",description:"Dados sintéticos"}});
+    assert.equal(writes[2].body.slug,"organizacao-2");
+  }finally{await browser?.close();await new Promise(resolve=>server.close(resolve));}
+});

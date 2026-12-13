@@ -5,7 +5,7 @@ import {PostgresControls} from "../budget/postgres-controls.js";
 import {DurableDispatch} from "../budget/durable-dispatch.js";
 import type {BudgetLimits} from "../budget/ledger.js";
 import {appendConversationEvent,lockConversation} from "../chat/events.js";
-import type {DurableJournal,JournalEntry} from "../journal/journal.js";
+import type {DurableJournal,JournalEntry,LateReceiptInput} from "../journal/journal.js";
 import {BrainStepResult,type BrainAdapter,type BrainStepInput,type BrainStepOutput} from "../models/brain-adapter.js";
 import type {Wake} from "./outbox.js";
 import {parkBudget} from "./pre-effect-recovery.js";
@@ -54,10 +54,10 @@ export class ChatExecutor{
         "SELECT dispatch_enabled,control_epoch FROM system_controls WHERE user_id=$1 FOR UPDATE",[userId]);
       if(!control?.dispatch_enabled)return null;
       // Single-owner scheduling: do not create a doomed reservation while a previous chat is in flight.
-      const {rows:[busy]}=await db.query<{busy:boolean}>("SELECT EXISTS(SELECT 1 FROM tasks WHERE user_id=$1 AND kind='CHAT' AND id<>$2 AND status IN ('RUNNING','RECONCILING')) AS busy",[userId,wake.taskId]);
+      const {rows:[busy]}=await db.query<{busy:boolean}>("SELECT EXISTS(SELECT 1 FROM tasks WHERE user_id=$1 AND kind='CHAT' AND project_id IS NULL AND id<>$2 AND status IN ('RUNNING','RECONCILING')) AS busy",[userId,wake.taskId]);
       if(busy?.busy)return null;
       const {rows:[scope]}=await db.query<{conversation_id:string}>(
-        "SELECT conversation_id FROM tasks WHERE user_id=$1 AND id=$2 AND kind='CHAT'",[userId,wake.taskId]);
+        "SELECT conversation_id FROM tasks WHERE user_id=$1 AND id=$2 AND kind='CHAT' AND project_id IS NULL",[userId,wake.taskId]);
       if(!scope?.conversation_id||!await lockConversation(db,userId,scope.conversation_id))return null;
       const {rows:[task]}=await db.query<{id:string;source_message_id:string;content_text:string|null;content_ref:string|null;seq:number;history_before:number;event_key:string;active_plan_version:number|null;result_ref:string|null}>(`
         SELECT t.id,t.source_message_id,m.content_text,m.content_ref,m.seq,COALESCE((t.acceptance->>'historyBeforeSeq')::int,m.seq) AS history_before,o.event_key,t.active_plan_version,t.result_ref FROM tasks t
@@ -65,7 +65,7 @@ export class ChatExecutor{
         JOIN outbox o ON o.aggregate_id=t.id AND o.user_id=t.user_id
         JOIN users u ON u.id=t.user_id
         WHERE t.user_id=$1 AND t.id=$2 AND o.id=$3 AND t.version=$4 AND t.status='QUEUED'
-          AND t.kind='CHAT' AND u.status='ACTIVE' AND m.role='USER' AND (m.content_text IS NOT NULL OR m.content_ref IS NOT NULL)
+          AND t.kind='CHAT' AND t.project_id IS NULL AND m.project_id IS NULL AND u.status='ACTIVE' AND m.role='USER' AND (m.content_text IS NOT NULL OR m.content_ref IS NOT NULL)
           AND t.available_at<=clock_timestamp() AND o.available_at<=clock_timestamp()
           AND t.pause_requested_at IS NULL AND t.cancel_requested_at IS NULL
           AND o.event_type IN ('CHAT_ACCEPTED','CHAT_WAKE')
@@ -217,32 +217,43 @@ export class ChatExecutor{
   async recover(taskId:string){
     const userId=this.cfg.ownerId;
     const {rows:[row]}=await this.pool.query<{operation_id:string;reservation_id:string;amount_microusd:string;manifest_ref:string;plan_version:number;step_status:string;input_ref:string|null}>(
-      "SELECT o.id AS operation_id,r.id AS reservation_id,r.amount_microusd,c.manifest_ref,p.version_no AS plan_version,s.status AS step_status,s.input_ref FROM operations o JOIN tasks t ON t.user_id=o.user_id AND t.id=o.task_id JOIN steps s ON s.user_id=o.user_id AND s.id=o.step_id JOIN plan_versions p ON p.user_id=s.user_id AND p.id=s.plan_version_id AND p.version_no=t.active_plan_version JOIN budget_reservations r ON r.user_id=o.user_id AND r.operation_id=o.id JOIN checkpoints c ON c.user_id=o.user_id AND c.task_id=o.task_id AND c.step_id=o.step_id WHERE o.user_id=$1 AND o.task_id=$2 AND o.tool_id='brain.generate' AND r.attempt_no=1 AND c.checkpoint_no=1",
+      "SELECT o.id AS operation_id,r.id AS reservation_id,r.amount_microusd,c.manifest_ref,p.version_no AS plan_version,s.status AS step_status,s.input_ref FROM operations o JOIN tasks t ON t.user_id=o.user_id AND t.id=o.task_id JOIN steps s ON s.user_id=o.user_id AND s.id=o.step_id JOIN plan_versions p ON p.user_id=s.user_id AND p.id=s.plan_version_id AND p.version_no=t.active_plan_version JOIN budget_reservations r ON r.user_id=o.user_id AND r.operation_id=o.id JOIN checkpoints c ON c.user_id=o.user_id AND c.task_id=o.task_id AND c.step_id=o.step_id WHERE o.user_id=$1 AND o.task_id=$2 AND o.tool_id='brain.generate' AND r.attempt_no=1 AND c.checkpoint_no=1 AND t.kind='CHAT' AND t.project_id IS NULL AND EXISTS (SELECT 1 FROM messages m WHERE m.user_id=t.user_id AND m.id=t.source_message_id AND m.conversation_id=t.conversation_id AND m.project_id IS NULL) ORDER BY CASE WHEN s.status IN ('RUNNING','RECONCILING') THEN 0 WHEN s.status='DONE' THEN 1 ELSE 2 END,c.created_at DESC,o.id LIMIT 1",
       [userId,taskId]);
     if(!row)return "RECONCILING" as const;
     if(row.step_status==="DONE")return "ALREADY_COMMITTED" as const;
+    if(!["RUNNING","RECONCILING"].includes(row.step_status))return "RECONCILING" as const;
     const staged=stagedSchema.parse(JSON.parse(row.manifest_ref));
     if(staged.operationId!==row.operation_id||staged.reservationId!==row.reservation_id||staged.result.operationId!==row.operation_id)throw Error("STAGED_SCOPE_MISMATCH");
     const ref={userId,operationId:row.operation_id,attemptNo:1,reservationId:row.reservation_id};
-    const metadata={reservationId:ref.reservationId,pricingVersion:staged.pricingVersion,actualMicrousd:staged.actualMicrousd,accuracy:"ESTIMATED",resultHash:sha(row.manifest_ref)};
-    await this.journal.appendReceipt({operationId:ref.operationId,attemptNo:1,state:"CONFIRMED",recordedAt:Date.now(),metadata});
-    const receipt=await this.journal.getReceipt(ref.operationId,1);
+    const metadata={reservationId:ref.reservationId,pricingVersion:staged.pricingVersion,actualMicrousd:staged.actualMicrousd,accuracy:"ESTIMATED" as LateReceiptInput["accuracy"],resultHash:sha(row.manifest_ref)};
+    const original=await this.journal.getReceipt(ref.operationId,1);
+    let receipt:JournalEntry|null;
+    if(original?.state==="UNCERTAIN"){
+      if(!this.journal.appendLateReceipt)throw Error("LATE_RECEIPT_UNAVAILABLE");
+      receipt=await this.journal.appendLateReceipt({operationId:ref.operationId,attemptNo:1,recordedAt:Date.now(),...metadata});
+    }else{
+      await this.journal.appendReceipt({operationId:ref.operationId,attemptNo:1,state:"CONFIRMED",recordedAt:Date.now(),metadata});
+      receipt=await this.journal.getReceipt(ref.operationId,1);
+    }
     if(receipt?.metadata.resultHash!==metadata.resultHash)throw Error("RESULT_RECEIPT_MISMATCH");
     await this.dispatch.settle(ref);
     return tx(this.pool,async db=>{
       const {rows:[scope]}=await db.query<{conversation_id:string}>("SELECT conversation_id FROM tasks WHERE user_id=$1 AND id=$2",[userId,taskId]);
       if(!scope?.conversation_id||!await lockConversation(db,userId,scope.conversation_id))throw Error("CONVERSATION_MISSING");
       const {rows:[task]}=await db.query<{status:string;source_message_id:string;result_ref:string|null;revision_of_response_id:string|null;active_plan_version:number;cancel_requested_at:Date|null;pause_requested_at:Date|null}>(
-        "SELECT status,source_message_id,result_ref,acceptance->>'revisionOfResponseId' AS revision_of_response_id,active_plan_version,cancel_requested_at,pause_requested_at FROM tasks WHERE user_id=$1 AND id=$2 AND kind='CHAT' FOR UPDATE",[userId,taskId]);
+        "SELECT status,source_message_id,result_ref,acceptance->>'revisionOfResponseId' AS revision_of_response_id,active_plan_version,cancel_requested_at,pause_requested_at FROM tasks WHERE user_id=$1 AND id=$2 AND kind='CHAT' AND project_id IS NULL FOR UPDATE",[userId,taskId]);
       if(!task)throw Error("TASK_MISSING");
       if(task.active_plan_version!==row.plan_version||["COMPLETED","PARTIAL","QUEUED"].includes(task.status))return "ALREADY_COMMITTED" as const;
       if(!["RUNNING","RECONCILING"].includes(task.status)||task.cancel_requested_at||task.pause_requested_at)return "RECONCILING" as const;
-      const {rows:[proof]}=await db.query<{id:string;step_id:string}>(`
-        SELECT o.id,o.step_id FROM operations o JOIN budget_reservations r ON r.operation_id=o.id AND r.user_id=o.user_id
+      const {rows:[proof]}=await db.query<{id:string;step_id:string;step_status:string}>(`
+        SELECT o.id,o.step_id,s.status AS step_status FROM operations o JOIN budget_reservations r ON r.operation_id=o.id AND r.user_id=o.user_id
+        JOIN steps s ON s.user_id=o.user_id AND s.id=o.step_id AND s.task_id=o.task_id
         JOIN checkpoints c ON c.user_id=o.user_id AND c.step_id=o.step_id AND c.task_id=o.task_id
         WHERE o.user_id=$1 AND o.task_id=$2 AND o.id=$3 AND o.status='CONFIRMED' AND r.id=$4 AND r.status='SETTLED' AND c.manifest_ref=$5
       `,[userId,taskId,ref.operationId,ref.reservationId,row.manifest_ref]);
       if(!proof)throw Error("SETTLEMENT_PROOF_REQUIRED");
+      if(proof.step_status==="DONE")return "ALREADY_COMMITTED" as const;
+      if(!["RUNNING","RECONCILING"].includes(proof.step_status))return "RECONCILING" as const;
       const node=readInternalNode(row.input_ref);
       if(node&&node.kind!=="ANSWER"){
         const digest=validChunkSummary(staged.result,node.summaryLimit);
@@ -259,14 +270,14 @@ export class ChatExecutor{
       const valid=proposals.length>0&&proposals.every(p=>p.kind==="RESPONSE")&&staged.result.toolCalls.length===0&&pieces.every(p=>p.trim()&&!p.includes(String.fromCharCode(0)));
       let messageId=task.result_ref,generationId:string,nextNo=1;
       if(messageId){
-        const {rows:[prior]}=await db.query<{generation_id:string;status:string}>("SELECT generation_id,status FROM messages WHERE user_id=$1 AND id=$2 AND conversation_id=$3 AND reply_to_id=$4 FOR UPDATE",[userId,messageId,scope.conversation_id,task.source_message_id]);
+        const {rows:[prior]}=await db.query<{generation_id:string;status:string}>("SELECT generation_id,status FROM messages WHERE user_id=$1 AND id=$2 AND conversation_id=$3 AND reply_to_id=$4 AND project_id IS NULL FOR UPDATE",[userId,messageId,scope.conversation_id,task.source_message_id]);
         if(!prior?.generation_id||prior.status!=="STREAMING")throw Error("CONTINUATION_GENERATION_CHANGED");
         generationId=prior.generation_id;
         const {rows:[last]}=await db.query<{segment_no:number}>("SELECT segment_no FROM message_segments WHERE user_id=$1 AND message_id=$2 ORDER BY segment_no DESC LIMIT 1",[userId,messageId]);
         if(!last)throw Error("CONTINUATION_SEGMENTS_MISSING");nextNo=last.segment_no+1;
       }else{
         if(task.revision_of_response_id){
-          const {rows:[target]}=await db.query("SELECT id FROM messages WHERE user_id=$1 AND conversation_id=$2 AND id=$3 AND role='ASSISTANT' AND reply_to_id=$4 AND status IN ('COMPLETE','PARTIAL')",[userId,scope.conversation_id,task.revision_of_response_id,task.source_message_id]);
+          const {rows:[target]}=await db.query("SELECT id FROM messages WHERE user_id=$1 AND conversation_id=$2 AND id=$3 AND project_id IS NULL AND role='ASSISTANT' AND reply_to_id=$4 AND status IN ('COMPLETE','PARTIAL')",[userId,scope.conversation_id,task.revision_of_response_id,task.source_message_id]);
           if(!target)throw Error("REGENERATION_TARGET_CHANGED");
         }
         generationId=randomUUID();

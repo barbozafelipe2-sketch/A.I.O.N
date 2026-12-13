@@ -11,9 +11,13 @@ operation; approval-bearing external tools remain unsupported.
 A confirmed independent receipt can settle exactly one charge in the original
 budget buckets, including across period boundaries. An overrun records the
 full cost and disables dispatch. Settlement confirms money and provider
-receipt, not message content or task completion. An unresolved uncertain
-journal receipt remains blocked; a separate late-proof reconciliation
-protocol is still required for immutable uncertain receipts.
+receipt, not message content or task completion. An uncertain receipt remains immutable. When the trusted chat executor has a
+validated, durably staged response and its calculated cost, it can append a
+distinct confirmed late receipt linked to both the original uncertainty and
+the intent by hash, attempt, reservation and pricing version. Settlement uses
+the same ledger key and original buckets; it never reruns the model. Missing
+output/evidence remains blocked, and this does not add a live provider
+reconciliation route or prove provider cost reporting.
 
 Tests use disposable PostgreSQL and an in-memory conditional blob driver.
 Production paid dispatch remains disabled. No deployment, provider key,

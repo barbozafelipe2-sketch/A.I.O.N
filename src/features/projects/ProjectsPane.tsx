@@ -1,0 +1,201 @@
+import {useEffect,useRef,useState,type FormEvent} from "react";
+import {z} from "zod";
+
+const projectSchema=z.object({id:z.string().uuid(),name:z.string(),description:z.string().nullable(),status:z.literal("ACTIVE"),version:z.number().int().min(1).max(2147483647).optional()});
+const messageSchema=z.object({id:z.string().uuid(),seq:z.number().int(),role:z.enum(["USER","ASSISTANT"]),text:z.string()});
+const projectsSchema=z.object({data:z.object({items:z.array(projectSchema),nextCursor:z.string().nullable()})});
+const historySchema=z.object({data:z.object({projectId:z.string().uuid(),items:z.array(messageSchema),nextCursor:z.string().nullable()})});
+type Project=z.infer<typeof projectSchema>;
+type Page<T>={items:T[];nextCursor:string|null};
+type State<T>={items:T[];nextCursor:string|null;status:"loading"|"ready"|"unavailable"|"disabled"};
+
+async function getPage<T>(path:string,cursor:string|null,signal:AbortSignal,parse:(value:unknown)=>Page<T>){
+  const url=new URL(path,window.location.origin);
+  if(cursor)url.searchParams.set("cursor",cursor);
+  const res=await fetch(url,{credentials:"same-origin",cache:"no-store",signal});
+  if(res.status===404)return {status:"disabled" as const};
+  if(!res.ok)throw Error("PROJECTS_UNAVAILABLE");
+  return {status:"ready" as const,page:parse(await res.json())};
+}
+const parseProjects=(x:unknown)=>projectsSchema.parse(x).data;
+const readHistory=(projectId:string)=>(x:unknown)=>{
+  const page=historySchema.parse(x).data;
+  if(page.projectId!==projectId)throw Error("PROJECT_HISTORY_SCOPE_MISMATCH");
+  return page;
+};
+function usePage<T>(path:string,parse:(value:unknown)=>Page<T>,prepend=false){
+  const [request,setRequest]=useState<{cursor:string|null}>({cursor:null});
+  const [state,setState]=useState<State<T>>({items:[],nextCursor:null,status:"loading"});
+  useEffect(()=>{
+    const controller=new AbortController();
+    void (async()=>{
+      try{
+        const result=await getPage(path,request.cursor,controller.signal,parse);
+        if(controller.signal.aborted)return;
+        if(result.status==="disabled"){setState({items:[],nextCursor:null,status:"disabled"});return;}
+        setState(old=>({items:request.cursor?(prepend?[...result.page.items,...old.items]:[...old.items,...result.page.items]):result.page.items,
+          nextCursor:result.page.nextCursor,status:"ready"}));
+      }catch{
+        if(!controller.signal.aborted)setState({items:[],nextCursor:null,status:"unavailable"});
+      }
+    })();
+    return ()=>controller.abort();
+  },[path,request,parse,prepend]);
+  const load=(cursor:string|null)=>{
+    setState(old=>({items:cursor?old.items:[],nextCursor:null,status:"loading"}));
+    setRequest({cursor});
+  };
+  return {state,load};
+}
+const secondary="rounded-lg border border-slate-500 px-3 py-2 text-white hover:border-sky-300 focus-visible:outline-sky-300";
+
+function ProjectHistory({project}:{project:Project}){
+  const [parse]=useState(()=>readHistory(project.id));
+  const {state,load}=usePage("/api/v1/projects/"+project.id+"/chat/history?limit=25",parse,true);
+  return <section aria-labelledby="project-history-heading" className="mt-5 border-t border-slate-600 pt-4">
+    <h3 id="project-history-heading" className="font-semibold">Histórico de {project.name}</h3>
+    <p className="text-sm text-slate-300">Somente leitura.</p>
+    {state.status==="loading"&&<p role="status">Carregando histórico…</p>}
+    {state.status==="disabled"&&<p role="status">Histórico indisponível para este projeto.</p>}
+    {state.status==="unavailable"&&<><p role="status">Não consegui consultar o histórico.</p><button type="button" className={secondary} onClick={()=>load(null)}>Tentar histórico de novo</button></>}
+    {state.status==="ready"&&!state.items.length&&<p role="status">Nenhuma mensagem disponível neste projeto.</p>}
+    {state.nextCursor&&<button type="button" className={secondary} onClick={()=>load(state.nextCursor)}>Carregar mensagens anteriores</button>}
+    {!!state.items.length&&<ol className="mt-3 space-y-3">{state.items.map(m=>
+      <li key={m.id} className="break-words rounded-lg bg-slate-800 p-3"><span className="font-medium">{m.role==="USER"?"Você":"A.I.O.N."}: </span><span className="whitespace-pre-wrap">{m.text}</span></li>)}</ol>}
+  </section>;
+}
+
+const createdProjectSchema=z.object({data:projectSchema.extend({slug:z.string()})});
+const slugFromName=(name:string)=>name.normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/^-+|-+$/g,"").slice(0,80).replace(/-+$/g,"");
+
+function ProjectCreate({csrfToken,onCreated,onClose}:{csrfToken:string;onCreated:(project:Project)=>void;onClose:()=>void}){
+  const [name,setName]=useState(""),[slug,setSlug]=useState<string|null>(null),[description,setDescription]=useState("");
+  const [error,setError]=useState(""),[pending,setPending]=useState(false),[closed,setClosed]=useState(false);
+  const flight=useRef<AbortController|null>(null);
+  useEffect(()=>()=>flight.current?.abort(),[]);
+  const identifier=slug??slugFromName(name);
+  async function submit(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();
+    if(flight.current||closed)return;
+    const cleanName=name.trim(),cleanDescription=description.trim();
+    if(!cleanName||cleanName.length>120||identifier.length>80||!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(identifier)||cleanDescription.length>1000){
+      setError("Preencha o nome e use somente letras minúsculas, números e hífens no identificador.");return;
+    }
+    const controller=new AbortController();flight.current=controller;
+    setPending(true);setError("");
+    try{
+      const res=await fetch("/api/v1/projects",{method:"POST",credentials:"same-origin",cache:"no-store",signal:controller.signal,
+        headers:{"content-type":"application/json","x-csrf-token":csrfToken},
+        body:JSON.stringify({name:cleanName,slug:identifier,description:cleanDescription||null})});
+      if(controller.signal.aborted)return;
+      if(res.status===404){setClosed(true);setError("A criação de projetos não está disponível.");return;}
+      if(res.status===401||res.status===403){setClosed(true);setError("Sua sessão não autorizou a criação. Recarregue a página e entre novamente se necessário.");return;}
+      if(res.status===409){setError("Esse identificador já está em uso. Confira a lista antes de criar outro projeto.");return;}
+      if(res.status===400){setError("Os dados não foram aceitos. Confira os campos.");return;}
+      if(res.status!==201)throw Error("CREATION_UNCONFIRMED");
+      const created=createdProjectSchema.parse(await res.json()).data;
+      if(created.slug!==identifier)throw Error("CREATION_SCOPE_MISMATCH");
+      if(!controller.signal.aborted)onCreated(created);
+    }catch{
+      if(!controller.signal.aborted)setError("Não consegui confirmar a criação. Confira a lista antes de repetir com o mesmo identificador.");
+    }finally{
+      if(flight.current===controller)flight.current=null;
+      if(!controller.signal.aborted)setPending(false);
+    }
+  }
+  const inputClass="block w-full rounded border border-slate-500 bg-slate-900 px-2 py-1 text-white";
+  return <form aria-label="Novo projeto" onSubmit={e=>void submit(e)} className="mt-4 space-y-3">
+    <label className="block">Nome do projeto<input className={inputClass} required maxLength={120} value={name} disabled={pending||closed} onChange={e=>setName(e.target.value)}/></label>
+    <label className="block">Identificador do projeto<input className={inputClass} required maxLength={80} value={identifier} disabled={pending||closed} autoCapitalize="none" onChange={e=>setSlug(e.target.value)}/></label>
+    <label className="block">Descrição (opcional)<textarea className={inputClass} maxLength={1000} value={description} disabled={pending||closed} onChange={e=>setDescription(e.target.value)}/></label>
+    {error&&<p role="alert" className="text-amber-300">{error}</p>}
+    <div className="flex gap-2">
+      <button type="submit" disabled={pending||closed} className={secondary}>{pending?"Criando…":"Criar projeto"}</button>
+      <button type="button" disabled={pending} className={secondary} onClick={onClose}>Fechar formulário</button>
+    </div>
+  </form>;
+}
+
+type RenameProject=Project&{version:number};
+const renameReceipt=z.object({data:projectSchema.extend({version:z.number().int().min(1).max(2147483647)})});
+
+function ProjectRename({project,csrfToken,onObserved,onSaved,onClose}:{
+  project:RenameProject;csrfToken:string;onObserved:(project:RenameProject)=>void;
+  onSaved:(project:RenameProject)=>void;onClose:()=>void;
+}){
+  const [name,setName]=useState(project.name),[current,setCurrent]=useState(project);
+  const [status,setStatus]=useState<"idle"|"busy"|"refresh"|"closed">("idle");
+  const [notice,setNotice]=useState("");
+  const active=useRef<AbortController|null>(null);
+  useEffect(()=>()=>active.current?.abort(),[]);
+  async function request(method:"PATCH"|"GET"){
+    if(active.current||status==="closed")return;
+    const cleaned=name.trim();
+    if(method==="PATCH"&&(status==="refresh"||!cleaned||cleaned.length>120||cleaned===current.name||current.version>=2147483647))return;
+    const controller=new AbortController();active.current=controller;setStatus("busy");setNotice("");
+    try{
+      const res=await fetch("/api/v1/projects/"+project.id,{method,credentials:"same-origin",cache:"no-store",signal:controller.signal,
+        ...(method==="PATCH"?{headers:{"content-type":"application/json","x-csrf-token":csrfToken},
+          body:JSON.stringify({expectedVersion:current.version,fields:{name:cleaned}})}:{})});
+      if(controller.signal.aborted)return;
+      if([401,403,404].includes(res.status)){setStatus("closed");setNotice("Este projeto não está disponível para edição nesta sessão.");return;}
+      if(method==="PATCH"&&res.status===409){setStatus("refresh");setNotice("O projeto mudou. Consulte a versão atual antes de salvar de novo.");return;}
+      if(res.status!==200)throw Error("RENAME_UNCONFIRMED");
+      const observed=renameReceipt.parse(await res.json()).data;
+      if(observed.id!==project.id||observed.version<current.version||
+        (method==="PATCH"&&(observed.name!==cleaned||observed.version!==current.version+1)))throw Error("RENAME_SCOPE_MISMATCH");
+      if(controller.signal.aborted)return;
+      setCurrent(observed);setStatus("idle");
+      if(method==="PATCH")onSaved(observed);
+      else{onObserved(observed);setNotice("Versão atual consultada. Confira o nome antes de salvar.");}
+    }catch{
+      if(!controller.signal.aborted){setStatus("refresh");setNotice("Não foi possível confirmar a alteração. Consulte a versão atual antes de continuar.");}
+    }finally{if(active.current===controller)active.current=null;}
+  }
+  return <form aria-label="Renomear projeto" className="mt-4 space-y-2" onSubmit={e=>{e.preventDefault();void request("PATCH");}}>
+    <p className="text-sm text-slate-300">Nome atual: {current.name}</p>
+    <label className="block">Novo nome do projeto<input className="block w-full rounded border border-slate-500 bg-slate-900 px-2 py-1 text-white"
+      required maxLength={120} value={name} disabled={status==="busy"||status==="closed"} onChange={e=>setName(e.target.value)}/></label>
+    {notice&&<p role="status" className="text-amber-300">{notice}</p>}
+    <div className="flex flex-wrap gap-2">
+      <button type="submit" disabled={status!=="idle"||!name.trim()||name.trim()===current.name||current.version>=2147483647} className={secondary}>Salvar novo nome</button>
+      {status==="refresh"&&<button type="button" className={secondary} onClick={()=>void request("GET")}>Consultar versão atual</button>}
+      <button type="button" disabled={status==="busy"} className={secondary} onClick={onClose}>Cancelar edição</button>
+    </div>
+  </form>;
+}
+
+export function ProjectsPane({csrfToken}:{csrfToken:string}){
+  const {state,load}=usePage("/api/v1/projects?status=ACTIVE&limit=30",parseProjects);
+  const [selected,setSelected]=useState<Project|null>(null);
+  const [creating,setCreating]=useState(false);
+  const [created,setCreated]=useState<Project|null>(null);
+  const [editing,setEditing]=useState(false);
+  const [observed,setObserved]=useState<Record<string,Project>>({});
+  const record=(p:RenameProject)=>{
+    setSelected(p);setObserved(old=>({...old,[p.id]:p}));
+    if(created?.id===p.id)setCreated(p);
+  };
+  const display=created&&(state.status==="ready"||state.status==="loading")&&!state.items.some(p=>p.id===created.id)?[created,...state.items]:state.items;
+  const latestDisplay=display.map(p=>{const update=observed[p.id];return update&&(update.version??0)>=(p.version??0)?update:p;});
+  return <section aria-labelledby="projects-heading" className="w-full rounded-lg border border-slate-600 p-4 text-left">
+    <h2 id="projects-heading" className="text-lg font-semibold">Projetos</h2>
+    {state.status==="loading"&&<p role="status">Carregando projetos…</p>}
+    {state.status==="disabled"&&<p role="status">Projetos ainda não estão disponíveis.</p>}
+    {state.status==="unavailable"&&<><p role="status">Não consegui consultar seus projetos.</p><button type="button" className={secondary} onClick={()=>{setSelected(null);load(null);}}>Tentar projetos de novo</button></>}
+    {state.status==="ready"&&!display.length&&<p role="status">Nenhum projeto ativo.</p>}
+    {state.status==="ready"&&!creating&&!editing&&<button type="button" className={secondary} onClick={()=>setCreating(true)}>Novo projeto</button>}
+    {creating&&(state.status==="ready"||state.status==="loading")&&<ProjectCreate csrfToken={csrfToken}
+      onClose={()=>{setCreating(false);load(null);}}
+      onCreated={project=>{setCreating(false);setCreated(project);setSelected(project);load(null);}}/>}
+    {!!display.length&&<ul className="mt-3 flex flex-wrap gap-2">{latestDisplay.map(p=>
+      <li key={p.id}><button type="button" aria-pressed={selected?.id===p.id} className={secondary} onClick={()=>{if(selected?.id!==p.id)setEditing(false);setSelected(p);}}>{p.name}</button></li>)}</ul>}
+    {state.nextCursor&&<button type="button" className={secondary} onClick={()=>load(state.nextCursor)}>Carregar mais projetos</button>}
+    {selected?.version!==undefined&&selected.version<2147483647&&state.status==="ready"&&!creating&&!editing&&
+      <button type="button" className={secondary} onClick={()=>setEditing(true)}>Renomear projeto selecionado</button>}
+    {editing&&selected?.version!==undefined&&(state.status==="ready"||state.status==="loading")&&
+      <ProjectRename key={"rename:"+selected.id} project={{...selected,version:selected.version}} csrfToken={csrfToken}
+        onClose={()=>setEditing(false)} onObserved={record} onSaved={p=>{record(p);setEditing(false);}}/>}
+    {selected&&(state.status==="ready"||state.status==="loading")&&<ProjectHistory key={"history:"+selected.id} project={selected}/>}
+  </section>;
+}

@@ -43,7 +43,7 @@ export async function readChatSegments(
       WHERE user_id=m.user_id AND message_id=m.id AND segment_no>$3
       ORDER BY segment_no LIMIT $4
     ) s ON true
-    WHERE m.user_id=$1 AND m.id=$2 AND m.role='ASSISTANT' AND m.generation_id IS NOT NULL
+    WHERE m.user_id=$1 AND m.id=$2 AND m.project_id IS NULL AND m.role='ASSISTANT' AND m.generation_id IS NOT NULL
       AND m.status IN ('STREAMING','COMPLETE','PARTIAL','ERROR')
   `, [input.userId, input.messageId, input.after, input.limit + 1]);
   const first = rows[0];
@@ -87,7 +87,7 @@ export async function commitInlineSegment(db: Db, input: {
   if (!await lockConversation(db, userId, conversationId)) return { kind: "NOT_FOUND" } as const;
   const { rows: [message] } = await db.query<{ version: number }>(`
     SELECT version FROM messages WHERE user_id=$1 AND conversation_id=$2 AND id=$3
-      AND role='ASSISTANT' AND generation_id=$4 AND status='STREAMING' FOR UPDATE
+      AND project_id IS NULL AND role='ASSISTANT' AND generation_id=$4 AND status='STREAMING' FOR UPDATE
   `, [userId, conversationId, messageId, generationId]);
   if (!message) return { kind: "NOT_FOUND" } as const;
   const sha256 = createHash("sha256").update(text, "utf8").digest("hex");

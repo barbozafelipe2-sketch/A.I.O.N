@@ -1,0 +1,60 @@
+import {z} from "zod";
+import type {AuthPool} from "../auth/identity.js";
+
+const input=z.object({projectId:z.string().uuid(),limit:z.number().int().min(1).max(20).default(8)}).strict();
+
+// Admission stores owner prompts as RECEIVED; COMPLETE is retained for
+// imported owner messages. A replacement invalidates the prior source.
+const intactOwnerMessage=`msg.project_id=p.id AND msg.role='USER' AND msg.status IN ('RECEIVED','COMPLETE')
+  AND NOT EXISTS(SELECT 1 FROM messages newer WHERE newer.user_id=msg.user_id
+    AND newer.project_id=msg.project_id AND newer.conversation_id=msg.conversation_id
+    AND newer.role='USER' AND newer.revision_of_id=msg.id AND newer.seq>msg.seq)
+  AND ms.source_version=msg.version::text`;
+
+/** Narrow Phase 03 reader. A linkage to the same owner's confirmed project
+ * message is required. Personal, sensitive and unconfirmed items are never
+ * returned; this module does not inject text into a model. */
+export async function readProjectRecall(pool:AuthPool,ownerId:string,raw:unknown){
+  const owner=z.string().uuid().parse(ownerId),{projectId,limit}=input.parse(raw);
+  const {rows}=await pool.query<{id:string;type:string;content:string;version:number;source_id:string;source_version:string}>(`
+    SELECT m.id,m.type,m.content,m.version,source.source_id,source.source_version
+    FROM projects p JOIN memories m ON m.user_id=p.user_id AND m.project_id=p.id
+    JOIN LATERAL (
+      SELECT ms.source_id,ms.source_version
+      FROM memory_sources ms JOIN messages msg ON msg.user_id=ms.user_id AND msg.id::text=ms.source_id
+      
+      WHERE ms.user_id=m.user_id AND ms.memory_id=m.id AND ms.source_type='MESSAGE'
+        AND ${intactOwnerMessage}
+      ORDER BY ms.created_at DESC,ms.id LIMIT 1
+    ) source ON true
+    WHERE p.user_id=$1 AND p.id=$2 AND p.status='ACTIVE'
+      AND m.category='WORK' AND m.status='ACTIVE' AND m.sensitivity='NORMAL'
+      AND m.last_confirmed_at IS NOT NULL AND m.last_confirmed_at<=clock_timestamp()
+      AND m.valid_from<=clock_timestamp() AND (m.valid_until IS NULL OR m.valid_until>clock_timestamp())
+      AND octet_length(m.content)<=4000
+    ORDER BY m.last_confirmed_at DESC,m.id LIMIT $3
+  `,[owner,projectId,limit]);
+  return rows;
+}
+
+const confirmation=z.object({
+  projectId:z.string().uuid(),
+  memoryId:z.string().uuid(),
+  expectedVersion:z.number().int().min(1).max(2147483646),
+}).strict();
+
+/** Only an explicitly confirmed candidate with intact source may activate.
+ * The caller must obtain ownerId from an authenticated administrative action;
+ * model output is not a confirmation and cannot call this in the runtime. */
+export async function confirmProjectMemory(pool:AuthPool,ownerId:string,raw:unknown){
+  const owner=z.string().uuid().parse(ownerId),x=confirmation.parse(raw);
+  const {rows:[row]}=await pool.query<{id:string;version:number}>(
+    "UPDATE memories m SET status='ACTIVE',last_confirmed_at=clock_timestamp(),updated_at=clock_timestamp(),version=m.version+1 "+
+    "FROM projects p WHERE p.user_id=$1 AND p.id=$2 AND p.status='ACTIVE' AND m.user_id=p.user_id AND m.project_id=p.id "+
+    "AND m.id=$3 AND m.version=$4 AND m.status='CANDIDATE' AND m.category='WORK' AND m.sensitivity='NORMAL' "+
+    "AND m.valid_from<=clock_timestamp() AND (m.valid_until IS NULL OR m.valid_until>clock_timestamp()) AND octet_length(m.content)<=4000 "+
+    "AND EXISTS(SELECT 1 FROM memory_sources ms JOIN messages msg ON msg.user_id=ms.user_id AND msg.id::text=ms.source_id "+
+    `WHERE ms.user_id=m.user_id AND ms.memory_id=m.id AND ms.source_type='MESSAGE' AND ${intactOwnerMessage}) RETURNING m.id,m.version`,
+    [owner,x.projectId,x.memoryId,x.expectedVersion]);
+  return row??null;
+}

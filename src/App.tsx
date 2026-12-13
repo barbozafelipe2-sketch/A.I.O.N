@@ -1,45 +1,42 @@
 import { useEffect, useState } from "react";
+import { ProjectsPane } from "./features/projects/ProjectsPane.js";
 import { PersistentChat } from "./features/chat/PersistentChat.js";
 
-interface SessionState {
-  kind: "loading" | "anonymous" | "authenticated" | "unavailable";
-  email?: string | null;
-  userId?: string;
-  csrfToken?: string;
+import { readSession, type SessionState } from "./features/session-state.js";
+
+function Workspace({userId,csrfToken}:{userId:string;csrfToken:string}){
+  const [focus,setFocus]=useState<"chat"|"projects">("chat");
+  return <div className="w-full space-y-4">
+    <nav aria-label="Área do A.I.O.N." className="flex justify-center gap-3">
+      <button type="button" aria-pressed={focus==="chat"} onClick={()=>setFocus("chat")}>Chat</button>
+      <button type="button" aria-pressed={focus==="projects"} onClick={()=>setFocus("projects")}>Projetos</button>
+    </nav>
+    <div hidden={focus!=="chat"}><PersistentChat userId={userId} csrfToken={csrfToken}/></div>
+    {focus==="projects"&&<ProjectsPane csrfToken={csrfToken}/>}
+  </div>;
 }
 
-/**
- * Fase 01 foundation shell. Deliberately minimal: it proves the build, the
- * login entry point and the session read. Chat, missions, routines and
- * memory panels are Fase 02/08 deliverables and are NOT faked here.
- */
 export default function App() {
   const [session, setSession] = useState<SessionState>({ kind: "loading" });
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
-    let cancelled = false;
-    (async () => {
+    const controller = new AbortController();
+    void (async () => {
       try {
-        const res = await fetch("/api/session", { credentials: "same-origin" });
-        if (cancelled) return;
-        if (res.status === 200) {
-          const body = (await res.json()) as {
-            data: { user: { id: string; email: string | null }; csrfToken: string };
-          };
-          setSession({ kind: "authenticated", email: body.data.user.email, userId: body.data.user.id, csrfToken: body.data.csrfToken });
-        } else if (res.status === 401) {
-          setSession({ kind: "anonymous" });
-        } else {
-          setSession({ kind: "unavailable" });
-        }
+        const res = await fetch("/api/session", {
+          credentials: "same-origin",
+          cache: "no-store",
+          signal: controller.signal,
+        });
+        const next = await readSession(res);
+        if (!controller.signal.aborted) setSession(next);
       } catch {
-        if (!cancelled) setSession({ kind: "unavailable" });
+        if (!controller.signal.aborted) setSession({ kind: "unavailable" });
       }
     })();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+    return () => controller.abort();
+  }, [attempt]);
 
   return (
     <main className="mx-auto flex min-h-screen w-full max-w-2xl flex-col items-center justify-center gap-6 px-6 text-center">
@@ -63,14 +60,22 @@ export default function App() {
         </a>
       )}
 
-      {session.kind === "authenticated" && session.userId && session.csrfToken && (
-        <PersistentChat key={session.userId} userId={session.userId} csrfToken={session.csrfToken} />
+      {session.kind === "authenticated" && (
+        <Workspace key={session.userId} userId={session.userId} csrfToken={session.csrfToken} />
       )}
 
       {session.kind === "unavailable" && (
-        <p className="text-amber-300">
-          Fundação instalada. O login ativa após a homologação da Fase 00.
-        </p>
+        <section aria-label="Estado da sessão">
+          <p role="status" className="text-amber-300">Não consegui verificar sua sessão. Tente de novo.</p>
+          <button
+            type="button"
+            className="mt-3 rounded-lg border border-slate-500 px-4 py-2 text-white"
+            onClick={() => {
+              setSession({ kind: "loading" });
+              setAttempt(previous => previous + 1);
+            }}
+          >Tentar de novo</button>
+        </section>
       )}
     </main>
   );
