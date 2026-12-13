@@ -3,6 +3,8 @@ import type { AuthClient, AuthPool } from "../auth/identity.js";
 import { canTransition } from "./state-machine.js";
 
 const kind="AION_F02_INTERNAL_PROOF_V1";
+const admissionRoute="INTERNAL_MISSION_PROOF_V1";
+const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const keys=["READ","TRANSFORM","VERIFY"] as const;
 type Key=typeof keys[number];
 const hash=(s:string)=>createHash("sha256").update(s,"utf8").digest("hex");
@@ -12,6 +14,11 @@ async function tx<T>(pool:AuthPool, work:(db:AuthClient)=>Promise<T>):Promise<T>
   try{await db.query("BEGIN");const value=await work(db);await db.query("COMMIT");return value;}
   catch(e){await db.query("ROLLBACK").catch(()=>undefined);throw e;}finally{db.release();}
 }
+/** Keep the account active for the entire atomic fixture transition. */
+async function lockActiveOwner(db:AuthClient,userId:string){
+  const {rows}=await db.query("SELECT id FROM users WHERE id=$1 AND status='ACTIVE' FOR SHARE",[userId]);
+  return rows.length===1;
+}
 async function audit(db:AuthClient,userId:string,taskId:string,event:string,metadata:object){
   await db.query("INSERT INTO audit_events(user_id,actor_type,event_type,resource_type,resource_id,safe_metadata,occurred_at) VALUES ($1,'SYSTEM',$2,'TASK',$3,$4::jsonb,clock_timestamp())",
     [userId,event,taskId,JSON.stringify(metadata)]);
@@ -20,10 +27,28 @@ async function audit(db:AuthClient,userId:string,taskId:string,event:string,meta
  * Input references an existing owned message. Every effect is in one DB
  * transaction, so an expired lease is recoverable without external replay.
  */
-export async function createInternalMission(pool:AuthPool,userId:string,messageId:string):Promise<string>{
+export async function createInternalMission(pool:AuthPool,userId:string,messageId:string,clientRequestId?:string):Promise<string>{
+  const requestId=clientRequestId?.toLowerCase();
+  if(requestId!==undefined&&!uuid.test(requestId))throw Error("MISSION_REQUEST_INVALID");
+  const requestHash=hash(JSON.stringify([kind,messageId.toLowerCase()]));
   return tx(pool,async db=>{
+    if(!await lockActiveOwner(db,userId))throw Error("MISSION_OWNER_INACTIVE");
     const {rows:[source]}=await db.query<{version:number;content_text:string}>("SELECT version,content_text FROM messages WHERE id=$1 AND user_id=$2 AND role='USER' AND content_text IS NOT NULL FOR SHARE",[messageId,userId]);
     if(!source)throw Error("SOURCE_NOT_FOUND");
+    if(requestId){
+      const {rows:[reserved]}=await db.query(`
+        INSERT INTO api_idempotency(user_id,route_key,request_id,payload_hash,status)
+        VALUES($1,$2,$3,$4,'PENDING') ON CONFLICT(user_id,route_key,request_id) DO NOTHING RETURNING request_id
+      `,[userId,admissionRoute,requestId,requestHash]);
+      if(!reserved){
+        const {rows:[prior]}=await db.query<{payload_hash:string;status:string;response_ref:string|null}>(
+          "SELECT payload_hash,status,response_ref FROM api_idempotency WHERE user_id=$1 AND route_key=$2 AND request_id=$3",
+          [userId,admissionRoute,requestId]);
+        if(prior?.payload_hash!==requestHash)throw Error("MISSION_REQUEST_CONFLICT");
+        if(prior.status!=="COMPLETE"||!prior.response_ref||!uuid.test(prior.response_ref))throw Error("MISSION_RECEIPT_INVALID");
+        return prior.response_ref;
+      }
+    }
     const {rows:[task]}=await db.query<{id:string}>(`
       INSERT INTO tasks(user_id,kind,title,objective,acceptance,authorized_scope,status,source_message_id,active_plan_version)
       VALUES ($1,'MISSION','Internal fixture','Verify owned text',$2::jsonb,$3::jsonb,'QUEUED',$4,1) RETURNING id
@@ -35,6 +60,10 @@ export async function createInternalMission(pool:AuthPool,userId:string,messageI
     `,[userId,task.id,JSON.stringify(keys)]);
     if(!plan)throw Error("PLAN_MISSING");
     for(const key of keys)await db.query("INSERT INTO steps(user_id,task_id,plan_version_id,step_key,kind,status) VALUES ($1,$2,$3,$4,$5,'READY')",[userId,task.id,plan.id,key,key==="VERIFY"?"VERIFY":"DETERMINISTIC"]);
+    if(requestId)await db.query(`
+      UPDATE api_idempotency SET status='COMPLETE',response_ref=$4
+      WHERE user_id=$1 AND route_key=$2 AND request_id=$3
+    `,[userId,admissionRoute,requestId,task.id]);
     await audit(db,userId,task.id,"INTERNAL_MISSION_CREATED",{planId:plan.id});
     return task.id;
   });
@@ -42,6 +71,7 @@ export async function createInternalMission(pool:AuthPool,userId:string,messageI
 export async function claimInternalMission(pool:AuthPool,userId:string,taskId:string,worker:string):Promise<Claim|null>{
   if(!/^fixture-[a-z0-9-]{1,64}$/.test(worker))throw Error("FIXTURE_ONLY");
   return tx(pool,async db=>{
+    if(!await lockActiveOwner(db,userId))return null;
     const {rows:[task]}=await db.query<{status:"QUEUED"|"RUNNING";fence:number;active_plan_version:number}>(`
       SELECT status,fence,active_plan_version FROM tasks WHERE user_id=$1 AND id=$2 AND kind='MISSION'
       AND authorized_scope->>'kind'=$3 AND available_at<=clock_timestamp()
@@ -77,18 +107,19 @@ export async function claimInternalMission(pool:AuthPool,userId:string,taskId:st
   });
 }
 type Manifest={sourceHash:string;words?:number;verified?:boolean};
-async function blockInternalClaim(db:AuthClient,claim:Claim,reason:"MISSION_SOURCE_CHANGED"|"MISSION_CHECKPOINT_INVALID"){
+async function blockInternalClaim(db:AuthClient,claim:Claim,reason:"MISSION_SOURCE_CHANGED"|"MISSION_CHECKPOINT_INVALID"|"MISSION_OWNER_INACTIVE"){
   const {userId,taskId,stepId,key}=claim;
   if(!canTransition("RUNNING","BLOCKED",{authorized:true,reason}))throw Error("TRANSITION_DENIED");
   await db.query("UPDATE steps SET status='WAITING',lease_owner=NULL,lease_until=NULL,version=version+1 WHERE user_id=$1 AND task_id=$2 AND id=$3",[userId,taskId,stepId]);
   await db.query("UPDATE tasks SET status='BLOCKED',reason_code=$3,lease_owner=NULL,lease_until=NULL,version=version+1,updated_at=clock_timestamp() WHERE user_id=$1 AND id=$2",[userId,taskId,reason]);
-  await audit(db,userId,taskId,reason==="MISSION_SOURCE_CHANGED"?"INTERNAL_MISSION_SOURCE_BLOCKED":"INTERNAL_MISSION_CHECKPOINT_BLOCKED",{step:key});
+  await audit(db,userId,taskId,reason==="MISSION_SOURCE_CHANGED"?"INTERNAL_MISSION_SOURCE_BLOCKED":reason==="MISSION_OWNER_INACTIVE"?"INTERNAL_MISSION_OWNER_BLOCKED":"INTERNAL_MISSION_CHECKPOINT_BLOCKED",{step:key});
   return {kind:"BLOCKED"} as const;
 }
 export async function finishInternalStep(pool:AuthPool,claim:Claim){
   if(!/^fixture-[a-z0-9-]{1,64}$/.test(claim.worker))throw Error("FIXTURE_ONLY");
   return tx(pool,async db=>{
     const {userId,taskId,worker,fence,stepId,stepFence,key,planId}=claim;
+    const ownerActive=await lockActiveOwner(db,userId);
     const {rows:[task]}=await db.query<{source_message_id:string;source_version:string|null;source_hash:string|null}>(`
       SELECT t.source_message_id,t.authorized_scope->>'sourceVersion' AS source_version,t.authorized_scope->>'sourceHash' AS source_hash
       FROM tasks t JOIN plan_versions p ON p.user_id=t.user_id AND p.task_id=t.id AND p.version_no=t.active_plan_version
@@ -102,6 +133,7 @@ export async function finishInternalStep(pool:AuthPool,claim:Claim){
       AND fence=$5 AND lease_until>clock_timestamp() AND step_key=$6 AND plan_version_id=$7 FOR UPDATE
     `,[userId,taskId,stepId,worker,stepFence,key,planId]);
     if(!step)return {kind:"STALE"} as const;
+    if(!ownerActive)return blockInternalClaim(db,claim,"MISSION_OWNER_INACTIVE");
     const {rows:[source]}=await db.query<{content_text:string;version:number}>(
       "SELECT content_text,version FROM messages WHERE id=$1 AND user_id=$2 AND role='USER' AND content_text IS NOT NULL FOR SHARE",[task.source_message_id,userId]);
     const digest=source?hash(source.content_text):null;
@@ -161,6 +193,7 @@ export async function readInternalMission(pool:AuthPool,ownerId:string,taskId:st
         AND s.status='DONE' AND s.step_key IN ('READ','TRANSFORM','VERIFY')
     ) s ON true
     WHERE t.user_id=$1 AND t.id=$2 AND t.kind='MISSION' AND t.authorized_scope->>'kind'=$3
+      AND EXISTS(SELECT 1 FROM users u WHERE u.id=t.user_id AND u.status='ACTIVE')
   `,[ownerId,taskId,kind]);
   const task=rows[0];
   if(!task)return null;
@@ -193,6 +226,7 @@ export async function controlInternalMission(pool:AuthPool,input:{ownerId:string
   const {ownerId,taskId,expectedVersion,action}=input;
   if(!Number.isSafeInteger(expectedVersion)||expectedVersion<1||!["PAUSE","RESUME","CANCEL"].includes(action))throw Error("INVALID_MISSION_CONTROL");
   return tx(pool,async db=>{
+    if(!await lockActiveOwner(db,ownerId))return {kind:"NOT_FOUND"} as const;
     const {rows:[task]}=await db.query<{status:MissionState;version:number;lease_owner:string|null}>(`
       SELECT status,version,lease_owner FROM tasks WHERE user_id=$1 AND id=$2
       AND kind='MISSION' AND authorized_scope->>'kind'=$3 FOR UPDATE

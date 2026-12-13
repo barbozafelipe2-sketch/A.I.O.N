@@ -207,6 +207,40 @@ describe.runIf(enabled)("Phase 02 durable private slice",()=>{
     await db.query("UPDATE tasks SET reason_code='MISSION_SOURCE_CHANGED' WHERE user_id=$1 AND id=$2",[owner,mission]);
     expect(await (await api(request(mission))).json()).toMatchObject({data:{guidance:"READMIT_FROM_CURRENT_SOURCE"}});
   });
+  it("admits one proof for a caller request across independent connections",async()=>{
+    const requestId=randomUUID();
+    const restarted=new Pg({connectionString:url!});
+    try{
+      const input2=randomUUID();
+      await db.query("INSERT INTO messages(id,user_id,conversation_id,role,status,seq,content_text) VALUES($1,$2,$3,'USER','RECEIVED',1000,'Second synthetic source')",[input2,owner,conversationId]);
+      const [first,retry]=await Promise.all([createInternalMission(db,owner,sourceId,requestId),createInternalMission(restarted,owner,sourceId,requestId)]);
+      expect(first).toBe(retry);
+      expect(await createInternalMission(db,owner,sourceId,requestId)).toBe(first);
+      await expect(createInternalMission(db,owner,input2,requestId)).rejects.toThrow("MISSION_REQUEST_CONFLICT");
+      await expect(createInternalMission(db,other,sourceId,requestId)).rejects.toThrow("SOURCE_NOT_FOUND");
+      const audit=await db.query("SELECT resource_id FROM audit_events WHERE user_id=$1 AND resource_id=$2 AND event_type='INTERNAL_MISSION_CREATED'",[owner,first]);
+      expect(audit.rows).toEqual([{resource_id:first}]);
+    }finally{await restarted.end();}
+  });
+  it("denies new work when the owner is disabled and does not commit an existing lease",async()=>{
+    const account=randomUUID(),conversation=randomUUID(),message=randomUUID();
+    await db.query("INSERT INTO users(id,google_issuer,google_sub,display_name,status) VALUES($1,'fixture',$2,'Inactive fixture','ACTIVE')",[account,account]);
+    await db.query("INSERT INTO conversations(id,user_id,kind) VALUES($1,$2,'MAIN')",[conversation,account]);
+    await db.query("INSERT INTO messages(id,user_id,conversation_id,role,status,seq,content_text) VALUES($1,$2,$3,'USER','RECEIVED',1,'Synthetic private input')",[message,account,conversation]);
+    const task=await createInternalMission(db,account,message);
+    const pending=await createInternalMission(db,account,message);
+    const lease=await claimInternalMission(db,account,task,"fixture-disabled-owner");
+    await db.query("UPDATE users SET status='DISABLED' WHERE id=$1",[account]);
+    await expect(createInternalMission(db,account,message)).rejects.toThrow("MISSION_OWNER_INACTIVE");
+    expect(await claimInternalMission(db,account,pending,"fixture-retry-disabled")).toBeNull();
+    expect(await readInternalMission(db,account,task)).toBeNull();
+    expect(await controlInternalMission(db,{ownerId:account,taskId:task,expectedVersion:2,action:"CANCEL"})).toEqual({kind:"NOT_FOUND"});
+    expect(await finishInternalStep(db,lease!)).toEqual({kind:"BLOCKED"});
+    const proof=await db.query("SELECT id FROM checkpoints WHERE user_id=$1 AND task_id=$2",[account,task]);
+    expect(proof.rows).toEqual([]);
+    await db.query("UPDATE users SET status='ACTIVE' WHERE id=$1",[account]);
+    expect(await readInternalMission(db,account,task)).toMatchObject({status:"BLOCKED",verified:false});
+  });
   it("reserves once across workers and releases only undispatched attempts",async()=>{
     const task=await createInternalMission(db,owner,sourceId);
     const {rows:[step]}=await db.query<{id:string}>("SELECT id FROM steps WHERE task_id=$1 AND step_key='READ'",[task]);

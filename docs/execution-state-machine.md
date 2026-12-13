@@ -62,3 +62,12 @@ Proof status optionally provides one of two safe guidance values:
 `REVIEW_PROOF` for other blocked or unverified completed missions.
 Raw internal reasons are never included. Guidance does not perform a retry
 or start a mission.
+
+Private fixture callers can supply a stable request UUID. The owner-scoped
+admission reservation and mission receipt are atomic with the task, plan and
+steps. Concurrent retries return the original task; the same UUID cannot
+select a different source. This is not a public mission submission route.
+
+Disabling an account prevents new private proof admissions, claims, status
+reads, and controls. An already leased step will park without a checkpoint
+if the account is disabled before commit. No hosted retries are added.
