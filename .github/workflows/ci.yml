@@ -71,4 +71,4 @@ jobs:
       - name: Durable authentication integration (disposable Postgres)
         env:
           AION_AUTH_DB_TEST: "1"
-        run: npm exec -- vitest run --no-file-parallelism tests/integration/postgres-auth.test.ts tests/integration/phase02-durable.test.ts tests/integration/durable-dispatch.test.ts tests/integration/chat-executor.test.ts
+        run: npm exec -- vitest run --no-file-parallelism tests/integration/postgres-auth.test.ts tests/integration/phase02-durable.test.ts tests/integration/durable-dispatch.test.ts tests/integration/chat-executor.test.ts tests/integration/uploads.test.ts

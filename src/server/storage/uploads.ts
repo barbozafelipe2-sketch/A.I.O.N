@@ -1,0 +1,178 @@
+import {createHash,randomUUID} from "node:crypto";
+import {z} from "zod";
+import type {AuthClient,AuthPool} from "../auth/identity.js";
+import {PrivateObjectStore,privateObjectKey} from "./private-object-store.js";
+
+const positive=z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
+const hash=z.string().regex(/^[a-f0-9]{64}$/);
+export const uploadInput=z.object({displayName:z.string().trim().min(1).max(240).refine(s=>!/[\\/\u0000-\u001f\u007f]/.test(s)),
+  mimeType:z.string().min(1).max(120).regex(/^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/i),
+  expectedBytes:positive,sha256:hash.optional(),purpose:z.enum(["CHAT_TEXT","ATTACHMENT"])}).strict();
+const manifestSchema=z.object({version:z.literal(1),partBytes:positive,partCount:positive,
+  sha256:hash.optional(),bytes:positive.optional()}).strict();
+type Manifest=z.infer<typeof manifestSchema>;
+type Row={id:string;artifact_id:string;purpose:string;mime_declared:string;actual_mime:string|null;expected_bytes:string;expected_hash:string|null;
+  total_parts:number;manifest_ref:string;status:string;failure_reason:string|null;expired:boolean};
+type Part={part_no:number;byte_size:string;sha256:string;storage_key:string};
+type Policy={partBytes:number;maxUploadBytes:number;ownerQuotaBytes:number;ttlSeconds:number};
+export class UploadError extends Error{constructor(readonly status:number,readonly code:string){super(code);}}
+const digest=(b:Uint8Array)=>createHash("sha256").update(b).digest("hex");
+const deny=(status:number,code:string):never=>{throw new UploadError(status,code);};
+async function tx<T>(pool:AuthPool,fn:(db:AuthClient)=>Promise<T>):Promise<T>{
+  const db=await pool.connect();try{await db.query("BEGIN");const r=await fn(db);await db.query("COMMIT");return r;}
+  catch(e){await db.query("ROLLBACK").catch(()=>undefined);throw e;}finally{db.release();}
+}
+async function row(db:AuthClient|AuthPool,userId:string,id:string,lock=false):Promise<Row>{
+  const {rows:[r]}=await db.query<Row>("SELECT id,artifact_id,purpose,mime_declared,actual_mime,expected_bytes,expected_hash,total_parts,manifest_ref,status,failure_reason,expires_at<=clock_timestamp() AS expired FROM uploads WHERE user_id=$1 AND id=$2"+(lock?" FOR UPDATE":""),[userId,id]);
+  if(!r)throw new UploadError(404,"UPLOAD_NOT_FOUND");return r;
+}
+async function parts(db:AuthClient|AuthPool,userId:string,id:string){
+  return (await db.query<Part>("SELECT part_no,byte_size,sha256,storage_key FROM upload_parts WHERE user_id=$1 AND upload_id=$2 ORDER BY part_no",[userId,id])).rows;
+}
+function manifest(r:Row){return manifestSchema.parse(JSON.parse(r.manifest_ref));}
+function stage(r:Row){if(r.expired)deny(410,"UPLOAD_EXPIRED");if(r.status!=="STAGING")deny(409,"UPLOAD_NOT_STAGING");}
+function expectedPart(r:Row,m:Manifest,n:number){
+  if(!Number.isSafeInteger(n)||n<1||n>m.partCount)deny(400,"INVALID_PART");
+  return n===m.partCount?Number(r.expected_bytes)-(n-1)*m.partBytes:m.partBytes;
+}
+export class UploadService{
+  constructor(private readonly pool:AuthPool,private readonly objects:PrivateObjectStore,readonly policy:Policy){
+    if(!Object.values(policy).every(n=>positive.safeParse(n).success)||policy.partBytes>policy.maxUploadBytes||
+      policy.maxUploadBytes>policy.ownerQuotaBytes||Math.ceil(policy.maxUploadBytes/policy.partBytes)>2147483647)throw Error("UPLOAD_POLICY_INVALID");
+  }
+  async create(userId:string,raw:unknown){
+    const parsed=uploadInput.safeParse(raw);if(!parsed.success)throw new UploadError(400,"INVALID_UPLOAD");
+    const input=parsed.data;
+    if(input.expectedBytes>this.policy.maxUploadBytes)deny(413,"UPLOAD_LIMIT");
+    if(input.purpose==="CHAT_TEXT"&&input.mimeType.toLowerCase()!=="text/plain")deny(415,"CHAT_TEXT_REQUIRES_PLAIN_TEXT");
+    return tx(this.pool,async db=>{
+      const {rows:[u]}=await db.query("SELECT id FROM users WHERE id=$1 AND status='ACTIVE' FOR UPDATE",[userId]);
+      if(!u)deny(404,"OWNER_NOT_FOUND");
+      // Count all reserved bytes, including abandoned/quarantined uploads,
+      // until a separately verified physical cleanup releases the quota.
+      const {rows:[q]}=await db.query<{total:string}>("SELECT COALESCE(sum(expected_bytes),0)::text AS total FROM uploads WHERE user_id=$1",[userId]);
+      if(BigInt(q?.total??"0")+BigInt(input.expectedBytes)>BigInt(this.policy.ownerQuotaBytes))deny(413,"OWNER_STORAGE_QUOTA");
+      const id=randomUUID(),artifactId=randomUUID(),partCount=Math.ceil(input.expectedBytes/this.policy.partBytes);
+      const m:Manifest={version:1,partBytes:this.policy.partBytes,partCount};
+      await db.query("INSERT INTO artifacts(id,user_id,kind,display_name,status) VALUES($1,$2,$3,$4,'STAGING')",[artifactId,userId,input.purpose,input.displayName]);
+      await db.query("INSERT INTO uploads(id,user_id,artifact_id,purpose,mime_declared,expected_bytes,expected_hash,total_parts,manifest_ref,status,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'STAGING',clock_timestamp()+($10::bigint * interval '1 second'))",
+        [id,userId,artifactId,input.purpose,input.mimeType.toLowerCase(),input.expectedBytes,input.sha256??null,partCount,JSON.stringify(m),this.policy.ttlSeconds]);
+      return {uploadId:id,artifactId,status:"STAGING",partBytes:m.partBytes,partCount,expectedBytes:input.expectedBytes};
+    });
+  }
+  async status(userId:string,id:string){
+    const r=await row(this.pool,userId,id),m=manifest(r);
+    const confirmed=(await parts(this.pool,userId,id)).filter(p=>!p.storage_key.startsWith("pending:"));
+    return {uploadId:id,artifactId:r.artifact_id,status:r.status,expired:r.expired,reason:r.failure_reason,
+      expectedBytes:Number(r.expected_bytes),partBytes:m.partBytes,partCount:m.partCount,
+      confirmed:confirmed.map(p=>({partNo:p.part_no,bytes:Number(p.byte_size),sha256:p.sha256})),
+      ...(r.status==="READY"?{contentRef:r.artifact_id,sha256:m.sha256}:{} )};
+  }
+  async put(userId:string,id:string,n:number,bytes:Uint8Array,claimedHash:string){
+    if(!hash.safeParse(claimedHash).success||digest(bytes)!==claimedHash)deny(400,"PART_HASH_MISMATCH");
+    if(bytes.byteLength>this.policy.partBytes)deny(413,"PART_LIMIT");
+    const scope={userId,objectId:id,partNo:n},key=privateObjectKey(scope,claimedHash);
+    const pending="pending:"+key;
+    // Reserve one immutable hash in SQL before writing to storage, bounding
+    // concurrent conflicting writes. No SQL transaction spans blob I/O.
+    const existing=await tx(this.pool,async db=>{
+      const r=await row(db,userId,id,true),m=manifest(r);
+      if(bytes.byteLength!==expectedPart(r,m,n))deny(400,"PART_SIZE_MISMATCH");
+      const {rows:[p]}=await db.query<Part>("SELECT part_no,byte_size,sha256,storage_key FROM upload_parts WHERE user_id=$1 AND upload_id=$2 AND part_no=$3",[userId,id,n]);
+      if(p&&(p.sha256!==claimedHash||Number(p.byte_size)!==bytes.byteLength))deny(409,"PART_CONFLICT");
+      if(p&&p.storage_key===key&&["STAGING","VERIFYING","READY"].includes(r.status))return true;
+      stage(r);
+      if(p&&p.storage_key!==pending)deny(409,"PART_SCOPE_MISMATCH");
+      if(!p)await db.query("INSERT INTO upload_parts(user_id,upload_id,part_no,byte_size,sha256,storage_key) VALUES($1,$2,$3,$4,$5,$6)",[userId,id,n,bytes.byteLength,claimedHash,pending]);
+      return false;
+    });
+    if(!existing){
+      const saved=await this.objects.put(scope,bytes);
+      if(saved.ref!==key||saved.sha256!==claimedHash)deny(503,"PART_STORAGE_UNCONFIRMED");
+      await tx(this.pool,async db=>{
+        const r=await row(db,userId,id,true);
+        const {rows:[p]}=await db.query<Part>("SELECT part_no,byte_size,sha256,storage_key FROM upload_parts WHERE user_id=$1 AND upload_id=$2 AND part_no=$3",[userId,id,n]);
+        if(p?.storage_key===key&&["STAGING","VERIFYING","READY"].includes(r.status))return;
+        stage(r);
+        const {rows}=await db.query("UPDATE upload_parts SET storage_key=$5 WHERE user_id=$1 AND upload_id=$2 AND part_no=$3 AND sha256=$4 AND storage_key=$6 RETURNING id",[userId,id,n,claimedHash,key,pending]);
+        if(rows.length!==1)deny(409,"PART_SCOPE_MISMATCH");
+      });
+    }
+    return {partNo:n,sha256:claimedHash,bytes:bytes.byteLength};
+  }
+  async complete(userId:string,id:string){
+    const snapshot=await tx(this.pool,async db=>{
+      const r=await row(db,userId,id,true),m=manifest(r);
+      if(r.status==="READY")return null;
+      if(r.expired)deny(410,"UPLOAD_EXPIRED");
+      if(!["STAGING","VERIFYING"].includes(r.status))deny(409,"UPLOAD_NOT_COMPLETABLE");
+      const ps=await parts(db,userId,id);
+      if(ps.length!==m.partCount||ps.some((p,i)=>p.part_no!==i+1||p.storage_key!==privateObjectKey({userId,objectId:id,partNo:p.part_no},p.sha256)||Number(p.byte_size)!==expectedPart(r,m,p.part_no)))deny(409,"UPLOAD_PARTS_MISSING");
+      await db.query("UPDATE uploads SET status='VERIFYING',updated_at=clock_timestamp() WHERE user_id=$1 AND id=$2",[userId,id]);
+      return {r,m,ps};
+    });
+    if(!snapshot)return this.status(userId,id);
+    const {r,m,ps}=snapshot;
+    const whole=createHash("sha256");
+    const isText=r.purpose==="CHAT_TEXT";
+    const decoder=new TextDecoder("utf-8",{fatal:true});
+    let total=0,validText=true,nonWhitespace=false;
+    for(const p of ps){
+      const bytes=await this.objects.read({userId,objectId:id,partNo:p.part_no},p.sha256);
+      if(!bytes||bytes.byteLength!==Number(p.byte_size))deny(503,"PART_STORAGE_UNAVAILABLE");
+      whole.update(bytes!);total+=bytes!.byteLength;
+      if(isText&&validText){try{
+        const text=decoder.decode(bytes!,{stream:true});if(text.includes("\0"))validText=false;if(text.trim())nonWhitespace=true;
+      }catch{validText=false;}}
+    }
+    if(isText&&validText){try{if(decoder.decode().trim())nonWhitespace=true;}catch{validText=false;}}
+    const sha256=whole.digest("hex");
+    const reason=total!==Number(r.expected_bytes)||(r.expected_hash!==null&&r.expected_hash!==sha256)?"UPLOAD_HASH_MISMATCH":
+      !isText?"ATTACHMENT_SCAN_PENDING":!validText||!nonWhitespace?"INVALID_UTF8_TEXT":null;
+    await tx(this.pool,async db=>{
+      const current=await row(db,userId,id,true);
+      if(current.status==="READY")return;
+      if(current.status!=="VERIFYING"||current.expired)deny(409,"UPLOAD_SCOPE_CHANGED");
+      if(reason){
+        await db.query("UPDATE uploads SET status='QUARANTINED',failure_reason=$3,updated_at=clock_timestamp() WHERE user_id=$1 AND id=$2",[userId,id,reason]);
+        await db.query("UPDATE artifacts SET status='QUARANTINED',version=version+1,updated_at=clock_timestamp() WHERE user_id=$1 AND id=$2",[userId,r.artifact_id]);
+        return;
+      }
+      const final:Manifest={...m,sha256,bytes:total};
+      const {rows:[v]}=await db.query<{id:string}>("INSERT INTO artifact_versions(user_id,artifact_id,version_no,storage_key,sha256,byte_size,mime_type,status) VALUES($1,$2,1,$3,$4,$5,'text/plain','READY') RETURNING id",[userId,r.artifact_id,"manifest:"+id,sha256,total]);
+      if(!v)throw Error("ARTIFACT_VERSION_MISSING");
+      await db.query("UPDATE artifacts SET status='READY',current_version_id=$3,version=version+1,updated_at=clock_timestamp() WHERE user_id=$1 AND id=$2",[userId,r.artifact_id,v.id]);
+      await db.query("UPDATE uploads SET status='READY',actual_mime='text/plain',manifest_ref=$3,updated_at=clock_timestamp() WHERE user_id=$1 AND id=$2",[userId,id,JSON.stringify(final)]);
+    });
+    return this.status(userId,id);
+  }
+  async cancel(userId:string,id:string){
+    await tx(this.pool,async db=>{
+      const r=await row(db,userId,id,true);
+      if(r.status==="CANCELLED")return;
+      if(!["STAGING","VERIFYING","QUARANTINED"].includes(r.status))deny(409,"READY_UPLOAD_IMMUTABLE");
+      await db.query("UPDATE uploads SET status='CANCELLED',updated_at=clock_timestamp() WHERE user_id=$1 AND id=$2",[userId,id]);
+      await db.query("UPDATE artifacts SET status='DELETED',version=version+1,updated_at=clock_timestamp() WHERE user_id=$1 AND id=$2",[userId,r.artifact_id]);
+    });
+    return {status:"CANCELLED"};
+  }
+  /** Stream only an owned immutable READY text manifest. Each part is
+   * independently hash-verified before it is emitted. No arbitrary key. */
+  async openText(userId:string,artifactId:string){
+    const {rows:[u]}=await this.pool.query<{id:string}>("SELECT u.id FROM uploads u JOIN artifacts a ON a.user_id=u.user_id AND a.id=u.artifact_id JOIN artifact_versions v ON v.user_id=a.user_id AND v.artifact_id=a.id AND v.id=a.current_version_id WHERE u.user_id=$1 AND a.id=$2 AND a.status='READY' AND u.status='READY' AND u.purpose='CHAT_TEXT' AND v.status='READY' AND v.storage_key='manifest:'||u.id::text",[userId,artifactId]);
+    if(!u)throw new UploadError(404,"CONTENT_NOT_FOUND");
+    const r=await row(this.pool,userId,u.id),m=manifest(r),ps=await parts(this.pool,userId,u.id);
+    if(!m.sha256||m.bytes!==Number(r.expected_bytes)||ps.length!==m.partCount||ps.some((p,i)=>p.part_no!==i+1||p.storage_key!==privateObjectKey({userId,objectId:u.id,partNo:p.part_no},p.sha256)||Number(p.byte_size)!==expectedPart(r,m,p.part_no)))deny(503,"MANIFEST_INVALID");
+    const objects=this.objects,whole=createHash("sha256");let i=0;
+    const stream=new ReadableStream<Uint8Array>({async pull(controller){
+      try{
+        const p=ps[i++];
+        if(!p){if(whole.digest("hex")!==m.sha256)throw Error("CONTENT_INTEGRITY");controller.close();return;}
+        const b=await objects.read({userId,objectId:u.id,partNo:p.part_no},p.sha256);
+        if(!b||b.byteLength!==Number(p.byte_size))throw Error("CONTENT_INTEGRITY");
+        whole.update(b);controller.enqueue(b);
+      }catch{controller.error(new Error("PRIVATE_CONTENT_UNAVAILABLE"));}
+    }});
+    return {stream,bytes:m.bytes!,sha256:m.sha256};
+  }
+}

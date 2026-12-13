@@ -8,7 +8,7 @@ export interface ImmutableBlobDriver {
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const digest=(bytes:Uint8Array)=>createHash("sha256").update(bytes).digest("hex");
 export type ObjectScope={userId:string;objectId:string;partNo:number};
-function key(scope:ObjectScope,sha256:string){
+export function privateObjectKey(scope:ObjectScope,sha256:string){
   if(!uuid.test(scope.userId)||!uuid.test(scope.objectId)||!Number.isSafeInteger(scope.partNo)||scope.partNo<1||!(/^[a-f0-9]{64}$/.test(sha256)))throw Error("INVALID_OBJECT_SCOPE");
   return "v1/"+scope.userId.toLowerCase()+"/"+scope.objectId.toLowerCase()+"/"+scope.partNo+"/"+sha256;
 }
@@ -18,14 +18,14 @@ export class PrivateObjectStore {
   }
   async put(scope:ObjectScope,bytes:Uint8Array){
     if(bytes.byteLength<1||bytes.byteLength>this.maxPartBytes)throw Error("OBJECT_PART_LIMIT");
-    const copy=Uint8Array.from(bytes),sha256=digest(copy),ref=key(scope,sha256);
+    const copy=Uint8Array.from(bytes),sha256=digest(copy),ref=privateObjectKey(scope,sha256);
     await this.driver.set(ref,copy.buffer,{onlyIfNew:true});
     const confirmed=await this.read(scope,sha256);
     if(!confirmed||confirmed.byteLength!==copy.byteLength)throw Error("OBJECT_NOT_CONFIRMED");
     return {ref,sha256,bytes:copy.byteLength};
   }
   async read(scope:ObjectScope,sha256:string){
-    const value=await this.driver.get(key(scope,sha256),{type:"arrayBuffer",consistency:"strong"});
+    const value=await this.driver.get(privateObjectKey(scope,sha256),{type:"arrayBuffer",consistency:"strong"});
     if(value===null)return null;
     const bytes=new Uint8Array(value);
     if(bytes.byteLength>this.maxPartBytes||digest(bytes)!==sha256)throw Error("OBJECT_INTEGRITY");

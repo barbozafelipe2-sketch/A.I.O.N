@@ -7,6 +7,7 @@ interface DbClient {
 }
 interface AdmissionDependencies {
   pool: { connect(): Promise<DbClient> };
+  allowStoredText?: boolean;
   authenticate(request: Request): Promise<{ userId: string; csrfValid: boolean } | null>;
 }
 interface Receipt {
@@ -25,7 +26,7 @@ class AdmissionError extends Error {
   constructor(readonly status: number, readonly code: string) { super(code); }
 }
 
-async function readRequest(request: Request) {
+async function readRequest(request: Request, allowStoredText: boolean) {
   if (request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
     throw new AdmissionError(415, "EXPECTED_JSON");
   }
@@ -59,19 +60,20 @@ async function readRequest(request: Request) {
       typeof value.clientMessageId !== "string" || !uuid.test(value.clientMessageId)) {
     throw new AdmissionError(400, "INVALID_MESSAGE");
   }
-  if (value.contentRef !== undefined || value.projectId !== undefined || value.replyToId !== undefined ||
+  if ((value.contentRef !== undefined && (!allowStoredText || typeof value.contentRef !== "string" || !uuid.test(value.contentRef))) || value.projectId !== undefined || value.replyToId !== undefined ||
       (value.attachmentIds !== undefined && !(Array.isArray(value.attachmentIds) && value.attachmentIds.length === 0))) {
     throw new AdmissionError(422, "REFERENCES_NOT_SUPPORTED");
   }
-  if (typeof value.text !== "string" || !value.text.trim() || value.text.includes(String.fromCharCode(0))) {
+  const contentRef = typeof value.contentRef === "string" ? value.contentRef.toLowerCase() : null;
+  if (contentRef ? value.text !== undefined : (typeof value.text !== "string" || !value.text.trim() || value.text.includes(String.fromCharCode(0)))) {
     throw new AdmissionError(400, "INVALID_MESSAGE");
   }
-  return { clientMessageId: value.clientMessageId.toLowerCase(), text: value.text };
+  return { clientMessageId: value.clientMessageId.toLowerCase(), text: typeof value.text === "string" ? value.text : null, contentRef };
 }
 
 async function accept(client: DbClient, userId: string, input: Awaited<ReturnType<typeof readRequest>>): Promise<Receipt> {
-  const { clientMessageId, text } = input;
-  const hash = createHash("sha256").update(JSON.stringify([text, [], null, null, null])).digest("hex");
+  const { clientMessageId, text, contentRef } = input;
+  const hash = createHash("sha256").update(JSON.stringify([text, [], contentRef, null, null])).digest("hex");
   await client.query("BEGIN");
   try {
     await client.query(`
@@ -93,12 +95,18 @@ async function accept(client: DbClient, userId: string, input: Awaited<ReturnTyp
       await client.query("COMMIT");
       return receipt;
     }
+    if (contentRef) {
+      const { rows: [owned] } = await client.query(
+        "SELECT a.id FROM artifacts a JOIN uploads u ON u.user_id=a.user_id AND u.artifact_id=a.id JOIN artifact_versions v ON v.user_id=a.user_id AND v.artifact_id=a.id AND v.id=a.current_version_id WHERE a.user_id=$1 AND a.id=$2 AND a.status='READY' AND u.status='READY' AND u.purpose='CHAT_TEXT' AND v.status='READY' AND v.storage_key='manifest:'||u.id::text",
+        [userId, contentRef]);
+      if (!owned) throw new AdmissionError(404, "CONTENT_NOT_FOUND");
+    }
     const { rows: [message] } = await client.query<{ id: string; seq: number; created_at: Date }>(`
-      INSERT INTO messages(user_id,conversation_id,client_message_id,role,content_text,status,seq)
-      SELECT $1,$2,$3,'USER',$4,'RECEIVED',COALESCE(MAX(seq),0)+1
+      INSERT INTO messages(user_id,conversation_id,client_message_id,role,content_text,content_ref,status,seq)
+      SELECT $1,$2,$3,'USER',$4,$5,'RECEIVED',COALESCE(MAX(seq),0)+1
       FROM messages WHERE user_id=$1 AND conversation_id=$2
       RETURNING id,seq,created_at
-    `, [userId, conversation.id, clientMessageId, text]);
+    `, [userId, conversation.id, clientMessageId, text, contentRef]);
     if (!message) throw new Error("Missing message");
     const snapshot = { schemaVersion: 1, conversationId: conversation.id, throughSeq: message.seq };
     const { rows: [task] } = await client.query<{ id: string }>(`
@@ -140,7 +148,7 @@ export function makeChatAdmission(deps: AdmissionDependencies) {
       const principal = await deps.authenticate(request);
       if (!principal) return response({ code: "UNAUTHENTICATED" }, 401);
       if (!principal.csrfValid) return response({ code: "FORBIDDEN" }, 403);
-      const input = await readRequest(request);
+      const input = await readRequest(request, deps.allowStoredText === true);
       const client = await deps.pool.connect();
       try {
         return response(await accept(client, principal.userId, input), 202);

@@ -6,6 +6,7 @@ import { makeChatAdmission } from "./admission.js";
 import { makeChatHistory } from "./history.js";
 import { readConversationEvents } from "./events.js";
 import { readChatSegments } from "./segments.js";
+import { uploadService } from "../storage/upload-http.js";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function numberParam(params: URLSearchParams, key: string, fallback: number, min: number, max: number) {
@@ -61,7 +62,10 @@ export async function chatHttp(req: Request): Promise<Response> {
       const {rows:[row]}=await pool.query<{content_text:string|null;content_ref:string|null;generation_id:string|null;status:string}>(
         "SELECT content_text,content_ref,generation_id,status FROM messages WHERE user_id=$1 AND id=$2",[userId,id]);
       if(!row) return fail(404,"NOT_FOUND","message not found",false,requestId);
-      if(row.content_ref!==null) return fail(503,"PRIVATE_STORAGE_PENDING","private object reader unavailable",true,requestId);
+      if(row.content_ref!==null) {
+        if(!uuid.test(row.content_ref)||!uploadService(rt))return fail(503,"PRIVATE_STORAGE_PENDING","private object reader unavailable",true,requestId);
+        return ok({text:null,generationId:row.generation_id,status:row.status,downloadPath:"/api/v1/artifacts/"+row.content_ref+"/content"},requestId);
+      }
       return ok({text:row.content_text,generationId:row.generation_id,status:row.status},requestId);
     }
     const generationId=url.searchParams.get("generationId");

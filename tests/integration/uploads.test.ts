@@ -1,0 +1,69 @@
+import {createHash,randomUUID} from "node:crypto";
+import {createRequire} from "node:module";
+import {afterAll,beforeAll,describe,expect,it} from "vitest";
+import type {AuthPool} from "../../src/server/auth/identity.js";
+import {PrivateObjectStore} from "../../src/server/storage/private-object-store.js";
+import {UploadService} from "../../src/server/storage/uploads.js";
+import {makeChatAdmission} from "../../src/server/chat/admission.js";
+const enabled=process.env.AION_AUTH_DB_TEST==="1",url=process.env.DATABASE_URL;
+if(enabled&&url!=="postgres://postgres:ci-password@localhost:5432/aion_ci")throw Error("DISPOSABLE_DB_REQUIRED");
+type Pool=AuthPool&{end():Promise<void>};
+const {Pool:Pg}=createRequire(import.meta.url)("pg") as {Pool:new(o:{connectionString:string})=>Pool};
+let db:Pool;const owner=randomUUID(),other=randomUUID(),data=new Map<string,ArrayBuffer>();
+let failWrite=false;
+const driver={get:async(k:string)=>data.get(k)??null,set:async(k:string,v:ArrayBuffer)=>{if(failWrite){failWrite=false;throw Error("fixture storage interruption");}if(data.has(k))return {modified:false};data.set(k,v);return {modified:true};}};
+const policy={partBytes:4,maxUploadBytes:100000,ownerQuotaBytes:200000,ttlSeconds:3600};
+const service=(p:AuthPool)=>new UploadService(p,new PrivateObjectStore(driver,policy.partBytes),policy);
+const hash=(b:Uint8Array)=>createHash("sha256").update(b).digest("hex");
+const bytes=(s:string)=>new TextEncoder().encode(s);
+describe.runIf(enabled)("Private resumable upload",()=>{
+  beforeAll(async()=>{db=new Pg({connectionString:url!});for(const id of [owner,other])await db.query("INSERT INTO users(id,google_issuer,google_sub,display_name,status) VALUES($1,'https://accounts.google.com',$2,'Fixture','ACTIVE')",[id,id]);});
+  afterAll(async()=>{if(db)await db.end();});
+  it("resumes interrupted parts, verifies split UTF-8, isolates owners and finalizes once",async()=>{
+    const a=service(db),original=bytes("abc🦉def"),u=await a.create(owner,{displayName:"text.txt",mimeType:"text/plain",expectedBytes:original.length,sha256:hash(original),purpose:"CHAT_TEXT"});
+    const first=original.slice(0,4);
+    failWrite=true;await expect(a.put(owner,u.uploadId,1,first,hash(first))).rejects.toThrow("fixture storage interruption");
+    expect((await a.status(owner,u.uploadId)).confirmed).toEqual([]);
+    await expect(a.put(owner,u.uploadId,1,bytes("xxxx"),hash(bytes("xxxx")))).rejects.toMatchObject({status:409});
+    await expect(a.complete(owner,u.uploadId)).rejects.toMatchObject({status:409});
+    await expect(a.status(other,u.uploadId)).rejects.toMatchObject({status:404});
+    const restarted=new Pg({connectionString:url!});
+    try{
+      const b=service(restarted);
+      for(let n=1;n<=u.partCount;n++){const p=original.slice((n-1)*4,n*4);await b.put(owner,u.uploadId,n,p,hash(p));}
+      expect(await b.put(owner,u.uploadId,1,first,hash(first))).toMatchObject({partNo:1});
+      const results=await Promise.all([a.complete(owner,u.uploadId),b.complete(owner,u.uploadId)]);
+      expect(results.map(r=>r.status)).toEqual(["READY","READY"]);
+      const opened=await b.openText(owner,u.artifactId);
+      expect(await new Response(opened.stream).text()).toBe("abc🦉def");
+      await expect(b.openText(other,u.artifactId)).rejects.toMatchObject({status:404});
+      await expect(b.cancel(owner,u.uploadId)).rejects.toMatchObject({status:409});
+      const {rows:[count]}=await db.query<{n:number}>("SELECT count(*)::int AS n FROM artifact_versions WHERE artifact_id=$1",[u.artifactId]);
+      expect(count?.n).toBe(1);
+      const clientMessageId=randomUUID(),req=()=>new Request("https://aion.test/api/v1/chat/messages",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({clientMessageId,contentRef:u.artifactId})});
+      const admit=(userId:string,allowStoredText:boolean)=>makeChatAdmission({pool:db,allowStoredText,authenticate:async()=>({userId,csrfValid:true})});
+      expect((await admit(owner,false)(req())).status).toBe(422);
+      expect((await admit(other,true)(req())).status).toBe(404);
+      const res=await admit(owner,true)(req());expect(res.status).toBe(202);
+      expect(await (await admit(owner,true)(req())).json()).toEqual(await res.json());
+    }finally{await restarted.end();}
+  });
+  it("quarantines invalid UTF-8 and unscanned attachments and cancels only incomplete content",async()=>{
+    const a=service(db);
+    const invalid=new Uint8Array([255,0]),u=await a.create(owner,{displayName:"bad.txt",mimeType:"text/plain",expectedBytes:2,purpose:"CHAT_TEXT"});
+    await a.put(owner,u.uploadId,1,invalid,hash(invalid));expect((await a.complete(owner,u.uploadId)).reason).toBe("INVALID_UTF8_TEXT");
+    await expect(a.openText(owner,u.artifactId)).rejects.toMatchObject({status:404});
+    const binary=bytes("file"),b=await a.create(owner,{displayName:"file.pdf",mimeType:"application/pdf",expectedBytes:4,purpose:"ATTACHMENT"});
+    await a.put(owner,b.uploadId,1,binary,hash(binary));expect((await a.complete(owner,b.uploadId)).reason).toBe("ATTACHMENT_SCAN_PENDING");
+    expect(await a.cancel(owner,b.uploadId)).toEqual({status:"CANCELLED"});
+    await expect(a.put(owner,b.uploadId,1,binary,hash(binary))).rejects.toMatchObject({status:409});
+  });
+  it("enforces aggregate owner quota and advertised part size",async()=>{
+    const a=new UploadService(db,new PrivateObjectStore(driver,4),{...policy,maxUploadBytes:8,ownerQuotaBytes:8});
+    const input={displayName:"quota.txt",mimeType:"text/plain",expectedBytes:5,purpose:"CHAT_TEXT"};
+    const result=await Promise.allSettled([a.create(other,input),a.create(other,input)]);
+    expect(result.filter(x=>x.status==="fulfilled")).toHaveLength(1);
+    const u=await a.create(owner,{...input,expectedBytes:1}).catch(e=>e);
+    expect(u).toMatchObject({status:413});
+  });
+});
