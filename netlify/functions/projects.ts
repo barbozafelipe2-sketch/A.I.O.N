@@ -52,4 +52,4 @@ export function createProjectsHttp({enabled=()=>process.env.AION_PROJECTS_ENABLE
   });
 }
 export default createProjectsHttp();
-export const config:Config={path:[base,"/api/v1/projects/:id"]};
+export const config:Config={path:["/api/v1/projects","/api/v1/projects/:id"]};
