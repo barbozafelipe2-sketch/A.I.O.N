@@ -22,12 +22,12 @@ async function audit(db:AuthClient,userId:string,taskId:string,event:string,meta
  */
 export async function createInternalMission(pool:AuthPool,userId:string,messageId:string):Promise<string>{
   return tx(pool,async db=>{
-    const {rows:[source]}=await db.query<{id:string}>("SELECT id FROM messages WHERE id=$1 AND user_id=$2 AND role='USER' AND content_text IS NOT NULL",[messageId,userId]);
+    const {rows:[source]}=await db.query<{version:number;content_text:string}>("SELECT version,content_text FROM messages WHERE id=$1 AND user_id=$2 AND role='USER' AND content_text IS NOT NULL FOR SHARE",[messageId,userId]);
     if(!source)throw Error("SOURCE_NOT_FOUND");
     const {rows:[task]}=await db.query<{id:string}>(`
       INSERT INTO tasks(user_id,kind,title,objective,acceptance,authorized_scope,status,source_message_id,active_plan_version)
       VALUES ($1,'MISSION','Internal fixture','Verify owned text',$2::jsonb,$3::jsonb,'QUEUED',$4,1) RETURNING id
-    `,[userId,JSON.stringify({criteria:["source hash","word count","verified result"]}),JSON.stringify({kind}),messageId]);
+    `,[userId,JSON.stringify({criteria:["source hash","word count","verified result"]}),JSON.stringify({kind,sourceVersion:source.version,sourceHash:hash(source.content_text)}),messageId]);
     if(!task)throw Error("TASK_MISSING");
     const {rows:[plan]}=await db.query<{id:string}>(`
       INSERT INTO plan_versions(user_id,task_id,version_no,objective,expected_result,criteria,dependencies,constraints,hypotheses,strategy,alternatives,planned_steps,schema_version,estimated_cost_microusd,review_condition,reason)
@@ -42,23 +42,26 @@ export async function createInternalMission(pool:AuthPool,userId:string,messageI
 export async function claimInternalMission(pool:AuthPool,userId:string,taskId:string,worker:string):Promise<Claim|null>{
   if(!/^fixture-[a-z0-9-]{1,64}$/.test(worker))throw Error("FIXTURE_ONLY");
   return tx(pool,async db=>{
-    const {rows:[task]}=await db.query<{status:"QUEUED"|"RUNNING";fence:number}>(`
-      SELECT status,fence FROM tasks WHERE user_id=$1 AND id=$2 AND kind='MISSION'
+    const {rows:[task]}=await db.query<{status:"QUEUED"|"RUNNING";fence:number;active_plan_version:number}>(`
+      SELECT status,fence,active_plan_version FROM tasks WHERE user_id=$1 AND id=$2 AND kind='MISSION'
       AND authorized_scope->>'kind'=$3 AND available_at<=clock_timestamp()
       AND cancel_requested_at IS NULL AND pause_requested_at IS NULL
       AND (status='QUEUED' OR (status='RUNNING' AND lease_until<=clock_timestamp() AND lease_owner LIKE 'fixture-%'))
       FOR UPDATE SKIP LOCKED
     `,[userId,taskId,kind]);
     if(!task)return null;
+    const {rows:[plan]}=await db.query<{id:string}>(
+      "SELECT id FROM plan_versions WHERE user_id=$1 AND task_id=$2 AND version_no=$3 FOR SHARE",[userId,taskId,task.active_plan_version]);
+    if(!plan)return null;
     if(task.status==="RUNNING"){
       // Only this DB-only fixture is safe to recover directly after expiry.
-      await db.query("UPDATE steps SET status='READY',lease_owner=NULL,lease_until=NULL,version=version+1 WHERE user_id=$1 AND task_id=$2 AND status='RUNNING'",[userId,taskId]);
+      await db.query("UPDATE steps SET status='READY',lease_owner=NULL,lease_until=NULL,version=version+1 WHERE user_id=$1 AND task_id=$2 AND status='RUNNING' AND plan_version_id=$3",[userId,taskId,plan.id]);
       await audit(db,userId,taskId,"INTERNAL_LEASE_RECOVERED",{fence:task.fence});
     }else if(!canTransition("QUEUED","RUNNING",{authorized:true,reason:"fixture",dependenciesReady:true,leaseValid:true,reservationValid:true}))throw Error("TRANSITION_DENIED");
     const {rows:[step]}=await db.query<{id:string;step_key:Key;plan_version_id:string;fence:number}>(`
-      SELECT id,step_key,plan_version_id,fence FROM steps WHERE user_id=$1 AND task_id=$2 AND status='READY'
+      SELECT id,step_key,plan_version_id,fence FROM steps WHERE user_id=$1 AND task_id=$2 AND status='READY' AND plan_version_id=$3
       ORDER BY CASE step_key WHEN 'READ' THEN 1 WHEN 'TRANSFORM' THEN 2 WHEN 'VERIFY' THEN 3 ELSE 4 END LIMIT 1 FOR UPDATE
-    `,[userId,taskId]);
+    `,[userId,taskId,plan.id]);
     if(!step||!keys.includes(step.step_key))throw Error("STEP_MISSING");
     const {rows:[lease]}=await db.query<{fence:number}>(`
       UPDATE tasks SET status='RUNNING',lease_owner=$3,lease_until=clock_timestamp()+interval '30 seconds',fence=fence+1,version=version+1,updated_at=clock_timestamp()
@@ -78,27 +81,39 @@ export async function finishInternalStep(pool:AuthPool,claim:Claim){
   if(!/^fixture-[a-z0-9-]{1,64}$/.test(claim.worker))throw Error("FIXTURE_ONLY");
   return tx(pool,async db=>{
     const {userId,taskId,worker,fence,stepId,stepFence,key,planId}=claim;
-    const {rows:[task]}=await db.query<{source_message_id:string}>(`
-      SELECT source_message_id FROM tasks WHERE user_id=$1 AND id=$2 AND status='RUNNING'
-      AND lease_owner=$3 AND fence=$4 AND lease_until>clock_timestamp() AND authorized_scope->>'kind'=$5
-      AND pause_requested_at IS NULL AND cancel_requested_at IS NULL FOR UPDATE
-    `,[userId,taskId,worker,fence,kind]);
+    const {rows:[task]}=await db.query<{source_message_id:string;source_version:string|null;source_hash:string|null}>(`
+      SELECT t.source_message_id,t.authorized_scope->>'sourceVersion' AS source_version,t.authorized_scope->>'sourceHash' AS source_hash
+      FROM tasks t JOIN plan_versions p ON p.user_id=t.user_id AND p.task_id=t.id AND p.version_no=t.active_plan_version
+      WHERE t.user_id=$1 AND t.id=$2 AND t.status='RUNNING'
+        AND t.lease_owner=$3 AND t.fence=$4 AND t.lease_until>clock_timestamp() AND t.authorized_scope->>'kind'=$5
+        AND t.pause_requested_at IS NULL AND t.cancel_requested_at IS NULL AND p.id=$6 FOR UPDATE OF t
+    `,[userId,taskId,worker,fence,kind,planId]);
     if(!task)return {kind:"STALE"} as const;
     const {rows:[step]}=await db.query<{id:string}>(`
       SELECT id FROM steps WHERE user_id=$1 AND task_id=$2 AND id=$3 AND status='RUNNING' AND lease_owner=$4
       AND fence=$5 AND lease_until>clock_timestamp() AND step_key=$6 AND plan_version_id=$7 FOR UPDATE
     `,[userId,taskId,stepId,worker,stepFence,key,planId]);
     if(!step)return {kind:"STALE"} as const;
-    const {rows:[source]}=await db.query<{content_text:string}>("SELECT content_text FROM messages WHERE id=$1 AND user_id=$2 AND content_text IS NOT NULL",[task.source_message_id,userId]);
-    if(!source)throw Error("SOURCE_MISSING");
-    const digest=hash(source.content_text),words=source.content_text.trim().split(/\s+/).filter(Boolean).length;
+    const {rows:[source]}=await db.query<{content_text:string;version:number}>(
+      "SELECT content_text,version FROM messages WHERE id=$1 AND user_id=$2 AND role='USER' AND content_text IS NOT NULL FOR SHARE",[task.source_message_id,userId]);
+    const digest=source?hash(source.content_text):null;
+    if(!source||!digest||String(source.version)!==task.source_version||digest!==task.source_hash){
+      if(!canTransition("RUNNING","BLOCKED",{authorized:true,reason:"mission source changed"}))throw Error("TRANSITION_DENIED");
+      await db.query("UPDATE steps SET status='WAITING',lease_owner=NULL,lease_until=NULL,version=version+1 WHERE user_id=$1 AND task_id=$2 AND id=$3",[userId,taskId,stepId]);
+      await db.query("UPDATE tasks SET status='BLOCKED',reason_code='MISSION_SOURCE_CHANGED',lease_owner=NULL,lease_until=NULL,version=version+1,updated_at=clock_timestamp() WHERE user_id=$1 AND id=$2",[userId,taskId]);
+      await audit(db,userId,taskId,"INTERNAL_MISSION_SOURCE_BLOCKED",{step:key});
+      return {kind:"BLOCKED"} as const;
+    }
+    const words=source.content_text.trim().split(/\s+/).filter(Boolean).length;
     let manifest:Manifest={sourceHash:digest};
     if(key!=="READ"){
       const prev=key==="TRANSFORM"?"READ":"TRANSFORM";
       const {rows:[prior]}=await db.query<{manifest_ref:string}>(`
         SELECT c.manifest_ref FROM checkpoints c JOIN steps s ON s.id=c.step_id AND s.user_id=c.user_id
-        WHERE c.user_id=$1 AND c.task_id=$2 AND s.step_key=$3 AND s.status='DONE'
-      `,[userId,taskId,prev]);
+          AND s.task_id=c.task_id AND s.plan_version_id=c.plan_version_id
+        WHERE c.user_id=$1 AND c.task_id=$2 AND s.step_key=$3 AND s.status='DONE' AND c.plan_version_id=$4
+          AND c.id::text=s.checkpoint_ref AND c.id::text=s.output_ref AND c.fence=s.fence AND c.checkpoint_no=1
+      `,[userId,taskId,prev,planId]);
       if(!prior)throw Error("PRIOR_CHECKPOINT_MISSING");
       const data=JSON.parse(prior.manifest_ref) as Manifest;
       if(data.sourceHash!==digest||(key==="VERIFY"&&data.words!==words))throw Error("VERIFICATION_FAILED");
@@ -123,7 +138,7 @@ export async function finishInternalStep(pool:AuthPool,claim:Claim){
   });
 }
 
-type MissionState="QUEUED"|"RUNNING"|"PAUSED"|"COMPLETED"|"CANCELLED";
+type MissionState="QUEUED"|"RUNNING"|"PAUSED"|"BLOCKED"|"COMPLETED"|"CANCELLED";
 type MissionAction="PAUSE"|"RESUME"|"CANCEL";
 
 /** Private fixture progress only; use the authenticated owner identity, never a body-supplied ID. */

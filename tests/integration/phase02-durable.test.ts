@@ -128,6 +128,34 @@ describe.runIf(enabled)("Phase 02 durable private slice",()=>{
     const {rows}=await db.query<{status:string}>("SELECT status FROM steps WHERE task_id=$1 AND step_key='VERIFY'",[taskId]);
     expect(rows).toEqual([{status:"CANCELLED"}]);
   });
+  it("pins the accepted source and blocks durably after a later source change",async()=>{
+    const source=randomUUID();
+    await db.query("INSERT INTO messages(id,user_id,conversation_id,role,status,seq,content_text) VALUES($1,$2,$3,'USER','RECEIVED',999,'Original fixture text')",[source,owner,conversationId]);
+    const first=await createInternalMission(db,owner,source),second=await createInternalMission(db,owner,source);
+    const read=await claimInternalMission(db,owner,second,"fixture-initial-read");
+    expect((await finishInternalStep(db,read!)).kind).toBe("QUEUED");
+    const transform=await claimInternalMission(db,owner,second,"fixture-initial-transform");
+    const pending=await claimInternalMission(db,owner,first,"fixture-pending-read");
+    await db.query("UPDATE messages SET content_text='Changed fixture text',version=version+1 WHERE user_id=$1 AND id=$2",[owner,source]);
+    expect(await finishInternalStep(db,pending!)).toEqual({kind:"BLOCKED"});
+    expect(await finishInternalStep(db,transform!)).toEqual({kind:"BLOCKED"});
+    expect(await finishInternalStep(db,transform!)).toEqual({kind:"STALE"});
+    expect(await readInternalMission(db,owner,first)).toMatchObject({status:"BLOCKED",completed:[],verified:false});
+    expect(await readInternalMission(db,owner,second)).toMatchObject({status:"BLOCKED",completed:["READ"],verified:false});
+    expect(await claimInternalMission(db,owner,second,"fixture-retry")).toBeNull();
+  });
+  it("does not claim old-plan steps or commit an old-plan lease",async()=>{
+    const task=await createInternalMission(db,owner,sourceId);
+    await db.query("UPDATE tasks SET active_plan_version=2 WHERE user_id=$1 AND id=$2",[owner,task]);
+    expect(await claimInternalMission(db,owner,task,"fixture-wrong-plan")).toBeNull();
+    await db.query("UPDATE tasks SET active_plan_version=1 WHERE user_id=$1 AND id=$2",[owner,task]);
+    const lease=await claimInternalMission(db,owner,task,"fixture-current-plan");
+    expect(lease?.key).toBe("READ");
+    await db.query("UPDATE tasks SET active_plan_version=2 WHERE user_id=$1 AND id=$2",[owner,task]);
+    expect(await finishInternalStep(db,lease!)).toEqual({kind:"STALE"});
+    const stored=await db.query("SELECT id FROM checkpoints WHERE user_id=$1 AND task_id=$2",[owner,task]);
+    expect(stored.rows).toEqual([]);
+  });
   it("reserves once across workers and releases only undispatched attempts",async()=>{
     const task=await createInternalMission(db,owner,sourceId);
     const {rows:[step]}=await db.query<{id:string}>("SELECT id FROM steps WHERE task_id=$1 AND step_key='READ'",[task]);

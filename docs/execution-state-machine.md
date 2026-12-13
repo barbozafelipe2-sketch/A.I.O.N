@@ -38,3 +38,12 @@ The fixture's owner-facing progress only counts consecutive checkpoints tied
 to the active plan and each finished step's fence. A non-null result pointer
 alone does not verify a mission: the final checkpoint must match that pointer
 and its source digest and word count must agree with prior checkpoints.
+
+The private proof pins its source message version and digest at admission.
+Missing or changed source data (including an older fixture without that pin)
+blocks the mission without overwriting checkpoints. It must be admitted
+again by the owner rather than resumed against silently changed input.
+
+Fixture leases and checkpoint reads also bind to the task's active plan.
+Neither the claimant nor a worker holding an earlier lease can commit a step
+for a superseded plan.
