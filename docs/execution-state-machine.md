@@ -47,3 +47,12 @@ again by the owner rather than resumed against silently changed input.
 Fixture leases and checkpoint reads also bind to the task's active plan.
 Neither the claimant nor a worker holding an earlier lease can commit a step
 for a superseded plan.
+
+The private proof parks a mission with `MISSION_CHECKPOINT_INVALID` if the
+earlier checkpoint is missing, malformed, or inconsistent. This clears the
+lease without reporting a result or discarding previously committed evidence.
+
+The optional read-only lab proof status route requires an authenticated owner
+and `AION_MISSION_PROOF_STATUS_ENABLED=1` (off by default). It returns status,
+version, completed step keys and verification only; not checkpoints, source
+digests, receipts, or commands. Chat task reads remain scoped to CHAT only.

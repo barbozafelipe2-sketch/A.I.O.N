@@ -10,6 +10,9 @@ import {PostgresControls} from "../../src/server/budget/postgres-controls.js";
 import {readPostgresBudget} from "../../src/server/budget/postgres-snapshot.js";
 import {ChatOutbox,recoverExpiredChat} from "../../src/server/queue/outbox.js";
 
+import {createMissionProofStatusHttp} from "../../netlify/functions/mission-proof-status.js";
+import {fail,type AuthedRequest} from "../../src/server/http/handler.js";
+
 const enabled=process.env.AION_AUTH_DB_TEST==="1";
 const url=process.env.DATABASE_URL;
 if(enabled&&(!url||!/^postgres:\/\/postgres:ci-password@localhost:5432\/aion_ci$/.test(url)))throw Error("DISPOSABLE_DB_REQUIRED");
@@ -155,6 +158,47 @@ describe.runIf(enabled)("Phase 02 durable private slice",()=>{
     expect(await finishInternalStep(db,lease!)).toEqual({kind:"STALE"});
     const stored=await db.query("SELECT id FROM checkpoints WHERE user_id=$1 AND task_id=$2",[owner,task]);
     expect(stored.rows).toEqual([]);
+  });
+  it("parks invalid checkpoint chains instead of retrying the same mission",async()=>{
+    const task=await createInternalMission(db,owner,sourceId);
+    const read=await claimInternalMission(db,owner,task,"fixture-predecessor");
+    const first=await finishInternalStep(db,read!);
+    if(first.kind!=="QUEUED")throw Error("EXPECTED_CHECKPOINT");
+    const next=await claimInternalMission(db,owner,task,"fixture-next-step");
+    await db.query("UPDATE checkpoints SET manifest_ref='unreadable fixture' WHERE user_id=$1 AND id=$2",[owner,first.checkpointId]);
+    expect(await finishInternalStep(db,next!)).toEqual({kind:"BLOCKED"});
+    expect(await finishInternalStep(db,next!)).toEqual({kind:"STALE"});
+    expect(await claimInternalMission(db,owner,task,"fixture-retry")).toBeNull();
+    const {rows}=await db.query("SELECT status,reason_code,lease_owner,result_ref FROM tasks WHERE user_id=$1 AND id=$2",[owner,task]);
+    expect(rows).toEqual([{status:"BLOCKED",reason_code:"MISSION_CHECKPOINT_INVALID",lease_owner:null,result_ref:null}]);
+    const evidence=await db.query("SELECT id FROM checkpoints WHERE user_id=$1 AND task_id=$2",[owner,task]);
+    expect(evidence.rows).toEqual([{id:first.checkpointId}]);
+  });
+  it("exposes scoped mission progress without returning a result pointer or source digest",async()=>{
+    const mission=await createInternalMission(db,owner,sourceId);
+    const origin="https://aion.test";
+    const request=(taskId:string,user:string|null=owner,method="GET",query="")=>new Request(origin+"/api/v1/missions/"+taskId+"/proof-status"+query,
+      {method,headers:user?{"x-fixture-owner":user}:{}});
+    const authenticate=async(req:Request,requestId:string)=>{
+      const userId=req.headers.get("x-fixture-owner");
+      return userId?{authed:{rt:{authPool:db},principal:{userId}} as unknown as AuthedRequest}:
+        {response:fail(401,"UNAUTHENTICATED","session missing",false,requestId)};
+    };
+    const api=createMissionProofStatusHttp({enabled:()=>true,authenticate});
+    expect((await createMissionProofStatusHttp({enabled:()=>false,authenticate})(request(mission))).status).toBe(404);
+    expect((await api(request(mission,null))).status).toBe(401);
+    expect((await api(request(mission,other))).status).toBe(404);
+    expect((await api(request(chatTaskId))).status).toBe(404);
+    expect((await api(request(mission,owner,"POST"))).status).toBe(405);
+    expect((await api(request(mission,owner,"GET","?userId="+other))).status).toBe(400);
+    const lease=await claimInternalMission(db,owner,mission,"fixture-http-status");
+    await finishInternalStep(db,lease!);
+    const response=await api(request(mission));
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    const {data}=await response.json() as {data:object};
+    expect(Object.keys(data).sort()).toEqual(["completed","status","verified","version"]);
+    expect(data).toMatchObject({status:"QUEUED",completed:["READ"],verified:false});
   });
   it("reserves once across workers and releases only undispatched attempts",async()=>{
     const task=await createInternalMission(db,owner,sourceId);

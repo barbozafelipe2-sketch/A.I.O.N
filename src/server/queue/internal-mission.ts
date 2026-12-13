@@ -77,6 +77,14 @@ export async function claimInternalMission(pool:AuthPool,userId:string,taskId:st
   });
 }
 type Manifest={sourceHash:string;words?:number;verified?:boolean};
+async function blockInternalClaim(db:AuthClient,claim:Claim,reason:"MISSION_SOURCE_CHANGED"|"MISSION_CHECKPOINT_INVALID"){
+  const {userId,taskId,stepId,key}=claim;
+  if(!canTransition("RUNNING","BLOCKED",{authorized:true,reason}))throw Error("TRANSITION_DENIED");
+  await db.query("UPDATE steps SET status='WAITING',lease_owner=NULL,lease_until=NULL,version=version+1 WHERE user_id=$1 AND task_id=$2 AND id=$3",[userId,taskId,stepId]);
+  await db.query("UPDATE tasks SET status='BLOCKED',reason_code=$3,lease_owner=NULL,lease_until=NULL,version=version+1,updated_at=clock_timestamp() WHERE user_id=$1 AND id=$2",[userId,taskId,reason]);
+  await audit(db,userId,taskId,reason==="MISSION_SOURCE_CHANGED"?"INTERNAL_MISSION_SOURCE_BLOCKED":"INTERNAL_MISSION_CHECKPOINT_BLOCKED",{step:key});
+  return {kind:"BLOCKED"} as const;
+}
 export async function finishInternalStep(pool:AuthPool,claim:Claim){
   if(!/^fixture-[a-z0-9-]{1,64}$/.test(claim.worker))throw Error("FIXTURE_ONLY");
   return tx(pool,async db=>{
@@ -97,13 +105,8 @@ export async function finishInternalStep(pool:AuthPool,claim:Claim){
     const {rows:[source]}=await db.query<{content_text:string;version:number}>(
       "SELECT content_text,version FROM messages WHERE id=$1 AND user_id=$2 AND role='USER' AND content_text IS NOT NULL FOR SHARE",[task.source_message_id,userId]);
     const digest=source?hash(source.content_text):null;
-    if(!source||!digest||String(source.version)!==task.source_version||digest!==task.source_hash){
-      if(!canTransition("RUNNING","BLOCKED",{authorized:true,reason:"mission source changed"}))throw Error("TRANSITION_DENIED");
-      await db.query("UPDATE steps SET status='WAITING',lease_owner=NULL,lease_until=NULL,version=version+1 WHERE user_id=$1 AND task_id=$2 AND id=$3",[userId,taskId,stepId]);
-      await db.query("UPDATE tasks SET status='BLOCKED',reason_code='MISSION_SOURCE_CHANGED',lease_owner=NULL,lease_until=NULL,version=version+1,updated_at=clock_timestamp() WHERE user_id=$1 AND id=$2",[userId,taskId]);
-      await audit(db,userId,taskId,"INTERNAL_MISSION_SOURCE_BLOCKED",{step:key});
-      return {kind:"BLOCKED"} as const;
-    }
+    if(!source||!digest||String(source.version)!==task.source_version||digest!==task.source_hash)
+      return blockInternalClaim(db,claim,"MISSION_SOURCE_CHANGED");
     const words=source.content_text.trim().split(/\s+/).filter(Boolean).length;
     let manifest:Manifest={sourceHash:digest};
     if(key!=="READ"){
@@ -114,9 +117,12 @@ export async function finishInternalStep(pool:AuthPool,claim:Claim){
         WHERE c.user_id=$1 AND c.task_id=$2 AND s.step_key=$3 AND s.status='DONE' AND c.plan_version_id=$4
           AND c.id::text=s.checkpoint_ref AND c.id::text=s.output_ref AND c.fence=s.fence AND c.checkpoint_no=1
       `,[userId,taskId,prev,planId]);
-      if(!prior)throw Error("PRIOR_CHECKPOINT_MISSING");
-      const data=JSON.parse(prior.manifest_ref) as Manifest;
-      if(data.sourceHash!==digest||(key==="VERIFY"&&data.words!==words))throw Error("VERIFICATION_FAILED");
+      if(!prior)return blockInternalClaim(db,claim,"MISSION_CHECKPOINT_INVALID");
+      let data:Manifest|null;
+      try{data=JSON.parse(prior.manifest_ref) as Manifest|null;}
+      catch{return blockInternalClaim(db,claim,"MISSION_CHECKPOINT_INVALID");}
+      if(data?.sourceHash!==digest||(key==="VERIFY"&&data.words!==words))
+        return blockInternalClaim(db,claim,"MISSION_CHECKPOINT_INVALID");
       manifest={sourceHash:digest,words,...(key==="VERIFY"?{verified:true}:{})};
     }
     const {rows:[checkpoint]}=await db.query<{id:string}>(`

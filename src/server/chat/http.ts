@@ -88,7 +88,7 @@ export async function chatHttp(req: Request, waitUntil?: (work:Promise<unknown>)
   const task=path.match(/^\/api\/v1\/tasks\/([^/]+)$/);
   if(task && uuid.test(task[1]!)) {
     const {rows:[row]}=await pool.query<{id:string;status:string;version:number;reasonCode:string|null;resultRef:string|null}>(
-      'SELECT id,status,version,reason_code AS "reasonCode",result_ref AS "resultRef" FROM tasks WHERE user_id=$1 AND id=$2 AND project_id IS NULL',[userId,task[1]]);
+      'SELECT id,status,version,reason_code AS "reasonCode",result_ref AS "resultRef" FROM tasks WHERE user_id=$1 AND id=$2 AND project_id IS NULL AND kind=$3',[userId,task[1],"CHAT"]);
     return row?ok(row,requestId):fail(404,"NOT_FOUND","task not found",false,requestId);
   }
   return fail(404,"NOT_FOUND","route not found",false,requestId);
