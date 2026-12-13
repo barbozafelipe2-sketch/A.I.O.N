@@ -36,7 +36,7 @@ export async function chatHttp(req: Request, waitUntil?: (work:Promise<unknown>)
     }
     // Admission can only be enabled after real executor/provider homologation.
     if (process.env.AION_CHAT_ADMISSION_ENABLED !== "1" || !platformExecutorEnabled()) return fail(503,"CHAT_NOT_HOMOLOGATED","chat execution is not enabled",true,requestId);
-    const response = await makeChatAdmission({pool,authenticate:async()=>({userId,csrfValid:true})})(req);
+    const response = await makeChatAdmission({pool,allowStoredText:process.env.AION_STORED_TEXT_ENABLED==="1"&&Boolean(uploadService(rt)),authenticate:async()=>({userId,csrfValid:true})})(req);
     const data = await response.json() as {code?:string};
     if(response.status===202){
       const publish=publishHostedQueue(rt,userId).catch(()=>undefined);
@@ -72,7 +72,7 @@ export async function chatHttp(req: Request, waitUntil?: (work:Promise<unknown>)
         if(!uuid.test(row.content_ref)||!uploadService(rt))return fail(503,"PRIVATE_STORAGE_PENDING","private object reader unavailable",true,requestId);
         return ok({text:null,generationId:row.generation_id,status:row.status,downloadPath:"/api/v1/artifacts/"+row.content_ref+"/content"},requestId);
       }
-      return ok({text:row.content_text,generationId:row.generation_id,status:row.status},requestId);
+      return ok({text:row.generation_id?null:row.content_text,generationId:row.generation_id,status:row.status},requestId);
     }
     const generationId=url.searchParams.get("generationId");
     const after=numberParam(url.searchParams,"after",0,0,2147483647);

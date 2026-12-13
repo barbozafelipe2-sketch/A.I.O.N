@@ -14,7 +14,8 @@ const {Pool:Pg}=createRequire(import.meta.url)("pg") as {Pool:new(o:{connectionS
 let db:Pool;
 const owner=randomUUID(),price={version:"fixture-price",inputPerMillionMicros:1000000,outputPerMillionMicros:2000000};
 const blobs=new Map<string,string>();
-let failReceipt=true,calls=0;
+let failReceipt=true,calls=0,continuation=false;
+const inputs:string[][]=[];
 const driver={get:async(k:string)=>blobs.get(k)??null,set:async(k:string,v:string)=>{
   if(failReceipt&&JSON.parse(v).kind==="RECEIPT")throw Error("fixture interruption before receipt");
   if(blobs.has(k))return {modified:false};blobs.set(k,v);return {modified:true};
@@ -23,16 +24,18 @@ const journal=new BlobJournal(driver);
 const cfg={environment:"test" as const,ownerId:owner,slotVersion:"fixture",outputBudget:100,timeoutMs:1000,price,
   limits:{dailyLimitMicrousd:1000,monthlyLimitMicrousd:1000,missionLimitMicrousd:1000},homologated:true};
 function executor(pool:AuthPool){
-  return new ChatExecutor(pool,journal,cfg,permit=>({
+  return new ChatExecutor(pool,journal,{...cfg,autoContinue:continuation},permit=>({
     getCapabilities:async()=>({supportsCancellation:false,supportedEfforts:[]}),
     estimateMaxCost:async()=>({currency:"USD",maximumMicros:100}),
     normalizeUsage:()=>undefined,cancel:async()=>"UNSUPPORTED",
     generateStep:async input=>{
       if(!await permit({operationId:input.operationId,maxCostMicrousd:100,pricingVersion:price.version}))throw Error("denied");
-      calls++;
-      return parseBrainStepResult(input.operationId,{operationId:input.operationId,status:"COMPLETE",
-        proposals:[{kind:"RESPONSE",text:"[Fixture] Answer",complete:true}],contentSegments:[{text:"[Fixture] Answer"}],
-        toolCalls:[],finishReason:"STOP",usage:{input:10,output:5},startedAt:new Date().toISOString()});
+      calls++;inputs.push(input.inputMessages.map(m=>m.text));
+      const part=continuation&&!input.inputMessages.some(m=>m.text==="First committed part.");
+      const text=part?"First committed part.":continuation?"Second committed part.":"[Fixture] Answer";
+      return parseBrainStepResult(input.operationId,{operationId:input.operationId,status:part?"PARTIAL":"COMPLETE",
+        proposals:[{kind:"RESPONSE",text,complete:!part}],contentSegments:[{text}],
+        toolCalls:[],finishReason:part?"LENGTH":"STOP",usage:{input:10,output:5},startedAt:new Date().toISOString()});
     }
   } satisfies BrainAdapter));
 }
@@ -65,4 +68,21 @@ describe.runIf(enabled)("Durable chat executor: no provider network",()=>{
       expect(r?.status).toBe("COMPLETED");expect(r?.n).toBe(1);expect(Number(r?.cost)).toBe(20);
     }finally{await restarted.end();}
   });
+  it("continues a length-limited reply in the same generation without repeating committed text",async()=>{
+    continuation=true;failReceipt=false;
+    const accept=makeChatAdmission({pool:db,authenticate:async()=>({userId:owner,csrfValid:true})});
+    const res=await accept(new Request("https://example.test/api/v1/chat/messages",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({clientMessageId:randomUUID(),text:"Continue this long answer"})}));
+    expect(res.status).toBe(202);const {taskId}=await res.json() as {taskId:string};
+    const outbox=new ChatOutbox(db,"test"),first=await outbox.claim(owner),a=executor(db);
+    expect(first?.wake.taskId).toBe(taskId);
+    expect(await a.consume(first!.wake)).toBe("CONTINUE_QUEUED");
+    const second=await outbox.claim(owner);expect(second?.wake.taskId).toBe(taskId);
+    expect(await a.consume(first!.wake)).toBe("STALE");expect(await a.consume(second!.wake)).toBe("COMPLETED");
+    expect(inputs.at(-1)).toContain("First committed part.");
+    const {rows:[r]}=await db.query<{result_ref:string;status:string}>("SELECT result_ref,status FROM tasks WHERE id=$1",[taskId]);
+    expect(r?.status).toBe("COMPLETED");
+    const {rows:s}=await db.query<{segment_no:number;content_text:string}>("SELECT segment_no,content_text FROM message_segments WHERE user_id=$1 AND message_id=$2 ORDER BY segment_no",[owner,r!.result_ref]);
+    expect(s).toEqual([{segment_no:1,content_text:"First committed part."},{segment_no:2,content_text:"\nSecond committed part."}]);
+  });
+
 });

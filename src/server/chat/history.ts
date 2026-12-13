@@ -64,7 +64,7 @@ export function makeChatHistory(deps: ReadDependencies) {
       }
       const messages = page.reverse().map(row => {
         const text = row.content_text;
-        const privateContent = row.content_ref !== null || (text !== null && text.length > 4_000);
+        const privateContent = row.content_ref !== null || row.generation_id !== null || (text !== null && text.length > 4_000);
         return {
           id: row.id, seq: row.seq, role: row.role, status: row.status, projectId: row.project_id,
           replyToId: row.reply_to_id, revisionOfId: row.revision_of_id, version: row.version,

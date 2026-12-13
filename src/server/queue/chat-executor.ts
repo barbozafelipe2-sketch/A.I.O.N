@@ -8,6 +8,8 @@ import {appendConversationEvent,lockConversation} from "../chat/events.js";
 import type {DurableJournal,JournalEntry} from "../journal/journal.js";
 import {BrainStepResult,type BrainAdapter,type BrainStepInput,type BrainStepOutput} from "../models/brain-adapter.js";
 import type {Wake} from "./outbox.js";
+import {buildChatContext,type OpenText} from "../chat/context.js";
+import {commitInlineSegment} from "../chat/segments.js";
 
 export const wakeSchema=z.object({schemaVersion:z.literal(1),eventId:z.string().uuid(),taskId:z.string().uuid(),
   expectedVersion:z.number().int().positive(),environment:z.enum(["test","staging","production"])}).strict();
@@ -15,9 +17,9 @@ type Journal=DurableJournal&{getReceipt(operationId:string,attemptNo:number):Pro
 type Price={version:string;inputPerMillionMicros:number;outputPerMillionMicros:number};
 type Permit=(request:{operationId:string;maxCostMicrousd:number;pricingVersion:string})=>Promise<boolean>;
 type Config={environment:Wake["environment"];ownerId:string;slotVersion:string;outputBudget:number;timeoutMs:number;
-  price:Price;limits:BudgetLimits;homologated:boolean};
+  price:Price;limits:BudgetLimits;homologated:boolean;contextBytes?:number;autoContinue?:boolean;openText?:OpenText};
 type Claim={userId:string;conversationId:string;taskId:string;sourceId:string;stepId:string;planId:string;
-  operationId:string;taskFence:number;stepFence:number;worker:string;eventKey:string;text:string;epoch:number};
+  operationId:string;taskFence:number;stepFence:number;worker:string;eventKey:string;text:string|null;contentRef:string|null;sourceSeq:number;resultRef:string|null;epoch:number};
 type Ref={userId:string;operationId:string;attemptNo:number;reservationId:string};
 const sha=(s:string)=>createHash("sha256").update(s,"utf8").digest("hex");
 const stagedSchema=z.object({version:z.literal(1),operationId:z.string().uuid(),reservationId:z.string().uuid(),
@@ -55,47 +57,50 @@ export class ChatExecutor{
       const {rows:[scope]}=await db.query<{conversation_id:string}>(
         "SELECT conversation_id FROM tasks WHERE user_id=$1 AND id=$2 AND kind='CHAT'",[userId,wake.taskId]);
       if(!scope?.conversation_id||!await lockConversation(db,userId,scope.conversation_id))return null;
-      const {rows:[task]}=await db.query<{id:string;source_message_id:string;content_text:string;event_key:string}>(`
-        SELECT t.id,t.source_message_id,m.content_text,o.event_key FROM tasks t
+      const {rows:[task]}=await db.query<{id:string;source_message_id:string;content_text:string|null;content_ref:string|null;seq:number;event_key:string;active_plan_version:number|null;result_ref:string|null}>(`
+        SELECT t.id,t.source_message_id,m.content_text,m.content_ref,m.seq,o.event_key,t.active_plan_version,t.result_ref FROM tasks t
         JOIN messages m ON m.id=t.source_message_id AND m.user_id=t.user_id AND m.conversation_id=t.conversation_id
         JOIN outbox o ON o.aggregate_id=t.id AND o.user_id=t.user_id
         JOIN users u ON u.id=t.user_id
         WHERE t.user_id=$1 AND t.id=$2 AND o.id=$3 AND t.version=$4 AND t.status='QUEUED'
-          AND t.kind='CHAT' AND u.status='ACTIVE' AND m.role='USER' AND m.content_text IS NOT NULL
+          AND t.kind='CHAT' AND u.status='ACTIVE' AND m.role='USER' AND (m.content_text IS NOT NULL OR m.content_ref IS NOT NULL)
           AND t.available_at<=clock_timestamp() AND o.available_at<=clock_timestamp()
           AND t.pause_requested_at IS NULL AND t.cancel_requested_at IS NULL
           AND o.event_type IN ('CHAT_ACCEPTED','CHAT_WAKE')
           AND t.version=CASE WHEN o.event_type='CHAT_ACCEPTED' THEN 1 ELSE (o.payload->>'expectedVersion')::int END
-          AND NOT EXISTS(SELECT 1 FROM operations x WHERE x.user_id=t.user_id AND x.task_id=t.id)
+          AND (NOT EXISTS(SELECT 1 FROM operations x WHERE x.user_id=t.user_id AND x.task_id=t.id)
+            OR (t.reason_code='RESPONSE_CONTINUATION' AND t.result_ref IS NOT NULL
+              AND NOT EXISTS(SELECT 1 FROM operations x WHERE x.user_id=t.user_id AND x.task_id=t.id AND x.status<>'CONFIRMED')
+              AND NOT EXISTS(SELECT 1 FROM steps x WHERE x.user_id=t.user_id AND x.task_id=t.id AND x.status<>'DONE')))
         FOR UPDATE OF t
       `,[userId,wake.taskId,wake.eventId,wake.expectedVersion]);
       if(!task)return null;
-      const worker="aion-chat-"+randomUUID();
+      const worker="aion-chat-"+randomUUID(),planVersion=(task.active_plan_version??0)+1;
       const {rows:[p]}=await db.query<{id:string}>(`
         INSERT INTO plan_versions(user_id,task_id,version_no,objective,expected_result,criteria,dependencies,constraints,hypotheses,
           strategy,alternatives,planned_steps,schema_version,estimated_cost_microusd,review_condition,reason)
-        VALUES($1,$2,1,'Answer accepted message','One validated answer','["response"]','[]','["no external tools"]','[]',
+        VALUES($1,$2,$3,'Answer accepted message','One validated answer','["response"]','[]','["no external tools"]','[]',
           'single cognitive step','[]','["brain"]',1,0,'verify response','F02 chat') RETURNING id
-      `,[userId,task.id]);
+      `,[userId,task.id,planVersion]);
       if(!p)throw Error("PLAN_MISSING");
       const {rows:[s]}=await db.query<{id:string;fence:number}>(`
         INSERT INTO steps(user_id,task_id,plan_version_id,step_key,kind,status,lease_owner,lease_until,fence)
-        VALUES($1,$2,$3,'brain','COGNITIVE','RUNNING',$4,clock_timestamp()+interval '180 seconds',1) RETURNING id,fence
-      `,[userId,task.id,p.id,worker]);
+        VALUES($1,$2,$3,$5,'COGNITIVE','RUNNING',$4,clock_timestamp()+interval '180 seconds',1) RETURNING id,fence
+      `,[userId,task.id,p.id,worker,"brain:"+planVersion]);
       if(!s)throw Error("STEP_MISSING");
       const {rows:[op]}=await db.query<{id:string}>(`
         INSERT INTO operations(user_id,task_id,step_id,tool_id,tool_version,params_hash,risk,status,correlation_key)
         VALUES($1,$2,$3,'brain.generate',1,$4,'LOW','PREPARED',$5) RETURNING id
-      `,[userId,task.id,s.id,sha(JSON.stringify([task.content_text,this.cfg.slotVersion,this.cfg.outputBudget])),"chat:"+task.id+":1"]);
+      `,[userId,task.id,s.id,sha(JSON.stringify([task.content_text,task.content_ref,this.cfg.slotVersion,this.cfg.outputBudget])),"chat:"+task.id+":"+planVersion]);
       if(!op)throw Error("OPERATION_MISSING");
       const {rows:[t]}=await db.query<{fence:number;version:number}>(`
-        UPDATE tasks SET status='RUNNING',active_plan_version=1,lease_owner=$3,lease_until=clock_timestamp()+interval '180 seconds',
+        UPDATE tasks SET status='RUNNING',active_plan_version=$4,lease_owner=$3,lease_until=clock_timestamp()+interval '180 seconds',
           fence=fence+1,version=version+1,updated_at=clock_timestamp() WHERE user_id=$1 AND id=$2 RETURNING fence,version
-      `,[userId,task.id,worker]);
+      `,[userId,task.id,worker,planVersion]);
       if(!t)throw Error("TASK_MISSING");
       await appendConversationEvent(db,{userId,conversationId:scope.conversation_id,eventType:"TASK_RUNNING",entityId:task.id,entityVersion:t.version});
       return {userId,conversationId:scope.conversation_id,taskId:task.id,sourceId:task.source_message_id,stepId:s.id,planId:p.id,
-        operationId:op.id,taskFence:t.fence,stepFence:s.fence,worker,eventKey:task.event_key,text:task.content_text,epoch:control.control_epoch};
+        operationId:op.id,taskFence:t.fence,stepFence:s.fence,worker,eventKey:task.event_key,text:task.content_text,contentRef:task.content_ref,sourceSeq:task.seq,resultRef:task.result_ref,epoch:control.control_epoch};
     });
   }
   private async stage(c:Claim,ref:Ref,result:BrainStepOutput,actualMicrousd:number){
@@ -123,6 +128,7 @@ export class ChatExecutor{
         [c.userId,c.taskId,c.worker,c.taskFence,reason]);
       await db.query("UPDATE steps SET status='WAITING',lease_owner=NULL,lease_until=NULL,version=version+1 WHERE user_id=$1 AND id=$2 AND lease_owner=$3 AND fence=$4 AND status='RUNNING'",
         [c.userId,c.stepId,c.worker,c.stepFence]);
+      if(c.resultRef)await db.query("UPDATE messages SET status='PARTIAL',version=version+1 WHERE user_id=$1 AND id=$2 AND status='STREAMING' AND EXISTS(SELECT 1 FROM tasks WHERE user_id=$1 AND id=$3 AND fence=$4 AND status='BLOCKED')",[c.userId,c.resultRef,c.taskId,c.taskFence]);
     });
   }
   /** A wake is a claim check, never a permission or an arbitrary prompt.
@@ -133,6 +139,16 @@ export class ChatExecutor{
     const c=await this.claim(parsed.data);if(!c)return "STALE" as const;
     let ref:Ref|undefined,authorized=false;
     try{
+      const context=await buildChatContext(this.pool,{userId:c.userId,conversationId:c.conversationId,sourceId:c.sourceId,sourceSeq:c.sourceSeq,
+        text:c.text,contentRef:c.contentRef,maxBytes:this.cfg.contextBytes??24000,openText:this.cfg.openText,continuationMessageId:c.resultRef});
+      await tx(this.pool,async db=>{
+        const {rows:[t]}=await db.query("SELECT id FROM tasks WHERE user_id=$1 AND id=$2 AND status='RUNNING' AND lease_owner=$3 AND fence=$4 AND lease_until>clock_timestamp() FOR UPDATE",[c.userId,c.taskId,c.worker,c.taskFence]);
+        if(!t)throw Error("CONTEXT_LEASE_LOST");
+        const manifest=context.kind==="READY"?{...context.manifest,historyIds:context.historyIds,omitted:context.omitted,lastSegmentNo:context.lastSegmentNo,contextHash:context.contextHash}:context.manifest;
+        await db.query("UPDATE steps SET input_ref=$3 WHERE user_id=$1 AND id=$2 AND fence=$4",[c.userId,c.stepId,JSON.stringify(manifest),c.stepFence]);
+        if(context.kind==="READY")await db.query("UPDATE operations SET params_hash=$3 WHERE user_id=$1 AND id=$2 AND status='PREPARED'",[c.userId,c.operationId,context.contextHash]);
+      });
+      if(context.kind==="CHUNK_REQUIRED"){await this.block(c,"CONTEXT_REQUIRES_CHUNKING");return "BLOCKED" as const;}
       const brain=this.makeBrain(async request=>{
         if(!ref||request.operationId!==c.operationId||request.pricingVersion!==this.cfg.price.version)return false;
         const granted=await this.dispatch.authorize(ref,c,request.maxCostMicrousd,request.pricingVersion);
@@ -140,7 +156,7 @@ export class ChatExecutor{
         return granted;
       });
       const input:BrainStepInput={operationId:c.operationId,modelSlotVersion:this.cfg.slotVersion,
-        inputMessages:[{role:"USER",text:c.text}],tools:[],outputBudgetPerCall:this.cfg.outputBudget,timeoutMs:this.cfg.timeoutMs};
+        inputMessages:context.messages,tools:[],outputBudgetPerCall:this.cfg.outputBudget,timeoutMs:this.cfg.timeoutMs};
       const quote=await brain.estimateMaxCost(input);
       if(!quote)throw Error("PRICE_UNAVAILABLE");
       const hold=await this.controls.reserve({userId:c.userId,operationId:c.operationId,attemptNo:1,quote:quote.maximumMicros,
@@ -171,10 +187,11 @@ export class ChatExecutor{
    * receipt, settle idempotently and commit at most one logical reply. */
   async recover(taskId:string){
     const userId=this.cfg.ownerId;
-    const {rows:[row]}=await this.pool.query<{operation_id:string;reservation_id:string;amount_microusd:string;manifest_ref:string}>(
-      "SELECT o.id AS operation_id,r.id AS reservation_id,r.amount_microusd,c.manifest_ref FROM operations o JOIN budget_reservations r ON r.user_id=o.user_id AND r.operation_id=o.id JOIN checkpoints c ON c.user_id=o.user_id AND c.task_id=o.task_id AND c.step_id=o.step_id WHERE o.user_id=$1 AND o.task_id=$2 AND o.tool_id='brain.generate' AND r.attempt_no=1 AND c.checkpoint_no=1",
+    const {rows:[row]}=await this.pool.query<{operation_id:string;reservation_id:string;amount_microusd:string;manifest_ref:string;plan_version:number;step_status:string}>(
+      "SELECT o.id AS operation_id,r.id AS reservation_id,r.amount_microusd,c.manifest_ref,p.version_no AS plan_version,s.status AS step_status FROM operations o JOIN tasks t ON t.user_id=o.user_id AND t.id=o.task_id JOIN steps s ON s.user_id=o.user_id AND s.id=o.step_id JOIN plan_versions p ON p.user_id=s.user_id AND p.id=s.plan_version_id AND p.version_no=t.active_plan_version JOIN budget_reservations r ON r.user_id=o.user_id AND r.operation_id=o.id JOIN checkpoints c ON c.user_id=o.user_id AND c.task_id=o.task_id AND c.step_id=o.step_id WHERE o.user_id=$1 AND o.task_id=$2 AND o.tool_id='brain.generate' AND r.attempt_no=1 AND c.checkpoint_no=1",
       [userId,taskId]);
     if(!row)return "RECONCILING" as const;
+    if(row.step_status==="DONE")return "ALREADY_COMMITTED" as const;
     const staged=stagedSchema.parse(JSON.parse(row.manifest_ref));
     if(staged.operationId!==row.operation_id||staged.reservationId!==row.reservation_id||staged.result.operationId!==row.operation_id)throw Error("STAGED_SCOPE_MISMATCH");
     const ref={userId,operationId:row.operation_id,attemptNo:1,reservationId:row.reservation_id};
@@ -186,10 +203,10 @@ export class ChatExecutor{
     return tx(this.pool,async db=>{
       const {rows:[scope]}=await db.query<{conversation_id:string}>("SELECT conversation_id FROM tasks WHERE user_id=$1 AND id=$2",[userId,taskId]);
       if(!scope?.conversation_id||!await lockConversation(db,userId,scope.conversation_id))throw Error("CONVERSATION_MISSING");
-      const {rows:[task]}=await db.query<{status:string;source_message_id:string;result_ref:string|null;cancel_requested_at:Date|null;pause_requested_at:Date|null}>(
-        "SELECT status,source_message_id,result_ref,cancel_requested_at,pause_requested_at FROM tasks WHERE user_id=$1 AND id=$2 AND kind='CHAT' FOR UPDATE",[userId,taskId]);
+      const {rows:[task]}=await db.query<{status:string;source_message_id:string;result_ref:string|null;active_plan_version:number;cancel_requested_at:Date|null;pause_requested_at:Date|null}>(
+        "SELECT status,source_message_id,result_ref,active_plan_version,cancel_requested_at,pause_requested_at FROM tasks WHERE user_id=$1 AND id=$2 AND kind='CHAT' FOR UPDATE",[userId,taskId]);
       if(!task)throw Error("TASK_MISSING");
-      if(task.result_ref)return "ALREADY_COMMITTED" as const;
+      if(task.active_plan_version!==row.plan_version||["COMPLETED","PARTIAL","QUEUED"].includes(task.status))return "ALREADY_COMMITTED" as const;
       if(!["RUNNING","RECONCILING"].includes(task.status)||task.cancel_requested_at||task.pause_requested_at)return "RECONCILING" as const;
       const {rows:[proof]}=await db.query<{id:string;step_id:string}>(`
         SELECT o.id,o.step_id FROM operations o JOIN budget_reservations r ON r.operation_id=o.id AND r.user_id=o.user_id
@@ -197,25 +214,55 @@ export class ChatExecutor{
         WHERE o.user_id=$1 AND o.task_id=$2 AND o.id=$3 AND o.status='CONFIRMED' AND r.id=$4 AND r.status='SETTLED' AND c.manifest_ref=$5
       `,[userId,taskId,ref.operationId,ref.reservationId,row.manifest_ref]);
       if(!proof)throw Error("SETTLEMENT_PROOF_REQUIRED");
-      const proposals=staged.result.proposals;
-      const text=proposals.flatMap(p=>p.kind==="RESPONSE"?[p.text]:[]).join("\n");
-      const complete=staged.result.status==="COMPLETE"&&staged.result.finishReason==="STOP"&&
-        proposals.length>0&&proposals.every(p=>p.kind==="RESPONSE"&&p.complete)&&staged.result.toolCalls.length===0&&Boolean(text.trim());
-      const status=complete?"COMPLETED":"PARTIAL";
-      const {rows:[message]}=await db.query<{id:string}>(`
-        INSERT INTO messages(user_id,conversation_id,reply_to_id,role,content_text,status,seq)
-        SELECT $1,$2,$3,'ASSISTANT',$4,$5::varchar,COALESCE(MAX(seq),0)+1 FROM messages WHERE user_id=$1 AND conversation_id=$2
-        RETURNING id
-      `,[userId,scope.conversation_id,task.source_message_id,text||"Resposta não concluída. Consulte o estado da tarefa.",complete?"COMPLETE":"PARTIAL"]);
-      if(!message)throw Error("REPLY_MISSING");
-      const {rows:[updated]}=await db.query<{version:number}>("UPDATE tasks SET status=$3::varchar,reason_code=$4,result_ref=$5,result_version=1,lease_owner=NULL,lease_until=NULL,version=version+1,updated_at=clock_timestamp() WHERE user_id=$1 AND id=$2 RETURNING version",
-        [userId,taskId,status,complete?null:"RESPONSE_REQUIRES_CONTINUATION_OR_REVIEW",message.id]);
+      const proposals=staged.result.proposals,pieces=proposals.flatMap(p=>p.kind==="RESPONSE"?[p.text]:[]);
+      const valid=proposals.length>0&&proposals.every(p=>p.kind==="RESPONSE")&&staged.result.toolCalls.length===0&&pieces.every(p=>p.trim()&&!p.includes(String.fromCharCode(0)));
+      let messageId=task.result_ref,generationId:string,nextNo=1;
+      if(messageId){
+        const {rows:[prior]}=await db.query<{generation_id:string;status:string}>("SELECT generation_id,status FROM messages WHERE user_id=$1 AND id=$2 AND conversation_id=$3 AND reply_to_id=$4 FOR UPDATE",[userId,messageId,scope.conversation_id,task.source_message_id]);
+        if(!prior?.generation_id||prior.status!=="STREAMING")throw Error("CONTINUATION_GENERATION_CHANGED");
+        generationId=prior.generation_id;
+        const {rows:[last]}=await db.query<{segment_no:number}>("SELECT segment_no FROM message_segments WHERE user_id=$1 AND message_id=$2 ORDER BY segment_no DESC LIMIT 1",[userId,messageId]);
+        if(!last)throw Error("CONTINUATION_SEGMENTS_MISSING");nextNo=last.segment_no+1;
+      }else{
+        generationId=randomUUID();
+        const {rows:[m]}=await db.query<{id:string}>(`
+          INSERT INTO messages(user_id,conversation_id,reply_to_id,role,content_text,generation_id,status,seq)
+          SELECT $1,$2,$3,'ASSISTANT',$4,$5,'STREAMING',COALESCE(MAX(seq),0)+1 FROM messages WHERE user_id=$1 AND conversation_id=$2 RETURNING id
+        `,[userId,scope.conversation_id,task.source_message_id,valid?pieces[0]!.slice(0,240):"",generationId]);
+        if(!m)throw Error("REPLY_MISSING");messageId=m.id;
+      }
+      let duplicate=false;
+      if(valid&&nextNo>1){
+        const {rows:[prior]}=await db.query<{content_text:string|null}>("SELECT content_text FROM message_segments WHERE user_id=$1 AND message_id=$2 AND segment_no=$3",[userId,messageId,nextNo-1]);
+        const {rows:[same]}=await db.query<{duplicate:boolean}>("SELECT EXISTS(SELECT 1 FROM message_segments WHERE user_id=$1 AND message_id=$2 AND sha256=ANY($3::text[])) AS duplicate",[userId,messageId,pieces.flatMap(p=>[sha(p),sha("\n"+p)])]);
+        const tail=prior?.content_text?.slice(-128)??"";
+        duplicate=Boolean(same?.duplicate||(tail.length>=32&&pieces[0]!.startsWith(tail)));
+      }
+      if(valid&&!duplicate){
+        for(const piece of pieces){
+          const text=(nextNo===1?"":"\n")+piece;
+          const result=await commitInlineSegment(db,{userId,conversationId:scope.conversation_id,messageId,generationId,segmentNo:nextNo++,text});
+          if(result.kind!=="COMMITTED")throw Error("SEGMENT_COMMIT_CONFLICT");
+        }
+      }
+      const complete=valid&&!duplicate&&staged.result.status==="COMPLETE"&&staged.result.finishReason==="STOP"&&proposals.every(p=>p.kind==="RESPONSE"&&p.complete);
+      const continuing=valid&&!duplicate&&!complete&&staged.result.finishReason==="LENGTH"&&this.cfg.autoContinue===true;
+      const status=complete?"COMPLETED":continuing?"QUEUED":"PARTIAL";
+      const reason=complete?null:continuing?"RESPONSE_CONTINUATION":duplicate?"CONTINUATION_OVERLAP_REVIEW":"RESPONSE_REQUIRES_CONTINUATION_OR_REVIEW";
+      const {rows:[updated]}=await db.query<{version:number}>("UPDATE tasks SET status=$3::varchar,reason_code=$4,result_ref=$5,result_version=COALESCE(result_version,0)+1,lease_owner=NULL,lease_until=NULL,version=version+1,updated_at=clock_timestamp() WHERE user_id=$1 AND id=$2 RETURNING version",
+        [userId,taskId,status,reason,messageId]);
       if(!updated)throw Error("TASK_MISSING");
-      await db.query("UPDATE steps SET status=$3::varchar,output_ref=$4,lease_owner=NULL,lease_until=NULL,version=version+1 WHERE user_id=$1 AND id=$2",
-        [userId,proof.step_id,complete?"DONE":"WAITING",message.id]);
-      await db.query("INSERT INTO inbox_receipts(user_id,event_key,result_ref,processed_at) VALUES($1,$2,$3,clock_timestamp()) ON CONFLICT(event_key) DO NOTHING",[userId,"CHAT_RESULT:"+taskId,message.id]);
-      await appendConversationEvent(db,{userId,conversationId:scope.conversation_id,eventType:complete?"MESSAGE_COMPLETED":"MESSAGE_PARTIAL",entityId:message.id,entityVersion:1});
-      await appendConversationEvent(db,{userId,conversationId:scope.conversation_id,eventType:complete?"TASK_COMPLETED":"TASK_PARTIAL",entityId:taskId,entityVersion:updated.version});
+      await db.query("UPDATE steps SET status='DONE',output_ref=$3,lease_owner=NULL,lease_until=NULL,version=version+1 WHERE user_id=$1 AND id=$2",[userId,proof.step_id,messageId]);
+      const {rows:[projection]}=await db.query<{version:number}>("UPDATE messages SET status=$3::varchar,version=version+1,updated_at=clock_timestamp() WHERE user_id=$1 AND id=$2 RETURNING version",[userId,messageId,complete?"COMPLETE":continuing?"STREAMING":"PARTIAL"]);
+      if(!projection)throw Error("MESSAGE_PROJECTION_MISSING");
+      if(continuing){
+        await db.query("INSERT INTO outbox(user_id,event_type,aggregate_id,event_key,payload) VALUES($1,'CHAT_WAKE',$2,$3,$4::jsonb) ON CONFLICT(event_key) DO NOTHING",[userId,taskId,"CHAT_WAKE:"+taskId+":"+updated.version,JSON.stringify({schemaVersion:1,taskId,expectedVersion:updated.version})]);
+      }else{
+        await db.query("INSERT INTO inbox_receipts(user_id,event_key,result_ref,processed_at) VALUES($1,$2,$3,clock_timestamp()) ON CONFLICT(event_key) DO NOTHING",[userId,"CHAT_RESULT:"+taskId,messageId]);
+        await appendConversationEvent(db,{userId,conversationId:scope.conversation_id,eventType:complete?"MESSAGE_COMPLETED":"MESSAGE_PARTIAL",entityId:messageId,entityVersion:projection.version});
+      }
+      await appendConversationEvent(db,{userId,conversationId:scope.conversation_id,eventType:complete?"TASK_COMPLETED":continuing?"TASK_QUEUED":"TASK_PARTIAL",entityId:taskId,entityVersion:updated.version});
+      if(continuing)return "CONTINUE_QUEUED" as const;
       return status;
     });
   }

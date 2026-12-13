@@ -64,6 +64,6 @@ export async function handleHostedEvent(name:string,data:unknown,env:Record<stri
   }
   if(!wake.success)return "INVALID_EVENT";
   const outcome=await s.executor.consume(wake.data);
-  if(outcome==="COMPLETED"||outcome==="PARTIAL"||outcome==="BLOCKED")await publishHostedQueue(rt,s.ownerId,env);
+  if(outcome==="COMPLETED"||outcome==="PARTIAL"||outcome==="BLOCKED"||outcome==="CONTINUE_QUEUED")await publishHostedQueue(rt,s.ownerId,env);
   return outcome;
 }

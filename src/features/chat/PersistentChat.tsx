@@ -14,6 +14,8 @@ export function PersistentChat({userId,csrfToken}:{userId:string;csrfToken:strin
   const [pending,setPending]=useState<Pending|null>(()=>{try{const s=sessionStorage.getItem(storageKey);return s?JSON.parse(s) as Pending:null;}catch{return null;}});
   const [draft,setDraft]=useState(pending?.text??"");
   const [messages,setMessages]=useState<Message[]>([]);
+  const [segments,setSegments]=useState<Record<string,{generationId:string;text:string;after:number;hasMore:boolean}>>({});
+  const reading=useRef(new Set<string>());
   const [cursor,setCursor]=useState<string|null>(null);
   const [enabled,setEnabled]=useState(false);
   const [busy,setBusy]=useState(false);
@@ -54,11 +56,19 @@ export function PersistentChat({userId,csrfToken}:{userId:string;csrfToken:strin
     finally{flight.current=false;if(mounted.current)setBusy(false);}
   }
   async function expand(m:Message){
+    if(reading.current.has(m.id))return;
+    reading.current.add(m.id);
     try{
+      if(m.generationId){
+        const previous=segments[m.id],after=previous?.generationId===m.generationId?previous.after:0;
+        const page=await api<{kind:string;generationId:string;segments:{segmentNo:number;text:string}[];after:number;hasMore:boolean}>("/api/v1/chat/messages/"+m.id+"/segments?generationId="+encodeURIComponent(m.generationId)+"&after="+after+"&limit=16");
+        if(page.kind!=="PAGE"||page.generationId!==m.generationId)throw Error("GENERATION_CHANGED");
+        setSegments(old=>({...old,[m.id]:{generationId:page.generationId,text:(previous?.generationId===page.generationId?previous.text:"")+page.segments.map(s=>s.text).join(""),after:page.after,hasMore:page.hasMore}}));return;
+      }
       const data=await api<{text:string|null;generationId:string|null;downloadPath?:string}>("/api/v1/chat/messages/"+m.id+"/content");
       if(data.text===null){if(data.downloadPath&&/^\/api\/v1\/artifacts\/[0-9a-f-]{36}\/content$/i.test(data.downloadPath)){window.location.assign(data.downloadPath);return;}setError("O conteúdo segmentado ainda requer leitura dedicada.");return;}
       setMessages(current=>current.map(x=>x.id===m.id?{...x,contentText:data.text,contentDeferred:false}:x));
-    }catch{setError("Não foi possível carregar o conteúdo privado.");}
+    }catch{setError("Não foi possível carregar o conteúdo privado.");}finally{reading.current.delete(m.id);}
   }
   return <section aria-label="Conversa AION" className="w-full text-left rounded-xl border border-slate-700 p-4 space-y-3">
     <p className="text-slate-200">E aí, Barboza! Como posso ajudar hoje?</p>
@@ -67,8 +77,8 @@ export function PersistentChat({userId,csrfToken}:{userId:string;csrfToken:strin
     <div className="flex gap-4"><button type="button" onClick={()=>void load().catch(()=>setError("Histórico indisponível."))}>Atualizar</button>
     {cursor&&<button type="button" onClick={()=>void load(cursor).catch(()=>setError("Página indisponível."))}>Mensagens anteriores</button>}</div>
     <ol aria-label="Histórico" className="max-h-[55vh] overflow-auto space-y-3" aria-live="polite">
-      {messages.map(m=><li key={m.id} className="whitespace-pre-wrap break-words"><strong>{m.role==="USER"?"Você":"A.I.O.N."}: </strong>{m.contentText??m.preview??""}
-        {m.contentDeferred&&<button className="block text-sky-300" type="button" onClick={()=>void expand(m)}>Abrir conteúdo</button>}
+      {messages.map(m=><li key={m.id} className="whitespace-pre-wrap break-words"><strong>{m.role==="USER"?"Você":"A.I.O.N."}: </strong>{segments[m.id]?.generationId===m.generationId?segments[m.id]?.text:m.contentText??m.preview??""}
+        {m.contentDeferred&&(!segments[m.id]||segments[m.id]?.hasMore||m.status==="STREAMING")&&<button className="block text-sky-300" type="button" onClick={()=>void expand(m)}>{segments[m.id]?"Carregar novos segmentos":"Abrir conteúdo"}</button>}
         <small className="block text-slate-400">{m.taskStatus??m.status}</small></li>)}
     </ol>
     <PrivateUploads userId={userId} csrfToken={csrfToken}/>

@@ -6,6 +6,7 @@ import {ChatExecutor} from "./chat-executor.js";
 import {ChatOutbox} from "./outbox.js";
 import {AsyncWorkloadsClient} from "@netlify/async-workloads";
 import {makeSdkWakeSender} from "./netlify-transport.js";
+import {uploadService} from "../storage/upload-http.js";
 export function platformExecutorEnabled(env:Record<string,string|undefined>=process.env){
   return env.APP_ENV==="production"&&env.AION_EXECUTOR_ENABLED==="1"&&env.AION_GATEWAY_HOMOLOGATED==="1"&&
     env.AION_JOURNAL_HOMOLOGATED==="1"&&env.AION_AWL_HOMOLOGATED==="1"&&env.AION_AWL_DEPENDENCIES_REVIEWED==="1";
@@ -27,8 +28,10 @@ export async function composePlatformExecutor(rt:Runtime,ownerId:string,env:Reco
     maxInputTokens:parse("AION_MAX_INPUT_TOKENS"),maxOutputTokens:parse("AION_MAX_OUTPUT_TOKENS")};
   const outputBudget=parse("AION_OUTPUT_BUDGET"),slotVersion="terra:"+price.version;
   if(outputBudget>price.maxOutputTokens)return null;
+  const uploads=env.AION_STORED_TEXT_ENABLED==="1"?uploadService(rt,env):null;
+  if(price.maxInputTokens<8192)return null;
   const executor=new ChatExecutor(rt.authPool,netlifyIndependentJournal(),{environment:"production",ownerId,slotVersion,
-    outputBudget,timeoutMs:120000,price,limits:rt.config.budget,homologated:true},
+    outputBudget,timeoutMs:120000,price,limits:rt.config.budget,homologated:true,contextBytes:price.maxInputTokens-4096,autoContinue:env.AION_CONTINUATION_ENABLED==="1",...(uploads?{openText:(userId:string,id:string)=>uploads.openText(userId,id)}:{})},
     permit=>new NetlifyGatewayBrain({baseUrl,key,modelId:"gpt-6.1-terra",slotVersion,price,homologated:true},permit));
   const client=new AsyncWorkloadsClient({baseUrl:rt.config.appOrigin,apiKey});
   return {executor,outbox:new ChatOutbox(rt.authPool,"production"),send:makeSdkWakeSender(client)};

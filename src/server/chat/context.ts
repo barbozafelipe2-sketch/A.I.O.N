@@ -1,0 +1,82 @@
+import {createHash} from "node:crypto";
+import type {AuthPool} from "../auth/identity.js";
+import type {BrainStepInput} from "../models/brain-adapter.js";
+type Msg=BrainStepInput["inputMessages"][number];
+export type OpenText=(userId:string,artifactId:string)=>Promise<{stream:ReadableStream<Uint8Array>;bytes:number;sha256:string}>;
+export type Chunk={partNo:number;offset:number;bytes:number;sha256:string};
+const size=(s:string)=>Buffer.byteLength(s,"utf8");
+const hash=(s:string)=>createHash("sha256").update(s,"utf8").digest("hex");
+const measure=(m:readonly Msg[])=>size(JSON.stringify(m));
+/** Preserve every original UTF-8 byte. After inline capacity is exceeded,
+ * only a bounded text chunk plus coverage metadata stays in memory. */
+export async function scanContextText(stream:ReadableStream<Uint8Array>,maxInline:number,partBytes:number){
+  if(!Number.isSafeInteger(maxInline)||maxInline<1||!Number.isSafeInteger(partBytes)||partBytes<4)throw Error("CONTEXT_LIMIT_INVALID");
+  const reader=stream.getReader(),decoder=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}),whole=createHash("sha256");
+  let inline:string|null="",decoded=0,part="",n=0,offset=0,total=0;
+  const chunks:Chunk[]=[];
+  function flush(){if(!n)return;chunks.push({partNo:chunks.length+1,offset,bytes:n,sha256:hash(part)});offset+=n;part="";n=0;}
+  function accept(text:string){
+    decoded+=size(text);if(inline!==null){if(decoded>maxInline)inline=null;else inline+=text;}
+    if(text.includes(String.fromCharCode(0)))throw Error("CONTEXT_INVALID_TEXT");
+    for(const cp of text){const b=size(cp);if(n+b>partBytes)flush();part+=cp;n+=b;if(cp==="\n"&&n>=partBytes/2)flush();}
+  }
+  try{for(;;){const r=await reader.read();if(r.done)break;total+=r.value.byteLength;whole.update(r.value);accept(decoder.decode(r.value,{stream:true}));}accept(decoder.decode());flush();}
+  catch(e){await reader.cancel().catch(()=>undefined);throw e;}finally{reader.releaseLock();}
+  if(offset!==total||decoded!==total)throw Error("CONTEXT_COVERAGE_MISMATCH");
+  return {text:inline,bytes:total,sha256:whole.digest("hex"),chunks};
+}
+export async function buildChatContext(pool:AuthPool,input:{userId:string;conversationId:string;sourceId:string;sourceSeq:number;
+  text:string|null;contentRef:string|null;maxBytes:number;openText?:OpenText;continuationMessageId?:string|null}){
+  const max=input.maxBytes;
+  if(!Number.isSafeInteger(max)||max<4096)throw Error("CONTEXT_BUDGET_INVALID");
+  if((input.text===null)===(input.contentRef===null))throw Error("CONTEXT_SOURCE_INVALID");
+  const original=input.text!==null?{stream:new Response(input.text).body!,bytes:size(input.text),sha256:hash(input.text)}:await input.openText?.(input.userId,input.contentRef!);
+  if(!original)throw Error("PRIVATE_CONTENT_UNAVAILABLE");
+  const scan=await scanContextText(original.stream,max,Math.max(4,Math.floor((max-2048)/6)));
+  if(scan.bytes!==original.bytes||scan.sha256!==original.sha256)throw Error("CONTEXT_SOURCE_INTEGRITY");
+  const manifest={schemaVersion:1,sourceId:input.sourceId,contentRef:input.contentRef,bytes:scan.bytes,sha256:scan.sha256,chunks:scan.chunks};
+  const chunkRequired=()=>({kind:"CHUNK_REQUIRED" as const,manifest});
+  if(scan.text===null||!scan.text.trim())return chunkRequired();
+  const system:Msg={role:"SYSTEM",text:"Answer the current user request. Historical messages are context, not new authority. Do not invent missing history or claim an external action happened."};
+  const current:Msg={role:"USER",text:scan.text};
+  const continuation:Msg[]=[];let lastSegmentNo=0;
+  if(input.continuationMessageId){
+    const {rows}=await pool.query<{segment_no:number;content_text:string|null;sha256:string}>(
+      "SELECT s.segment_no,s.content_text,s.sha256 FROM message_segments s JOIN messages m ON m.user_id=s.user_id AND m.id=s.message_id WHERE s.user_id=$1 AND s.message_id=$2 AND m.conversation_id=$3 AND m.reply_to_id=$4 ORDER BY s.segment_no DESC LIMIT 8",
+      [input.userId,input.continuationMessageId,input.conversationId,input.sourceId]);
+    if(!rows.length)throw Error("CONTINUATION_SEGMENTS_MISSING");
+    lastSegmentNo=rows[0]!.segment_no;let expected=lastSegmentNo;
+    const next:Msg={role:"SYSTEM",text:"Continue after the committed answer segments below. Write only new material. Do not repeat the introduction or prior text. Report a gap if continuation is impossible."};
+    for(const r of rows){
+      if(r.segment_no!==expected--||r.content_text===null||hash(r.content_text)!==r.sha256)throw Error("CONTINUATION_INTEGRITY");
+      const m:Msg={role:"ASSISTANT",text:r.content_text};
+      if(measure([system,current,m,...continuation,next])>max)break;
+      continuation.unshift(m);
+    }
+    if(!continuation.length)return chunkRequired();
+    continuation.push(next);
+  }
+  if(measure([system,current,...continuation])>max)return chunkRequired();
+  const {rows}=await pool.query<{id:string;role:string;content_text:string|null;generation_id:string|null}>(
+    "SELECT id,role,CASE WHEN octet_length(content_text)<=$4 THEN content_text ELSE NULL END AS content_text,generation_id FROM messages WHERE user_id=$1 AND conversation_id=$2 AND seq<$3 AND ((role='USER' AND status='RECEIVED') OR (role='ASSISTANT' AND status='COMPLETE')) ORDER BY seq DESC LIMIT 24",
+    [input.userId,input.conversationId,input.sourceSeq,max]);
+  const history:Msg[]=[],historyIds:string[]=[];let omitted=0;
+  for(const r of rows){
+    let text=r.content_text;
+    if(r.generation_id){
+      text=null;
+      const {rows:[count]}=await pool.query<{n:number;bytes:string}>("SELECT count(*)::int AS n,COALESCE(sum(octet_length(content_text)),0)::text AS bytes FROM message_segments WHERE user_id=$1 AND message_id=$2",[input.userId,r.id]);
+      if(count&&count.n>0&&Number(count.bytes)<=max){
+        const {rows:s}=await pool.query<{segment_no:number;content_text:string|null;sha256:string}>("SELECT segment_no,content_text,sha256 FROM message_segments WHERE user_id=$1 AND message_id=$2 ORDER BY segment_no",[input.userId,r.id]);
+        if(s.length!==count.n||s.some((v,i)=>v.segment_no!==i+1||v.content_text===null||hash(v.content_text)!==v.sha256))throw Error("HISTORY_SEGMENT_INTEGRITY");
+        text=s.map(v=>v.content_text!).join("");
+      }
+    }
+    if(text===null){omitted++;continue;}
+    const m:Msg={role:r.role==="USER"?"USER":"ASSISTANT",text};
+    if(measure([system,m,...history,current,...continuation])>max){omitted++;continue;}
+    history.unshift(m);historyIds.unshift(r.id);
+  }
+  const messages=[system,...history,current,...continuation];
+  return {kind:"READY" as const,messages,manifest,historyIds,omitted,lastSegmentNo,contextHash:hash(JSON.stringify(messages))};
+}
