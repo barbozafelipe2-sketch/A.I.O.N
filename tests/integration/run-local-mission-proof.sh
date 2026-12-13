@@ -41,7 +41,7 @@ echo "Mode: REAL local PostgreSQL; deterministic mission/source fixtures; no OAu
 export DATABASE_URL="postgres://postgres:${PGPASSWORD}@127.0.0.1:${port}/aion_mission_smoke"
 export AION_AUTH_DB_TEST=1
 npm run db:migrate
-npm exec -- vitest run --no-file-parallelism tests/integration/phase02-durable.test.ts
+npm exec -- vitest run --no-file-parallelism tests/integration/phase02-durable.test.ts tests/integration/phase02-golden-local.test.ts
 if [ "${1:-}" = "--with-browser" ]; then
   echo "Mode: REAL local Chromium; synthetic session and HTTP responses; not hosted end-to-end."
   node --test tests/integration/project-pane-browser.test.mjs

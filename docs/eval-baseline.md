@@ -60,3 +60,16 @@ Audit patch adds durable read-only daily/monthly budget snapshot and
 rechecks paid/admission flags before any new hosted wake or provider
 permit. These changes require the next CI result; do not count them as
 part of the baseline above. No deployment, model call or provisioning.
+
+### Synthetic golden set added after the audited baseline
+
+Run `bash tests/integration/run-local-mission-proof.sh` for the local
+deterministic fixture matrix on a fresh loopback PostgreSQL database. Cases
+cover Unicode message admission and output, separate input and output rates,
+truncated partial delivery, budget denial before a model effect, replay
+deduplication and cross-account result isolation. The fixture adapter and
+journal are synthetic; only PostgreSQL and the actual chat pipeline are real.
+
+Blueprint **F02-T19 remains BLOCKED** for live model quality, live
+pricing/receipt reconciliation, and real cross-device session verification.
+Passing this local matrix is not a hosted certification or phase closure.
