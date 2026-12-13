@@ -1,3 +1,4 @@
+import {createHistoryMission,readHistoryMission,advanceHistoryMission,InvalidMission} from "../../src/server/missions/history.js";
 import {claimHistory,finishHistory,runVigia,readHistoryResults} from "../../src/server/routines/vigia.js";
 import {historyOperation,historyObjective,historyCriterion} from "../../src/server/routines/history-contract.js";
 import {manageRoutine,RoutineInputError} from "../../src/server/routines/manage.js";
@@ -48,6 +49,56 @@ async function fixture(interval=false,civil=false,history=false){
 }
 describe.runIf(enabled)("Transactional routine admission",()=>{
   afterAll(()=>db.end());
+  it("blocks a mission with a missing persisted dependency",async()=>{
+    const {owner,id}=await fixture();
+    const task=await createHistoryMission(db,owner,{clientRequestId:randomUUID(),objective:"Audit routine history by status",
+      authorizedScope:{routineId:id,read:true}});
+    await db.query("DELETE FROM step_dependencies WHERE task_id=$1",[task]);
+    expect(await advanceHistoryMission(db,owner)).toMatchObject({next:"BLOCKED",reason:"INVALID_GRAPH"});
+    expect(await readHistoryMission(db,owner,task!)).toMatchObject({result:null});
+  });
+  it("persists dependencies, replans on changed counts and verifies a single result",async()=>{
+    const {owner,id}=await fixture();
+    const req={clientRequestId:randomUUID(),objective:"Audit routine history by status",authorizedScope:{routineId:id,read:true}};
+    const create=()=>createHistoryMission(db,owner,req);
+    const [task,duplicate]=await Promise.all([create(),create()]);
+    expect(task).toBeTruthy();
+    expect(task).toBe(duplicate);
+    expect((await db.query("SELECT step_id FROM step_dependencies WHERE task_id=$1",[task])).rows).toHaveLength(2);
+    const run=()=>advanceHistoryMission(db,owner);
+    expect(await run()).toMatchObject({reason:"STEP_COMPLETE"});
+    await claimDue(db,owner,id);
+    expect(await run()).toMatchObject({reason:"STEP_COMPLETE"});
+    expect(await run()).toMatchObject({reason:"REPLAN"});
+    expect(await run()).toMatchObject({reason:"STEP_COMPLETE"});
+    const attempts=await Promise.all([run(),run()]);
+    expect(attempts.filter(a=>a?.next==="COMPLETED")).toHaveLength(1);
+    expect(await readHistoryMission(db,owner,task!)).toMatchObject({status:"COMPLETED",planVersion:2,result:{total:"1"}});
+    expect(await readHistoryMission(db,randomUUID(),task!)).toBeNull();
+    expect(await run()).toBeNull();
+    expect((await db.query(`SELECT e.safe_metadata AS result FROM tasks t JOIN audit_events e ON e.id::text=t.result_ref
+      WHERE t.id=$1 AND t.active_plan_version=2`,[task])).rows).toMatchObject([{result:{total:"1",groups:{QUEUED:"1"},
+        receipts:[{status:"PASS"},{status:"PASS"}]}}]);
+    expect((await db.query("SELECT id FROM checkpoints WHERE task_id=$1",[task])).rows).toHaveLength(5);
+  });
+  it("rejects foreign scopes, paid actions and pauses, then blocks after a second drift",async()=>{
+    const {owner,id}=await fixture();
+    const req={clientRequestId:randomUUID(),objective:"Audit routine history by status",authorizedScope:{routineId:id,read:true}};
+    expect(await createHistoryMission(db,randomUUID(),req)).toBeNull();
+    await expect(createHistoryMission(db,owner,{...req,requestedBudgetMicrousd:1})).rejects.toBeInstanceOf(InvalidMission);
+    const task=await createHistoryMission(db,owner,req);
+    const run=()=>advanceHistoryMission(db,owner);
+    await db.query("UPDATE tasks SET pause_requested_at=now() WHERE id=$1",[task]);
+    expect(await run()).toBeNull();
+    await db.query("UPDATE tasks SET pause_requested_at=NULL WHERE id=$1",[task]);
+    await run();await run();
+    await claimDue(db,owner,id);
+    expect((await run())?.reason).toBe("REPLAN");
+    await run();
+    await db.query("UPDATE occurrences SET status='BLOCKED' WHERE routine_id=$1",[id]);
+    expect((await run())?.next).toBe("BLOCKED");
+    expect((await db.query("SELECT result_ref FROM tasks WHERE id=$1",[task])).rows).toEqual([{result_ref:null}]);
+  });
   it("runs an approved API draft and returns its count only to the owner",async()=>{
     const {owner}=await fixture();
     const draft={clientRequestId:randomUUID(),confirmScope:true,name:"Count",spec:{

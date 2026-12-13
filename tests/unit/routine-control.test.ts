@@ -61,3 +61,14 @@ it("requires session, CSRF and fresh reauthentication before approving a draft",
   signedIn(Date.now());
   expect((await manage(request(token))).status).toBe(400);
 });
+
+it("requires session and CSRF before mission creation and rejects unspecified objectives",async()=>{
+  const {default:handle}=await import("../../netlify/functions/mission-history.js");
+  const send=(csrf:string)=>handle(new Request("https://example.test/api/v1/missions",
+    {method:"POST",headers:{"x-csrf-token":csrf},body:"{}"}));
+  mocks.auth.mockResolvedValue({response:new Response(null,{status:401})});
+  expect((await send(token)).status).toBe(401);
+  signedIn(null);
+  expect((await send("invalid")).status).toBe(403);
+  expect((await send(token)).status).toBe(400);
+});
