@@ -1,4 +1,4 @@
-name: Evaluate safe Async Workloads security updates
+name: Evaluate audit-recommended Async Workloads version
 on:
   push:
     branches: [main]
@@ -14,24 +14,24 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - name: Evaluate npm audit without force or lifecycle scripts
+      - name: Resolve and test audit-recommended candidate
         run: |
           cp package-lock.json /tmp/aion-before-lock.json
-          cp package.json /tmp/aion-before-package.json
-          npm audit --omit=dev --json > /tmp/aion-audit-before.json || true
-          npm audit fix --package-lock-only --ignore-scripts --no-fund --registry=https://registry.npmjs.org || true
-          npm audit --omit=dev --json > /tmp/aion-audit-after.json || true
+          npm install --package-lock-only --ignore-scripts --save-exact --no-audit --no-fund --registry=https://registry.npmjs.org @netlify/async-workloads@0.0.92
+          npm audit --omit=dev --json > /tmp/aion-audit-candidate.json || true
           node --input-type=module <<'JS'
           import fs from 'node:fs';
           const read=p=>JSON.parse(fs.readFileSync(p,'utf8'));
-          const before=read('/tmp/aion-before-lock.json'),after=read('package-lock.json');
-          const a=read('/tmp/aion-audit-before.json'),b=read('/tmp/aion-audit-after.json');
-          console.log('AION_BEFORE '+JSON.stringify(a.metadata?.vulnerabilities??{unavailable:true}));
-          console.log('AION_AFTER '+JSON.stringify(b.metadata?.vulnerabilities??{unavailable:true}));
-          for(const [name,v] of Object.entries(b.vulnerabilities??{}).filter(([,v])=>['high','critical'].includes(v.severity))) console.log('AION_REMAIN '+JSON.stringify({name,severity:v.severity,direct:v.isDirect,via:v.via.map(x=>typeof x==='string'?x:{name:x.name,title:x.title,range:x.range,url:x.url}),fixAvailable:v.fixAvailable}));
+          const before=read('/tmp/aion-before-lock.json'),after=read('package-lock.json'),a=read('/tmp/aion-audit-candidate.json');
+          console.log('AION_CANDIDATE '+JSON.stringify(a.metadata?.vulnerabilities??{unavailable:true}));
+          for(const [name,v] of Object.entries(a.vulnerabilities??{}).filter(([,v])=>['high','critical'].includes(v.severity))) console.log('AION_REMAIN '+JSON.stringify({name,severity:v.severity,direct:v.isDirect,fixAvailable:v.fixAvailable}));
           const changed=Object.fromEntries(Object.entries(after.packages).filter(([k,v])=>JSON.stringify(v)!==JSON.stringify(before.packages[k])));
           const removed=Object.keys(before.packages).filter(k=>!(k in after.packages));
-          const out=Buffer.from(JSON.stringify({pkg:read('package.json'),changed,removed,before:a.metadata?.vulnerabilities,after:b.metadata?.vulnerabilities})).toString('base64');
-          for(let i=0;i<out.length;i+=3000)console.log('AION_FIX_CHUNK '+String(i/3000)+' '+out.slice(i,i+3000));
-          console.log('AION_FIX_END '+Math.ceil(out.length/3000));
+          const out=Buffer.from(JSON.stringify({pkg:read('package.json'),changed,removed,audit:a.metadata?.vulnerabilities})).toString('base64');
+          for(let i=0;i<out.length;i+=3000)console.log('AION_CANDIDATE_CHUNK '+String(i/3000)+' '+out.slice(i,i+3000));
+          console.log('AION_CANDIDATE_END '+Math.ceil(out.length/3000));
           JS
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run typecheck
+          npm run test
+          npm run build
