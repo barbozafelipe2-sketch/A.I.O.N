@@ -1,4 +1,4 @@
-import {readProjectHistoryText} from "./history-download.js";
+import {exportLoadedProjectHistory,readProjectHistoryText} from "./history-download.js";
 import {PersistentChat} from "../chat/PersistentChat.js";
 import {useEffect,useRef,useState,type FormEvent} from "react";
 import {z} from "zod";
@@ -139,17 +139,32 @@ function ProjectHistory({project}:{project:Project}){
   const [open,setOpen]=useState<{id:string;text:string}>(),[busy,setBusy]=useState<string|null>(null),[notice,setNotice]=useState("");
   const flight=useRef<AbortController|null>(null);
   useEffect(()=>()=>flight.current?.abort(),[]);
+  function saveLocal(text:string,suffix:string){
+    const url=URL.createObjectURL(new Blob([text],{type:"text/plain;charset=utf-8"}));
+    const link=document.createElement("a");link.href=url;link.download="aion-projeto-"+project.id.slice(0,8)+"-"+suffix+".txt";
+    document.body.append(link);link.click();link.remove();window.setTimeout(()=>URL.revokeObjectURL(url),1000);
+  }
+  async function exportLoaded(){
+    if(flight.current)return;
+    const items=state.items.slice(-25).flatMap(m=>m.bodyKind&&m.version?
+      [{seq:m.seq,role:m.role,item:{id:m.id,version:m.version,bodyKind:m.bodyKind,generationId:m.generationId??null}}]:[]);
+    if(!items.length)return;
+    const controller=new AbortController();flight.current=controller;setBusy("batch");setNotice("");
+    try{
+      const text=await exportLoadedProjectHistory(project.id,items,controller.signal);
+      if(!controller.signal.aborted)saveLocal(text,"recentes");
+    }catch{
+      if(!controller.signal.aborted)setNotice("Não consegui verificar todas as mensagens selecionadas ou o total excedeu 16 MiB. Nenhum arquivo parcial foi salvo.");
+    }finally{if(flight.current===controller){flight.current=null;if(!controller.signal.aborted)setBusy(null);}}
+  }
   async function access(message:z.infer<typeof messageSchema>,download:boolean){
     if(flight.current||!message.bodyKind||!message.version)return;
     const controller=new AbortController();flight.current=controller;setBusy(message.id);setNotice("");setOpen(undefined);
     try{
       const text=await readProjectHistoryText(project.id,{id:message.id,version:message.version,bodyKind:message.bodyKind,generationId:message.generationId??null},controller.signal);
       if(controller.signal.aborted)return;
-      if(download){
-        const url=URL.createObjectURL(new Blob([text],{type:"text/plain;charset=utf-8"}));
-        const link=document.createElement("a");link.href=url;link.download="aion-projeto-"+project.id.slice(0,8)+"-"+message.id.slice(0,8)+".txt";
-        document.body.append(link);link.click();link.remove();window.setTimeout(()=>URL.revokeObjectURL(url),1000);
-      }else if(text.length>256000)setNotice("A mensagem completa é grande demais para abrir na tela. Use Baixar texto.");
+      if(download)saveLocal(text,message.id.slice(0,8));
+      else if(text.length>256000)setNotice("A mensagem completa é grande demais para abrir na tela. Use Baixar texto.");
       else setOpen({id:message.id,text});
     }catch(error){
       if(!controller.signal.aborted)setNotice(error instanceof Error&&error.message==="HISTORY_EXPORT_LIMIT"?
@@ -159,7 +174,9 @@ function ProjectHistory({project}:{project:Project}){
   }
   return <section aria-labelledby="project-history-heading" className="mt-5 border-t border-slate-600 pt-4">
     <h3 id="project-history-heading" className="font-semibold">Histórico de {project.name}</h3>
-    <p className="text-sm text-slate-300">Somente leitura. O download local inclui apenas a mensagem escolhida.</p>
+    <p className="text-sm text-slate-300">Somente leitura. Baixe uma mensagem ou até as 25 mais recentes já carregadas neste projeto.</p>
+    {state.status==="ready"&&state.items.some(m=>m.bodyKind&&m.version)&&<button type="button" className={secondary}
+      disabled={busy!==null} onClick={()=>void exportLoaded()}>{busy==="batch"?"Verificando exportação…":"Baixar mensagens recentes"}</button>}
     {notice&&<p role="status" className="text-amber-300">{notice}</p>}
     {state.status==="loading"&&<p role="status">Carregando histórico…</p>}
     {state.status==="disabled"&&<p role="status">Histórico indisponível para este projeto.</p>}

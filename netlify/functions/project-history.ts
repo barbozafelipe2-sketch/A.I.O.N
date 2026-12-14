@@ -85,7 +85,7 @@ export function createProjectHistoryHttp({enabled=()=>process.env.AION_PROJECTS_
       const seqData=Buffer.alloc(4);seqData.writeUInt32BE(oldest.seq);
       nextCursor=Buffer.concat([seqData,tag(oldest.seq)]).toString("base64url");
     }
-    return ok({projectId,items:items.reverse(),nextCursor},requestId);
+    return ok({projectId,items:items.reverse(),nextCursor},requestId,{"cache-control":"private, no-store"});
   });
 }
 export default createProjectHistoryHttp();

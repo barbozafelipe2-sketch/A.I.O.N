@@ -75,3 +75,27 @@ export async function readProjectHistoryText(projectIdRaw:string,itemRaw:History
   if(signal.aborted)throw Error("HISTORY_SCOPE_LOST");
   return text;
 }
+
+/** Export one bounded, explicitly selected slice of loaded project history.
+ * Browser-local, no partial file, and revalidate every message before delivery. */
+export async function exportLoadedProjectHistory(projectRaw:string,items:readonly {
+  item: HistoryReference; seq:number; role:"USER"|"ASSISTANT";
+}[],signal:AbortSignal,request=fetch){
+  const project=uuid.parse(projectRaw);
+  if(!items.length||items.length>25)throw Error("HISTORY_EXPORT_LIMIT");
+  const refs=items.map(row=>({item:meta.shape.data.shape.item.parse(row.item),
+    seq:z.number().int().positive().parse(row.seq),role:z.enum(["USER","ASSISTANT"]).parse(row.role)})).sort((a,b)=>a.seq-b.seq);
+  if(new Set(refs.map(row=>row.seq)).size!==refs.length||new Set(refs.map(row=>row.item.id)).size!==refs.length)
+    throw Error("HISTORY_REFERENCE_CHANGED");
+  let bytes=0;const parts:string[]=[];
+  for(const row of refs){
+    const text=await readProjectHistoryText(project,row.item,signal,request);
+    const part="["+row.seq+"] "+(row.role==="USER"?"Você":"A.I.O.N.")+"\n"+text+"\n\n";
+    bytes+=digestEncoder.encode(part).byteLength;
+    if(bytes>ceiling)throw Error("HISTORY_EXPORT_LIMIT");
+    parts.push(part);
+  }
+  for(const row of refs)await verifiedMetadata(project,row.item,request,signal);
+  if(signal.aborted)throw Error("HISTORY_SCOPE_LOST");
+  return parts.join("");
+}
