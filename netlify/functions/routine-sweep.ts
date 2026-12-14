@@ -5,16 +5,23 @@ import {runLocalTick} from "../../src/server/routines/tick.js";
 
 export default async function routineSweep(){
   if(process.env.AION_ROUTINE_SWEEP_ENABLED!=="1") return;
+  // An isolated pilot is never eligible for the ordinary scheduler, even
+  // after disabling the pilot or losing the independent database binding.
+  const pilotSite=process.env.SITE_NAME==="aion-f04-pilot" ||
+    process.env.AION_F04_PRIVATE_PILOT_ENABLED!==undefined ||
+    process.env.AION_F04_PILOT_SITE_ID!==undefined ||
+    process.env.AION_F04_PILOT_DATABASE_NAME!==undefined;
   const {authPool,config}=getRuntime();
-  if(!authPool || !config.ownerGoogleSub) throw Error("ROUTINE_STORAGE_UNAVAILABLE");
-  const pilot=await privateRoutinePilotReady(authPool,config.ownerGoogleSub);
-  if(pilot){
+  if(pilotSite){
+    if(!authPool || !config.ownerGoogleSub ||
+      !await privateRoutinePilotReady(authPool,config.ownerGoogleSub)) return;
     // Do not run non-pilot mission types in this disposable project.
     await runLocalTick(authPool,config.ownerGoogleSub,{
       routines:true,missions:false,localConditions:true,localCoalescing:true,
     });
     return;
   }
+  if(!authPool || !config.ownerGoogleSub) throw Error("ROUTINE_STORAGE_UNAVAILABLE");
   await runLocalTick(authPool,config.ownerGoogleSub,{
     routines:process.env.AION_ROUTINE_WORKER_ENABLED==="1",
     missions:process.env.AION_HISTORY_MISSIONS_ENABLED==="1"

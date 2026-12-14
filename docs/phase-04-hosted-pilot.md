@@ -1,7 +1,7 @@
 # Phase 04: private hosted pilot procedure
 
-Status: prepared in code only. No separate Netlify site or database has been
-created or published for this procedure. Do not run it without owner approval.
+Status: separate project and database provisioned. No pilot deploy or hosted
+proof has been recorded. This procedure does not authorize another deploy.
 
 A scheduled function runs automatically only on a published Netlify deploy,
 not on a Deploy Preview or branch deploy. Use a separate, access-controlled
@@ -12,6 +12,13 @@ and the mission runner are not part of this pilot.
 The deployment must have the following Functions-scope configuration, limited
 to the isolated project. Keep all production settings unchanged.
 
+- APP_ENV=staging and AION_AUTH_DB_ENABLED=1 in the actual Functions runtime
+  context for the isolated site's published deploy, not only in netlify.toml.
+- APP_ORIGIN, SESSION_SECRET, OWNER_GOOGLE_SUB, GOOGLE_CLIENT_ID and
+  GOOGLE_CLIENT_SECRET belong to the isolated app and its authorized OAuth setup.
+- Confirm the actual connection used by the app points to the isolated database.
+  DATABASE_URL overrides NETLIFY_DB_URL when both are set. Verify the resulting
+  name, marker and applied schema without printing credentials.
 - AION_F04_PRIVATE_PILOT_ENABLED=1
 - AION_ROUTINE_SWEEP_ENABLED=1 and AION_ROUTINE_WORKER_ENABLED=1
 - AION_F04_PILOT_SITE_ID: the isolated project's immutable Netlify SITE_ID
@@ -31,9 +38,15 @@ Create a source routine and a condition, plus a small coalescing fixture.
 Record IDs and local/UTC expected times, close all app sessions on the device
 without revoking the grants, wait through the scheduled function, then return
 from a second device. Confirm one occurrence, one receipt and no duplicate on
-the next tick. Label simulated outages separately. Disable the isolated pilot
-and confirm dispatch stops before any cleanup; do not delete anything without
-separate authorization.
+the next tick. Label simulated outages separately. Use the native 15-minute
+schedule, not Run now, for the unattended proof.
+
+Before publishing, confirm that an isolated database administrator can clear
+the database marker with no redeploy. The next pilot tick must do no work,
+even if ordinary worker flag values are on. This stops new tick work; allow any
+already-started tick to finish before cleanup. After revocation, verify the
+next native tick created no new occurrences or receipts. Do not delete anything
+without separate authorization.
 
 References: [Netlify runtime environment](https://docs.netlify.com/build/functions/environment-variables/)
 and [Netlify scheduled functions](https://docs.netlify.com/build/functions/scheduled-functions/).
