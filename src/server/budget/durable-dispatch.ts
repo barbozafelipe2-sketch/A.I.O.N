@@ -1,3 +1,4 @@
+import {validBudgetIntentBuckets} from "./postgres-controls.js";
 import type {AuthClient,AuthPool} from "../auth/identity.js";
 import {validLateReceipt,verifyEntryHash,type DurableJournal,type JournalEntry} from "../journal/journal.js";
 type Journal=DurableJournal&{getReceipt(operationId:string,attemptNo:number):Promise<JournalEntry|null>};
@@ -140,8 +141,8 @@ export class DurableDispatch{
       }
       if((usesBrain&&brain?.owner!==op.id)||!["DISPATCHING","UNCERTAIN"].includes(op.status))throw Error("NOT_IN_FLIGHT");
       const {rows:[intent]}=await db.query<{safe_metadata:{bucketIds:string[];amount:number}}>("SELECT safe_metadata FROM audit_events WHERE user_id=$1 AND resource_id=$2 AND event_type='BUDGET_INTENT'",[ref.userId,ref.reservationId]);
-      const ids=intent?.safe_metadata.bucketIds;
-      if(!ids||ids.length<2||ids.length>3||new Set(ids).size!==ids.length||intent.safe_metadata.amount!==receipt.maxCostMicrousd)throw Error("BUDGET_INTENT_MISSING");
+      const ids=intent?.safe_metadata?.bucketIds;
+      if(!validBudgetIntentBuckets(ids)||intent?.safe_metadata?.amount!==receipt.maxCostMicrousd)throw Error("BUDGET_INTENT_MISSING");
       // Lock original buckets before locking the reservation.
       for(const id of ids){
         const {rows}=await db.query("SELECT id FROM budget_buckets WHERE user_id=$1 AND id=$2 FOR UPDATE",[ref.userId,id]);

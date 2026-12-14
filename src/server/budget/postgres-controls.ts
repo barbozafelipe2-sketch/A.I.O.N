@@ -8,6 +8,11 @@ async function tx<T>(pool:AuthPool,fn:(db:AuthClient)=>Promise<T>):Promise<T>{
   const db=await pool.connect();try{await db.query("BEGIN");const result=await fn(db);await db.query("COMMIT");return result;}
   catch(e){await db.query("ROLLBACK").catch(()=>undefined);throw e;}finally{db.release();}
 }
+/** A held reservation must name the daily/monthly buckets, and optionally its mission bucket. */
+export function validBudgetIntentBuckets(value:unknown):value is string[]{
+  return Array.isArray(value)&&value.length>=2&&value.length<=3&&
+    value.every(id=>typeof id==="string"&&id.length>0)&&new Set(value).size===value.length;
+}
 function amount(n:number){if(!Number.isSafeInteger(n)||n<0)throw Error("INVALID_AMOUNT");return n;}
 async function lockControl(db:AuthClient,userId:string){
   await db.query("INSERT INTO system_controls(user_id,dispatch_enabled,changed_by) VALUES($1,false,'bootstrap') ON CONFLICT(user_id) DO NOTHING",[userId]);
@@ -109,7 +114,7 @@ export async function releaseLockedHold(db:AuthClient,userId:string,reservationI
       await db.query("SELECT id FROM steps WHERE user_id=$1 AND id=$2 AND task_id=$3 FOR UPDATE",[userId,op.step_id,op.task_id]);
       await db.query("SELECT id FROM operations WHERE user_id=$1 AND id=$2 FOR UPDATE",[userId,r.operation_id]);
       const {rows:[receipt]}=await db.query<{safe_metadata:{bucketIds:string[]}}>("SELECT safe_metadata FROM audit_events WHERE user_id=$1 AND resource_id=$2 AND event_type='BUDGET_INTENT'",[userId,r.id]);
-      if(!receipt||!Array.isArray(receipt.safe_metadata.bucketIds)||receipt.safe_metadata.bucketIds.length<2)throw Error("INTENT_MISSING");
+      if(!receipt||!validBudgetIntentBuckets(receipt.safe_metadata?.bucketIds))throw Error("INTENT_MISSING");
       for(const id of receipt.safe_metadata.bucketIds){
         const {rows}=await db.query("UPDATE budget_buckets SET reserved_microusd=reserved_microusd-$3,version=version+1 WHERE user_id=$1 AND id=$2 AND reserved_microusd>=$3 RETURNING id",[userId,id,r.amount_microusd]);
         if(rows.length!==1)throw Error("BUCKET_MISMATCH");
