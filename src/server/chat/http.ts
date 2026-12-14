@@ -12,7 +12,7 @@ import { readConversationEvents } from "./events.js";
 import { readChatSegments } from "./segments.js";
 import { uploadService } from "../storage/upload-http.js";
 import {publishHostedQueue} from "../queue/hosted-queue.js";
-import {paidExecutionEnabled} from "../queue/platform-executor.js";
+import {paidExecutionEnabled,readPlatformExecutorConfig} from "../queue/platform-executor.js";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function numberParam(params: URLSearchParams, key: string, fallback: number, min: number, max: number) {
@@ -38,14 +38,26 @@ export async function chatHttp(req: Request, waitUntil?: (work:Promise<unknown>)
   const projectId=projectRaw?.toLowerCase()??null;
   if(projectId&&(process.env.AION_PROJECTS_ENABLED!=="1"||!(await pool.query("SELECT id FROM projects WHERE user_id=$1 AND id=$2 AND status='ACTIVE'",[userId,projectId])).rows.length))
     return fail(404,"NOT_FOUND","project unavailable",false,requestId);
+  const readAdmissionState=async()=>{
+    if(projectId&&!projectChatEnabled())return "PROJECT_CHAT_NOT_ENABLED" as const;
+    if(rt.config.appEnv!=="production"||!readPlatformExecutorConfig(rt.config.modelBrainId))
+      return "CHAT_RUNTIME_PENDING" as const;
+    if(!paidExecutionEnabled())return "CHAT_NOT_HOMOLOGATED" as const;
+    try{
+      const {rows:[control]}=await pool.query<{dispatch_enabled:boolean}>(
+        "SELECT dispatch_enabled FROM system_controls WHERE user_id=$1",[userId]);
+      return control?.dispatch_enabled?"READY" as const:"DISPATCH_PAUSED" as const;
+    }catch{return "CHAT_RUNTIME_PENDING" as const;}
+  };
   if (req.method === "POST") {
     const revision=path.match(/^\/api\/v1\/chat\/messages\/([^/]+)\/(revisions|regenerate)$/);
     if(path!=="/api/v1/chat/messages"&&(!revision||!uuid.test(revision[1]!)))return fail(405,"METHOD_NOT_ALLOWED","GET required",false,requestId);
     if (!verifyCsrfToken(rt.config.sessionSecret,session.id,req.headers.get("x-csrf-token"))) {
       return fail(403,"CSRF_INVALID","invalid CSRF token",false,requestId);
     }
-    // Admission can only be enabled after real executor/provider homologation.
-    if (!paidExecutionEnabled()) return fail(503,"CHAT_NOT_HOMOLOGATED","chat execution is not enabled",true,requestId);
+    // Refuse rather than accepting a message the configured worker cannot send.
+    const admission=await readAdmissionState();
+    if(admission!=="READY")return fail(503,admission,"chat execution is not enabled",true,requestId);
     const externalReadSession=externalChatReadsEnabled()&&!projectId&&!revision&&req.headers.get('origin')===rt.config.appOrigin&&hasRecentReauth(session,Date.now())&&session.reauthenticatedAt!==null?{id:session.id,expiresAt:session.reauthenticatedAt+REAUTH_WINDOW_MS}:undefined;
     const deps={pool,externalReadSession,allowProjectChat:projectChatEnabled(),...(revision||projectId?{expectedProjectId:projectId}:{}),allowStoredText:process.env.AION_STORED_TEXT_ENABLED==="1"&&Boolean(uploadService(rt)),authenticate:async()=>({userId,csrfValid:true})};
     const response=revision?await makeChatRevision(deps)(req,revision[1]!,revision[2]==="revisions"?"EDIT":"REGENERATE"):await makeChatAdmission(deps)(req);
@@ -62,7 +74,8 @@ export async function chatHttp(req: Request, waitUntil?: (work:Promise<unknown>)
     const response = await makeChatHistory({db:pool,cursorKey,projectId,authenticate:async()=>({userId})})(req);
     const data = await response.json() as {code?:string};
     if (response.status!==200) return fail(response.status,data.code??"HISTORY_UNAVAILABLE","history unavailable",response.status>=500,requestId);
-    return ok({...data,admissionEnabled:paidExecutionEnabled()&&(!projectId||projectChatEnabled()),storedTextEnabled:!projectId&&process.env.AION_STORED_TEXT_ENABLED==="1"&&Boolean(uploadService(rt))},requestId);
+    const admissionState=await readAdmissionState();
+    return ok({...data,admissionEnabled:admissionState==="READY",admissionState,canActivateDispatch:!projectId&&admissionState==="DISPATCH_PAUSED"&&hasRecentReauth(session,Date.now()),storedTextEnabled:!projectId&&process.env.AION_STORED_TEXT_ENABLED==="1"&&Boolean(uploadService(rt))},requestId);
   }
   if (path === "/api/v1/chat/events") {
     const after=numberParam(url.searchParams,"after",0,0,2147483647);

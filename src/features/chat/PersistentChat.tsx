@@ -6,7 +6,7 @@ import {buildGreeting,markGreetingShown,shouldShowGreeting} from "./greeting.js"
 import {createSpeechPlayer,isSpeechSynthesisSupported} from "../voice/speech-synthesis.js";
 import {appendTranscript,createSpeechSession,isSpeechRecognitionSupported,type SpeechSession} from "../voice/speech-recognition.js";
 type Message={id:string;seq:number;version:number;role:string;status:string;preview:string|null;contentText:string|null;contentDeferred:boolean;generationId?:string|null;taskStatus?:string|null;taskReason?:string|null;revisionOfId?:string|null;superseded?:boolean;replyToId?:string|null};
-type History={conversationId:string|null;messages:Message[];nextCursor:string|null;admissionEnabled:boolean;storedTextEnabled?:boolean};
+type History={conversationId:string|null;messages:Message[];nextCursor:string|null;admissionEnabled:boolean;admissionState?:string;canActivateDispatch?:boolean;storedTextEnabled?:boolean};
 type Pending={clientMessageId:string;text:string};
 async function api<T>(path:string,init?:RequestInit):Promise<T>{
   const res=await fetch(path,{credentials:"same-origin",cache:"no-store",...init});
@@ -24,6 +24,8 @@ export function PersistentChat({userId,csrfToken,preferredName,searchEnabled,exp
   const reading=useRef(new Set<string>());
   const [cursor,setCursor]=useState<string|null>(null);
   const [enabled,setEnabled]=useState(false),[storedEnabled,setStoredEnabled]=useState(false);
+  const [admission,setAdmission]=useState<{state?:string;canActivate?:boolean}>({});
+  const activationId=useRef<string|null>(null);
   const [busy,setBusy]=useState(false);
   const [edit,setEdit]=useState<{id:string;version:number;text:string}|null>(null);
   const revisionIds=useRef(new Map<string,string>());
@@ -55,7 +57,7 @@ export function PersistentChat({userId,csrfToken,preferredName,searchEnabled,exp
         return [...byId.values()].sort((a,b)=>a.seq-b.seq);
       });
       if(older||messages.length===0)setCursor(data.nextCursor);
-      if(sequence!==null){setEnabled(data.admissionEnabled);setStoredEnabled(Boolean(data.storedTextEnabled));setHistoryStatus("ready");}
+      if(sequence!==null){setEnabled(data.admissionEnabled);setAdmission({state:data.admissionState,canActivate:data.canActivateDispatch});setStoredEnabled(Boolean(data.storedTextEnabled));setHistoryStatus("ready");}
       setError("");
     }catch(e){
       if(!mounted.current||(sequence!==null&&sequence!==latestHistory.current))return;
@@ -67,10 +69,25 @@ export function PersistentChat({userId,csrfToken,preferredName,searchEnabled,exp
   useEffect(()=>{mounted.current=true;void initial.current().catch(()=>{if(mounted.current)setError("Histórico indisponível. Tente novamente.");});return()=>{mounted.current=false;};},[]);
   const outstanding=messages.some(m=>m.role==="USER"&&["QUEUED","RUNNING","RECONCILING","RETRY_SCHEDULED"].includes(m.taskStatus??""));
   useEffect(()=>{
-    if(!outstanding||!enabled)return;
+    if(!outstanding)return;
     const timer=setInterval(()=>{if(document.visibilityState==="visible")void initial.current().catch(()=>{});},15000);
     return()=>clearInterval(timer);
-  },[outstanding,enabled]);
+  },[outstanding]);
+  async function activateDispatch(){
+    if(projectId||!admission.canActivate||flight.current)return;
+    flight.current=true;setBusy(true);
+    activationId.current??=crypto.randomUUID();
+    try{
+      await api("/api/v1/control/dispatch",{method:"POST",headers:{"content-type":"application/json","x-csrf-token":csrfToken},
+        body:JSON.stringify({enabled:true,clientRequestId:activationId.current,reason:"Owner enabled dispatch from chat"})});
+      activationId.current=null;
+      await load();
+    }catch(e){
+      if(mounted.current)setError(e instanceof Error&&e.message==="RECONCILIATION_REQUIRED"
+        ?"Há uma execução anterior com resultado não confirmado. Resolva-a antes de retomar."
+        :"Não consegui retomar a execução. Verifique a sessão e tente novamente.");
+    }finally{flight.current=false;if(mounted.current)setBusy(false);}
+  }
   async function submit(e:FormEvent<HTMLFormElement>){
     e.preventDefault();if(!enabled||flight.current||!draft.trim())return;
     const p=pending?.text===draft?pending:{text:draft,clientMessageId:crypto.randomUUID()};
@@ -157,7 +174,15 @@ export function PersistentChat({userId,csrfToken,preferredName,searchEnabled,exp
   return <section aria-label="Conversa AION" className="conversation">
     {historyStatus==="loading"&&<p role="status">Consultando o histórico privado…</p>}
     {historyStatus==="unavailable"&&<p role="status" className="text-amber-300">Não foi possível confirmar o acesso ao histórico agora. O envio está pausado.</p>}
-    {historyStatus==="ready"&&!enabled&&<p role="status" className="text-amber-300">Histórico disponível em modo somente leitura. O envio ainda não está habilitado.</p>}
+    {historyStatus==="ready"&&!enabled&&<div className="text-amber-300"><p role="status">{
+      admission.state==="DISPATCH_PAUSED"?"A execução está pausada pelo controle da sua conta.":
+      admission.state==="CHAT_RUNTIME_PENDING"?"O modelo ou a fila ainda não está configurado para receber mensagens.":
+      admission.state==="CHAT_NOT_HOMOLOGATED"?"O servidor ainda não liberou o envio neste ambiente.":
+      admission.state==="PROJECT_CHAT_NOT_ENABLED"?"O envio ainda não está disponível neste projeto.":
+      "Histórico disponível em modo somente leitura. O envio ainda não está habilitado."
+    }</p>{!projectId&&admission.state==="DISPATCH_PAUSED"&&(admission.canActivate
+      ?<button type="button" disabled={busy} onClick={()=>void activateDispatch()} className="underline">Retomar execuções da conta</button>
+      :<a href="/api/auth/google/start?return=%2F" className="underline">Confirme seu login para retomar</a>)}</div>}
     {error&&<p role="alert" className="text-amber-300">{error}</p>}
     <div className="flex gap-4"><button type="button" onClick={()=>void load().catch(()=>setError("Histórico indisponível."))}>Atualizar</button>
     {cursor&&<button type="button" onClick={()=>void load(cursor).catch(()=>setError("Página indisponível."))}>Mensagens anteriores</button>}</div>
