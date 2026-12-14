@@ -52,14 +52,14 @@ async function boundedJson(response:Response,max=2_000_000):Promise<unknown>{
   finally{await reader.cancel().catch(()=>undefined);reader.releaseLock();}
 }
 
-async function requestJson(url:URL,init:RequestInit):Promise<{status:number;body:unknown}>{
+export async function requestJson(url:URL,init:RequestInit):Promise<{status:number;body:unknown}>{
   let response:Response;
   try{response=await fetch(url,{...init,redirect:"error",signal:AbortSignal.timeout(10000)});}
   catch{throw new IntegrationReadError("UNAVAILABLE");}
   if(!response.ok){await response.body?.cancel().catch(()=>undefined);return {status:response.status,body:null};}
   return {status:response.status,body:await boundedJson(response)};
 }
-function checked(result:{status:number;body:unknown}){
+export function checked(result:{status:number;body:unknown}){
   if(result.status>=200&&result.status<300)return result.body;
   if(result.status===429)throw new IntegrationReadError("RATE_LIMIT");
   if(result.status===401||result.status===403)throw new IntegrationReadError("DENIED");
@@ -67,7 +67,7 @@ function checked(result:{status:number;body:unknown}){
   if(result.status>=500)throw new IntegrationReadError("UNAVAILABLE");
   throw new IntegrationReadError("INVALID_RESPONSE");
 }
-function buildUrl(origin:string,path:string,query?:Record<string,string>){
+export function buildUrl(origin:string,path:string,query?:Record<string,string>){
   const url=new URL("/"+path,origin);
   if(url.origin!==origin||url.pathname!=="/"+path||url.search||url.hash)throw new IntegrationReadError("DENIED");
   for(const [key,value] of Object.entries(query??{}))url.searchParams.set(key,value);

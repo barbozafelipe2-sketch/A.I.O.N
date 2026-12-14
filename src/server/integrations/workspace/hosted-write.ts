@@ -1,0 +1,141 @@
+import {createHash,createHmac,randomUUID,timingSafeEqual} from "node:crypto";
+import {z} from "zod";
+import type {AuthPool} from "../../auth/identity.js";
+import {buildUrl,checked,requestJson,IntegrationReadError} from "../hosted-read.js";
+
+const id=z.string().regex(/^[A-Za-z0-9_-]{1,200}$/);
+const text=z.string().min(1).max(20000).refine(s=>!s.includes(String.fromCharCode(0)));
+const cell=z.union([z.string().max(4000),z.number().finite(),z.boolean()]);
+const cells=z.array(z.array(cell).min(1).max(26)).min(1).max(100)
+  .refine(rows=>rows.every(row=>row.length===rows[0]!.length));
+export const workspaceWriteInput=z.discriminatedUnion("action",[
+  z.object({action:z.literal("drive.createText"),folderId:id,name:z.string().trim().min(1).max(120),text}).strict(),
+  z.object({action:z.literal("docs.appendText"),fileId:id,text}).strict(),
+  z.object({action:z.literal("sheets.appendRows"),fileId:id,range:z.string().min(1).max(200),values:cells}).strict(),
+]);
+export type WorkspaceWriteInput=z.infer<typeof workspaceWriteInput>;
+export type WriteScope={userId:string;sessionId:string;secret:string};
+export type WriteReceipt={state:"CONFIRMED";fileId:string;providerRef:string;responseHash:string};
+const route="POST /api/v1/integrations/write";
+const digest=(s:string)=>createHash("sha256").update(s,"utf8").digest("hex");
+const fingerprint=(input:WorkspaceWriteInput)=>digest(JSON.stringify(input));
+export function prepareWorkspaceWrite(scope:WriteScope,input:WorkspaceWriteInput,now=Date.now()){
+  const operationId=randomUUID(),expires=now+120000;
+  const signature=sign(scope,operationId,expires,input);
+  return {operationId,expires,signature,input};
+}
+function sign(scope:WriteScope,operationId:string,expires:number,input:WorkspaceWriteInput){
+  return createHmac("sha256",scope.secret).update(JSON.stringify([route,scope.userId,scope.sessionId,operationId,expires,fingerprint(input)])).digest("hex");
+}
+export function verifyWorkspaceWrite(scope:WriteScope,approval:{operationId:string;expires:number;signature:string;input:WorkspaceWriteInput},now=Date.now()){
+  if(approval.expires<=now||approval.expires>now+120000||!/^[a-f0-9]{64}$/.test(approval.signature))return false;
+  return timingSafeEqual(Buffer.from(approval.signature,"hex"),Buffer.from(sign(scope,approval.operationId,approval.expires,approval.input),"hex"));
+}
+
+export async function writeStatus(pool:AuthPool,userId:string,operationId:string){
+  const {rows:[row]}=await pool.query<{status:string;response_ref:string|null}>(
+    "SELECT status,response_ref FROM api_idempotency WHERE user_id=$1 AND route_key=$2 AND request_id=$3",[userId,route,operationId]);
+  if(!row)return null;
+  return {state:row.status,receipt:row.status==="CONFIRMED"&&row.response_ref?JSON.parse(row.response_ref) as WriteReceipt:null};
+}
+
+/** A single explicit, session-bound approval can reserve at most one write.
+ * A lost response leaves the operation pending/uncertain; no automatic retry.
+ * No provider call is made inside a database transaction. */
+async function claim(pool:AuthPool,scope:WriteScope,operationId:string,input:WorkspaceWriteInput,expires:number){
+  const db=await pool.connect();
+  try{
+    await db.query("BEGIN");
+    const {rows:[control]}=await db.query("SELECT c.user_id FROM system_controls c JOIN users u ON u.id=c.user_id AND u.status='ACTIVE' WHERE c.user_id=$1 AND c.dispatch_enabled AND clock_timestamp()<to_timestamp($2::float8/1000) FOR UPDATE OF c",[scope.userId,expires]);
+    if(!control){await db.query("ROLLBACK");return "DENIED" as const;}
+    const hash=fingerprint(input);
+    const {rows:[prior]}=await db.query<{payload_hash:string}>("SELECT payload_hash FROM api_idempotency WHERE user_id=$1 AND route_key=$2 AND request_id=$3",[scope.userId,route,operationId]);
+    if(prior){await db.query("COMMIT");return prior.payload_hash===hash?"EXISTING" as const:"CONFLICT" as const;}
+    const {rows:[count]}=await db.query<{n:number}>("SELECT count(*)::int AS n FROM audit_events WHERE user_id=$1 AND event_type='WORKSPACE_WRITE_RESERVED' AND occurred_at>clock_timestamp()-interval '1 minute'",[scope.userId]);
+    if(!count||count.n>=5){await db.query("ROLLBACK");return "LIMIT" as const;}
+    await db.query("INSERT INTO api_idempotency(user_id,route_key,request_id,payload_hash,status) VALUES($1,$2,$3,$4,'PENDING')",[scope.userId,route,operationId,hash]);
+    await db.query("INSERT INTO audit_events(user_id,actor_type,event_type,resource_type,resource_id,safe_metadata,occurred_at) VALUES($1,'USER','WORKSPACE_WRITE_RESERVED','INTEGRATION',$2,$3::jsonb,clock_timestamp())",
+      [scope.userId,operationId,JSON.stringify({action:input.action,payloadHash:hash})]);
+    await db.query("COMMIT");return "CLAIMED" as const;
+  }catch(e){await db.query("ROLLBACK").catch(()=>undefined);throw e;}finally{db.release();}
+}
+async function finish(pool:AuthPool,userId:string,operationId:string,state:"CONFIRMED"|"UNCERTAIN"|"DENIED",receipt?:WriteReceipt){
+  const db=await pool.connect();
+  try{
+    await db.query("BEGIN");
+    const {rows}=await db.query("UPDATE api_idempotency SET status=$4,response_ref=$5 WHERE user_id=$1 AND route_key=$2 AND request_id=$3 AND status='PENDING' RETURNING request_id",
+      [userId,route,operationId,state,receipt?JSON.stringify(receipt):null]);
+    if(!rows.length)throw Error("WRITE_RECEIPT_CONFLICT");
+    await db.query("INSERT INTO audit_events(user_id,actor_type,event_type,resource_type,resource_id,safe_metadata,occurred_at) VALUES($1,'SYSTEM',$2,'INTEGRATION',$3,$4::jsonb,clock_timestamp())",
+      [userId,"WORKSPACE_WRITE_"+state,operationId,JSON.stringify(receipt?{fileId:receipt.fileId,responseHash:receipt.responseHash}:{state})]);
+    await db.query("COMMIT");
+  }catch(e){await db.query("ROLLBACK").catch(()=>undefined);throw e;}finally{db.release();}
+}
+
+const drive="https://www.googleapis.com",docs="https://docs.googleapis.com",sheets="https://sheets.googleapis.com";
+const metadata=z.object({id,mimeType:z.string(),trashed:z.boolean(),ownedByMe:z.boolean(),shared:z.boolean(),capabilities:z.object({canEdit:z.boolean().optional(),canAddChildren:z.boolean().optional()})});
+const fileType={folder:"application/vnd.google-apps.folder",docs:"application/vnd.google-apps.document",sheets:"application/vnd.google-apps.spreadsheet"};
+function receipt(fileId:string,providerRef:string,body:unknown):WriteReceipt{
+  return {state:"CONFIRMED",fileId,providerRef,responseHash:digest(JSON.stringify(body))};
+}
+export async function executeWorkspaceWrite(pool:AuthPool,scope:WriteScope,approval:{operationId:string;expires:number;signature:string;input:WorkspaceWriteInput},access:()=>Promise<string>){
+  if(!verifyWorkspaceWrite(scope,approval))throw new IntegrationReadError("DENIED");
+  const {operationId,input}=approval;
+  const known=await writeStatus(pool,scope.userId,operationId);
+  // Replays cannot reissue an external effect. The stored result is scoped
+  // to the authenticated user, and a changed input has a different signature.
+  if(known)return known;
+  const claimed=await claim(pool,scope,operationId,input,approval.expires);
+  if(claimed==="EXISTING")return writeStatus(pool,scope.userId,operationId);
+  if(claimed!=="CLAIMED")throw new IntegrationReadError(claimed==="LIMIT"?"RATE_LIMIT":"DENIED");
+  let dispatched=false;
+  try{
+    const target=input.action==="drive.createText"?input.folderId:input.fileId;
+    const token=z.string().min(1).max(8192).parse(await access());
+    const headers={authorization:"Bearer "+token,accept:"application/json"};
+    const get=async(origin:string,path:string,query?:Record<string,string>)=>checked(await requestJson(buildUrl(origin,path,query),{method:"GET",headers}));
+    const meta=metadata.parse(await get(drive,"drive/v3/files/"+target,{fields:"id,mimeType,trashed,ownedByMe,shared,capabilities(canEdit,canAddChildren)"}));
+    const wanted=input.action==="drive.createText"?fileType.folder:input.action==="docs.appendText"?fileType.docs:fileType.sheets;
+    if(meta.id!==target||meta.trashed||!meta.ownedByMe||meta.shared||meta.mimeType!==wanted||
+      (input.action==="drive.createText"?!meta.capabilities.canAddChildren:!meta.capabilities.canEdit))throw new IntegrationReadError("DENIED");
+    // Recheck revocation and the kill switch immediately before the write.
+    const refreshed=z.string().min(1).max(8192).parse(await access());
+    const {rows:[allowed]}=await pool.query("SELECT 1 FROM system_controls c JOIN users u ON u.id=c.user_id AND u.status='ACTIVE' WHERE c.user_id=$1 AND c.dispatch_enabled AND clock_timestamp()<to_timestamp($2::float8/1000)",[scope.userId,approval.expires]);
+    if(!allowed)throw new IntegrationReadError("DENIED");
+    const auth={authorization:"Bearer "+refreshed,accept:"application/json"};
+    let result:WriteReceipt;
+    if(input.action==="drive.createText"){
+      const boundary="aion_"+randomUUID().replace(/-/g,"");
+      const info={name:input.name,mimeType:"text/plain",parents:[target],appProperties:{aionOperation:operationId}};
+      const body="--"+boundary+"\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n"+JSON.stringify(info)+
+        "\r\n--"+boundary+"\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n"+input.text+"\r\n--"+boundary+"--\r\n";
+      dispatched=true;
+      const data=z.object({id,mimeType:z.literal("text/plain")}).parse(checked(await requestJson(buildUrl(drive,"upload/drive/v3/files",{uploadType:"multipart",fields:"id,mimeType"}),{
+        method:"POST",headers:{...auth,"content-type":"multipart/related; boundary="+boundary},body})));
+      result=receipt(data.id,data.id,data);
+    }else if(input.action==="docs.appendText"){
+      const current=z.object({documentId:id,revisionId:z.string().min(1).max(512)}).parse(await get(docs,"v1/documents/"+target,{fields:"documentId,revisionId"}));
+      if(current.documentId!==target)throw new IntegrationReadError("DENIED");
+      dispatched=true;
+      const data=z.object({documentId:id,replies:z.array(z.unknown()).length(1),writeControl:z.object({requiredRevisionId:z.string().optional()}).optional()})
+        .parse(checked(await requestJson(buildUrl(docs,"v1/documents/"+target+":batchUpdate"),{method:"POST",
+          headers:{...auth,"content-type":"application/json"},body:JSON.stringify({writeControl:{requiredRevisionId:current.revisionId},requests:[{insertText:{endOfSegmentLocation:{},text:input.text}}]})})));
+      if(data.documentId!==target)throw new IntegrationReadError("INVALID_RESPONSE");
+      result=receipt(target,data.writeControl?.requiredRevisionId??target,data);
+    }else{
+      dispatched=true;
+      const data=z.object({spreadsheetId:id,updates:z.object({updatedRange:z.string().min(1).max(512),updatedRows:z.number().int().nonnegative(),updatedCells:z.number().int().nonnegative()})})
+        .parse(checked(await requestJson(buildUrl(sheets,"v4/spreadsheets/"+target+"/values/"+encodeURIComponent(input.range)+":append",{valueInputOption:"RAW",insertDataOption:"INSERT_ROWS"}),{
+          method:"POST",headers:{...auth,"content-type":"application/json"},body:JSON.stringify({majorDimension:"ROWS",values:input.values})})));
+      if(data.spreadsheetId!==target||data.updates.updatedRows!==input.values.length||data.updates.updatedCells!==input.values.length*input.values[0]!.length)throw new IntegrationReadError("INVALID_RESPONSE");
+      result=receipt(target,data.updates.updatedRange,data);
+    }
+    await finish(pool,scope.userId,operationId,"CONFIRMED",result);
+    return {state:"CONFIRMED",receipt:result};
+  }catch(e){
+    // If the provider may have received the write, never mark it retryable.
+    // A failed receipt persistence also leaves the existing claim in place.
+    await finish(pool,scope.userId,operationId,dispatched?"UNCERTAIN":"DENIED").catch(()=>undefined);
+    throw e;
+  }
+}
