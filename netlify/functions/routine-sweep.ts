@@ -46,6 +46,21 @@ export default async function routineSweep(){
       await consumeChatExport(authPool,ownerSub);
     }
   });
+  if(process.env.AION_F07_PRODUCTION_QUEUE_ENABLED==="1")lanes.push({
+    id:"ARTIFACT_PRODUCTION",run:async()=>{
+      const {consumeProduction}=await import("../../src/server/artifacts/production-queue.js");
+      await consumeProduction(authPool,ownerSub);
+    }
+  });
+  if(process.env.AION_F07_ARTIFACTS_ENABLED==="1")lanes.push({
+    id:"ORPHAN_CLEANUP",run:async()=>{
+      const {runOrphanCleanup,createPostgresOrphanCleanup}=await import("../../src/server/storage/orphan-cleanup.js");
+      const {netlifyPrivateObjects}=await import("../../src/server/storage/private-object-store.js");
+      const {fileLimit}=await import("../../src/server/files/codec.js");
+      const result=await runOrphanCleanup(createPostgresOrphanCleanup(authPool),netlifyPrivateObjects(fileLimit),{limit:100});
+      if(result.failures.length>0)throw Error("ORPHAN_CLEANUP_PARTIAL:"+result.failures.map(f=>f.uploadId).join(","));
+    }
+  });
   if(!shared&&process.env.AION_OBJECTIVE_MISSIONS_ENABLED==="1")lanes.push({
     id:"OBJECTIVES",run:async()=>{await advanceChatAuditObjective(authPool,ownerSub);}
   });

@@ -6,8 +6,56 @@ import { GOOGLE_ISSUER } from "../auth/oidc.js";
 import { readChatSegments } from "../chat/segments.js";
 import { produce } from "./delivery.js";
 
-export const exportKind=z.enum(["docx","pdf","json"]);
+export const exportKind=z.enum(["docx","pdf","json","xlsx","csv","pptx","zip"]);
 type Format=z.infer<typeof exportKind>;
+
+const CELL_MAX=32767,ROW_MAX=10000,SLIDE_CHARS=800,SLIDE_MAX=80;
+
+/** Shape the full answer text into the value each format's generator
+ * accepts. The codec already produced every one of these formats; the
+ * export queue simply never offered them. Shaping is deterministic and
+ * bounded by the generators' own limits — anything beyond them throws
+ * EXPORT_LIMIT instead of producing a truncated file. */
+export function exportValue(kind:Format,messageId:string,text:string):unknown{
+  if(kind==="json")return {messageId,text};
+  if(kind==="docx"||kind==="pdf")return [text];
+  if(kind==="zip")return [{name:"resposta.txt",text}];
+  if(kind==="pptx"){
+    const slides:string[]=[];
+    let rest=text;
+    while(rest.length>0){
+      if(slides.length>=SLIDE_MAX)throw Error("EXPORT_LIMIT");
+      if(rest.length<=SLIDE_CHARS){slides.push(rest);break;}
+      const window=rest.slice(0,SLIDE_CHARS);
+      const cut=Math.max(window.lastIndexOf("\n"),window.lastIndexOf(". "));
+      slides.push(rest.slice(0,cut>400?cut+1:SLIDE_CHARS));
+      rest=rest.slice(slides[slides.length-1]!.length).replace(/^\n+/,"");
+      if(rest.length===0)break;
+    }
+    return slides.length?slides:[text];
+  }
+  // xlsx and csv share the row shaping: one row per line while that fits
+  // the row cap, otherwise lines are packed into full cells. Long lines
+  // are split across rows; nothing is dropped.
+  const lines=text.split("\n");
+  const rows:string[][]=[];
+  const pushChunks=(line:string)=>{for(let i=0;i<line.length||i===0;i+=CELL_MAX)rows.push([line.slice(i,i+CELL_MAX)]);};
+  if(lines.length<=ROW_MAX-100){
+    for(const line of lines)pushChunks(line);
+  }else{
+    let cell="";
+    for(const line of lines){
+      const piece=cell===""?line:cell+"\n"+line;
+      if(piece.length<=CELL_MAX){cell=piece;continue;}
+      if(cell!=="")rows.push([cell]);
+      cell="";
+      if(line.length>CELL_MAX)pushChunks(line);else cell=line;
+    }
+    if(cell!==""||rows.length===0)rows.push([cell]);
+  }
+  if(rows.length>ROW_MAX)throw Error("EXPORT_LIMIT");
+  return kind==="xlsx"?rows:{columns:["Texto"],rows};
+}
 type Message={id:string;generation_id:string;version:number;task_id:string};
 const origin=`SELECT m.id,m.generation_id,m.version,t.id AS task_id FROM messages m
   JOIN tasks t ON t.user_id=m.user_id AND t.result_ref=m.id::text AND t.kind='CHAT'
@@ -69,7 +117,7 @@ export async function consumeChatExport(pool:AuthPool,ownerSub:string){
       if(!page.hasMore)break;
       after=page.after;
     }
-    const value=kind==="json"?{messageId:m.id,text}:[text];
+    const value=exportValue(kind,m.id,text);
     const current=await pool.query(origin+` AND m.version=$3 AND m.generation_id=$4 AND EXISTS
       (SELECT 1 FROM system_controls c WHERE c.user_id=m.user_id AND c.dispatch_enabled)`,
       [user,m.id,m.version,m.generation_id]);

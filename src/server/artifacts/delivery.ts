@@ -81,9 +81,15 @@ export async function readPrivate(pool:AuthPool,user:string,id:string){
   return current.rows.length?{entry:row.entry,bytes,text}:null;
 }
 
+export type ProductionAdvance=Readonly<{status:"DONE";entry:ArtifactManifestEntry}|{status:"PENDING"}>;
+
 // An authenticated retry resubmits the same input. Only hashes enter the audit
 // trail. A locked artifact row serializes every checkpoint, never a network call.
-export async function produce(pool:AuthPool,user:string,input:Input){
+// The step budget is what makes production incremental across invocations: a
+// bounded caller (the production queue) executes a few steps, returns PENDING
+// and lets a later invocation resume from the persisted receipts — the plan
+// and checkpoints were always durable; only the driver loop was unbounded.
+async function runProduction(pool:AuthPool,user:string,input:Input,stepBudget:number):Promise<ProductionAdvance>{
   const {id,taskRef,name,kind}=input;
   if(input.value===undefined)throw Error("INVALID_OUTPUT");
   const inputHash=hash(JSON.stringify(input));
@@ -121,13 +127,16 @@ export async function produce(pool:AuthPool,user:string,input:Input){
       VALUES($1,$2,$3,$4,$5,'STAGING') ON CONFLICT(id) DO NOTHING`,[id,user,taskRef,fingerprint,name]);
     await progress(db);
   });
-  for(let i=0;i<=plan.length;i++){
+  let executed=0;
+  for(let guard=0;guard<=plan.length+1;guard++){
     const decision=await transaction(pool,async db=>{await allowed(db,user,taskRef);return progress(db);});
     if(decision.status==="DONE"){
       const {rows:[final]}=await pool.query<Row>(lookup+" AND a.status='READY' AND v.status='READY'",[user,id]);
       if(!final||final.entry.sha256!==decision.completed.at(-1)?.outputHash)throw Error("INTEGRITY");
-      return final.entry;
+      return {status:"DONE",entry:final.entry};
     }
+    if(executed>=stepBudget)return {status:"PENDING"};
+    executed++;
     const {step,previousOutputHash}=decision.next;
     let outputHash=inputHash;
     let entry:ArtifactManifestEntry|undefined;
@@ -173,4 +182,20 @@ export async function produce(pool:AuthPool,user:string,input:Input){
     });
   }
   throw Error("CONFLICT");
+}
+
+/** Synchronous production: drive the plan to completion in this invocation.
+ * Behaviour is unchanged from the original single-loop implementation. */
+export async function produce(pool:AuthPool,user:string,input:Input){
+  const result=await runProduction(pool,user,input,Number.POSITIVE_INFINITY);
+  if(result.status!=="DONE")throw Error("CONFLICT");
+  return result.entry;
+}
+
+/** Incremental production: execute at most maxSteps plan steps, persisting a
+ * checkpoint per step, and report PENDING when the plan is not finished so a
+ * later invocation (queue claim, retry) resumes exactly where this stopped. */
+export async function advanceProduction(pool:AuthPool,user:string,input:Input,maxSteps:number){
+  if(!Number.isSafeInteger(maxSteps)||maxSteps<1||maxSteps>64)throw Error("PRODUCTION_BUDGET_INVALID");
+  return runProduction(pool,user,input,maxSteps);
 }

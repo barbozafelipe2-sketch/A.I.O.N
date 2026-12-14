@@ -3,6 +3,7 @@ const paths={
  missions:"M20 9a9 9 0 1 1-5-5M16 11a4.5 4.5 0 1 1-3-3M12 12l9-10m-4 4V2m0 4h5",
  routines:"M3 5h18v16H3zM7 2v6m10-6v6M3 10h18M7 14h1m4 0h1m4 0h1M7 17h1m4 0h1",
  projects:"M2 5h8l2 3h10v12H2z",
+ library:"M4 3h13v18H4zM4 3v18M8 7h5M8 11h5M17 3l4 1-4 17-3-1",
  memory:"M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5",
  settings:"M9 4l1-2h4l1 2 2 1 3-1 2 4-2 2v4l2 2-2 4-3-1-2 1-1 2h-4l-1-2-2-1-3 1-2-4 2-2v-4L2 8l2-4 3 1zM16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0",
  help:"M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M9 9a3 3 0 1 1 5 2l-2 2v1m0 3v.2",

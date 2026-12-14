@@ -38,6 +38,7 @@ export function ChatExport({message,csrfToken}:{message:string;csrfToken:string}
       <select aria-label="Formato do arquivo" disabled={busy} value={format} className="rounded bg-slate-800 p-2"
         onChange={e=>{setData(undefined);setError(false);setFormat(e.target.value);}}>
         <option value="docx">Word</option><option value="pdf">PDF</option><option value="json">JSON</option>
+        <option value="xlsx">Planilha</option><option value="csv">CSV</option><option value="pptx">Apresentação</option><option value="zip">ZIP</option>
       </select>
       {data?.state==="NEW"&&<button disabled={busy} type="button" className="text-sky-300" onClick={()=>void enqueue()}>Preparar arquivo</button>}
       {data?.state==="READY"&&data.id&&<a className="underline" href={"/api/v1/artifacts/"+encodeURIComponent(data.id)+"/download"}>Baixar {format.toUpperCase()}</a>}

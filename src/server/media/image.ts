@@ -1,7 +1,7 @@
 import { job,digest,runBound,type Gate } from "../artifacts/capabilities.js";
 import { fileLimit } from "../files/codec.js";
 
-interface ImageSlot extends Gate {
+export interface ImageSlot extends Gate {
   approvedSlot:string;
   readOriginal(owner:string,hash:string):Promise<Uint8Array>;
   generate(prompt:string,original:Uint8Array|undefined,operation:string,signal:AbortSignal):Promise<Uint8Array>;

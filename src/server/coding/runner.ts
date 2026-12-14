@@ -2,7 +2,7 @@ import { z } from "zod";
 import { digest,job,runBound,type Gate,type Job } from "../artifacts/capabilities.js";
 
 type RunnerJob=Extract<Job,{kind:"runner"}>;
-interface Runner extends Gate {
+export interface Runner extends Gate {
   repository:string; allowedFiles:ReadonlySet<string>; isolated:boolean;
   temporaryCredentials:boolean; restrictedNetwork:boolean; productionSecrets:false;
   start(request:RunnerJob,signal:AbortSignal):Promise<unknown>;

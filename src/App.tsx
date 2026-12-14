@@ -8,6 +8,7 @@ import { MissionProofPane } from "./features/missions/MissionProofPane.js";
 import { ProjectsPane,MemoryDesk } from "./features/projects/ProjectsPane.js";
 import { PersistentChat } from "./features/chat/PersistentChat.js";
 import { NotificationsPane } from "./features/notifications/NotificationsPane.js";
+import { LibraryPane } from "./features/library/LibraryPane.js";
 import { SettingsPane } from "./features/settings/SettingsPane.js";
 import { onServiceWorkerUpdate } from "./features/pwa/register-service-worker.js";
 
@@ -29,10 +30,10 @@ function useWideViewport():boolean{
   return wide;
 }
 
-const pages={chat:"Chat",missions:"Missões",routines:"Rotinas",memory:"Memória",projects:"Projetos",settings:"Configurações",help:"Ajuda",alerts:"Notificações"};
+const pages={chat:"Chat",missions:"Missões",routines:"Rotinas",memory:"Memória",projects:"Projetos",library:"Biblioteca",settings:"Configurações",help:"Ajuda",alerts:"Notificações"};
 type Page=keyof typeof pages;
 function Workspace({session}:{session:Extract<SessionState,{kind:"authenticated"}>}){
- const {userId,csrfToken,missionProofEnabled,searchEnabled,exportEnabled}=session;
+ const {userId,csrfToken,missionProofEnabled,searchEnabled,exportEnabled,libraryEnabled}=session;
  const [focus,setFocus]=useState<Page>("chat"),[open,toggle]=useState(false);
  const key="aion.profile."+userId;
  const [name,rename]=useState(()=>{try{return localStorage.getItem(key)||"Barboza"}catch{return "Barboza"}});
@@ -63,7 +64,7 @@ function Workspace({session}:{session:Extract<SessionState,{kind:"authenticated"
   {applyUpdate&&<div role="status" className="updateBanner"><span>Nova versão do A.I.O.N. disponível.</span><button onClick={()=>applyUpdate()}>Atualizar agora</button></div>}
   {open&&<button aria-label="Fechar menu" className="shade" onClick={()=>toggle(false)}/>}
   <nav aria-label="Área do A.I.O.N." className={open?"opened":""}>
-   {link("chat")}{link("missions")}{link("routines")}{link("memory")}{link("projects")}
+   {link("chat")}{link("missions")}{link("routines")}{link("memory")}{link("projects")}{libraryEnabled&&link("library")}
    <div className="horizon"/>{link("settings")}{link("help")}
    <div className="connection"><i className={online?"live":"offline"}/>{online?"Online":"Offline"}<small>Sessão privada</small></div>
   </nav>
@@ -76,6 +77,7 @@ function Workspace({session}:{session:Extract<SessionState,{kind:"authenticated"
    {focus==="routines"&&<RoutineDesk csrfToken={csrfToken}/>}
    {focus==="memory"&&<MemoryDesk csrfToken={csrfToken}/>}
    {focus==="projects"&&<ProjectsPane csrfToken={csrfToken} userId={userId}/>}
+   {focus==="library"&&libraryEnabled&&<LibraryPane/>}
    {focus==="missions"&&<><MissionDesk csrfToken={csrfToken}/>{missionProofEnabled&&<MissionProofPane/>}</>}
    {focus==="alerts"&&<><p>{alerts?alerts.length+" missões pausadas ou bloqueadas.":data.jobs===null?"Missões indisponíveis.":"Consultando…"}</p><Overview data={data} go={go}/><NotificationsPane csrfToken={csrfToken}/></>}
    {focus==="settings"&&<><section><label>Nome neste dispositivo<input value={name} maxLength={32} onChange={e=>rename(e.target.value)}/></label>
