@@ -1,4 +1,12 @@
-# Rollback — Fase 01
+# Rollback — AION
+
+## Protocolo para versões atuais
+
+`npm run release:candidate` prepara a versão local e grava `dist/aion-release.json` a partir do SHA Git exato, do conteúdo web e das migrações. Preserve de forma independente o selo apresentado pelo comando, o site e o ID do deploy aprovado. O arquivo público é apenas uma declaração: `verifyPublication` exige também SHA do provedor, ID/site/contexto de produção e digest observado dos bytes publicados. O selo não cobre o pacote de Functions gerado pela Netlify; esse artefato requer prova separada. O comando não chama a Netlify e não está ligado ao build padrão ou a um deploy automático.
+
+Para preparar rollback, obtenha os dados verificados do deploy ativo e de um anterior conhecido e use `rollbackPlanDigest`. Registre aprovação explícita do dono para esse hash, com prazo e revogação. `reviewRollback` bloqueia prazo vencido, autorização divergente, mudança de produção ou migrações diferentes. Antes de qualquer restauração manual, revalide estado e autorização e mantenha o despacho desligado. Não reverta ou restaure dados junto com a troca de versão. Se houver alteração de schema, revise compatibilidade separadamente; sem prova, não avance. Depois da troca, confira o selo publicado e os testes de fumaça. Nenhuma função deste módulo executa a troca, consulta o provedor ou consome autorização.
+
+## Histórico — Fase 01
 
 ## Princípio
 

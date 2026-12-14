@@ -9,7 +9,7 @@ export default tseslint.config(
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {
-    files: ["tests/integration/**/*.mjs"],
+    files: ["tests/integration/**/*.mjs", "scripts/**/*.mjs", "tests/contracts/release-contract.test.mjs"],
     languageOptions: { globals: globals.node },
   },
   {
