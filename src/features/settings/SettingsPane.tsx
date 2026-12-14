@@ -91,7 +91,7 @@ export function SettingsPane({ csrfToken }: { csrfToken: string }) {
         checked={prefs[key] === true}
         onChange={(e) => setPrefs((old) => ({ ...old, [key]: e.target.checked }))}
       />
-      {key === "push" ? "Notificações push (quando o canal existir)" : key === "email" ? "Notificações por e-mail" : "Briefing diário no chat"}
+      {key === "push" ? "Permitir avisos push neste perfil" : key === "email" ? "Notificações por e-mail" : "Briefing diário no chat"}
     </label>
   );
 
@@ -125,7 +125,7 @@ export function SettingsPane({ csrfToken }: { csrfToken: string }) {
             {toggle("briefing")}
             {toggle("email")}
             {toggle("push")}
-            <p className="text-sm text-slate-300">Push depende do canal Web Push (ainda não habilitado); a preferência fica salva e vale quando ele existir.</p>
+            <p className="text-sm text-slate-300">Para receber avisos também é preciso autorizar este aparelho no painel de Notificações. Desmarcar e salvar suspende novos envios em todos os aparelhos, sem afetar os avisos internos.</p>
           </fieldset>
           {notice && <p role="status" className="text-amber-300">{notice}</p>}
           <button type="submit" className={secondary} disabled={status === "saving"}>

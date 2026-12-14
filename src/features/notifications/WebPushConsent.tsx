@@ -70,7 +70,7 @@ export function WebPushConsent({csrfToken}:{csrfToken:string}){
   }
   return <section aria-label="Avisos neste aparelho" className="my-3 space-y-2 rounded border border-slate-700 p-3">
     <p className="font-medium">Avisos neste aparelho</p>
-    <p className="text-sm text-slate-300">O aviso não inclui conteúdo. Os detalhes ficam na sua conta.</p>
+    <p className="text-sm text-slate-300">O aviso não inclui conteúdo. Habilite também a preferência de push em Configurações; os detalhes ficam na sua conta.</p>
     {config?.available&&supported()&&!config.registered&&<button type="button" className={style} disabled={busy} onClick={()=>void change(true)}>Autorizar avisos</button>}
     {(config?.registered||readId()!==undefined)&&<button type="button" className={style} disabled={busy} onClick={()=>void change(false)}>Desativar neste aparelho</button>}
     {config?.available&&!supported()&&<p className="text-sm">Este navegador não oferece Web Push. No iPhone, abra o AION instalado na tela inicial.</p>}
