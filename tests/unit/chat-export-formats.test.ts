@@ -46,4 +46,27 @@ describe("chat export formats (Fase 07)", () => {
     expect(slides.join("")).toBe("a".repeat(2_000));
     expect(() => exportValue("pptx", messageId, "a".repeat(80 * 800 + 1))).toThrow("EXPORT_LIMIT");
   });
+  it("preserves blank lines when dense text is packed into spreadsheet cells", () => {
+    const text = "\n\n" + "ab\n".repeat(15_000) + "\n";
+    const rows = exportValue("xlsx", messageId, text) as string[][];
+    expect(rows.map(r => r[0]).join("\n")).toBe(text);
+  });
+
+  it("keeps emoji intact at both slide and spreadsheet boundaries", () => {
+    const text = "x".repeat(32_766) + "🏛️";
+    const rows = exportValue("xlsx", messageId, text) as string[][];
+    expect(rows[1]?.[0]).toBe("🏛️");
+    expect(rows.map(r => r[0]).join("")).toBe(text);
+
+    const presentation = "x".repeat(799) + "🏛️\n\n" + "y".repeat(12);
+    const slides = exportValue("pptx", messageId, presentation) as string[];
+    expect(slides[1]?.startsWith("🏛️")).toBe(true);
+    expect(slides.join("")).toBe(presentation);
+  });
+
+  it("keeps blank lines across the slide pagination boundary", () => {
+    const presentation = "x".repeat(798) + "\n\n\n\n" + "y".repeat(80);
+    const slides = exportValue("pptx", messageId, presentation) as string[];
+    expect(slides.join("")).toBe(presentation);
+  });
 });

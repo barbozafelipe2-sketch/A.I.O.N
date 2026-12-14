@@ -11,6 +11,12 @@ type Format=z.infer<typeof exportKind>;
 
 const CELL_MAX=32767,ROW_MAX=10000,SLIDE_CHARS=800,SLIDE_MAX=80;
 
+/** Keep an astral character intact at a UTF-16 length boundary. */
+function textCut(text:string,end:number){
+  const prev=text.charCodeAt(end-1),next=text.charCodeAt(end);
+  return prev>=0xD800&&prev<=0xDBFF&&next>=0xDC00&&next<=0xDFFF?end-1:end;
+}
+
 /** Shape the full answer text into the value each format's generator
  * accepts. The codec already produced every one of these formats; the
  * export queue simply never offered them. Shaping is deterministic and
@@ -28,8 +34,9 @@ export function exportValue(kind:Format,messageId:string,text:string):unknown{
       if(rest.length<=SLIDE_CHARS){slides.push(rest);break;}
       const window=rest.slice(0,SLIDE_CHARS);
       const cut=Math.max(window.lastIndexOf("\n"),window.lastIndexOf(". "));
-      slides.push(rest.slice(0,cut>400?cut+1:SLIDE_CHARS));
-      rest=rest.slice(slides[slides.length-1]!.length).replace(/^\n+/,"");
+      const end=textCut(rest,cut>400?cut+1:SLIDE_CHARS);
+      slides.push(rest.slice(0,end));
+      rest=rest.slice(end);
       if(rest.length===0)break;
     }
     return slides.length?slides:[text];
@@ -39,19 +46,25 @@ export function exportValue(kind:Format,messageId:string,text:string):unknown{
   // are split across rows; nothing is dropped.
   const lines=text.split("\n");
   const rows:string[][]=[];
-  const pushChunks=(line:string)=>{for(let i=0;i<line.length||i===0;i+=CELL_MAX)rows.push([line.slice(i,i+CELL_MAX)]);};
+  const pushChunks=(line:string)=>{
+    if(!line){rows.push([""]);return;}
+    for(let offset=0;offset<line.length;){
+      const end=textCut(line,Math.min(offset+CELL_MAX,line.length));
+      rows.push([line.slice(offset,end)]);offset=end;
+    }
+  };
   if(lines.length<=ROW_MAX-100){
     for(const line of lines)pushChunks(line);
   }else{
-    let cell="";
+    let cell:string|null=null;
     for(const line of lines){
-      const piece=cell===""?line:cell+"\n"+line;
+      const piece=cell===null?line:cell+"\n"+line;
       if(piece.length<=CELL_MAX){cell=piece;continue;}
-      if(cell!=="")rows.push([cell]);
-      cell="";
+      if(cell!==null)rows.push([cell]);
+      cell=null;
       if(line.length>CELL_MAX)pushChunks(line);else cell=line;
     }
-    if(cell!==""||rows.length===0)rows.push([cell]);
+    if(cell!==null||rows.length===0)rows.push([cell??""]);
   }
   if(rows.length>ROW_MAX)throw Error("EXPORT_LIMIT");
   return kind==="xlsx"?rows:{columns:["Texto"],rows};
