@@ -17,7 +17,8 @@ const effects = vi.hoisted(() => ({
   release: vi.fn(async () => undefined),
   journal: undefined as unknown as TestJournal,
 }));
-vi.mock("../../src/server/budget/postgres-controls.js", () => ({
+vi.mock("../../src/server/budget/postgres-controls.js", async (original) => ({
+  ...await original<Record<string, unknown>>(),
   PostgresControls: class { reserve = effects.reserve; releaseBeforeDispatch = effects.release; },
 }));
 vi.mock("../../src/server/journal/blob-journal.js", () => ({
