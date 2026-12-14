@@ -2,10 +2,10 @@ import {describe,expect,it} from "vitest";
 import {platformExecutorConfigIssue,readPlatformExecutorConfig} from "../../src/server/queue/platform-executor-config.js";
 const model="gpt-6.1-terra";
 const base={
-  NETLIFY_AI_GATEWAY_KEY:"synthetic-gateway-key",
+  NETLIFY_AI_GATEWAY_KEY:"fixture-gateway-key",
   NETLIFY_AI_GATEWAY_URL:"https://gateway.invalid",
   OPENAI_BASE_URL:"https://gateway.invalid/openai/v1",
-  AWL_API_KEY:"synthetic-queue-key",
+  AWL_API_KEY:"fixture-queue-key",
   AION_PRICE_VERSION:"synthetic-price",
   AION_INPUT_PRICE_MICROS:"1000000",
   AION_OUTPUT_PRICE_MICROS:"5000000",
