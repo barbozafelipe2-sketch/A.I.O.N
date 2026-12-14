@@ -4,7 +4,7 @@ export {missionTool,type MissionTool};
 const uuid=z.string().uuid();
 export const missionTools=z.array(missionTool);
 export const toolApproval=z.object({approvalId:uuid.optional(),sessionId:uuid,expiresAt:z.number().int().positive(),paramsHash:z.string().regex(/^[a-f0-9]{64}$/)}).strict();
-export const preparedTool=z.object({spec:missionTool,operationId:uuid,budgetQuoteMicrousd:z.number().int().positive().safe().optional(),value:z.unknown().optional(),approval:toolApproval.optional()}).strict();
+export const preparedTool=z.object({spec:missionTool,operationId:uuid,budgetQuoteMicrousd:z.number().int().positive().safe().optional(),value:z.unknown().optional(),artifactSource:z.object({childId:uuid,messageId:uuid,sha256:z.string().regex(/^[a-f0-9]{64}$/),bytes:z.number().int().positive().safe()}).strict().optional(),approval:toolApproval.optional()}).strict();
 export type PreparedTool=z.infer<typeof preparedTool>;
 const contextFragment=z.object({key:z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/),offset:z.number().int().nonnegative().safe(),bytes:z.number().int().positive().safe()}).strict();
 export type ContextFragment=z.infer<typeof contextFragment>;
@@ -17,7 +17,7 @@ export function artifactDraft(spec:Extract<MissionTool,{kind:"artifact"}>){
 }
 export function effectKind(spec:MissionTool){return missionToolIds[spec.kind];}
 export function needsApproval(spec:MissionTool){return resolveRegisteredTool({toolId:effectKind(spec),schemaVersion:toolSchemaVersion,args:spec},"MISSION_STEP")?.risk!=="INTERNAL_REVERSIBLE";}
-export function toolParams(p:PreparedTool){return {spec:p.spec,operationId:p.operationId,...(p.value===undefined?{}:{value:p.value})};}
+export function toolParams(p:PreparedTool){return {spec:p.spec,operationId:p.operationId,...(p.value===undefined?{}:{value:p.value}),...(p.artifactSource?{artifactSource:p.artifactSource}:{})};}
 
 /** Cost is part of the owner-supplied immutable spec, hence also the approval hash. */
 export function missionApprovalCeiling(spec:MissionTool){return spec.kind==="image"?spec.ceiling:spec.kind==="runner"?Math.max(1,spec.request.ceiling):1;}

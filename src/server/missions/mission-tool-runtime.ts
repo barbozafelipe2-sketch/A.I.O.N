@@ -1,3 +1,4 @@
+import {readMissionArtifactDraft} from "./artifact-draft-source.js";
 import {budgetQuoteFits} from "../queue/pre-effect-recovery.js";
 import {paramsHash as canonicalParamsHash} from "../security/approvals.js";
 import {dispatchRegisteredTool,toolSchemaVersion} from "../queue/tool-registry.js";
@@ -149,7 +150,7 @@ async function live(db:Pick<AuthPool,"query">,c:Row,p:PreparedTool,consumed=fals
 }
 function preflight(p:PreparedTool,env:Record<string,string|undefined>){
   if(p.spec.kind==="artifact"){
-    if(env.AION_F07_ARTIFACTS_ENABLED!=="1"||Number(process.versions.node.split(".")[0])<24||p.value===undefined)throw Error("ARTIFACT_DISABLED");
+    if(env.AION_F07_ARTIFACTS_ENABLED!=="1"||Number(process.versions.node.split(".")[0])<24||(p.value===undefined)===(!p.artifactSource))throw Error("ARTIFACT_DISABLED");
     submission.parse({id:p.operationId,taskRef:p.operationId,name:p.spec.name,kind:p.spec.format,source:"generate",value:p.value});
     return 1; // no additional paid provider call; reserve minimum positive unit
   }
@@ -282,7 +283,14 @@ async function verifyWorkspaceReceipt(pool:AuthPool,user:string,p:PreparedTool){
 
 async function verifyArtifactReceipt(pool:AuthPool,user:string,task:string,p:PreparedTool){
   if(p.spec.kind!=="artifact")return null;
-  const input=submission.parse({id:p.operationId,taskRef:task,name:p.spec.name,kind:p.spec.format,source:"generate",value:p.value});
+  let value=p.value;
+  if(p.artifactSource){
+    const {rows:[scope]}=await pool.query<{project_id:string|null}>(`SELECT t.project_id FROM tasks t WHERE t.user_id=$1 AND t.id=$2
+      AND (t.project_id IS NULL OR EXISTS(SELECT 1 FROM projects p WHERE p.user_id=t.user_id AND p.id=t.project_id AND p.status='ACTIVE'))`,[user,task]);
+    if(!scope)return null;
+    value=await readMissionArtifactDraft(pool,{user_id:user,id:task,project_id:scope.project_id},p.artifactSource);
+  }
+  const input=submission.parse({id:p.operationId,taskRef:task,name:p.spec.name,kind:p.spec.format,source:"generate",value});
   const {rows:[bound]}=await pool.query<{project_id:string|null}>("SELECT a.project_id FROM artifacts a JOIN tasks t ON t.user_id=a.user_id AND t.id=a.task_id AND t.project_id IS NOT DISTINCT FROM a.project_id WHERE a.user_id=$1 AND a.id=$2 AND a.task_id=$3 AND a.kind=$4 AND a.status='READY'",
     [user,p.operationId,task,"F07:"+p.spec.format+":"+hash(JSON.stringify(input))]);
   if(!bound)return null;
@@ -334,14 +342,17 @@ export async function executeMissionTool(rt:Runtime,user:string,wake:MissionTool
     "mission.artifact":async()=>{
         if(p.spec.kind!=="artifact")throw Error("MISSION_TOOL_SCOPE");
         if(!await authorize())throw Error("MISSION_TOOL_DENIED");
-        const entry=await produce(pool,user,submission.parse({id:p.operationId,taskRef:task,name:p.spec.name,kind:p.spec.format,source:"generate",value:p.value}),c.project_id??null);
+        const draftValue=p.artifactSource
+          ? await readMissionArtifactDraft(pool,{user_id:user,id:task,project_id:c.project_id??null},p.artifactSource)
+          : p.value;
+        const entry=await produce(pool,user,submission.parse({id:p.operationId,taskRef:task,name:p.spec.name,kind:p.spec.format,source:"generate",value:draftValue}),c.project_id??null);
         const verified=await verifyArtifactReceipt(pool,user,task,p);
         if(!verified||verified.sha256!==entry.sha256)throw Error("ARTIFACT_PROOF");
         value=verified;proofKind="PRIVATE_ARTIFACT_DIGEST";
     },
     "mission.image":async()=>{
         if(p.spec.kind!=="image")throw Error("MISSION_TOOL_SCOPE");
-        const slot=composeImageSlot(rt,env);
+        const slot=composeImageSlot(rt,env,c.project_id??null);
         if(!slot||slot.approvedSlot!==p.spec.slot||!p.approval)throw Error("IMAGE_DISABLED");
         if(!await authorize())throw Error("MISSION_TOOL_DENIED");
         if(!await live(pool,c,p,true)||preflight(p,env)!==quote)throw Error("MISSION_TOOL_DENIED");

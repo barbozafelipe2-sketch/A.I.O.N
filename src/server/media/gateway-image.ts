@@ -3,7 +3,7 @@ import type { AuthPool } from "../auth/identity.js";
 import type { Gate } from "../artifacts/capabilities.js";
 import { createPostgresCapabilityGate } from "../artifacts/capability-gate.js";
 import { fileLimit } from "../files/codec.js";
-import { netlifyPrivateObjects, type PrivateObjectStore } from "../storage/private-object-store.js";
+import { netlifyPrivateObjects, privateObjectKey, type PrivateObjectStore } from "../storage/private-object-store.js";
 import type { Runtime } from "../http/runtime.js";
 import { sanitizeImage } from "./image-sanitize.js";
 import type { ImageSlot } from "./image.js";
@@ -104,37 +104,40 @@ export class GatewayImageSlot implements ImageSlot {
   }
 }
 
-/** Read a stored original by content hash: a produced artifact's current
- * version (single private object) or a single upload part whose own hash
- * is the content hash. Anything else is simply not an original this slot
- * can open — renderImage verifies the digest and rejects the mismatch. */
-export function createArtifactOriginalReader(pool: AuthPool, store: Pick<PrivateObjectStore, "read">) {
+/** Resolve only a current whole image in the trusted execution scope. */
+export function createArtifactOriginalReader(pool: AuthPool, store: Pick<PrivateObjectStore, "read">,
+  projectId: string | null = null) {
   return async (owner: string, hash: string): Promise<Uint8Array> => {
-    const { rows: [produced] } = await pool.query<{ artifact_id: string }>(
-      `SELECT v.artifact_id FROM artifact_versions v
-       JOIN artifacts a ON a.id = v.artifact_id AND a.user_id = v.user_id AND a.current_version_id = v.id
-       WHERE v.user_id = $1 AND v.sha256 = $2 AND a.status = 'READY' AND v.status = 'READY' LIMIT 1`,
-      [owner, hash],
-    );
-    if (produced) {
-      return (await store.read({ userId: owner, objectId: produced.artifact_id, partNo: 1 }, hash)) ?? new Uint8Array(0);
-    }
-    const { rows: [part] } = await pool.query<{ upload_id: string; part_no: number }>(
-      `SELECT p.upload_id, p.part_no FROM upload_parts p
-       JOIN uploads u ON u.id = p.upload_id AND u.user_id = p.user_id
-       WHERE p.user_id = $1 AND p.sha256 = $2 AND u.status = 'READY' LIMIT 1`,
-      [owner, hash],
-    );
-    if (part) {
-      return (await store.read({ userId: owner, objectId: part.upload_id, partNo: part.part_no }, hash)) ?? new Uint8Array(0);
-    }
-    return new Uint8Array(0);
+    type Source = { id: string; artifact_id: string; storage_key: string; upload_id: string | null };
+    const lookup = async () => (await pool.query<Source>(
+      `SELECT v.id, a.id AS artifact_id, v.storage_key, u.id AS upload_id
+       FROM artifacts a
+       JOIN artifact_versions v ON v.artifact_id=a.id AND v.user_id=a.user_id AND v.id=a.current_version_id
+       LEFT JOIN uploads u ON u.user_id=a.user_id AND u.artifact_id=a.id AND u.status='READY'
+         AND u.total_parts=1 AND v.storage_key='manifest:' || u.id::text
+       LEFT JOIN upload_parts part ON part.user_id=u.user_id AND part.upload_id=u.id AND part.part_no=1
+       WHERE a.user_id=$1 AND v.sha256=$2 AND a.project_id IS NOT DISTINCT FROM $3::uuid
+         AND (a.project_id IS NULL OR EXISTS(SELECT 1 FROM projects project
+           WHERE project.id=a.project_id AND project.user_id=a.user_id AND project.status='ACTIVE'))
+         AND a.status='READY' AND v.status='READY' AND v.mime_type IN ('image/png','image/jpeg')
+         AND (a.kind LIKE 'F07:%' OR (u.id IS NOT NULL AND part.sha256=v.sha256 AND part.byte_size=v.byte_size))
+       ORDER BY a.id LIMIT 1`, [owner, hash, projectId],
+    )).rows[0];
+    const source = await lookup();
+    if (!source) return new Uint8Array(0);
+    const scope = { userId: owner, objectId: source.upload_id ?? source.artifact_id, partNo: 1 };
+    if (!source.upload_id && source.storage_key !== privateObjectKey(scope, hash)) return new Uint8Array(0);
+    const bytes = await store.read(scope, hash);
+    if (!bytes) return new Uint8Array(0);
+    const current = await lookup();
+    return current?.id===source.id && current.artifact_id===source.artifact_id &&
+      current.upload_id===source.upload_id && current.storage_key===source.storage_key ? bytes : new Uint8Array(0);
   };
 }
 
 /** Trusted server-side composition; null until the image slot is
  * homologated and the gateway binding is the homologated one. */
-export function composeImageSlot(rt: Runtime, env: Record<string, string | undefined> = process.env): ImageSlot | null {
+export function composeImageSlot(rt: Runtime, env: Record<string, string | undefined> = process.env, projectId: string | null = null): ImageSlot | null {
   if (env.AION_IMAGE_HOMOLOGATED !== "1" || !rt.authPool || !rt.config.modelImageId) return null;
   const key = env.NETLIFY_AI_GATEWAY_KEY, baseUrl = env.OPENAI_BASE_URL;
   if (!key || !baseUrl || baseUrl !== env.AION_HOMOLOGATED_GATEWAY_URL) return null;
@@ -146,6 +149,6 @@ export function composeImageSlot(rt: Runtime, env: Record<string, string | undef
   return new GatewayImageSlot(
     { baseUrl, key, modelId: rt.config.modelImageId },
     createPostgresCapabilityGate(rt.authPool),
-    createArtifactOriginalReader(rt.authPool, lazyStore),
+    createArtifactOriginalReader(rt.authPool, lazyStore, projectId),
   );
 }
