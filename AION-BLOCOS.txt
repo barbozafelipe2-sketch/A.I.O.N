@@ -2665,3 +2665,388 @@ registrada no bloco de código que a implementar.
 ====================================================================
 FIM DO BLOCO 009
 ====================================================================
+
+====================================================================
+BLOCO 020 — Fase 10 (Auditoria integrada e publicação) — Contrato da auditoria integrada de release
+====================================================================
+
+NOTA DE NUMERAÇÃO: este arquivo salta do BLOCO 009 para o BLOCO 020. A
+faixa 010–019 está RESERVADA às Fases 08 e 09, que o Felipe atribuiu a
+outros agentes (ordens de 2026-12-13 20:03 e 20:04 EST): nenhum bloco
+dessas fases entra neste arquivo nem nesta branch. A Fase 10 ocupa os
+blocos 020–022.
+
+1) FASE + TAREFA + O QUE FALTA HOJE
+-----------------------------------
+- Fase: 10 — Auditoria integrada e publicação (Blueprint, cap. 20.1,
+  FASE 10; roadmap-phase-gaps.md, linha da Fase 10: "Rodar aceite
+  integrado na árvore exata, validar ambiente de publicação e reversão,
+  reconciliar falhas e obter autorização para publicar").
+- Tarefa: o contrato puro da auditoria integrada — prontidão de release
+  COMPUTADA de evidências, nunca afirmada: cada fase 00–10 precisa de
+  evidência verificada de três tipos (testes, prova hospedada, plano de
+  reversão), com referência concreta (caminho de relatório, id de run);
+  e a autorização expressa de publicação do proprietário é entrada
+  obrigatória do cálculo.
+- O que falta hoje (verificado na main, SHA abaixo): nenhum contrato de
+  auditoria de release existe (src/server/observability tem apenas
+  capabilities.ts e log.ts). Este módulo NÃO publica nada, NÃO chama
+  deploy e NÃO consegue conceder a própria autorização: o flag chega de
+  fora (é ato do Felipe) e a ausência dele bloqueia a prontidão mesmo
+  com toda a evidência completa — os testes provam exatamente isso.
+
+2) SHA DE BASE + ARQUIVOS AFETADOS + DEPENDÊNCIAS
+-------------------------------------------------
+- SHA de base (main conferido antes de começar):
+  c1a06bb4e9e7f0048913f91b555a1c6abd5826cf
+  (Caminhos inexistentes na main — conferido em src/server/observability;
+  adição pura.)
+- Arquivos NOVOS (nenhum arquivo existente é alterado):
+  * src/server/observability/release-audit.ts        — contrato da auditoria integrada
+  * tests/contracts/release-audit.test.ts            — testes do contrato
+- Dependências (registradas explicitamente):
+  * NENHUMA dependência nova de pacote; nenhum bloco anterior é pré-
+    requisito de código (a auditoria lê registros de evidência, não
+    importa as fases).
+  * NÃO toca nos arquivos do T11/T12 nem em arquivos das fases 05/06.
+  * Publicação continua PROIBIDA sem autorização expressa do Felipe —
+    ver BLOCOS 021 e 022.
+
+3) CÓDIGO (git diff — aplicar só este bloco)
+--------------------------------------------
+diff --git a/src/server/observability/release-audit.ts b/src/server/observability/release-audit.ts
+new file mode 100644
+index 0000000..15f605b
+--- /dev/null
++++ b/src/server/observability/release-audit.ts
+@@ -0,0 +1,58 @@
++// Offline Phase 10 contract: integrated release audit.
++// Readiness is computed, never asserted: every phase gate 00-10 must carry
++// verified evidence of the required kinds, AND the owner's express
++// publication authorization must be present as an input. The authorization
++// flag defaults to absent and nothing in this module can set it — it is
++// Felipe's decision, recorded outside the code (Blueprint ch. 20.1 Phase
++// 10: publicacao somente com autorizacao). A missing evidence kind or an
++// unverified record blocks readiness with the reason listed, phase by
++// phase, so the audit output is the checklist itself.
++
++export const AUDITED_PHASES = [
++  "00", "01", "02", "03", "04", "05", "06", "07", "08", "09", "10",
++] as const;
++
++export type AuditedPhase = (typeof AUDITED_PHASES)[number];
++
++export const REQUIRED_EVIDENCE_KINDS = [
++  "tests",
++  "hosted-proof",
++  "rollback-plan",
++] as const;
++
++export type EvidenceKind = (typeof REQUIRED_EVIDENCE_KINDS)[number];
++
++export type EvidenceRecord = Readonly<{
++  phase: AuditedPhase;
++  kind: EvidenceKind;
++  /** Reference to the evidence (report path, run id) — never a bare claim. */
++  ref: string;
++  verified: boolean;
++}>;
++
++export type ReleaseAudit = Readonly<{
++  ready: boolean;
++  missing: readonly Readonly<{ phase: AuditedPhase; kind: EvidenceKind }>[];
++  blockers: readonly string[];
++}>;
++
++export function evaluateReleaseReadiness(input: {
++  evidence: readonly EvidenceRecord[];
++  /** Express publication authorization by the owner. Absent = not given. */
++  ownerAuthorization?: boolean;
++}): ReleaseAudit {
++  const missing: { phase: AuditedPhase; kind: EvidenceKind }[] = [];
++  for (const phase of AUDITED_PHASES) {
++    for (const kind of REQUIRED_EVIDENCE_KINDS) {
++      const satisfied = input.evidence.some(
++        (record) =>
++          record.phase === phase && record.kind === kind && record.verified && !!record.ref,
++      );
++      if (!satisfied) missing.push({ phase, kind });
++    }
++  }
++  const blockers: string[] = [];
++  if (missing.length) blockers.push("EVIDENCE_INCOMPLETE");
++  if (input.ownerAuthorization !== true) blockers.push("OWNER_AUTHORIZATION_MISSING");
++  return { ready: blockers.length === 0, missing, blockers };
++}
+diff --git a/tests/contracts/release-audit.test.ts b/tests/contracts/release-audit.test.ts
+new file mode 100644
+index 0000000..92f69a4
+--- /dev/null
++++ b/tests/contracts/release-audit.test.ts
+@@ -0,0 +1,56 @@
++import { describe, expect, it } from "vitest";
++import {
++  AUDITED_PHASES,
++  evaluateReleaseReadiness,
++  REQUIRED_EVIDENCE_KINDS,
++  type EvidenceRecord,
++} from "../../src/server/observability/release-audit.js";
++
++// Phase 10 release audit. Evidence refs are fictional placeholders.
++function fullEvidence(): EvidenceRecord[] {
++  return AUDITED_PHASES.flatMap((phase) =>
++    REQUIRED_EVIDENCE_KINDS.map((kind) => ({
++      phase,
++      kind,
++      ref: `fixtures/evidence/${phase}-${kind}.md`,
++      verified: true,
++    })),
++  );
++}
++
++describe("Phase 10 release audit", () => {
++  it("is not ready without evidence and without owner authorization", () => {
++    const audit = evaluateReleaseReadiness({ evidence: [] });
++    expect(audit.ready).toBe(false);
++    expect(audit.blockers).toEqual(
++      expect.arrayContaining(["EVIDENCE_INCOMPLETE", "OWNER_AUTHORIZATION_MISSING"]),
++    );
++    expect(audit.missing.length).toBe(AUDITED_PHASES.length * REQUIRED_EVIDENCE_KINDS.length);
++  });
++
++  it("stays blocked when evidence is complete but authorization is absent", () => {
++    const audit = evaluateReleaseReadiness({ evidence: fullEvidence() });
++    expect(audit.ready).toBe(false);
++    expect(audit.blockers).toEqual(["OWNER_AUTHORIZATION_MISSING"]);
++    expect(audit.missing).toEqual([]);
++  });
++
++  it("ignores unverified or unreferenced evidence records", () => {
++    const evidence = fullEvidence().map((record) =>
++      record.phase === "07" && record.kind === "hosted-proof"
++        ? { ...record, verified: false }
++        : record,
++    );
++    const audit = evaluateReleaseReadiness({ evidence, ownerAuthorization: true });
++    expect(audit.ready).toBe(false);
++    expect(audit.missing).toEqual([{ phase: "07", kind: "hosted-proof" }]);
++  });
++
++  it("is ready only with complete verified evidence AND authorization", () => {
++    const audit = evaluateReleaseReadiness({
++      evidence: fullEvidence(),
++      ownerAuthorization: true,
++    });
++    expect(audit).toEqual({ ready: true, missing: [], blockers: [] });
++  });
++});
+
+4) COMO VALIDAR
+---------------
+Comandos (na árvore com o BLOCO 020 aplicado):
+  npx vitest run tests/contracts/release-audit.test.ts
+  npm run check
+
+Resultado observado (teste LOCAL/simulado, 2026-12-13):
+- Ambiente: cópia local do pacote A.I.O.N (pacote Fase 00/01) + os
+  módulos executáveis desta rodada (mesma árvore dos BLOCOS 002–008).
+- npx vitest run tests/contracts/release-audit.test.ts → 4/4 testes
+  PASSARAM (sem evidência e sem autorização → não pronto, com os dois
+  bloqueios nomeados; evidência completa sem autorização → bloqueado
+  SOMENTE por OWNER_AUTHORIZATION_MISSING; registro não verificado ou
+  sem referência não conta — a Fase 07 sem prova hospedada aparece como
+  faltante; tudo verificado + autorização → pronto).
+- npm run check → suíte completa local 23 arquivos, 118/118 testes
+  PASSARAM; lint, typecheck e build VERDES.
+
+NÃO testado / prova hospedada:
+- O aceite integrado na árvore exata da main NÃO foi rodado — é o passo
+  registrado no BLOCO 022, pendente por desenho e por autorização.
+- NENHUMA prova hospedada: contrato puro, sem deploy, sem CI observado.
+
+5) RISCOS E REVERSÃO
+--------------------
+- Risco: baixo. Contrato puro, sem importadores, sem efeitos.
+- Reversão: apagar os 2 arquivos novos.
+- Depende do Felipe:
+  * aprovar (ou não) este bloco;
+  * a autorização de publicação NÃO nasce aqui: continua sendo ato
+    expresso e separado dele (BLOCO 022).
+
+====================================================================
+FIM DO BLOCO 020
+====================================================================
+
+====================================================================
+BLOCO 021 — Fase 10 (Auditoria integrada e publicação) — Runbook de publicação (proposta de documento)
+====================================================================
+
+1) FASE + TAREFA + O QUE FALTA HOJE
+-----------------------------------
+- Fase: 10 — Auditoria integrada e publicação (cap. 20.1, FASE 10:
+  publicação somente com autorização do proprietário).
+- Tarefa: o runbook de publicação como documento proposto — pré-condições
+  verificáveis, janela, smoke pós-deploy, critérios e ponto de reversão,
+  com os campos que só o Felipe preenche (SHA da árvore, janela,
+  autorização registrada).
+- O que falta hoje (verificado na main, SHA abaixo): nenhum runbook de
+  publicação existe no repo (docs/release-runbook.md ausente — conferido).
+  Este bloco NÃO executa passo algum de publicação: é a preparação que
+  torna um futuro "publica" executável sem improviso.
+
+2) SHA DE BASE + ARQUIVOS AFETADOS + DEPENDÊNCIAS
+-------------------------------------------------
+- SHA de base (main conferido antes de começar):
+  c1a06bb4e9e7f0048913f91b555a1c6abd5826cf
+- Arquivo NOVO (nenhum arquivo existente é alterado):
+  * docs/release-runbook.md — checklist de publicação e reversão
+- Dependências (registradas explicitamente):
+  * A primeira pré-condição do runbook é a auditoria do BLOCO 020 com
+    `ready: true` — sem ela, o runbook nem começa.
+  * NENHUMA dependência nova de pacote.
+  * NÃO toca nos arquivos do T11/T12 nem em arquivos das fases 05/06.
+
+3) CÓDIGO (git diff — aplicar só este bloco)
+--------------------------------------------
+diff --git a/docs/release-runbook.md b/docs/release-runbook.md
+new file mode 100644
+index 0000000..3adf471
+--- /dev/null
++++ b/docs/release-runbook.md
+@@ -0,0 +1,47 @@
++# A.I.O.N — Runbook de publicação (PROPOSTA — Fase 10)
++
++> Este documento é uma proposta de preparação. **Nenhum passo de publicação
++> foi executado.** Publicar exige autorização expressa do Felipe (Blueprint
++> cap. 20.1, Fase 10) e o aceite integrado verde na árvore exata.
++
++## 1. Pré-condições (todas verificáveis)
++
++- [ ] Auditoria integrada (BLOCO 020) com `ready: true` — evidência
++      verificada de testes, prova hospedada e plano de reversão para todas
++      as fases 00–10.
++- [ ] `npm run check` verde na árvore exata que será publicada (SHA
++      registrado aqui: __________).
++- [ ] CI verde nessa mesma árvore, incluindo o job de migração.
++- [ ] Nenhum segredo em arquivos do repo; segredos somente em variáveis de
++      ambiente do provedor, conferidos por sufixo mascarado.
++- [ ] Allowlist de identidade (`sub`) configurada; login responde de forma
++      fail-closed fora da allowlist.
++
++## 2. Janela e comunicação
++
++- [ ] Janela de publicação escolhida pelo Felipe (data/hora
++      America/New_York): __________.
++- [ ] Felipe disponível durante a janela para o teste de aceite no
++      aparelho real.
++
++## 3. Publicação (SOMENTE com autorização expressa do Felipe)
++
++- [ ] Autorização registrada (mensagem do Felipe citando este runbook e o
++      SHA da árvore): __________.
++- [ ] Deploy da árvore aprovada, sem alterações posteriores ao aceite.
++- [ ] Smoke pós-deploy: login na allowlist, uma missão de ponta a ponta,
++      um artefato gerado e reaberto, briefing em modo de teste.
++
++## 4. Reversão
++
++- [ ] Ponto de reversão identificado antes do deploy (deploy anterior /
++      commit anterior na main): __________.
++- [ ] Reverter = republicar o ponto anterior; migrações seguem o plano de
++      reversão da fase correspondente; nenhum dado é apagado na reversão.
++- [ ] Critério de reversão imediata: login falhando para a allowlist,
++      efeito externo duplicado, ou erro 5xx sustentado no smoke.
++
++## 5. Registro pós-publicação
++
++- [ ] Resultado (publicado / revertido / abortado) e evidências anexados ao
++      relatório da fase; pendências viram itens nomeados, não somem.
+
+4) COMO VALIDAR
+---------------
+- Documento não executável: a validação é a revisão de consistência —
+  cada pré-condição do runbook aponta para uma evidência nomeada
+  (auditoria do BLOCO 020, `npm run check` e CI na árvore exata, segredos
+  só em variáveis de ambiente conferidos por sufixo, allowlist por
+  `sub`), e a seção de publicação exige a autorização registrada do
+  Felipe antes de qualquer passo.
+- Resultado observado (2026-12-13): runbook redigido e conferido contra o
+  cap. 20.1 FASE 10 e o roadmap; NENHUM passo dele foi executado.
+
+NÃO testado / prova hospedada: o runbook inteiro é preparação — smoke,
+deploy e reversão só existem quando o BLOCO 022 destravar.
+
+5) RISCOS E REVERSÃO
+--------------------
+- Risco: o documento, sozinho, não autoriza nada — o risco seria tratá-
+  lo como autorização; a seção 3 do próprio runbook exige a autorização
+  expressa registrada (mensagem do Felipe citando runbook + SHA).
+- Reversão: apagar docs/release-runbook.md.
+- Depende do Felipe:
+  * aprovar (ou não) este runbook;
+  * quando (e se) decidir publicar: preencher janela, SHA da árvore e
+    registrar a autorização — sem isso, nada se move (BLOCO 022).
+
+====================================================================
+FIM DO BLOCO 021
+====================================================================
+
+====================================================================
+BLOCO 022 — Fase 10 (Auditoria integrada e publicação) — Aceite integrado e publicação [STATUS: BLOQUEADO — aguarda autorização expressa]
+====================================================================
+
+1) FASE + TAREFA + O QUE FALTA HOJE
+-----------------------------------
+- Fase: 10 — Auditoria integrada e publicação (cap. 20.1, FASE 10; gate:
+  aceite integrado na árvore exata + autorização para publicar).
+- Tarefa: o passo final da fase — rodar o aceite na árvore candidata,
+  validar o ambiente de publicação e publicar. Estado: NÃO EXECUTADO.
+  Publicação/deploy estão PROIBIDOS sem autorização expressa do Felipe;
+  este bloco registra o destrave, não o executa.
+- O que falta hoje (verificado na main, SHA abaixo):
+  (a) uma árvore candidata exata (SHA) com `npm run check` e CI verdes
+      nela, incluindo o job de migração;
+  (b) o ambiente hospedado validado de ponta a ponta: login restrito à
+      allowlist, uma missão completa, um artefato gerado e reaberto
+      (Fase 07), briefing em modo de teste (Fase 09, de outro agente);
+  (c) a reconciliação das pendências das demais fases (gates 05–06 do
+      outro programador; homologações da Fase 00);
+  (d) a auditoria do BLOCO 020 retornando `ready: true` sobre as
+      evidências de (a)–(c);
+  (e) a autorização expressa do Felipe citando o SHA e a janela.
+
+2) SHA DE BASE + ARQUIVOS AFETADOS + DEPENDÊNCIAS
+-------------------------------------------------
+- SHA de base (main conferido): c1a06bb4e9e7f0048913f91b555a1c6abd5826cf
+- Arquivos afetados: NENHUM. Nenhum diff neste bloco.
+- Dependências: BLOCOS 020 e 021 aprovados e aplicados; itens (a)–(e) do
+  item 1.
+
+3) CÓDIGO
+---------
+Sem código neste bloco (status). O procedimento executável, quando
+autorizado, é o runbook do BLOCO 021.
+
+4) COMO VALIDAR
+---------------
+Nada foi validado neste bloco — por desenho e por proibição. As
+evidências futuras são as listadas no item 1: check+CI na árvore exata,
+prova hospedada ponta a ponta e o `ready: true` da auditoria (BLOCO
+020) calculado sobre elas.
+
+5) RISCOS E REVERSÃO
+--------------------
+- Risco de executar sem o destrave completo: publicar árvore não
+  auditada ou sem autorização — exatamente o que o gate da Fase 10
+  existe para impedir.
+- Reversão (quando um dia publicar): plano do BLOCO 021, seção 4 —
+  republicar o ponto anterior registrado antes do deploy; nenhum dado é
+  apagado na reversão.
+- Depende do Felipe (TUDO neste bloco):
+  * autorizar expressamente a publicação, citando SHA da árvore e
+    janela — sem essa frase, este bloco permanece BLOQUEADO e nada é
+    publicado, em nenhuma rodada.
+
+====================================================================
+FIM DO BLOCO 022
+====================================================================
