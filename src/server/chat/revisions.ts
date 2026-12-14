@@ -27,7 +27,7 @@ const terminal="('COMPLETED','PARTIAL','BLOCKED','FAILED','CANCELLED')";
 /** An immutable revision is a new request. It never mutates old messages
  * or replays previous operations. The conversation lock serializes edits,
  * regenerations and normal admission; replay is checked before staleness. */
-export function makeChatRevision(deps:{pool:AuthPool;allowStoredText?:boolean;authenticate(req:Request):Promise<{userId:string;csrfValid:boolean}|null>}){
+export function makeChatRevision(deps:{pool:AuthPool;allowStoredText?:boolean;allowProjectChat?:boolean;expectedProjectId?:string|null;authenticate(req:Request):Promise<{userId:string;csrfValid:boolean}|null>}){
   return async(req:Request,targetId:string,action:Action)=>{
     if(req.method!=="POST")return response({code:"METHOD_NOT_ALLOWED"},405);
     try{
@@ -51,6 +51,8 @@ export function makeChatRevision(deps:{pool:AuthPool;allowStoredText?:boolean;au
         const {rows:[scope]}=await db.query<{conversation_id:string;project_id:string|null}>("SELECT m.conversation_id,m.project_id FROM messages m JOIN conversations c ON c.user_id=m.user_id AND c.id=m.conversation_id WHERE m.user_id=$1 AND m.id=$2 AND c.kind='MAIN'",[userId,targetId]);
         if(!scope||!await lockConversation(db,userId,scope.conversation_id))throw new RevisionError(404,"MESSAGE_NOT_FOUND");
         const conversationId=scope.conversation_id,projectId=scope.project_id;
+        if(deps.expectedProjectId!==undefined&&projectId!==deps.expectedProjectId)throw new RevisionError(404,"MESSAGE_NOT_FOUND");
+        if(projectId&&deps.allowProjectChat===false)throw new RevisionError(503,"PROJECT_CHAT_NOT_ENABLED");
         if(projectId){
           const {rows:[project]}=await db.query<{id:string}>("SELECT id FROM projects WHERE user_id=$1 AND id=$2 AND status='ACTIVE' FOR SHARE",[userId,projectId]);
           if(!project)throw new RevisionError(404,"MESSAGE_NOT_FOUND");

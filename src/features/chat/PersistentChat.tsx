@@ -14,8 +14,9 @@ async function api<T>(path:string,init?:RequestInit):Promise<T>{
   if(!res.ok||body.data===undefined)throw Error(body.error?.code??"REQUEST_UNAVAILABLE");
   return body.data;
 }
-export function PersistentChat({userId,csrfToken,preferredName,searchEnabled,exportEnabled,mission}:{mission?:{name:string;progress:number;open:()=>void};searchEnabled?:boolean;exportEnabled?:boolean;userId:string;csrfToken:string;preferredName?:string}){
-  const storageKey="aion.pending."+userId;
+export function PersistentChat({userId,csrfToken,preferredName,searchEnabled,exportEnabled,mission,projectId}:{projectId?:string;mission?:{name:string;progress:number;open:()=>void};searchEnabled?:boolean;exportEnabled?:boolean;userId:string;csrfToken:string;preferredName?:string}){
+  const storageKey="aion.pending."+userId+(projectId?"."+projectId:"");
+  const scoped=useCallback((path:string)=>projectId?path+(path.includes("?")?"&":"?")+"projectId="+encodeURIComponent(projectId):path,[projectId]);
   const [pending,setPending]=useState<Pending|null>(()=>{try{const s=sessionStorage.getItem(storageKey);return s?JSON.parse(s) as Pending:null;}catch{return null;}});
   const [draft,setDraft]=useState(pending?.text??"");
   const [messages,setMessages]=useState<Message[]>([]);
@@ -43,7 +44,7 @@ export function PersistentChat({userId,csrfToken,preferredName,searchEnabled,exp
   const load=useCallback(async(older?:string)=>{
     const sequence=older?null:++latestHistory.current;
     try{
-      const data=await api<History>("/api/v1/chat/messages"+(older?"?cursor="+encodeURIComponent(older):""));
+      const data=await api<History>(scoped("/api/v1/chat/messages"+(older?"?cursor="+encodeURIComponent(older):"")));
       if(!mounted.current||(sequence!==null&&sequence!==latestHistory.current))return;
       setMessages(current=>{
         const byId=new Map(current.map(m=>[m.id,m]));
@@ -61,7 +62,7 @@ export function PersistentChat({userId,csrfToken,preferredName,searchEnabled,exp
       if(sequence!==null){setEnabled(false);setStoredEnabled(false);setHistoryStatus("unavailable");}
       throw e;
     }
-  },[messages.length]);
+  },[messages.length,scoped]);
   const initial=useRef(load);initial.current=load;
   useEffect(()=>{mounted.current=true;void initial.current().catch(()=>{if(mounted.current)setError("Histórico indisponível. Tente novamente.");});return()=>{mounted.current=false;};},[]);
   const outstanding=messages.some(m=>m.role==="USER"&&["QUEUED","RUNNING","RECONCILING","RETRY_SCHEDULED"].includes(m.taskStatus??""));
@@ -77,7 +78,7 @@ export function PersistentChat({userId,csrfToken,preferredName,searchEnabled,exp
     flight.current=true;setBusy(true);setPending(p);setError("");
     try{sessionStorage.setItem(storageKey,JSON.stringify(p));}catch{/* retry still works in this tab */}
     try{
-      await api("/api/v1/chat/messages",{method:"POST",headers:{"content-type":"application/json","x-csrf-token":csrfToken},body:JSON.stringify(p)});
+      await api(scoped("/api/v1/chat/messages"),{method:"POST",headers:{"content-type":"application/json","x-csrf-token":csrfToken},body:JSON.stringify({...p,...(projectId?{projectId}:{})})});
       if(!mounted.current)return;
       try{sessionStorage.removeItem(storageKey);}catch{/* storage unavailable */}
       setPending(null);setDraft("");await load();
@@ -110,7 +111,7 @@ export function PersistentChat({userId,csrfToken,preferredName,searchEnabled,exp
   async function beginEdit(m:Message){
     if(m.role!=="USER"||m.superseded||flight.current)return;
     try{
-      const content=m.contentText!==null?m.contentText:(await api<{text:string|null}>("/api/v1/chat/messages/"+m.id+"/content")).text;
+      const content=m.contentText!==null?m.contentText:(await api<{text:string|null}>(scoped("/api/v1/chat/messages/"+m.id+"/content"))).text;
       if(content===null){setError("Texto armazenado em arquivo: use um novo upload para a revisão.");return;}
       setEdit({id:m.id,version:m.version,text:content});
     }catch{setError("Não foi possível abrir a versão original.");}
@@ -128,7 +129,7 @@ export function PersistentChat({userId,csrfToken,preferredName,searchEnabled,exp
     const body=JSON.stringify({clientMessageId,expectedVersion:m.version,...(action==="revisions"?{text}:{})});
     if(new TextEncoder().encode(body).byteLength>24000){setError("Texto extenso: use upload em partes para uma nova revisão.");return;}
     flight.current=true;setBusy(true);setError("");
-    try{await api("/api/v1/chat/messages/"+m.id+"/"+action,{method:"POST",headers:{"content-type":"application/json","x-csrf-token":csrfToken},body});
+    try{await api(scoped("/api/v1/chat/messages/"+m.id+"/"+action),{method:"POST",headers:{"content-type":"application/json","x-csrf-token":csrfToken},body});
       if(mounted.current)setEdit(null);await load();
     }catch(e){if(mounted.current)setError("Revisão não confirmada: "+(e instanceof Error?e.message:"indisponível")+". Atualize ou repita o mesmo pedido.");}
     finally{flight.current=false;if(mounted.current)setBusy(false);}
@@ -139,12 +140,12 @@ export function PersistentChat({userId,csrfToken,preferredName,searchEnabled,exp
     try{
       if(m.generationId){
         const previous=segments[m.id],after=previous?.generationId===m.generationId?previous.after:0;
-        const page=await api<{kind:string;generationId:string;segments:{segmentNo:number;text:string}[];after:number;hasMore:boolean}>("/api/v1/chat/messages/"+m.id+"/segments?generationId="+encodeURIComponent(m.generationId)+"&after="+after+"&limit=16");
+        const page=await api<{kind:string;generationId:string;segments:{segmentNo:number;text:string}[];after:number;hasMore:boolean}>(scoped("/api/v1/chat/messages/"+m.id+"/segments?generationId="+encodeURIComponent(m.generationId)+"&after="+after+"&limit=16"));
         if(page.kind!=="PAGE"||page.generationId!==m.generationId)throw Error("GENERATION_CHANGED");
         setSegments(old=>({...old,[m.id]:{generationId:page.generationId,text:(previous?.generationId===page.generationId?previous.text:"")+page.segments.map(s=>s.text).join(""),after:page.after,hasMore:page.hasMore,version:m.version}}));return;
       }
-      const data=await api<{text:string|null;generationId:string|null;downloadPath?:string}>("/api/v1/chat/messages/"+m.id+"/content");
-      if(data.text===null){if(data.downloadPath&&/^\/api\/v1\/artifacts\/[0-9a-f-]{36}\/content$/i.test(data.downloadPath)){window.location.assign(data.downloadPath);return;}setError("O conteúdo segmentado ainda requer leitura dedicada.");return;}
+      const data=await api<{text:string|null;generationId:string|null;downloadPath?:string}>(scoped("/api/v1/chat/messages/"+m.id+"/content"));
+      if(data.text===null){if(projectId&&data.downloadPath===scoped("/api/v1/chat/messages/"+m.id+"/content")+"&download=1"){window.location.assign(data.downloadPath);return;}if(!projectId&&data.downloadPath&&/^\/api\/v1\/artifacts\/[0-9a-f-]{36}\/content$/i.test(data.downloadPath)){window.location.assign(data.downloadPath);return;}setError("O conteúdo segmentado ainda requer leitura dedicada.");return;}
       setMessages(current=>current.map(x=>x.id===m.id?{...x,contentText:data.text,contentDeferred:false}:x));
     }catch{setError("Não foi possível carregar o conteúdo privado.");}finally{reading.current.delete(m.id);}
   }
@@ -185,11 +186,11 @@ export function PersistentChat({userId,csrfToken,preferredName,searchEnabled,exp
       <button type="button" disabled={busy} onClick={()=>setEdit(null)}>Cancelar edição</button>
     </div>}
     <div ref={uploads} className="extras">
-    <PrivateUploads userId={userId} csrfToken={csrfToken} onSend={enabled&&storedEnabled&&!busy?sendStored:undefined}/>
-    {searchEnabled&&<PublicSearch csrfToken={csrfToken} files={!!exportEnabled}/>}
+    {!projectId&&<PrivateUploads userId={userId} csrfToken={csrfToken} onSend={enabled&&storedEnabled&&!busy?sendStored:undefined}/>}
+    {!projectId&&searchEnabled&&<PublicSearch csrfToken={csrfToken} files={!!exportEnabled}/>}
     </div>
     <form onSubmit={e=>void submit(e)} className="grid gap-2">
-      <button type="button" aria-label="Arquivos privados" onClick={()=>{const d=uploads.current?.querySelector("details");if(d)d.open=!d.open}}><Icon name="clip"/></button>
+      <button type="button" disabled={!!projectId} aria-label="Arquivos privados" onClick={()=>{const d=uploads.current?.querySelector("details");if(d)d.open=!d.open}}><Icon name="clip"/></button>
       <label className="sr-only" htmlFor="aion-message">Mensagem</label>
       <textarea id="aion-message" placeholder="Digite sua mensagem ou fale..." rows={1} value={draft} disabled={busy||!enabled} onChange={e=>setDraft(e.target.value)} className="rounded-lg border border-slate-600 bg-slate-900 p-3"/>
       <div className="flex gap-2">

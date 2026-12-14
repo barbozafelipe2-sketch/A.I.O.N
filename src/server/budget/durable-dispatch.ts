@@ -61,6 +61,12 @@ export class DurableDispatch{
       if(!control.dispatch_enabled||brain.owner!==null||!["PREPARED","NOT_EXECUTED"].includes(op.status)||
         task.status!=="RUNNING"||step.status!=="RUNNING"||!task.valid||!step.valid||!task.allowed||
         task.lease_owner!==lease.worker||step.lease_owner!==lease.worker||task.fence!==lease.taskFence||step.fence!==lease.stepFence)return false;
+      const {rows:[scope]}=await db.query<{project_id:string|null;kind:string}>("SELECT project_id,kind FROM tasks WHERE user_id=$1 AND id=$2",[ref.userId,op.task_id]);
+      if(!scope)return false;
+      if(scope.project_id&&scope.kind==="CHAT"){
+        const {rows:[active]}=await db.query("SELECT id FROM projects WHERE user_id=$1 AND id=$2 AND status='ACTIVE' FOR SHARE",[ref.userId,scope.project_id]);
+        if(!active)return false;
+      }
       const {r,a}=await reservation(db,ref);
       matchPrice(intent,r);
       if(r.status!=="HELD"||a.status!=="RESERVED"||a.dispatch_started_at!==null||a.dispatch_authorized_epoch!==control.control_epoch)return false;

@@ -10,6 +10,7 @@ type ReadDependencies = {
   db: { query<T>(sql: string, params: unknown[]): Promise<{ rows: T[] }> };
   authenticate(request: Request): Promise<{ userId: string } | null>;
   cursorKey: Uint8Array;
+  projectId?:string|null;
 };
 
 // Read-only candidate; no events cursor or hosted route registration.
@@ -17,7 +18,7 @@ export function makeChatHistory(deps: ReadDependencies) {
   if (deps.cursorKey.byteLength < 32) throw new Error("CHAT_HISTORY_CURSOR_KEY_REQUIRED");
   const key = Buffer.from(deps.cursorKey);
   function tag(userId: string, conversationId: string, seq: number) {
-    return createHmac("sha256", key).update(JSON.stringify(["chat-history-v1", userId, conversationId, seq])).digest();
+    return createHmac("sha256", key).update(JSON.stringify(deps.projectId?["project-chat-history-v1",userId,conversationId,deps.projectId,seq]:["chat-history-v1", userId, conversationId, seq])).digest();
   }
   const response = (body: object, status = 200) => Response.json(body, { status, headers: { "cache-control": "no-store" } });
   return async (request: Request): Promise<Response> => {
@@ -35,6 +36,8 @@ export function makeChatHistory(deps: ReadDependencies) {
       }
 
       const { userId } = principal;
+      const projectId=deps.projectId??null;
+      if(projectId&&!(await deps.db.query("SELECT id FROM projects WHERE user_id=$1 AND id=$2 AND status='ACTIVE'",[userId,projectId])).rows.length)return response({code:"NOT_FOUND"},404);
       const { rows: [conversation] } = await deps.db.query<{ id: string }>(
         "SELECT id FROM conversations WHERE user_id=$1 AND kind='MAIN'", [userId]);
       if (!conversation) {
@@ -53,12 +56,12 @@ export function makeChatHistory(deps: ReadDependencies) {
         SELECT m.id,m.seq,m.role,m.status,m.project_id,m.reply_to_id,m.revision_of_id,m.content_ref,m.generation_id,m.version,m.created_at,m.updated_at,
           CASE WHEN m.content_ref IS NULL AND m.generation_id IS NULL AND char_length(m.content_text)<=4000 THEN m.content_text ELSE NULL END AS content_text,
           COALESCE(char_length(m.content_text)>4000,false) AS body_deferred,
-          (SELECT t.status FROM tasks t WHERE t.user_id=m.user_id AND t.source_message_id=m.id AND t.kind='CHAT' AND t.project_id IS NULL ORDER BY t.created_at DESC,t.id DESC LIMIT 1) AS task_status,
-          (SELECT t.reason_code FROM tasks t WHERE t.user_id=m.user_id AND t.source_message_id=m.id AND t.kind='CHAT' AND t.project_id IS NULL ORDER BY t.created_at DESC,t.id DESC LIMIT 1) AS task_reason,
-          (EXISTS(SELECT 1 FROM messages n WHERE n.user_id=m.user_id AND n.conversation_id=m.conversation_id AND n.project_id IS NULL AND n.revision_of_id=m.id) OR EXISTS(SELECT 1 FROM messages n WHERE n.user_id=m.user_id AND n.conversation_id=m.conversation_id AND n.project_id IS NULL AND n.role='USER' AND n.revision_of_id=m.reply_to_id)) AS superseded
-        FROM messages m WHERE m.user_id=$1 AND m.conversation_id=$2 AND m.project_id IS NULL AND ($3::int IS NULL OR m.seq < $3)
+          (SELECT t.status FROM tasks t WHERE t.user_id=m.user_id AND t.source_message_id=m.id AND t.kind='CHAT' AND t.project_id IS NOT DISTINCT FROM m.project_id ORDER BY t.created_at DESC,t.id DESC LIMIT 1) AS task_status,
+          (SELECT t.reason_code FROM tasks t WHERE t.user_id=m.user_id AND t.source_message_id=m.id AND t.kind='CHAT' AND t.project_id IS NOT DISTINCT FROM m.project_id ORDER BY t.created_at DESC,t.id DESC LIMIT 1) AS task_reason,
+          (EXISTS(SELECT 1 FROM messages n WHERE n.user_id=m.user_id AND n.conversation_id=m.conversation_id AND n.project_id IS NOT DISTINCT FROM m.project_id AND n.revision_of_id=m.id) OR EXISTS(SELECT 1 FROM messages n WHERE n.user_id=m.user_id AND n.conversation_id=m.conversation_id AND n.project_id IS NOT DISTINCT FROM m.project_id AND n.role='USER' AND n.revision_of_id=m.reply_to_id)) AS superseded
+        FROM messages m WHERE m.user_id=$1 AND m.conversation_id=$2 AND m.project_id IS NOT DISTINCT FROM $5::uuid AND (m.project_id IS NULL OR EXISTS(SELECT 1 FROM projects p WHERE p.user_id=m.user_id AND p.id=m.project_id AND p.status='ACTIVE')) AND ($3::int IS NULL OR m.seq < $3)
         ORDER BY m.seq DESC LIMIT $4
-      `, [userId, conversation.id, before, limit + 1]);
+      `, [userId, conversation.id, before, limit + 1,projectId]);
       const page = rows.slice(0, limit);
       const oldest = page.at(-1);
       let nextCursor: string | null = null;

@@ -42,7 +42,7 @@ export function readInternalNode(ref:string|null){
   return value.chunkNode===undefined?null:nodeSchema.parse(value.chunkNode);
 }
 type Params={userId:string;conversationId:string;taskId:string;sourceId:string;sourceSeq:number;projectId?:string|null;historyBeforeSeq?:number;planVersion:number;text:string|null;
-  contentRef:string|null;resultRef:string|null;maxBytes:number;outputBudget:number;autoChunk:boolean;openText?:OpenText;openRange?:OpenRange};
+  contentRef:string|null;resultRef:string|null;maxBytes:number;outputBudget:number;autoChunk:boolean;openText?:OpenText;openProjectText?:OpenText;openRange?:OpenRange};
 type Ready={kind:"READY";messages:readonly Msg[];inputRef:object;contextHash:string;outputBudget:number};
 type Blocked={kind:"BLOCKED";inputRef:object;reason:string};
 async function priorSummary(pool:AuthPool,p:Params,index:number,limit:number){

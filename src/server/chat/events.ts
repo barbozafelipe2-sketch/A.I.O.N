@@ -39,31 +39,34 @@ export async function appendConversationEvent(db: EventDb, input: {
 
 /** The user ID is derived from the validated session. Events carry metadata only. */
 export async function readConversationEvents(db: EventDb, input: {
-  userId: string; conversationId: string; after: number; limit: number;
+  userId: string; conversationId: string; after: number; limit: number; projectId?:string|null;
 }) {
   if (!Number.isSafeInteger(input.after) || input.after < 0 || input.after > 2_147_483_647 ||
       !Number.isSafeInteger(input.limit) || input.limit < 1 || input.limit > 100) {
     return { kind: "INVALID_PAGE" } as const;
   }
-  const { rows } = await db.query<(ConversationEvent | { eventSeq: null }) & { latestSeq: number }>(`
+  const { rows } = await db.query<(ConversationEvent | { eventSeq: null }) & { latestSeq: number; visible:boolean }>(`
     SELECT c.event_seq AS "latestSeq", e.event_seq AS "eventSeq", e.event_type AS "eventType", e.entity_id AS "entityId",
-      e.entity_version AS "entityVersion", e.created_at AS "createdAt"
+      e.entity_version AS "entityVersion", e.created_at AS "createdAt",
+      CASE WHEN e.event_type LIKE 'TASK_%' THEN EXISTS(SELECT 1 FROM tasks t WHERE t.user_id=c.user_id AND t.conversation_id=c.id AND t.id=e.entity_id AND t.project_id IS NOT DISTINCT FROM $5::uuid)
+           ELSE EXISTS(SELECT 1 FROM messages m WHERE m.user_id=c.user_id AND m.conversation_id=c.id AND m.id=e.entity_id AND m.project_id IS NOT DISTINCT FROM $5::uuid) END AS visible
     FROM conversations c LEFT JOIN LATERAL (
       SELECT event_seq,event_type,entity_id,entity_version,created_at FROM conversation_events
       WHERE user_id=c.user_id AND conversation_id=c.id AND event_seq>$3
       ORDER BY event_seq LIMIT $4
     ) e ON true
-    WHERE c.user_id=$1 AND c.id=$2
+    WHERE c.user_id=$1 AND c.id=$2 AND ($5::uuid IS NULL OR EXISTS(SELECT 1 FROM projects p WHERE p.user_id=c.user_id AND p.id=$5::uuid AND p.status='ACTIVE'))
     ORDER BY e.event_seq
-  `, [input.userId, input.conversationId, input.after, input.limit + 1]);
+  `, [input.userId, input.conversationId, input.after, input.limit + 1,input.projectId??null]);
   const first = rows[0];
   if (!first) return { kind: "NOT_FOUND" } as const;
-  const events = rows.flatMap(({ latestSeq: _, ...row }) => row.eventSeq === null ? [] : [row]).slice(0, input.limit);
-  const lastSeq = events.at(-1)?.eventSeq ?? input.after;
+  const scanned = rows.flatMap(({ latestSeq: _, ...row }) => row.eventSeq === null ? [] : [row]).slice(0, input.limit);
+  const lastSeq = scanned.at(-1)?.eventSeq ?? input.after;
   if (input.after > first.latestSeq || (rows.length <= input.limit && lastSeq < first.latestSeq) ||
-      events.some((event, index) => event.eventSeq !== input.after + index + 1)) {
+      scanned.some((event, index) => event.eventSeq !== input.after + index + 1)) {
     return { kind: "RESYNC" } as const;
   }
+  const events=scanned.filter(row=>row.visible===true).map(({visible:_,...row})=>row);
   return { kind: "PAGE", events, after: lastSeq, hasMore: rows.length > input.limit } as const;
 }
 

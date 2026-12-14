@@ -1,3 +1,4 @@
+import {projectChatEnabled} from "../chat/project-execution.js";
 import type {Runtime} from "../http/runtime.js";
 import {lookupOwner} from "../auth/identity.js";
 import {netlifyIndependentJournal} from "../journal/blob-journal.js";
@@ -35,8 +36,8 @@ export async function composePlatformExecutor(rt:Runtime,ownerId:string,env:Reco
   const uploads=env.AION_STORED_TEXT_ENABLED==="1"?uploadService(rt,env):null;
   if(price.maxInputTokens<8192)return null;
   const executor=new ChatExecutor(rt.authPool,netlifyIndependentJournal(),{environment:"production",ownerId,slotVersion,
-    outputBudget,timeoutMs:120000,price,limits:rt.config.budget,homologated:true,allowDispatch:()=>paidExecutionEnabled(env),contextBytes:price.maxInputTokens-4096,autoContinue:env.AION_CONTINUATION_ENABLED==="1",autoChunk:env.AION_CHUNKED_CONTEXT_ENABLED==="1",internalReadTools:env.AION_INTERNAL_CHAT_TOOLS_ENABLED==="1",nativeSkills:env.AION_NATIVE_SKILLS_ENABLED==="1",...(uploads?{openText:(userId:string,id:string)=>uploads.openText(userId,id),openRange:(userId:string,id:string,offset:number,length:number,hash:string)=>uploads.readTextRange(userId,id,offset,length,hash)}:{})},
+    outputBudget,timeoutMs:120000,price,limits:rt.config.budget,homologated:true,allowDispatch:()=>paidExecutionEnabled(env),contextBytes:price.maxInputTokens-4096,autoContinue:env.AION_CONTINUATION_ENABLED==="1",autoChunk:env.AION_CHUNKED_CONTEXT_ENABLED==="1",internalReadTools:env.AION_INTERNAL_CHAT_TOOLS_ENABLED==="1",nativeSkills:env.AION_NATIVE_SKILLS_ENABLED==="1",projectChat:projectChatEnabled(env),...(uploads?{openText:(userId:string,id:string)=>uploads.openText(userId,id),openProjectText:(userId:string,projectId:string,id:string)=>uploads.openProjectText(userId,projectId,id),openProjectRange:(userId:string,projectId:string,id:string,offset:number,length:number,hash:string)=>uploads.readTextRange(userId,id,offset,length,hash,projectId),openRange:(userId:string,id:string,offset:number,length:number,hash:string)=>uploads.readTextRange(userId,id,offset,length,hash)}:{})},
     permit=>new NetlifyGatewayBrain({baseUrl,key,modelId:"gpt-6.1-terra",slotVersion,price,homologated:true},permit));
   const client=new AsyncWorkloadsClient({baseUrl:rt.config.appOrigin,apiKey});
-  return {executor,outbox:new ChatOutbox(rt.authPool,"production"),send:makeSdkWakeSender(client)};
+  return {executor,outbox:new ChatOutbox(rt.authPool,"production",projectChatEnabled(env)),send:makeSdkWakeSender(client)};
 }

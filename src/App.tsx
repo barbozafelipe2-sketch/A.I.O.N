@@ -75,7 +75,7 @@ function Workspace({session}:{session:Extract<SessionState,{kind:"authenticated"
    <button onClick={()=>go("chat")}>← Chat</button><h1>{pages[focus]}</h1>
    {focus==="routines"&&<RoutineDesk csrfToken={csrfToken}/>}
    {focus==="memory"&&<MemoryDesk csrfToken={csrfToken}/>}
-   {focus==="projects"&&<ProjectsPane csrfToken={csrfToken}/>}
+   {focus==="projects"&&<ProjectsPane csrfToken={csrfToken} userId={userId}/>}
    {focus==="missions"&&<><MissionDesk csrfToken={csrfToken}/>{missionProofEnabled&&<MissionProofPane/>}</>}
    {focus==="alerts"&&<><p>{alerts?alerts.length+" missões pausadas ou bloqueadas.":data.jobs===null?"Missões indisponíveis.":"Consultando…"}</p><Overview data={data} go={go}/><NotificationsPane csrfToken={csrfToken}/></>}
    {focus==="settings"&&<><section><label>Nome neste dispositivo<input value={name} maxLength={32} onChange={e=>rename(e.target.value)}/></label>

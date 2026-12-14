@@ -9,6 +9,8 @@ interface DbClient {
 interface AdmissionDependencies {
   pool: { connect(): Promise<DbClient> };
   allowStoredText?: boolean;
+  allowProjectChat?:boolean;
+  expectedProjectId?:string|null;
   authenticate(request: Request): Promise<{ userId: string; csrfValid: boolean } | null>;
 }
 interface Receipt {
@@ -181,6 +183,8 @@ export function makeChatAdmission(deps: AdmissionDependencies) {
       if (!principal) return response({ code: "UNAUTHENTICATED" }, 401);
       if (!principal.csrfValid) return response({ code: "FORBIDDEN" }, 403);
       const input = await readRequest(request, deps.allowStoredText === true);
+      if(input.projectId&&deps.allowProjectChat===false)throw new AdmissionError(503,"PROJECT_CHAT_NOT_ENABLED");
+      if(deps.expectedProjectId!==undefined&&input.projectId!==deps.expectedProjectId)throw new AdmissionError(422,"PROJECT_SCOPE_MISMATCH");
       const client = await deps.pool.connect();
       try {
         return response(await accept(client, principal.userId, input), 202);

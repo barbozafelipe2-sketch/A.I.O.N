@@ -251,8 +251,10 @@ export class UploadService{
     return {stream,bytes:m.bytes!,sha256:m.sha256!,mime:r.actual_mime!};
   }
   /** Read only the verified blob parts covering the requested original bytes. */
-  async readTextRange(userId:string,artifactId:string,offset:number,length:number,sourceHash:string){
-    const {rows:[u]}=await this.pool.query<{id:string}>(accountTextManifestSql+" AND v.sha256=$3",[userId,artifactId,sourceHash]);
+  async readTextRange(userId:string,artifactId:string,offset:number,length:number,sourceHash:string,projectId?:string){
+    const {rows:[u]}=projectId?
+      await this.pool.query<{id:string}>(projectTextManifestSql+" AND v.sha256=$4",[userId,artifactId,projectId,sourceHash]):
+      await this.pool.query<{id:string}>(accountTextManifestSql+" AND v.sha256=$3",[userId,artifactId,sourceHash]);
     if(!u)throw new UploadError(404,"CONTENT_NOT_FOUND");
     const r=await row(this.pool,userId,u.id),m=manifest(r);
     if(m.sha256!==sourceHash||m.bytes!==Number(r.expected_bytes)||!Number.isSafeInteger(offset)||!Number.isSafeInteger(length)||offset<0||length<1||!Number.isSafeInteger(offset+length)||offset+length>m.bytes!)deny(409,"CONTENT_RANGE_INVALID");

@@ -1,3 +1,4 @@
+import {projectChatEnabled} from "../chat/project-execution.js";
 import type {AuthPool} from "../auth/identity.js";
 import {GOOGLE_ISSUER} from "../auth/oidc.js";
 import {advanceHistoryMission} from "../missions/history.js";
@@ -62,7 +63,9 @@ export async function dispatchCoreTurn(input:{
             THEN 'ROUTINE'
         END AS lane
       FROM tasks t JOIN users u ON u.id=t.user_id JOIN system_controls c ON c.user_id=u.id AND c.dispatch_enabled
-      WHERE u.status='ACTIVE' AND u.google_issuer=$1 AND u.google_sub=$2 AND t.project_id IS NULL
+      WHERE u.status='ACTIVE' AND u.google_issuer=$1 AND u.google_sub=$2 AND (t.project_id IS NULL OR ($10::boolean AND t.kind='CHAT'
+        AND t.authorized_scope=jsonb_build_object('kind','AION_PROJECT_CHAT_V1','projectId',t.project_id::text)
+        AND EXISTS(SELECT 1 FROM projects p WHERE p.user_id=t.user_id AND p.id=t.project_id AND p.status='ACTIVE')))
         AND t.cancel_requested_at IS NULL AND t.pause_requested_at IS NULL AND t.available_at<=statement_timestamp()
         AND t.status IN ('QUEUED','RUNNING')
     ), ranked AS (
@@ -82,7 +85,7 @@ export async function dispatchCoreTurn(input:{
     useLocal&&env.AION_OBJECTIVE_MISSIONS_ENABLED==="1",
     useLocal&&env.AION_HISTORY_MISSIONS_ENABLED==="1",
     useLocal&&env.AION_ROUTINE_WORKER_ENABLED==="1",
-    internalObjectiveScopes.map(scope=>JSON.stringify(scope)),objectives,maxCandidates]);
+    internalObjectiveScopes.map(scope=>JSON.stringify(scope)),objectives,maxCandidates,projectChatEnabled(env)]);
   let advanced=0,failed=0,wake:WakeResult="EMPTY",attemptedChat=false;
   for(const row of rows){
     if(advanced>=maxRounds)break;

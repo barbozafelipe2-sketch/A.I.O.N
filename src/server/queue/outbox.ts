@@ -12,13 +12,13 @@ async function tx<T>(pool:AuthPool,fn:(db:AuthClient)=>Promise<T>):Promise<T>{
  * Publication acknowledgement means delivery accepted, not task completed.
  */
 export class ChatOutbox{
-  constructor(private readonly pool:AuthPool,private readonly environment:Wake["environment"]){}
+  constructor(private readonly pool:AuthPool,private readonly environment:Wake["environment"],private readonly projectChat=false){}
   async claim(userId:string,selectedTaskId?:string):Promise<Claim|null>{
     return tx(this.pool,async db=>{
       const {rows:[row]}=await db.query<{id:string;event_key:string;aggregate_id:string;version:number;claim_until:string}>(`
         WITH recent_chat_steps AS (
           SELECT p.version_no FROM steps s JOIN plan_versions p ON p.id=s.plan_version_id AND p.user_id=s.user_id AND p.task_id=s.task_id
-          JOIN tasks t ON t.id=s.task_id AND t.user_id=s.user_id AND t.kind='CHAT' AND t.project_id IS NULL
+          JOIN tasks t ON t.id=s.task_id AND t.user_id=s.user_id AND t.kind='CHAT'
           WHERE s.user_id=$1 AND s.kind='COGNITIVE' ORDER BY s.created_at DESC,s.id DESC LIMIT 3
         ), turn_policy AS (
           SELECT count(*)=3 AND coalesce(bool_and(version_no=1),false) AS continuation_turn FROM recent_chat_steps
@@ -28,9 +28,11 @@ export class ChatOutbox{
             AND o.published_at IS NULL AND o.available_at<=clock_timestamp()
             AND (o.claimed_until IS NULL OR o.claimed_until<=clock_timestamp())
             AND t.kind='CHAT' AND t.status='QUEUED' AND t.available_at<=clock_timestamp()
+            AND (t.project_id IS NULL OR ($2::boolean AND t.authorized_scope=jsonb_build_object('kind','AION_PROJECT_CHAT_V1','projectId',t.project_id::text)
+              AND EXISTS(SELECT 1 FROM projects p WHERE p.user_id=t.user_id AND p.id=t.project_id AND p.status='ACTIVE')))
             AND t.version=CASE WHEN o.event_type='CHAT_ACCEPTED' THEN 1 ELSE (o.payload->>'expectedVersion')::int END
             AND t.cancel_requested_at IS NULL AND t.pause_requested_at IS NULL
-            ${selectedTaskId===undefined?"":"AND t.id=$2"}
+            ${selectedTaskId===undefined?"":"AND t.id=$3"}
           ORDER BY CASE
              WHEN t.deadline_at<=clock_timestamp()+interval '5 seconds' THEN 0
              WHEN (SELECT continuation_turn FROM turn_policy) AND o.event_type='CHAT_WAKE'
@@ -42,7 +44,7 @@ export class ChatOutbox{
         UPDATE outbox o SET claimed_until=clock_timestamp()+interval '30 seconds',delivery_count=delivery_count+1
         FROM candidate c WHERE o.id=c.id
         RETURNING o.id,o.event_key,o.aggregate_id,c.version,o.claimed_until::text AS claim_until
-      `,selectedTaskId===undefined?[userId]:[userId,selectedTaskId]);
+      `,selectedTaskId===undefined?[userId,this.projectChat]:[userId,this.projectChat,selectedTaskId]);
       if(!row)return null;
       return {id:row.id,userId,eventKey:row.event_key,claimUntil:row.claim_until,
         wake:{schemaVersion:1,eventId:row.id,taskId:row.aggregate_id,expectedVersion:row.version,environment:this.environment}};
@@ -78,10 +80,10 @@ export async function recoverExpiredChat(pool:AuthPool,userId:string,taskId:stri
   return tx(pool,async db=>{
     // Match the dispatch lock order. Never race a transition into DISPATCHING.
     const control=await db.query("SELECT user_id FROM system_controls WHERE user_id=$1 FOR UPDATE",[userId]);
-    const {rows:[scope]}=await db.query<{conversation_id:string}>("SELECT conversation_id FROM tasks WHERE user_id=$1 AND id=$2 AND kind='CHAT' AND project_id IS NULL",[userId,taskId]);
+    const {rows:[scope]}=await db.query<{conversation_id:string}>("SELECT conversation_id FROM tasks WHERE user_id=$1 AND id=$2 AND kind='CHAT'",[userId,taskId]);
     if(!scope?.conversation_id||!await lockConversation(db,userId,scope.conversation_id))return "STALE" as const;
     const {rows:[task]}=await db.query<{version:number}>(`
-      SELECT version FROM tasks WHERE user_id=$1 AND id=$2 AND kind='CHAT' AND project_id IS NULL AND conversation_id=$3
+      SELECT version FROM tasks WHERE user_id=$1 AND id=$2 AND kind='CHAT' AND conversation_id=$3
       AND status='RUNNING' AND lease_owner LIKE 'aion-chat-%' AND lease_until<=clock_timestamp() FOR UPDATE
     `,[userId,taskId,scope.conversation_id]);
     if(!task)return "STALE" as const;

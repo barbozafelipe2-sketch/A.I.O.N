@@ -28,7 +28,7 @@ type Outcome =
 
 // Read-only candidate. userId must come from verified session, never the body.
 export async function readChatSegments(
-  db: Db, input: { userId: string; messageId: string; generationId: string; after: number; limit: number },
+  db: Db, input: { userId: string; messageId: string; generationId: string; after: number; limit: number; projectId?:string|null },
   readPrivate?: PrivateSegmentReader,
 ): Promise<Outcome> {
   if (!Number.isSafeInteger(input.after) || input.after < 0 || input.after > 2_147_483_647 ||
@@ -43,9 +43,9 @@ export async function readChatSegments(
       WHERE user_id=m.user_id AND message_id=m.id AND segment_no>$3
       ORDER BY segment_no LIMIT $4
     ) s ON true
-    WHERE m.user_id=$1 AND m.id=$2 AND m.project_id IS NULL AND m.role='ASSISTANT' AND m.generation_id IS NOT NULL
+    WHERE m.user_id=$1 AND m.id=$2 AND m.project_id IS NOT DISTINCT FROM $5::uuid AND (m.project_id IS NULL OR EXISTS(SELECT 1 FROM projects p WHERE p.user_id=m.user_id AND p.id=m.project_id AND p.status='ACTIVE')) AND m.role='ASSISTANT' AND m.generation_id IS NOT NULL
       AND m.status IN ('STREAMING','COMPLETE','PARTIAL','ERROR')
-  `, [input.userId, input.messageId, input.after, input.limit + 1]);
+  `, [input.userId, input.messageId, input.after, input.limit + 1,input.projectId??null]);
   const first = rows[0];
   if (!first) return { kind: "NOT_FOUND" };
   if (first.generation_id !== input.generationId) return { kind: "SCOPE_CHANGED" };
@@ -79,7 +79,7 @@ export async function readChatSegments(
 /** Accept a committed inline segment from the executor's existing fenced transaction. */
 export async function commitInlineSegment(db: Db, input: {
   userId: string; conversationId: string; messageId: string;
-  generationId: string; segmentNo: number; text: string;
+  generationId: string; segmentNo: number; text: string; projectId?:string|null;
 }) {
   const { userId, conversationId, messageId, generationId, segmentNo, text } = input;
   if (!Number.isSafeInteger(segmentNo) || segmentNo < 1 || segmentNo > 2_147_483_647 ||
@@ -87,8 +87,8 @@ export async function commitInlineSegment(db: Db, input: {
   if (!await lockConversation(db, userId, conversationId)) return { kind: "NOT_FOUND" } as const;
   const { rows: [message] } = await db.query<{ version: number }>(`
     SELECT version FROM messages WHERE user_id=$1 AND conversation_id=$2 AND id=$3
-      AND project_id IS NULL AND role='ASSISTANT' AND generation_id=$4 AND status='STREAMING' FOR UPDATE
-  `, [userId, conversationId, messageId, generationId]);
+      AND project_id IS NOT DISTINCT FROM $5::uuid AND role='ASSISTANT' AND generation_id=$4 AND status='STREAMING' FOR UPDATE
+  `, [userId, conversationId, messageId, generationId,input.projectId??null]);
   if (!message) return { kind: "NOT_FOUND" } as const;
   const sha256 = createHash("sha256").update(text, "utf8").digest("hex");
   const { rows: [previous] } = await db.query<{ segment_no: number; sha256: string }>(`
