@@ -33,8 +33,8 @@ return safeHandler("/api/v1/missions",async req=>{
       const state=await controlHistoryMission(rt.authPool,principal.userId,detail[1]!,body);
       return state?ok(state,requestId):deny(409,"MISSION_CONFLICT");
     }
-    const goal=z.enum(objectives).safeParse(body?.objective);
-    const order=planner && goal.success?await proposeOrder(planner.brain,planner.slot,requestId,goal.data):"TOTAL_FIRST";
+    const goal=z.object({objective:z.enum(objectives)}).safeParse(body);
+    const order=planner && goal.success?await proposeOrder(planner.brain,planner.slot,requestId,goal.data.objective):"TOTAL_FIRST";
     const taskId=await createHistoryMission(rt.authPool,principal.userId,body,order);
     return taskId?ok({taskId},requestId):deny(409,"MISSION_CONFLICT");
   }catch(e){

@@ -1,0 +1,1735 @@
+AION-BLOCOS.txt — Propostas de código por bloco (A.I.O.N) — FASE 08
+====================================================================
+Regras deste arquivo (instrução do Felipe, 2026-12-13):
+- Este arquivo contém SOMENTE blocos da Fase 08 (Interface oficial, voz e
+  PWA), um bloco por tarefa da fase, numerados BLOCO F08-001, F08-002, ...
+- Cada bloco é uma PROPOSTA: nada aqui está na main nem em produção.
+- O Felipe confere o diff, aplica só o bloco aprovado, adapta e testa
+  antes de integrar. Sem merge na main e sem deploy a partir deste arquivo.
+- Sem segredos, sem dados reais, nenhuma dependência nova de pacote
+  aplicada (propostas de dependência, quando houver, ficam registradas
+  como proposta dentro do bloco — nesta fase: nenhuma).
+- Frente única: Fase 08. Nenhum arquivo de servidor das frentes T11/T12
+  (rotinas/worker) é tocado por qualquer diff deste arquivo.
+
+BASE E VERIFICAÇÃO DE BASE
+--------------------------
+- SHA da main conferido antes de começar: 13eaba01d802c8b8a353bb27e2c12181d45f349c
+  (commit "feat(aion): prove conditional worker and coalesced routine
+  admission locally [skip netlify]", 2026-12-14T01:04:50Z).
+- SHA da main ao entregar este arquivo: 12aeebc1d854343f0335376aad5e4a69caed8495
+  (a main avançou durante o trabalho — frente T11/T12 ativa; é também o
+  SHA do qual a branch blocos-fase-08 foi criada).
+- Os arquivos existentes que os diffs desta fase alteram são quatro
+  (index.html, src/App.tsx, src/main.tsx e
+  src/features/chat/PersistentChat.tsx); src/index.css foi conferido e
+  NÃO é alterado por nenhum diff. Os quatro foram relidos em 12aeebc1 e
+  de novo em dbd29567 e estão BYTE A BYTE idênticos aos da base; os
+  diffs seguem aplicáveis à main atual sem alteração.
+
+CORREÇÕES DA AUDITORIA (2026-12-13, skill AUD-001, a pedido do Felipe)
+----------------------------------------------------------------------
+Este arquivo foi auditado contra a instrução original e corrigido no
+mesmo dia; o relatório completo (AUDITORIA-F08.md) vai na mesma branch.
+Correções: (1) F08-004 — o botão Ouvir NÃO usa mais a prévia (preview)
+de mensagem diferida: só aparece com o texto integral carregado, como o
+bloco sempre afirmou; (2) F08-008 — o painel lateral agora só MONTA em
+viewport larga (hook matchMedia no App.tsx); antes ele montava oculto
+também no celular; (3) F08-003 — teste de STT fortalecido (emite um
+resultado final e afirma a entrega ao rascunho) e extrator de fala junta
+segmentos com espaço; (4) F08-001 — manifesto reformatado legível e
+contagem de linhas do index.html corrigida (13, não 15); (5) F08-009 —
+redação sobre o chat como canal corrigida (não há módulo de
+notificações; resultados é que já aparecem no chat).
+
+ORDEM DE APLICAÇÃO (importante)
+-------------------------------
+- Blocos com arquivos novos + index.html/main.tsx/App.tsx são
+  independentes entre si e aplicam direto na base.
+- Quatro blocos tocam src/features/chat/PersistentChat.tsx em regiões
+  distintas (F08-003 composer, F08-004 botão Ouvir, F08-005 saudação,
+  F08-007 bolhas). Os diffs deles foram gerados CUMULATIVOS, nesta ordem:
+  F08-003 → F08-004 → F08-005 → F08-007. Aplique nessa ordem; a cadeia
+  completa foi verificada (git apply em ordem + checagem de sintaxe).
+  Aplicar um deles isolado, sem os anteriores, pode exigir ajuste manual
+  de contexto nas linhas de import — o conteúdo não muda.
+- Reversão de qualquer bloco: git apply -R do diff do bloco (na ordem
+  inversa, para os cumulativos) ou remoção dos arquivos novos listados.
+
+MAPA DA FASE (Blueprint cap. 20.1, FASE 08; docs/roadmap-phase-gaps.md)
+-----------------------------------------------------------------------
+Tarefas da fase: referência visual oficial, chat persistente, avatar e
+nome preferido, painéis de missões/rotinas/memória, responsividade,
+estados de erro e sincronização; STT e TTS sob demanda com fallback, sem
+Live Talk; PWA, Web Push consentido (chat e Gmail autorizado como
+alternativas); aprovações acessíveis; recuperação de anexos antigos.
+Arquivos propostos pelo Blueprint: src/features/, src/components/,
+public/manifest.webmanifest, service worker, tests/e2e/.
+Gate da fase: Safari real em iPhone, desktop, teclado/leitor de tela,
+dois dispositivos, envio de texto/arquivo extenso, download de artefato,
+voz com fallback, notificação com app fechado quando suportada, sem
+duplicação; comparar visual com a referência oficial.
+
+Estado real na main (verificado arquivo a arquivo):
+- JÁ EXISTE: shell React com login Google; PersistentChat funcional
+  (histórico paginado, envio com retry idempotente, edições/versões,
+  segmentos, uploads privados); painéis de Projetos, Missões e Rotinas;
+  saudação aprovada FIXA no código ("E aí, Barboza! ..."); tabela
+  user_settings no schema (preferred_name, notification_preferences).
+- NÃO EXISTE (busca no repo = 0 ocorrências): manifest.webmanifest,
+  service worker, public/, SpeechRecognition, speechSynthesis,
+  PushManager, VAPID, theme-color, apple-touch-icon, endpoint de
+  configurações (nenhum /api/v1/settings; /api/session não retorna
+  preferências), módulo de notificações no servidor, tests/e2e/,
+  layout em bolhas com avatares, painel global de Memória.
+- Blocos: F08-001 PWA manifesto/ícones · F08-002 service worker ·
+  F08-003 STT · F08-004 TTS · F08-005 saudação/nome preferido (cliente) ·
+  F08-006 BLOQUEADO configurações (API + tela) · F08-007 bolhas/avatares ·
+  F08-008 layout oficial responsivo · F08-009 BLOQUEADO Web Push ·
+  F08-010 BLOQUEADO gate em dispositivo real.
+
+====================================================================
+BLOCO F08-001 — Fase 08 — PWA: manifesto, ícone oficial e metadados no index.html
+====================================================================
+
+1) FASE + TAREFA + O QUE FALTA HOJE
+-----------------------------------
+- Fase: 08 — Interface oficial, voz e PWA (Blueprint cap. 20.1, FASE 08:
+  "PWA"; cap. 12.11: no iOS, notificações exigem PWA instalada).
+- Tarefa: dar ao app um manifesto de instalação (public/manifest.webmanifest,
+  caminho proposto pelo próprio Blueprint), ícone na direção visual oficial
+  (cap. 9: marca "A" luminosa, fundo azul-marinho #060d1f — o mesmo do
+  src/index.css atual — e acentos azuis) e os metadados de tema/instalação
+  no index.html.
+- O que falta hoje (verificado na main, SHA da base): NÃO existe pasta
+  public/, nenhum manifest, nenhum theme-color; o index.html tem 13 linhas
+  e só carrega título e viewport. Sem isto, não há instalação como PWA —
+  pré-requisito do Web Push no iOS (F08-009) e do gate em dispositivo.
+
+2) SHA DE BASE + ARQUIVOS AFETADOS + DEPENDÊNCIAS
+-------------------------------------------------
+- SHA de base: 13eaba01d802c8b8a353bb27e2c12181d45f349c (arquivos idênticos na main atual 12aeebc1d854343f0335376aad5e4a69caed8495).
+- Arquivos NOVOS:
+  * public/manifest.webmanifest — manifesto (standalone, start_url "/",
+    cores oficiais, ícone SVG "any maskable").
+  * public/icons/icon.svg — marca "A" luminosa desenhada em vetor, dentro
+    da zona segura de máscara (cantos a ≤172px do centro em viewBox 512).
+  * tests/contracts/pwa-manifest.test.ts — contrato do manifesto e do HTML.
+- Arquivo ALTERADO:
+  * index.html — description, theme-color, link do manifesto, favicon,
+    apple-touch-icon e metas de web app (capable/status-bar/title).
+- Dependências: nenhuma de pacote. Depende só de o Netlify servir a pasta
+  public/ via dist (comportamento padrão do Vite: public/ é copiado para
+  a raiz do build — conferir no primeiro build real, item 4).
+
+3) CÓDIGO (git diff, caminhos completos, contra a base)
+-------------------------------------------------------
+diff --git a/index.html b/index.html
+index 61697b4..3cbfb2a 100644
+--- a/index.html
++++ b/index.html
+@@ -4,6 +4,15 @@
+     <meta charset="UTF-8" />
+     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+     <meta name="referrer" content="no-referrer" />
++    <meta name="description" content="A.I.O.N. — Seu Agente Inteligente, Sempre ao Seu Lado" />
++    <meta name="theme-color" content="#060d1f" />
++    <link rel="manifest" href="/manifest.webmanifest" />
++    <link rel="icon" type="image/svg+xml" href="/icons/icon.svg" />
++    <link rel="apple-touch-icon" href="/icons/icon.svg" />
++    <meta name="mobile-web-app-capable" content="yes" />
++    <meta name="apple-mobile-web-app-capable" content="yes" />
++    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
++    <meta name="apple-mobile-web-app-title" content="A.I.O.N." />
+     <title>A.I.O.N.</title>
+   </head>
+   <body>
+diff --git a/public/icons/icon.svg b/public/icons/icon.svg
+new file mode 100644
+index 0000000..6c9d224
+--- /dev/null
++++ b/public/icons/icon.svg
+@@ -0,0 +1,11 @@
++<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="A.I.O.N.">
++  <rect width="512" height="512" rx="112" fill="#060d1f"/>
++  <defs>
++    <filter id="glow" x="-40%" y="-40%" width="180%" height="180%">
++      <feDropShadow dx="0" dy="0" stdDeviation="14" flood-color="#0ea5e9" flood-opacity="0.8"/>
++    </filter>
++  </defs>
++  <path d="M256 116 L356 396 M256 116 L156 396 M196 306 H316"
++        fill="none" stroke="#38bdf8" stroke-width="36"
++        stroke-linecap="round" stroke-linejoin="round" filter="url(#glow)"/>
++</svg>
+diff --git a/public/manifest.webmanifest b/public/manifest.webmanifest
+new file mode 100644
+index 0000000..2ff0a84
+--- /dev/null
++++ b/public/manifest.webmanifest
+@@ -0,0 +1,21 @@
++{
++  "name": "A.I.O.N.",
++  "short_name": "A.I.O.N.",
++  "description": "Seu Agente Inteligente, Sempre ao Seu Lado",
++  "lang": "pt-BR",
++  "dir": "ltr",
++  "start_url": "/",
++  "scope": "/",
++  "display": "standalone",
++  "orientation": "any",
++  "background_color": "#060d1f",
++  "theme_color": "#060d1f",
++  "icons": [
++    {
++      "purpose": "any maskable",
++      "sizes": "any",
++      "src": "/icons/icon.svg",
++      "type": "image/svg+xml"
++    }
++  ]
++}
+diff --git a/tests/contracts/pwa-manifest.test.ts b/tests/contracts/pwa-manifest.test.ts
+new file mode 100644
+index 0000000..9bbdcce
+--- /dev/null
++++ b/tests/contracts/pwa-manifest.test.ts
+@@ -0,0 +1,42 @@
++import { readFileSync } from "node:fs";
++import { describe, expect, it } from "vitest";
++
++const manifest = JSON.parse(
++  readFileSync(new URL("../../public/manifest.webmanifest", import.meta.url), "utf8"),
++) as {
++  name?: string;
++  short_name?: string;
++  start_url?: string;
++  display?: string;
++  background_color?: string;
++  theme_color?: string;
++  icons?: { src: string; type?: string; purpose?: string }[];
++};
++const indexHtml = readFileSync(new URL("../../index.html", import.meta.url), "utf8");
++const iconSvg = readFileSync(new URL("../../public/icons/icon.svg", import.meta.url), "utf8");
++
++describe("PWA manifest (Fase 08, cap. 20.1 FASE 08 e cap. 12.11)", () => {
++  it("declares the official identity, standalone display and navy theme", () => {
++    expect(manifest.name).toBe("A.I.O.N.");
++    expect(manifest.short_name).toBe("A.I.O.N.");
++    expect(manifest.start_url).toBe("/");
++    expect(manifest.display).toBe("standalone");
++    // Official visual direction (cap. 9): deep navy background, blue accents.
++    expect(manifest.background_color).toBe("#060d1f");
++    expect(manifest.theme_color).toBe("#060d1f");
++  });
++
++  it("ships at least one icon and the icon uses the official palette", () => {
++    expect(manifest.icons?.length).toBeGreaterThanOrEqual(1);
++    expect(manifest.icons?.[0]?.src).toBe("/icons/icon.svg");
++    expect(iconSvg).toContain("#060d1f");
++    expect(iconSvg).toContain("#38bdf8");
++  });
++
++  it("index.html links the manifest and the theme color", () => {
++    expect(indexHtml).toContain('rel="manifest"');
++    expect(indexHtml).toContain('href="/manifest.webmanifest"');
++    expect(indexHtml).toContain('name="theme-color"');
++    expect(indexHtml).toContain("#060d1f");
++  });
++});
+
+4) COMO VALIDAR
+---------------
+- Comandos (rodados por mim, ambiente local espelhado, fora da árvore
+  completa do repo):
+  * python3 -c "json.load(open('public/manifest.webmanifest'))"
+    → OK (JSON válido; name "A.I.O.N.", theme_color "#060d1f").
+  * Parse XML de public/icons/icon.svg → OK.
+  * npx vitest run tests/contracts/pwa-manifest.test.ts
+    → 3/3 testes passaram (vitest 4.0.16, node 24): identidade/display/
+    cores, ícone presente na paleta oficial, index.html liga manifesto e
+    theme-color.
+  * git apply --check do diff contra a base → aplica limpo.
+- Resultado observado: acima. É teste LOCAL/SIMULADO (espelho dos arquivos
+  novos + index.html), não é prova hospedada.
+- NÃO TESTADO: npm run check / build do Vite na árvore completa com o
+  bloco aplicado; cópia real de public/ para dist no build do Netlify;
+  instalabilidade real (Chrome/Android e Safari/iOS) — ver F08-010.
+
+5) RISCOS E REVERSÃO
+--------------------
+- Risco conhecido e declarado: iOS/Safari NÃO aceita SVG como
+  apple-touch-icon (exige PNG 180×180) e a instalabilidade plena pede PNGs
+  192/512. O bloco entrega o SVG vetorial oficial; a rasterização para PNG
+  é passo pendente (gerar a partir do SVG aprovado) — NÃO afirmo suporte
+  iOS de ícone neste bloco.
+- Risco baixo: metas novas no index.html não alteram rotas nem o app.
+- Reversão: git apply -R deste diff (apaga os 3 arquivos novos e restaura
+  o index.html).
+- Depende do Felipe: aprovar a arte do ícone (é a marca oficial em vetor
+  simples) e, quando quiser, autorizar a geração dos PNGs derivados.
+
+====================================================================
+BLOCO F08-002 — Fase 08 — PWA: service worker conservador + registro em produção
+====================================================================
+
+1) FASE + TAREFA + O QUE FALTA HOJE
+-----------------------------------
+- Fase: 08 (Blueprint cap. 20.1, FASE 08: "service worker" entre os
+  arquivos propostos; cap. 12.11 para o papel do SW no Web Push).
+- Tarefa: service worker mínimo e seguro para o shell do PWA + registro
+  somente em build de produção, a partir de src/main.tsx.
+- O que falta hoje: nenhum service worker no repo (busca "serviceWorker"
+  = 0). Sem SW não há shell offline nem base para push.
+
+2) SHA DE BASE + ARQUIVOS AFETADOS + DEPENDÊNCIAS
+-------------------------------------------------
+- SHA de base: 13eaba01d802c8b8a353bb27e2c12181d45f349c (idêntico na main atual).
+- Arquivos NOVOS:
+  * public/sw.js — o service worker (JavaScript puro, sem build).
+  * src/features/pwa/register-service-worker.ts — registro com guardas
+    (window, suporte, import.meta.env.PROD).
+  * tests/contracts/service-worker.test.ts — contrato por leitura de fonte.
+- Arquivo ALTERADO:
+  * src/main.tsx — importa e chama registerServiceWorker() após o render.
+- Dependências: F08-001 (o SW pré-cacheia /, /index.html,
+  /manifest.webmanifest e /icons/icon.svg — sem o F08-001, o addAll falha
+  e o SW não instala; aplique o F08-001 antes ou ajuste a lista).
+  Nenhuma dependência de pacote; nenhum arquivo de servidor.
+
+3) CÓDIGO (git diff, caminhos completos, contra a base)
+-------------------------------------------------------
+diff --git a/public/sw.js b/public/sw.js
+new file mode 100644
+index 0000000..24ec34f
+--- /dev/null
++++ b/public/sw.js
+@@ -0,0 +1,75 @@
++/* A.I.O.N. service worker (Fase 08) — shell offline conservador.
++ *
++ * Regras:
++ * - Só requisições GET e somente mesma origem.
++ * - /api/ NUNCA é interceptado nem cacheado: sessão, chat e dados privados
++ *   passam sempre pela rede, sem cópia no Cache Storage.
++ * - Navegações: network-first, com fallback para o shell cacheado.
++ * - Estáticos do shell (assets versionados, manifesto, ícone): stale-while-
++ *   revalidate dentro de um cache versionado; versões antigas são apagadas
++ *   na ativação.
++ * - Atualização não é forçada: a página pode postar {type:"SKIP_WAITING"}.
++ */
++const SHELL_CACHE = "aion-shell-v1";
++const SHELL_ASSETS = ["/", "/index.html", "/manifest.webmanifest", "/icons/icon.svg"];
++
++self.addEventListener("install", (event) => {
++  event.waitUntil(
++    caches.open(SHELL_CACHE).then((cache) => cache.addAll(SHELL_ASSETS)),
++  );
++});
++
++self.addEventListener("activate", (event) => {
++  event.waitUntil(
++    caches
++      .keys()
++      .then((keys) =>
++        Promise.all(keys.filter((key) => key !== SHELL_CACHE).map((key) => caches.delete(key))),
++      )
++      .then(() => self.clients.claim()),
++  );
++});
++
++self.addEventListener("message", (event) => {
++  if (event.data && event.data.type === "SKIP_WAITING") {
++    void self.skipWaiting();
++  }
++});
++
++self.addEventListener("fetch", (event) => {
++  const { request } = event;
++  if (request.method !== "GET") return;
++  const url = new URL(request.url);
++  if (url.origin !== self.location.origin) return;
++  if (url.pathname.startsWith("/api/")) return;
++
++  if (request.mode === "navigate") {
++    event.respondWith(
++      fetch(request).catch(async () => {
++        const cache = await caches.open(SHELL_CACHE);
++        const shell = await cache.match("/index.html");
++        return shell ?? Response.error();
++      }),
++    );
++    return;
++  }
++
++  const isStaticShell =
++    url.pathname.startsWith("/assets/") ||
++    url.pathname === "/manifest.webmanifest" ||
++    url.pathname.startsWith("/icons/");
++  if (!isStaticShell) return;
++
++  event.respondWith(
++    caches.open(SHELL_CACHE).then(async (cache) => {
++      const cached = await cache.match(request);
++      const network = fetch(request)
++        .then((response) => {
++          if (response.ok) void cache.put(request, response.clone());
++          return response;
++        })
++        .catch(() => cached);
++      return cached ?? network;
++    }),
++  );
++});
+diff --git a/src/features/pwa/register-service-worker.ts b/src/features/pwa/register-service-worker.ts
+new file mode 100644
+index 0000000..296d25a
+--- /dev/null
++++ b/src/features/pwa/register-service-worker.ts
+@@ -0,0 +1,16 @@
++/**
++ * Registra o service worker do PWA (Fase 08) somente em build de produção.
++ * Em desenvolvimento o SW fica desligado para nunca servir shell velho
++ * durante o trabalho. Falha de registro é silenciosa de propósito: o PWA
++ * offline é progressivo e o app continua funcionando online.
++ */
++export function registerServiceWorker(): void {
++  if (typeof window === "undefined") return;
++  if (!("serviceWorker" in navigator)) return;
++  if (!import.meta.env.PROD) return;
++  window.addEventListener("load", () => {
++    void navigator.serviceWorker.register("/sw.js").catch(() => {
++      /* Offline indisponível neste navegador; nenhuma funcionalidade muda. */
++    });
++  });
++}
+diff --git a/src/main.tsx b/src/main.tsx
+index 942a5b0..5b70564 100644
+--- a/src/main.tsx
++++ b/src/main.tsx
+@@ -2,6 +2,7 @@ import { StrictMode } from "react";
+ import { createRoot } from "react-dom/client";
+ import App from "./App.js";
+ import "./index.css";
++import { registerServiceWorker } from "./features/pwa/register-service-worker.js";
+ 
+ const rootEl = document.getElementById("root");
+ if (!rootEl) throw new Error("root element missing");
+@@ -10,3 +11,4 @@ createRoot(rootEl).render(
+     <App />
+   </StrictMode>,
+ );
++registerServiceWorker();
+diff --git a/tests/contracts/service-worker.test.ts b/tests/contracts/service-worker.test.ts
+new file mode 100644
+index 0000000..36b40ea
+--- /dev/null
++++ b/tests/contracts/service-worker.test.ts
+@@ -0,0 +1,39 @@
++import { readFileSync } from "node:fs";
++import { describe, expect, it } from "vitest";
++
++const sw = readFileSync(new URL("../../public/sw.js", import.meta.url), "utf8");
++const register = readFileSync(
++  new URL("../../src/features/pwa/register-service-worker.ts", import.meta.url),
++  "utf8",
++);
++const main = readFileSync(new URL("../../src/main.tsx", import.meta.url), "utf8");
++
++describe("service worker (Fase 08, cap. 20.1 FASE 08)", () => {
++  it("never intercepts or caches API traffic (session and private data)", () => {
++    expect(sw).toContain('url.pathname.startsWith("/api/")');
++    expect(sw).toContain('request.method !== "GET"');
++  });
++
++  it("uses a versioned shell cache and cleans older versions on activate", () => {
++    expect(sw).toContain("aion-shell-v1");
++    expect(sw).toContain('addEventListener("activate"');
++    expect(sw).toContain("caches.delete");
++    expect(sw).toContain("/index.html");
++    expect(sw).toContain("/manifest.webmanifest");
++  });
++
++  it("does not force updates: skipWaiting only on explicit page message", () => {
++    expect(sw).toContain('event.data.type === "SKIP_WAITING"');
++    const installBlock = sw.slice(
++      sw.indexOf('addEventListener("install"'),
++      sw.indexOf('addEventListener("activate"'),
++    );
++    expect(installBlock).not.toContain("skipWaiting");
++  });
++
++  it("registration is production-only and wired from main.tsx", () => {
++    expect(register).toContain("import.meta.env.PROD");
++    expect(register).toContain('register("/sw.js")');
++    expect(main).toContain("registerServiceWorker");
++  });
++});
+
+4) COMO VALIDAR
+---------------
+- Comandos (rodados por mim, local/simulado):
+  * node --check public/sw.js → sintaxe OK.
+  * npx vitest run tests/contracts/service-worker.test.ts → 4/4 passaram:
+    /api/ nunca interceptado, só GET, cache versionado com limpeza na
+    ativação, skipWaiting SOMENTE via mensagem explícita da página,
+    registro production-only ligado no main.tsx.
+  * git apply --check contra a base → aplica limpo.
+- NÃO TESTADO: instalação/ativação reais do SW em navegador, atualização
+  de versão do cache em deploy real, comportamento no Safari/iOS —
+  prova hospedada/dispositivo é o F08-010. NÃO afirmo offline funcionando.
+
+5) RISCOS E REVERSÃO
+--------------------
+- Risco clássico de SW: servir shell velho. Mitigações no código: cache
+  versionado ("aion-shell-v1") com exclusão das versões antigas na
+  ativação; navegações network-first com fallback ao shell; estáticos em
+  stale-while-revalidate; atualização nunca forçada (skipWaiting só por
+  mensagem explícita). /api/ e métodos ≠ GET passam direto — sessão e
+  dados privados NUNCA entram no Cache Storage.
+- Ao publicar uma versão nova do shell, incremente a versão do cache no
+  sw.js (registrado aqui como cuidado permanente do bloco).
+- Reversão: git apply -R; sem SW registrado, o app volta a ser só online
+  (nenhuma funcionalidade existente depende dele).
+- Depende do Felipe: nada para este bloco além da aprovação; a prova em
+  dispositivo está no F08-010.
+
+====================================================================
+BLOCO F08-003 — Fase 08 — Voz: STT sob demanda no composer (nativo, texto editável)
+====================================================================
+
+1) FASE + TAREFA + O QUE FALTA HOJE
+-----------------------------------
+- Fase: 08 (Blueprint cap. 9: "Voz por microfone junto ao campo de
+  mensagem (STT para texto editável)... Preferir recursos nativos do
+  dispositivo quando disponíveis; manter entrada textual como fallback.
+  Sem Live Talk"; cap. 20.1 FASE 08: "STT e TTS sob demanda com fallback").
+- Tarefa: módulo de reconhecimento de fala nativo (Web Speech API) +
+  botão "Falar" junto ao composer do PersistentChat: a fala vira texto no
+  rascunho, editável, e o envio continua manual pelo botão Enviar.
+- O que falta hoje: nenhuma referência a SpeechRecognition no repo (0
+  ocorrências); o composer é só textarea + Enviar.
+
+2) SHA DE BASE + ARQUIVOS AFETADOS + DEPENDÊNCIAS
+-------------------------------------------------
+- SHA de base: 13eaba01d802c8b8a353bb27e2c12181d45f349c (PersistentChat idêntico na main atual).
+- Arquivos NOVOS:
+  * src/features/voice/speech-recognition.ts — detecção de suporte,
+    extração de resultados finais, append sem apagar o rascunho e sessão
+    start/stop com callbacks (tipos estruturais próprios, sem pacote).
+  * tests/contracts/voice-stt.test.ts — testes com reconhecimento falso.
+- Arquivo ALTERADO:
+  * src/features/chat/PersistentChat.tsx — import, estado listening,
+    toggleMic() e botão Falar ao lado do Enviar (PRIMEIRO dos diffs
+    cumulativos neste arquivo; ver ordem no cabeçalho).
+- Dependências: nenhuma de pacote (API nativa do navegador). Nenhum
+  arquivo de servidor; nenhuma permissão nova pedida fora do gesto do
+  usuário (o navegador pede o microfone ao tocar em Falar).
+
+3) CÓDIGO (git diff, caminhos completos, contra a base)
+-------------------------------------------------------
+diff --git a/src/features/voice/speech-recognition.ts b/src/features/voice/speech-recognition.ts
+new file mode 100644
+index 0000000..a536204
+--- /dev/null
++++ b/src/features/voice/speech-recognition.ts
+@@ -0,0 +1,145 @@
++/**
++ * STT sob demanda (Fase 08, cap. 9 e cap. 20.1 FASE 08): microfone junto ao
++ * composer, fala convertida em TEXTO EDITÁVEL no rascunho — nunca envio
++ * automático. Prefere o recurso nativo do dispositivo (Web Speech API);
++ * sem suporte, a entrada textual é o fallback e o botão fica desabilitado.
++ * Sem Live Talk, sem streaming bidirecional, sem sessão de voz separada:
++ * o mesmo cérebro e a mesma conversa atendem texto e voz.
++ */
++
++export interface RecognitionAlternativeLike {
++  transcript: string;
++}
++
++export interface RecognitionResultLike {
++  isFinal: boolean;
++  0: RecognitionAlternativeLike;
++  length: number;
++}
++
++export interface RecognitionResultEventLike {
++  resultIndex: number;
++  results: ArrayLike<RecognitionResultLike>;
++}
++
++export interface RecognitionErrorEventLike {
++  error: string;
++}
++
++export interface RecognitionLike {
++  lang: string;
++  interimResults: boolean;
++  continuous: boolean;
++  onresult: ((event: RecognitionResultEventLike) => void) | null;
++  onerror: ((event: RecognitionErrorEventLike) => void) | null;
++  onend: (() => void) | null;
++  start: () => void;
++  stop: () => void;
++  abort: () => void;
++}
++
++export type RecognitionCtor = new () => RecognitionLike;
++
++export interface WindowWithSpeechRecognition {
++  SpeechRecognition?: RecognitionCtor;
++  webkitSpeechRecognition?: RecognitionCtor;
++}
++
++export function getSpeechRecognitionCtor(
++  win: WindowWithSpeechRecognition,
++): RecognitionCtor | null {
++  return win.SpeechRecognition ?? win.webkitSpeechRecognition ?? null;
++}
++
++export function isSpeechRecognitionSupported(
++  win: WindowWithSpeechRecognition | undefined = typeof window === "undefined"
++    ? undefined
++    : (window as unknown as WindowWithSpeechRecognition),
++): boolean {
++  return win !== undefined && getSpeechRecognitionCtor(win) !== null;
++}
++
++/** Extrai apenas os trechos FINAIS do evento (provisórios não entram no rascunho). */
++export function extractFinalTranscript(event: RecognitionResultEventLike): string {
++  const parts: string[] = [];
++  for (let i = event.resultIndex; i < event.results.length; i += 1) {
++    const result = event.results[i];
++    if (result && result.isFinal) {
++      const part = result[0].transcript.trim();
++      if (part) parts.push(part);
++    }
++  }
++  return parts.join(" ");
++}
++
++/** Acrescenta a fala ao rascunho existente sem apagar o que já foi digitado. */
++export function appendTranscript(draft: string, transcript: string): string {
++  const addition = transcript.trim();
++  if (!addition) return draft;
++  const base = draft.replace(/\s+$/u, "");
++  if (!base) return addition;
++  return `${base} ${addition}`;
++}
++
++export interface SpeechSession {
++  /** Retorna false quando não há suporte nativo (fallback = digitar). */
++  start: () => boolean;
++  stop: () => void;
++  isListening: () => boolean;
++}
++
++export interface SpeechSessionOptions {
++  lang?: string;
++  onFinal: (text: string) => void;
++  onError?: (error: string) => void;
++  onEnd?: () => void;
++  ctor?: RecognitionCtor | null;
++}
++
++export function createSpeechSession(options: SpeechSessionOptions): SpeechSession {
++  const ctor =
++    options.ctor !== undefined
++      ? options.ctor
++      : typeof window === "undefined"
++        ? null
++        : getSpeechRecognitionCtor(window as unknown as WindowWithSpeechRecognition);
++  let recognition: RecognitionLike | null = null;
++  let listening = false;
++
++  return {
++    start() {
++      if (!ctor || listening) return false;
++      recognition = new ctor();
++      recognition.lang = options.lang ?? "pt-BR";
++      recognition.interimResults = false;
++      recognition.continuous = false;
++      recognition.onresult = (event) => {
++        const text = extractFinalTranscript(event);
++        if (text) options.onFinal(text);
++      };
++      recognition.onerror = (event) => {
++        listening = false;
++        options.onError?.(event.error);
++      };
++      recognition.onend = () => {
++        listening = false;
++        options.onEnd?.();
++      };
++      try {
++        recognition.start();
++      } catch {
++        listening = false;
++        options.onError?.("start-failed");
++        return false;
++      }
++      listening = true;
++      return true;
++    },
++    stop() {
++      recognition?.stop();
++    },
++    isListening() {
++      return listening;
++    },
++  };
++}
+diff --git a/tests/contracts/voice-stt.test.ts b/tests/contracts/voice-stt.test.ts
+new file mode 100644
+index 0000000..afcdb20
+--- /dev/null
++++ b/tests/contracts/voice-stt.test.ts
+@@ -0,0 +1,89 @@
++import { describe, expect, it } from "vitest";
++import {
++  appendTranscript,
++  createSpeechSession,
++  extractFinalTranscript,
++  getSpeechRecognitionCtor,
++  isSpeechRecognitionSupported,
++  type RecognitionLike,
++  type RecognitionResultEventLike,
++} from "../../src/features/voice/speech-recognition.js";
++
++class FakeRecognition implements RecognitionLike {
++  static instances: FakeRecognition[] = [];
++  constructor() {
++    FakeRecognition.instances.push(this);
++  }
++  lang = "";
++  interimResults = true;
++  continuous = true;
++  onresult: RecognitionLike["onresult"] = null;
++  onerror: RecognitionLike["onerror"] = null;
++  onend: RecognitionLike["onend"] = null;
++  started = false;
++  start() {
++    this.started = true;
++  }
++  stop() {
++    this.onend?.();
++  }
++  abort() {}
++  emitFinal(transcript: string) {
++    const event: RecognitionResultEventLike = {
++      resultIndex: 0,
++      results: [{ isFinal: true, length: 1, 0: { transcript } }],
++    };
++    this.onresult?.(event);
++  }
++}
++
++describe("STT nativo (Fase 08, cap. 9)", () => {
++  it("detects support only when a native constructor exists", () => {
++    expect(isSpeechRecognitionSupported({})).toBe(false);
++    expect(isSpeechRecognitionSupported({ SpeechRecognition: FakeRecognition })).toBe(true);
++    expect(isSpeechRecognitionSupported({ webkitSpeechRecognition: FakeRecognition })).toBe(true);
++    expect(getSpeechRecognitionCtor({})).toBeNull();
++  });
++
++  it("extracts only final results and appends without erasing the draft", () => {
++    const mixed: RecognitionResultEventLike = {
++      resultIndex: 0,
++      results: [
++        { isFinal: false, length: 1, 0: { transcript: "rascunho parcial" } },
++        { isFinal: true, length: 1, 0: { transcript: " feche a rotina de amanhã" } },
++      ],
++    };
++    expect(extractFinalTranscript(mixed)).toBe("feche a rotina de amanhã");
++    expect(appendTranscript("Quero que você", "feche a rotina")).toBe(
++      "Quero que você feche a rotina",
++    );
++    expect(appendTranscript("", "começo")).toBe("começo");
++    expect(appendTranscript("intacto", "  ")).toBe("intacto");
++  });
++
++  it("session delivers final speech to the editable draft and stops cleanly", () => {
++    const heard: string[] = [];
++    let ended = false;
++    const session = createSpeechSession({
++      ctor: FakeRecognition,
++      onFinal: (text) => heard.push(text),
++      onEnd: () => {
++        ended = true;
++      },
++    });
++    expect(session.start()).toBe(true);
++    expect(session.isListening()).toBe(true);
++    const fake = FakeRecognition.instances.at(-1);
++    fake?.emitFinal("feche a rotina de amanhã");
++    expect(heard).toEqual(["feche a rotina de amanhã"]);
++    session.stop();
++    expect(ended).toBe(true);
++    expect(session.isListening()).toBe(false);
++  });
++
++  it("without native support start() is false so the UI falls back to typing", () => {
++    const session = createSpeechSession({ ctor: null, onFinal: () => {} });
++    expect(session.start()).toBe(false);
++    expect(session.isListening()).toBe(false);
++  });
++});
+diff --git a/src/features/chat/PersistentChat.tsx b/src/features/chat/PersistentChat.tsx
+index 9b814ab..c986038 100644
+--- a/src/features/chat/PersistentChat.tsx
++++ b/src/features/chat/PersistentChat.tsx
+@@ -1,5 +1,6 @@
+ import { useCallback,useEffect,useRef,useState,type FormEvent } from "react";
+ import {PrivateUploads} from "./PrivateUploads.js";
++import {appendTranscript,createSpeechSession,isSpeechRecognitionSupported,type SpeechSession} from "../voice/speech-recognition.js";
+ type Message={id:string;seq:number;version:number;role:string;status:string;preview:string|null;contentText:string|null;contentDeferred:boolean;generationId?:string|null;taskStatus?:string|null;taskReason?:string|null;revisionOfId?:string|null;superseded?:boolean;replyToId?:string|null};
+ type History={conversationId:string|null;messages:Message[];nextCursor:string|null;admissionEnabled:boolean;storedTextEnabled?:boolean};
+ type Pending={clientMessageId:string;text:string};
+@@ -22,6 +23,9 @@ export function PersistentChat({userId,csrfToken}:{userId:string;csrfToken:strin
+   const [edit,setEdit]=useState<{id:string;version:number;text:string}|null>(null);
+   const revisionIds=useRef(new Map<string,string>());
+   const [error,setError]=useState("");
++  const [listening,setListening]=useState(false);
++  const speechSession=useRef<SpeechSession|null>(null);
++  const sttSupported=isSpeechRecognitionSupported();
+   const [historyStatus,setHistoryStatus]=useState<"loading"|"ready"|"unavailable">("loading");
+   const latestHistory=useRef(0);
+   const flight=useRef(false);
+@@ -71,6 +75,12 @@ export function PersistentChat({userId,csrfToken}:{userId:string;csrfToken:strin
+     }catch{if(mounted.current)setError("Envio não confirmado. Tente novamente com o mesmo identificador.");}
+     finally{flight.current=false;if(mounted.current)setBusy(false);}
+   }
++  function toggleMic(){
++    if(listening){speechSession.current?.stop();return;}
++    if(!sttSupported)return;
++    if(!speechSession.current)speechSession.current=createSpeechSession({onFinal:text=>setDraft(current=>appendTranscript(current,text)),onError:()=>{setListening(false);setError("Não consegui captar o áudio. Você pode digitar a mensagem.");},onEnd:()=>setListening(false)});
++    if(speechSession.current.start())setListening(true);else setError("Voz indisponível neste navegador. Você pode digitar a mensagem.");
++  }
+   async function sendStored(artifactId:string){
+     if(!enabled||!storedEnabled||flight.current)return;
+     const key="aion.stored."+userId+"."+artifactId;
+@@ -149,7 +159,10 @@ export function PersistentChat({userId,csrfToken}:{userId:string;csrfToken:strin
+     <form onSubmit={e=>void submit(e)} className="grid gap-2">
+       <label htmlFor="aion-message">Mensagem</label>
+       <textarea id="aion-message" rows={4} value={draft} disabled={busy||!enabled} onChange={e=>setDraft(e.target.value)} className="rounded-lg border border-slate-600 bg-slate-900 p-3"/>
+-      <button type="submit" disabled={!enabled||busy||!draft.trim()} className="rounded-lg bg-sky-500 p-2 disabled:opacity-50">{busy?"Enviando…":pending?.text===draft?"Tentar novamente":"Enviar"}</button>
++      <div className="flex gap-2">
++      <button type="button" disabled={!enabled||busy||!sttSupported} aria-pressed={listening} onClick={toggleMic} title={sttSupported?"Falar: a fala vira texto editável antes de enviar":"Voz indisponível neste navegador — digite a mensagem"} className="rounded-lg border border-slate-600 p-2 disabled:opacity-50">{listening?"Ouvindo… toque para parar":"Falar"}</button>
++      <button type="submit" disabled={!enabled||busy||!draft.trim()} className="flex-1 rounded-lg bg-sky-500 p-2 disabled:opacity-50">{busy?"Enviando…":pending?.text===draft?"Tentar novamente":"Enviar"}</button>
++      </div>
+     </form>
+   </section>;
+ }
+
+4) COMO VALIDAR
+---------------
+- Comandos (rodados por mim, local/simulado):
+  * npx vitest run tests/contracts/voice-stt.test.ts → 4/4 passaram:
+    detecção de suporte (padrão e webkit), só resultados FINAIS entram,
+    append preserva o rascunho, sessão start/stop/onEnd COM emissão de
+    resultado final afirmada no rascunho, sem suporte
+    start() retorna false (fallback = digitar).
+  * npx tsc --noEmit --strict no módulo → OK.
+  * git apply do diff contra a base → aplica limpo; o arquivo final do
+    PersistentChat (com F08-004/005/007) passa na checagem de sintaxe TSX.
+- NÃO TESTADO: reconhecimento real em navegador/dispositivo (Chrome usa
+  serviço do Google para Web Speech; Safari/iOS tem suporte próprio e
+  parcial) — ditar de verdade é prova do F08-010. NÃO TESTADO também o
+  npm run check na árvore completa.
+
+5) RISCOS E REVERSÃO
+--------------------
+- Privacidade: em alguns navegadores o áudio do STT nativo é processado
+  pelo fornecedor do navegador. O bloco segue o Blueprint (preferir
+  nativo); nada é gravado nem enviado pelo AION — a fala entra como texto
+  no rascunho e só sai pelo envio normal do chat.
+- Sem suporte: botão desabilitado com title explicando o fallback.
+- Reversão: git apply -R (na ordem inversa dos cumulativos).
+- Depende do Felipe: testar ditado real nos aparelhos dele (F08-010) e
+  dizer se o comportamento (só resultados finais, sessão curta) serve —
+  continuous/interim ficaram desligados de propósito nesta versão.
+
+====================================================================
+BLOCO F08-004 — Fase 08 — Voz: TTS sob demanda (botão Ouvir nas respostas)
+====================================================================
+
+1) FASE + TAREFA + O QUE FALTA HOJE
+-----------------------------------
+- Fase: 08 (Blueprint cap. 9: "botão de leitura das respostas (TTS), sem
+  Live Talk... Reprodução automática opcional" — automática NÃO incluída
+  aqui: leitura só por toque, que é o sob demanda do cap. 20.1).
+- Tarefa: módulo de síntese de fala nativa (speechSynthesis) + botão
+  "Ouvir/Parar leitura" nas mensagens do assistente já carregadas.
+- O que falta hoje: nenhuma referência a speechSynthesis no repo (0).
+
+2) SHA DE BASE + ARQUIVOS AFETADOS + DEPENDÊNCIAS
+-------------------------------------------------
+- SHA de base: 13eaba01d802c8b8a353bb27e2c12181d45f349c (idêntico na main atual).
+- Arquivos NOVOS:
+  * src/features/voice/speech-synthesis.ts — prepareSpeechText (aplica a
+    pronúncia aprovada da sigla SÓ no texto falado: "A.I.O.N." → "hey-on",
+    conforme o README do repo; o texto exibido nunca muda), player com
+    synth injetável e fallback.
+  * tests/contracts/voice-tts.test.ts — testes com synth falso.
+- Arquivo ALTERADO:
+  * src/features/chat/PersistentChat.tsx — player, estado speakingId e o
+    botão Ouvir (SEGUNDO diff cumulativo neste arquivo; aplique após o
+    F08-003 — ver cabeçalho).
+- Dependências: nenhuma de pacote. Independente do F08-003 em conteúdo;
+  a ordem cumulativa é só por dividirem o mesmo arquivo.
+
+3) CÓDIGO (git diff, caminhos completos)
+-----------------------------------------
+diff --git a/src/features/voice/speech-synthesis.ts b/src/features/voice/speech-synthesis.ts
+new file mode 100644
+index 0000000..0e32777
+--- /dev/null
++++ b/src/features/voice/speech-synthesis.ts
+@@ -0,0 +1,81 @@
++/**
++ * TTS sob demanda (Fase 08, cap. 9 e cap. 20.1 FASE 08): botão de leitura
++ * das respostas do agente, usando a síntese nativa do dispositivo quando
++ * disponível. Sem suporte, o botão some/desabilita e a leitura em texto
++ * permanece — fallback é a própria conversa escrita. Sem Live Talk.
++ *
++ * A pronúncia falada da sigla segue o README do repositório ("hey-on"):
++ * apenas no TEXTO FALADO; o texto exibido nunca é alterado.
++ */
++
++export interface UtteranceLike {
++  text: string;
++  lang: string;
++  onend: (() => void) | null;
++  onerror: (() => void) | null;
++}
++
++export interface SynthLike {
++  speak: (utterance: UtteranceLike) => void;
++  cancel: () => void;
++}
++
++export function prepareSpeechText(text: string): string {
++  return text
++    .replace(/A\.I\.O\.N\.?/g, "hey-on")
++    .replace(/\bAION\b/g, "hey-on")
++    .replace(/\s+/g, " ")
++    .trim();
++}
++
++export function isSpeechSynthesisSupported(
++  win: { speechSynthesis?: unknown } | undefined = typeof window === "undefined"
++    ? undefined
++    : (window as unknown as { speechSynthesis?: unknown }),
++): boolean {
++  return win !== undefined && typeof win.speechSynthesis === "object" && win.speechSynthesis !== null;
++}
++
++export interface SpeechPlayer {
++  /** Retorna false quando não há síntese nativa (fallback = texto). */
++  speak: (text: string, options?: { lang?: string; onEnd?: () => void }) => boolean;
++  stop: () => void;
++}
++
++export interface SpeechPlayerDeps {
++  synth?: SynthLike | null;
++  createUtterance?: (text: string) => UtteranceLike;
++}
++
++function defaultSynth(): SynthLike | null {
++  if (typeof window === "undefined" || !("speechSynthesis" in window)) return null;
++  const synth = window.speechSynthesis;
++  return {
++    speak: (utterance) => synth.speak(utterance as SpeechSynthesisUtterance),
++    cancel: () => synth.cancel(),
++  };
++}
++
++export function createSpeechPlayer(deps: SpeechPlayerDeps = {}): SpeechPlayer {
++  const synth = deps.synth !== undefined ? deps.synth : defaultSynth();
++  const createUtterance =
++    deps.createUtterance ??
++    ((text: string) => new SpeechSynthesisUtterance(text) as UtteranceLike);
++
++  return {
++    speak(text, options) {
++      const prepared = prepareSpeechText(text);
++      if (!synth || !prepared) return false;
++      synth.cancel();
++      const utterance = createUtterance(prepared);
++      utterance.lang = options?.lang ?? "pt-BR";
++      utterance.onend = () => options?.onEnd?.();
++      utterance.onerror = () => options?.onEnd?.();
++      synth.speak(utterance);
++      return true;
++    },
++    stop() {
++      synth?.cancel();
++    },
++  };
++}
+diff --git a/tests/contracts/voice-tts.test.ts b/tests/contracts/voice-tts.test.ts
+new file mode 100644
+index 0000000..6422e26
+--- /dev/null
++++ b/tests/contracts/voice-tts.test.ts
+@@ -0,0 +1,55 @@
++import { describe, expect, it } from "vitest";
++import {
++  createSpeechPlayer,
++  isSpeechSynthesisSupported,
++  prepareSpeechText,
++  type SynthLike,
++  type UtteranceLike,
++} from "../../src/features/voice/speech-synthesis.js";
++
++function fakeSynth() {
++  const spoken: UtteranceLike[] = [];
++  let cancels = 0;
++  const synth: SynthLike = {
++    speak: (utterance) => {
++      spoken.push(utterance);
++    },
++    cancel: () => {
++      cancels += 1;
++    },
++  };
++  return { synth, spoken, cancels: () => cancels };
++}
++
++const fakeUtterance = (text: string): UtteranceLike => ({
++  text,
++  lang: "",
++  onend: null,
++  onerror: null,
++});
++
++describe("TTS nativo (Fase 08, cap. 9)", () => {
++  it("prepares spoken text with the approved pronunciation, display text untouched", () => {
++    expect(prepareSpeechText("O A.I.O.N. respondeu.")).toBe("O hey-on respondeu.");
++    expect(prepareSpeechText("AION pronto")).toBe("hey-on pronto");
++    expect(prepareSpeechText("  texto\n com   espaços ")).toBe("texto com espaços");
++  });
++
++  it("speaks through the injected synth in pt-BR and stops on demand", () => {
++    const { synth, spoken, cancels } = fakeSynth();
++    const player = createSpeechPlayer({ synth, createUtterance: fakeUtterance });
++    expect(player.speak("O A.I.O.N. terminou a missão.")).toBe(true);
++    expect(spoken).toHaveLength(1);
++    expect(spoken[0]?.text).toBe("O hey-on terminou a missão.");
++    expect(spoken[0]?.lang).toBe("pt-BR");
++    player.stop();
++    expect(cancels()).toBeGreaterThanOrEqual(2); // speak() cancela a fala anterior + stop()
++  });
++
++  it("without native synthesis speak() is false and the UI falls back to text", () => {
++    const player = createSpeechPlayer({ synth: null, createUtterance: fakeUtterance });
++    expect(player.speak("qualquer texto")).toBe(false);
++    expect(isSpeechSynthesisSupported({})).toBe(false);
++    expect(isSpeechSynthesisSupported({ speechSynthesis: {} })).toBe(true);
++  });
++});
+diff --git a/src/features/chat/PersistentChat.tsx b/src/features/chat/PersistentChat.tsx
+index c986038..800f259 100644
+--- a/src/features/chat/PersistentChat.tsx
++++ b/src/features/chat/PersistentChat.tsx
+@@ -1,5 +1,6 @@
+ import { useCallback,useEffect,useRef,useState,type FormEvent } from "react";
+ import {PrivateUploads} from "./PrivateUploads.js";
++import {createSpeechPlayer,isSpeechSynthesisSupported} from "../voice/speech-synthesis.js";
+ import {appendTranscript,createSpeechSession,isSpeechRecognitionSupported,type SpeechSession} from "../voice/speech-recognition.js";
+ type Message={id:string;seq:number;version:number;role:string;status:string;preview:string|null;contentText:string|null;contentDeferred:boolean;generationId?:string|null;taskStatus?:string|null;taskReason?:string|null;revisionOfId?:string|null;superseded?:boolean;replyToId?:string|null};
+ type History={conversationId:string|null;messages:Message[];nextCursor:string|null;admissionEnabled:boolean;storedTextEnabled?:boolean};
+@@ -23,6 +24,9 @@ export function PersistentChat({userId,csrfToken}:{userId:string;csrfToken:strin
+   const [edit,setEdit]=useState<{id:string;version:number;text:string}|null>(null);
+   const revisionIds=useRef(new Map<string,string>());
+   const [error,setError]=useState("");
++  const speechPlayer=useRef(createSpeechPlayer());
++  const [speakingId,setSpeakingId]=useState<string|null>(null);
++  const ttsSupported=isSpeechSynthesisSupported();
+   const [listening,setListening]=useState(false);
+   const speechSession=useRef<SpeechSession|null>(null);
+   const sttSupported=isSpeechRecognitionSupported();
+@@ -81,6 +85,12 @@ export function PersistentChat({userId,csrfToken}:{userId:string;csrfToken:strin
+     if(!speechSession.current)speechSession.current=createSpeechSession({onFinal:text=>setDraft(current=>appendTranscript(current,text)),onError:()=>{setListening(false);setError("Não consegui captar o áudio. Você pode digitar a mensagem.");},onEnd:()=>setListening(false)});
+     if(speechSession.current.start())setListening(true);else setError("Voz indisponível neste navegador. Você pode digitar a mensagem.");
+   }
++  function toggleSpeak(m:Message){
++    if(speakingId===m.id){speechPlayer.current.stop();setSpeakingId(null);return;}
++    const text=segments[m.id]?.text??m.contentText??"";
++    if(!text)return;
++    if(speechPlayer.current.speak(text,{onEnd:()=>setSpeakingId(null)}))setSpeakingId(m.id);
++  }
+   async function sendStored(artifactId:string){
+     if(!enabled||!storedEnabled||flight.current)return;
+     const key="aion.stored."+userId+"."+artifactId;
+@@ -147,6 +157,7 @@ export function PersistentChat({userId,csrfToken}:{userId:string;csrfToken:strin
+         {m.superseded?<small className="block text-slate-400">Versão anterior preservada</small>:m.revisionOfId?<small className="block text-sky-300">Versão revisada</small>:null}
+         {enabled&&!busy&&!m.superseded&&m.role==="USER"&&["COMPLETED","PARTIAL","BLOCKED","FAILED","CANCELLED"].includes(m.taskStatus??"")&&<button type="button" className="block text-sky-300" onClick={()=>void beginEdit(m)}>Editar (criar nova versão)</button>}
+         {enabled&&!busy&&!m.superseded&&m.role==="ASSISTANT"&&["COMPLETE","PARTIAL"].includes(m.status)&&<button type="button" className="block text-sky-300" onClick={()=>void revise(m,"regenerate")}>Regenerar (nova execução)</button>}
++        {ttsSupported&&m.role==="ASSISTANT"&&(segments[m.id]?.text??m.contentText)&&<button type="button" className="block text-sky-300" onClick={()=>toggleSpeak(m)}>{speakingId===m.id?"Parar leitura":"Ouvir"}</button>}
+         <small className="block text-slate-400">{m.taskStatus??m.status}{m.taskReason==="CONTEXT_CHUNK_NEXT"?" — Processando trechos do texto original":m.taskReason==="CHUNK_OUTPUT_REQUIRES_REVIEW"?" — Texto preservado; consolidação incompleta":m.taskReason==="CONTEXT_REQUIRES_CHUNKING"?" — Entrada requer processamento em partes":m.taskReason==="RESPONSE_CONTINUATION"?" — Continuando resposta":""}</small></li>)}
+     </ol>
+     {edit&&<div className="grid gap-2 rounded-lg border border-slate-600 p-3">
+
+4) COMO VALIDAR
+---------------
+- Comandos (rodados por mim, local/simulado):
+  * npx vitest run tests/contracts/voice-tts.test.ts → 3/3 passaram:
+    preparo do texto falado (pronúncia + espaços), speak em pt-BR com
+    cancelamento da fala anterior, stop, e sem síntese speak() = false.
+  * npx tsc --noEmit --strict no módulo → OK.
+  * Cadeia cumulativa do PersistentChat aplicada em ordem + sintaxe TSX
+    verificada (esbuild) → OK.
+- NÃO TESTADO: vozes reais de cada aparelho/navegador, qualidade da
+  pronúncia "hey-on" com a voz pt-BR concreta do dispositivo do Felipe,
+  leitura de respostas muito longas (o navegador pode truncar falas
+  extensas — comportamento varia; se confirmado no teste real, o passo
+  seguinte é fatiar por frases, registrado aqui como evolução possível,
+  NÃO implementada).
+
+5) RISCOS E REVERSÃO
+--------------------
+- Risco baixo: botão só aparece quando há texto já carregado daquela
+  mensagem (conteúdo diferido exige "Abrir conteúdo" antes — nada é
+  buscado em segundo plano só para ler).
+- Reversão: git apply -R (ordem inversa dos cumulativos).
+- Depende do Felipe: ouvir no aparelho dele e confirmar a pronúncia; a
+  reprodução automática opcional do cap. 9 fica fora até ele pedir.
+
+====================================================================
+BLOCO F08-005 — Fase 08 — Avatar e nome preferido: saudação configurável e deduplicada (lado cliente)
+====================================================================
+
+1) FASE + TAREFA + O QUE FALTA HOJE
+-----------------------------------
+- Fase: 08 (Blueprint cap. 9: "ao abrir o chat, o agente apresenta
+  saudação normal com nome preferido configurável (padrão aprovado:
+  'E aí, Barboza! Como posso ajudar hoje?'), deduplicada por abertura
+  lógica, sem apagar o histórico"; cap. 20.1 FASE 08: "avatar e nome
+  preferido").
+- Tarefa (metade cliente, independente de servidor): extrair a saudação
+  hoje FIXA no PersistentChat para um módulo único (buildGreeting), com
+  nome preferido parametrizável e deduplicação por abertura lógica
+  (sessionStorage por usuário). O PersistentChat ganha a prop opcional
+  preferredName — hoje ninguém a passa, então vale o padrão aprovado;
+  quando o endpoint de configurações existir (F08-006), basta ligar a prop.
+- O que falta hoje: a saudação está hardcoded e aparece sempre; não há
+  prop nem módulo; o servidor não devolve o nome (ver F08-006).
+
+2) SHA DE BASE + ARQUIVOS AFETADOS + DEPENDÊNCIAS
+-------------------------------------------------
+- SHA de base: 13eaba01d802c8b8a353bb27e2c12181d45f349c (idêntico na main atual).
+- Arquivos NOVOS:
+  * src/features/chat/greeting.ts — buildGreeting + dedupe com storage
+    injetável.
+  * tests/contracts/greeting.test.ts — testes do contrato.
+- Arquivo ALTERADO:
+  * src/features/chat/PersistentChat.tsx — prop preferredName, estado
+    greetingVisible e a linha da saudação (TERCEIRO diff cumulativo;
+    aplique após F08-004).
+- Dependências: nenhuma de pacote. A metade servidor é o F08-006
+  (BLOQUEADO por decisão — ver o bloco).
+
+3) CÓDIGO (git diff, caminhos completos)
+-----------------------------------------
+diff --git a/src/features/chat/greeting.ts b/src/features/chat/greeting.ts
+new file mode 100644
+index 0000000..965bb56
+--- /dev/null
++++ b/src/features/chat/greeting.ts
+@@ -0,0 +1,44 @@
++/**
++ * Saudação de abertura (Fase 08, cap. 9): ao abrir o chat, o agente apresenta
++ * uma saudação normal com o nome preferido configurável — sem banner.
++ * Padrão aprovado no Blueprint: "E aí, Barboza! Como posso ajudar hoje?".
++ *
++ * A saudação é deduplicada por abertura lógica: exibida uma vez por sessão
++ * lógica do usuário (aqui, a sessão da aba), sem apagar nem duplicar o
++ * histórico. Quando o endpoint de configurações existir (bloco F08-006),
++ * o nome preferido virá do servidor (user_settings.preferred_name) e esta
++ * função continua sendo a única fonte do texto da saudação.
++ */
++
++export const DEFAULT_PREFERRED_NAME = "Barboza";
++
++export function buildGreeting(preferredName?: string | null): string {
++  const trimmed = preferredName?.trim();
++  const name = trimmed ? trimmed : DEFAULT_PREFERRED_NAME;
++  return `E aí, ${name}! Como posso ajudar hoje?`;
++}
++
++export interface KeyValueStorage {
++  getItem: (key: string) => string | null;
++  setItem: (key: string, value: string) => void;
++}
++
++export function greetingStorageKey(userId: string): string {
++  return `aion.greeting.shown.${userId}`;
++}
++
++export function shouldShowGreeting(storage: KeyValueStorage, userId: string): boolean {
++  try {
++    return storage.getItem(greetingStorageKey(userId)) !== "1";
++  } catch {
++    return true;
++  }
++}
++
++export function markGreetingShown(storage: KeyValueStorage, userId: string): void {
++  try {
++    storage.setItem(greetingStorageKey(userId), "1");
++  } catch {
++    /* Sem armazenamento, a saudação pode reaparecer — nunca quebra o chat. */
++  }
++}
+diff --git a/tests/contracts/greeting.test.ts b/tests/contracts/greeting.test.ts
+new file mode 100644
+index 0000000..5265441
+--- /dev/null
++++ b/tests/contracts/greeting.test.ts
+@@ -0,0 +1,50 @@
++import { describe, expect, it } from "vitest";
++import {
++  buildGreeting,
++  greetingStorageKey,
++  markGreetingShown,
++  shouldShowGreeting,
++  type KeyValueStorage,
++} from "../../src/features/chat/greeting.js";
++
++function memoryStorage(): KeyValueStorage & { map: Map<string, string> } {
++  const map = new Map<string, string>();
++  return {
++    map,
++    getItem: (key) => map.get(key) ?? null,
++    setItem: (key, value) => {
++      map.set(key, value);
++    },
++  };
++}
++
++describe("saudação com nome preferido (Fase 08, cap. 9)", () => {
++  it("uses the approved default and honors a configured preferred name", () => {
++    expect(buildGreeting()).toBe("E aí, Barboza! Como posso ajudar hoje?");
++    expect(buildGreeting("  Felipe ")).toBe("E aí, Felipe! Como posso ajudar hoje?");
++    expect(buildGreeting("   ")).toBe("E aí, Barboza! Como posso ajudar hoje?");
++    expect(buildGreeting(null)).toBe("E aí, Barboza! Como posso ajudar hoje?");
++  });
++
++  it("deduplicates per logical opening and per user", () => {
++    const storage = memoryStorage();
++    expect(shouldShowGreeting(storage, "user-1")).toBe(true);
++    markGreetingShown(storage, "user-1");
++    expect(shouldShowGreeting(storage, "user-1")).toBe(false);
++    expect(shouldShowGreeting(storage, "user-2")).toBe(true);
++    expect(greetingStorageKey("user-1")).not.toBe(greetingStorageKey("user-2"));
++  });
++
++  it("storage failures never hide the greeting nor throw", () => {
++    const broken: KeyValueStorage = {
++      getItem: () => {
++        throw new Error("denied");
++      },
++      setItem: () => {
++        throw new Error("denied");
++      },
++    };
++    expect(shouldShowGreeting(broken, "user-1")).toBe(true);
++    expect(() => markGreetingShown(broken, "user-1")).not.toThrow();
++  });
++});
+diff --git a/src/features/chat/PersistentChat.tsx b/src/features/chat/PersistentChat.tsx
+index 800f259..7c5af04 100644
+--- a/src/features/chat/PersistentChat.tsx
++++ b/src/features/chat/PersistentChat.tsx
+@@ -1,5 +1,6 @@
+ import { useCallback,useEffect,useRef,useState,type FormEvent } from "react";
+ import {PrivateUploads} from "./PrivateUploads.js";
++import {buildGreeting,markGreetingShown,shouldShowGreeting} from "./greeting.js";
+ import {createSpeechPlayer,isSpeechSynthesisSupported} from "../voice/speech-synthesis.js";
+ import {appendTranscript,createSpeechSession,isSpeechRecognitionSupported,type SpeechSession} from "../voice/speech-recognition.js";
+ type Message={id:string;seq:number;version:number;role:string;status:string;preview:string|null;contentText:string|null;contentDeferred:boolean;generationId?:string|null;taskStatus?:string|null;taskReason?:string|null;revisionOfId?:string|null;superseded?:boolean;replyToId?:string|null};
+@@ -11,7 +12,7 @@ async function api<T>(path:string,init?:RequestInit):Promise<T>{
+   if(!res.ok||body.data===undefined)throw Error(body.error?.code??"REQUEST_UNAVAILABLE");
+   return body.data;
+ }
+-export function PersistentChat({userId,csrfToken}:{userId:string;csrfToken:string}){
++export function PersistentChat({userId,csrfToken,preferredName}:{userId:string;csrfToken:string;preferredName?:string}){
+   const storageKey="aion.pending."+userId;
+   const [pending,setPending]=useState<Pending|null>(()=>{try{const s=sessionStorage.getItem(storageKey);return s?JSON.parse(s) as Pending:null;}catch{return null;}});
+   const [draft,setDraft]=useState(pending?.text??"");
+@@ -24,6 +25,8 @@ export function PersistentChat({userId,csrfToken}:{userId:string;csrfToken:strin
+   const [edit,setEdit]=useState<{id:string;version:number;text:string}|null>(null);
+   const revisionIds=useRef(new Map<string,string>());
+   const [error,setError]=useState("");
++  const [greetingVisible]=useState(()=>{try{return shouldShowGreeting(sessionStorage,userId);}catch{return true;}});
++  useEffect(()=>{if(greetingVisible){try{markGreetingShown(sessionStorage,userId);}catch{/* sessionStorage indisponível: a saudação pode reaparecer, sem quebrar o chat */}}},[greetingVisible,userId]);
+   const speechPlayer=useRef(createSpeechPlayer());
+   const [speakingId,setSpeakingId]=useState<string|null>(null);
+   const ttsSupported=isSpeechSynthesisSupported();
+@@ -144,7 +147,7 @@ export function PersistentChat({userId,csrfToken}:{userId:string;csrfToken:strin
+     }catch{setError("Não foi possível carregar o conteúdo privado.");}finally{reading.current.delete(m.id);}
+   }
+   return <section aria-label="Conversa AION" className="w-full text-left rounded-xl border border-slate-700 p-4 space-y-3">
+-    <p className="text-slate-200">E aí, Barboza! Como posso ajudar hoje?</p>
++    {greetingVisible&&<p className="text-slate-200">{buildGreeting(preferredName)}</p>}
+     {historyStatus==="loading"&&<p role="status">Consultando o histórico privado…</p>}
+     {historyStatus==="unavailable"&&<p role="status" className="text-amber-300">Não foi possível confirmar o acesso ao histórico agora. O envio está pausado.</p>}
+     {historyStatus==="ready"&&!enabled&&<p role="status" className="text-amber-300">Histórico disponível em modo somente leitura. O envio ainda não está habilitado.</p>}
+
+4) COMO VALIDAR
+---------------
+- Comandos (rodados por mim, local/simulado):
+  * npx vitest run tests/contracts/greeting.test.ts → 3/3 passaram:
+    padrão "Barboza", nome configurado com trim, nome vazio cai no
+    padrão, dedupe por usuário, storage quebrado nunca lança nem some
+    com a saudação.
+  * npx tsc --noEmit --strict no módulo → OK.
+  * Cadeia cumulativa aplicada em ordem + sintaxe TSX → OK.
+- NÃO TESTADO: comportamento com o nome vindo do servidor (endpoint não
+  existe — F08-006); "abertura lógica" aqui = sessão da aba
+  (sessionStorage), aproximação declarada: reabrir o app em nova aba
+  mostra a saudação de novo, o que é compatível com "abertura lógica"
+  sem fingir controle servidor.
+
+5) RISCOS E REVERSÃO
+--------------------
+- Risco mínimo: se o sessionStorage estiver indisponível, a saudação
+  aparece sempre (como hoje) — degradação segura, nunca quebra o chat.
+- Reversão: git apply -R (ordem inversa dos cumulativos) volta à saudação
+  fixa atual.
+- Depende do Felipe: nada neste bloco; a decisão do endpoint é o F08-006.
+
+====================================================================
+BLOCO F08-006 — Fase 08 — BLOQUEADO — Configurações: endpoint + tela (nome preferido, avatar, preferências)
+====================================================================
+
+1) FASE + TAREFA + O QUE FALTA HOJE
+-----------------------------------
+- Fase: 08 (cap. 20.1 FASE 08: "avatar e nome preferido... Aprovações
+  acessíveis"; cap. 9: nome preferido configurável; cap. 20.6.2: tabela
+  user_settings com preferred_name, timezone, locale e
+  notification_preferences).
+- Tarefa: dar ao usuário onde VER e EDITAR o nome preferido, o avatar e
+  as preferências de notificação, persistidos no servidor.
+- O que falta hoje (verificado): a tabela user_settings EXISTE no schema
+  (db/schema.ts) desde a fundação, mas NÃO há serviço nem endpoint: busca
+  por "api/v1/settings", "userSettings" fora do schema e
+  "settings-service" = 0; o GET /api/session (netlify/functions/session.ts)
+  diz no comentário "preferences state" mas NÃO retorna preferência
+  alguma. No cliente, a saudação segue fixa (a metade cliente é o
+  F08-005) e não existe tela de configurações.
+
+2) SHA DE BASE + ARQUIVOS AFETADOS + DEPENDÊNCIAS
+-------------------------------------------------
+- SHA de base: 13eaba01d802c8b8a353bb27e2c12181d45f349c.
+- Arquivos que a implementação vai tocar quando destravar (proposta,
+  NENHUM diff neste bloco):
+  * NOVO src/server/settings/settings-service.ts (leitura/escrita
+    transacional de user_settings com version, no padrão dos serviços
+    existentes);
+  * NOVO netlify/functions/settings.ts (GET/PATCH /api/v1/settings via
+    safeHandler + requireSession + CSRF, no padrão de session.ts);
+  * src/features/session-state.ts e netlify/functions/session.ts — SÓ se
+    a decisão for expor o nome já no /api/session (alternativa abaixo);
+  * NOVO src/features/settings/SettingsPane.tsx + item "Configurações"
+    na navegação de src/App.tsx; PersistentChat recebe preferredName
+    (prop já prevista pelo F08-005).
+  * Avatar: se for upload próprio, depende do armazenamento privado da
+    Fase 07 (Blobs) homologado; se for a foto da conta Google, depende de
+    o login passar a guardar a URL (mudança no fluxo de auth, outra frente).
+- Dependências de outras fases: Fase 01 (sessão/CSRF — prontos), Fase 07
+  (storage, só para avatar por upload). NÃO toca arquivos T11/T12.
+
+3) CÓDIGO
+---------
+- NENHUM — bloco de status BLOQUEADO. Não invento diff de servidor sem a
+  decisão de contrato abaixo: um endpoint errado aqui vira retrabalho em
+  três frentes (servidor, sessão e cliente).
+
+4) COMO VALIDAR
+---------------
+- NÃO TESTADO: tudo. Quando destravar, a validação mínima é: testes de
+  contrato do endpoint (401 sem sessão, 403 sem CSRF, PATCH persiste e
+  GET relê, version conflita = 409), teste do cliente com o nome aplicado
+  na saudação (F08-005) e prova hospedada no ambiente privado.
+
+5) RISCOS E REVERSÃO + O QUE DEPENDE DO FELIPE (o destrave)
+----------------------------------------------------------
+- Decisões que só o Felipe toma:
+  (a) Contrato: endpoint novo GET/PATCH /api/v1/settings (minha
+      recomendação — não mexe no /api/session de outra frente) OU
+      estender o /api/session para já devolver preferredName;
+  (b) Avatar: foto da conta Google (sem upload, depende do auth guardar
+      a URL) OU upload próprio (depende do storage da Fase 07) OU, por
+      ora, sem avatar editável (só nome + preferências);
+  (c) Escopo das preferências de notificação nesta entrega (chaves do
+      JSON: ex. push, email, briefing) — elas só ganham efeito com o
+      F08-009 e a Fase 09; gravar a preferência sem consumidor é aceitável
+      se declarado, mas é decisão dele.
+- Com (a)+(b)+(c) decididos, o bloco vira implementação direta no padrão
+  dos serviços atuais, sem pacote novo.
+- Risco se feito sem decisão: dois contratos de settings convivendo
+  (sessão x endpoint) e avatar órfão sem storage homologado.
+
+====================================================================
+BLOCO F08-007 — Fase 08 — Interface oficial: bolhas e avatares no chat
+====================================================================
+
+1) FASE + TAREFA + O QUE FALTA HOJE
+-----------------------------------
+- Fase: 08 (Blueprint cap. 9, referência visual oficial: "Mensagens do
+  usuário à direita, com foto à direita do texto; respostas do agente à
+  esquerda, com avatar do robô à esquerda"; cap. 20.1 FASE 08:
+  "implementar referência visual oficial, chat persistente, avatar").
+- Tarefa: transformar a lista plana de mensagens do PersistentChat em
+  conversa com bolhas: usuário à direita (bolha azul + avatar circular à
+  direita do texto), agente à esquerda (bolha neutra + avatar "A"
+  luminoso), mantendo TODOS os comportamentos atuais (segmentos, abrir
+  conteúdo, editar, regenerar, status) dentro da bolha.
+- O que falta hoje: as mensagens são itens de lista sem alinhamento, sem
+  bolha e sem avatar — só "Você:"/"A.I.O.N.:" em negrito.
+
+2) SHA DE BASE + ARQUIVOS AFETADOS + DEPENDÊNCIAS
+-------------------------------------------------
+- SHA de base: 13eaba01d802c8b8a353bb27e2c12181d45f349c (idêntico na main atual).
+- Arquivo ALTERADO (único):
+  * src/features/chat/PersistentChat.tsx — somente o <li> da lista de
+    mensagens (QUARTO diff cumulativo neste arquivo; aplique após
+    F08-005 — o miolo dinâmico do item não muda uma vírgula).
+- Dependências: nenhuma de pacote. Avatar do usuário: círculo com glifo
+  de pessoa em SVG inline (o cliente não recebe foto — /api/session não
+  retorna avatar; foto real depende do F08-006). Avatar do agente: a
+  marca "A" nas cores oficiais, igual ao cabeçalho do App.
+
+3) CÓDIGO (git diff, caminhos completos)
+-----------------------------------------
+diff --git a/src/features/chat/PersistentChat.tsx b/src/features/chat/PersistentChat.tsx
+index 7c5af04..d3b7133 100644
+--- a/src/features/chat/PersistentChat.tsx
++++ b/src/features/chat/PersistentChat.tsx
+@@ -155,13 +155,19 @@ export function PersistentChat({userId,csrfToken,preferredName}:{userId:string;c
+     <div className="flex gap-4"><button type="button" onClick={()=>void load().catch(()=>setError("Histórico indisponível."))}>Atualizar</button>
+     {cursor&&<button type="button" onClick={()=>void load(cursor).catch(()=>setError("Página indisponível."))}>Mensagens anteriores</button>}</div>
+     <ol aria-label="Histórico" className="max-h-[55vh] overflow-auto space-y-3" aria-live="polite">
+-      {messages.map(m=><li key={m.id} className="whitespace-pre-wrap break-words"><strong>{m.role==="USER"?"Você":"A.I.O.N."}: </strong>{segments[m.id]&&segments[m.id]?.generationId===m.generationId?segments[m.id]?.text:m.contentText??m.preview??""}
++      {messages.map(m=><li key={m.id} className={"flex gap-2 "+(m.role==="USER"?"flex-row-reverse":"flex-row")}>
++        {m.role==="USER"
++          ?<span aria-hidden className="mt-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-sky-700 text-white"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M12 12a5 5 0 1 0-5-5 5 5 0 0 0 5 5Zm0 2c-4.42 0-8 2.24-8 5v3h16v-3c0-2.76-3.58-5-8-5Z"/></svg></span>
++          :<span aria-hidden className="mt-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-sky-500/15 font-bold text-sky-300 shadow-[0_0_10px_rgba(56,189,248,0.35)]">A</span>}
++        <div className={"max-w-[85%] whitespace-pre-wrap break-words rounded-2xl px-3 py-2 "+(m.role==="USER"?"border border-sky-700/50 bg-sky-600/25":"border border-slate-700 bg-slate-800/80")}>
++        <strong className="mb-1 block text-xs uppercase tracking-wide text-slate-400">{m.role==="USER"?"Você":"A.I.O.N."}</strong>
++        {segments[m.id]&&segments[m.id]?.generationId===m.generationId?segments[m.id]?.text:m.contentText??m.preview??""}
+         {m.contentDeferred&&(!segments[m.id]||segments[m.id]?.generationId!==m.generationId||segments[m.id]?.hasMore||segments[m.id]?.version!==m.version||m.status==="STREAMING")&&<button className="block text-sky-300" type="button" onClick={()=>void expand(m)}>{segments[m.id]?"Carregar novos segmentos":"Abrir conteúdo"}</button>}
+         {m.superseded?<small className="block text-slate-400">Versão anterior preservada</small>:m.revisionOfId?<small className="block text-sky-300">Versão revisada</small>:null}
+         {enabled&&!busy&&!m.superseded&&m.role==="USER"&&["COMPLETED","PARTIAL","BLOCKED","FAILED","CANCELLED"].includes(m.taskStatus??"")&&<button type="button" className="block text-sky-300" onClick={()=>void beginEdit(m)}>Editar (criar nova versão)</button>}
+         {enabled&&!busy&&!m.superseded&&m.role==="ASSISTANT"&&["COMPLETE","PARTIAL"].includes(m.status)&&<button type="button" className="block text-sky-300" onClick={()=>void revise(m,"regenerate")}>Regenerar (nova execução)</button>}
+         {ttsSupported&&m.role==="ASSISTANT"&&(segments[m.id]?.text??m.contentText)&&<button type="button" className="block text-sky-300" onClick={()=>toggleSpeak(m)}>{speakingId===m.id?"Parar leitura":"Ouvir"}</button>}
+-        <small className="block text-slate-400">{m.taskStatus??m.status}{m.taskReason==="CONTEXT_CHUNK_NEXT"?" — Processando trechos do texto original":m.taskReason==="CHUNK_OUTPUT_REQUIRES_REVIEW"?" — Texto preservado; consolidação incompleta":m.taskReason==="CONTEXT_REQUIRES_CHUNKING"?" — Entrada requer processamento em partes":m.taskReason==="RESPONSE_CONTINUATION"?" — Continuando resposta":""}</small></li>)}
++        <small className="block text-slate-400">{m.taskStatus??m.status}{m.taskReason==="CONTEXT_CHUNK_NEXT"?" — Processando trechos do texto original":m.taskReason==="CHUNK_OUTPUT_REQUIRES_REVIEW"?" — Texto preservado; consolidação incompleta":m.taskReason==="CONTEXT_REQUIRES_CHUNKING"?" — Entrada requer processamento em partes":m.taskReason==="RESPONSE_CONTINUATION"?" — Continuando resposta":""}</small></div></li>)}
+     </ol>
+     {edit&&<div className="grid gap-2 rounded-lg border border-slate-600 p-3">
+       <label htmlFor="aion-edit">Revisar mensagem — original preservado</label>
+
+4) COMO VALIDAR
+---------------
+- Comandos (rodados por mim, local/simulado):
+  * Cadeia cumulativa F08-003→004→005→007 aplicada com git apply em ordem
+    sobre a base → aplica limpo; arquivo resultante passa na checagem de
+    sintaxe TSX (esbuild) → OK.
+  * Conferência estrutural: o diff só troca o invólucro do <li> e
+    acrescenta </div> de fechamento; expressões de segmentos/botões/status
+    são idênticas às da base.
+- NÃO TESTADO: renderização real no navegador (larguras, quebra de texto
+  longo, rolagem), comparação visual lado a lado com a referência oficial
+  do cap. 9 e leitor de tela — prova visual é do F08-010. NÃO afirmo
+  paridade visual homologada.
+
+5) RISCOS E REVERSÃO
+--------------------
+- Risco: regressão visual em telas estreitas (bolha max-w-85% + avatar
+  fixo) — mitigado por shrink-0 no avatar e break-words mantido.
+- Acessibilidade: a ordem de leitura no DOM não muda (avatar é
+  aria-hidden, o rótulo "Você"/"A.I.O.N." continua em <strong>).
+- Reversão: git apply -R (último dos cumulativos, sai primeiro).
+- Depende do Felipe: comparar com a referência oficial e dizer se a
+  bolha/avatar aprovam ou pedem ajuste (cor, raio, espaçamento).
+
+====================================================================
+BLOCO F08-008 — Fase 08 — Interface oficial: layout responsivo (painel lateral no desktop, painéis recolhidos no celular)
+====================================================================
+
+1) FASE + TAREFA + O QUE FALTA HOJE
+-----------------------------------
+- Fase: 08 (Blueprint cap. 9: "Painel direito de missões, rotinas e
+  memória; no celular, priorizar chat e recolher painéis"; cap. 20.1
+  FASE 08: "painéis de missões/rotinas/memória, responsividade").
+- Tarefa: no desktop (lg+), o modo Chat passa a mostrar o chat à esquerda
+  e um painel lateral de 300px à direita com Missões e Rotinas (os
+  componentes reais já existentes); no celular, nada muda — chat é a
+  prioridade, os painéis NÃO montam no modo chat (seguem atrás da
+  navegação, como hoje) e só montam em viewport larga, via hook
+  matchMedia "(min-width: 1024px)" no próprio App.tsx. O contêiner
+  autenticado alarga para max-w-6xl só em telas grandes.
+- O que falta hoje: layout de coluna única max-w-2xl — em desktop, ver
+  uma missão exige sair do chat; a referência oficial pede o painel ao lado.
+- Fora deste bloco, declarado: o painel de Memória global NÃO entra —
+  não há endpoint global de memória (existe memória por projeto, dentro
+  de Projetos); um painel sem fonte real violaria a regra de estados
+  reais. Ele depende do F08-006/endpoint próprio e fica registrado aqui.
+
+2) SHA DE BASE + ARQUIVOS AFETADOS + DEPENDÊNCIAS
+-------------------------------------------------
+- SHA de base: 13eaba01d802c8b8a353bb27e2c12181d45f349c (idêntico na main atual).
+- Arquivo ALTERADO (único):
+  * src/App.tsx — Workspace ganha o hook useWideViewport (matchMedia
+    1024px), o grid condicional do modo chat com o aside montado SOMENTE
+    em viewport larga, e o <main> ganha lg:max-w-6xl.
+- Dependências: nenhuma de pacote. MissionDesk/RoutineDesk montam UMA
+  vez por modo (no modo chat só existem no aside e só em tela larga; nos
+  modos próprios, só no corpo) — sem montagem dupla nem fetch duplicado,
+  inclusive no celular. MissionProofPane
+  continua só no modo Missões, como hoje. Independente dos diffs do
+  PersistentChat (arquivo diferente).
+
+3) CÓDIGO (git diff, caminhos completos, contra a base)
+-------------------------------------------------------
+diff --git a/src/App.tsx b/src/App.tsx
+index e2d4333..82321a6 100644
+--- a/src/App.tsx
++++ b/src/App.tsx
+@@ -7,8 +7,26 @@ import { PersistentChat } from "./features/chat/PersistentChat.js";
+ 
+ import { readSession, type SessionState } from "./features/session-state.js";
+ 
++/** Verdadeiro só em telas largas (lg+, 1024px) — usado para montar o painel
++ *  lateral do chat apenas onde ele é visível (no celular os painéis nem
++ *  montam no modo chat; seguem atrás da navegação, como hoje). */
++function useWideViewport():boolean{
++  const [wide,setWide]=useState<boolean>(()=>typeof window!=="undefined"&&typeof window.matchMedia==="function"&&window.matchMedia("(min-width: 1024px)").matches);
++  useEffect(()=>{
++    if(typeof window==="undefined"||typeof window.matchMedia!=="function")return;
++    const mq=window.matchMedia("(min-width: 1024px)");
++    const onChange=(event:MediaQueryListEvent)=>setWide(event.matches);
++    setWide(mq.matches);
++    mq.addEventListener("change",onChange);
++    return ()=>mq.removeEventListener("change",onChange);
++  },[]);
++  return wide;
++}
++
+ function Workspace({userId,csrfToken,missionProofEnabled}:{userId:string;csrfToken:string;missionProofEnabled?:boolean}){
+   const [focus,setFocus]=useState<"chat"|"projects"|"missions"|"routines">("chat");
++  const inChat=focus==="chat";
++  const wide=useWideViewport();
+   return <div className="w-full space-y-4">
+     <nav aria-label="Área do A.I.O.N." className="flex flex-wrap justify-center gap-3">
+       <button type="button" aria-pressed={focus==="chat"} onClick={()=>setFocus("chat")}>Chat</button>
+@@ -16,8 +34,18 @@ function Workspace({userId,csrfToken,missionProofEnabled}:{userId:string;csrfTok
+       <button type="button" aria-pressed={focus==="missions"} onClick={()=>setFocus("missions")}>Missões</button>
+       <button type="button" aria-pressed={focus==="routines"} onClick={()=>setFocus("routines")}>Rotinas</button>
+     </nav>
++    {/* Referência oficial (cap. 9): no desktop, chat à esquerda e painel de
++        missões/rotinas à direita; no celular, o chat é a prioridade e os
++        painéis ficam recolhidos atrás da navegação acima (nem montam no
++        modo chat — montagem única, sem fetch duplicado). */}
++    <div className={inChat&&wide?"grid grid-cols-[minmax(0,1fr)_300px] items-start gap-4":undefined}>
++      <div hidden={!inChat}><PersistentChat userId={userId} csrfToken={csrfToken}/></div>
++      {inChat&&wide&&<aside aria-label="Painéis de missões e rotinas" className="space-y-4">
++        <MissionDesk csrfToken={csrfToken}/>
++        <RoutineDesk csrfToken={csrfToken}/>
++      </aside>}
++    </div>
+     {focus==="routines"&&<RoutineDesk csrfToken={csrfToken}/>}
+-    <div hidden={focus!=="chat"}><PersistentChat userId={userId} csrfToken={csrfToken}/></div>
+     {focus==="projects"&&<ProjectsPane csrfToken={csrfToken}/>}
+     {focus==="missions"&&<><MissionDesk csrfToken={csrfToken}/>{missionProofEnabled&&<MissionProofPane/>}</>}
+   </div>;
+@@ -46,7 +74,7 @@ export default function App() {
+   }, [attempt]);
+ 
+   return (
+-    <main className="mx-auto flex min-h-screen w-full max-w-2xl flex-col items-center justify-center gap-6 px-6 text-center">
++    <main className="mx-auto flex min-h-screen w-full max-w-2xl flex-col items-center justify-center gap-6 px-6 text-center lg:max-w-6xl">
+       <div
+         aria-hidden
+         className="text-6xl font-bold text-sky-400 drop-shadow-[0_0_18px_rgba(56,189,248,0.65)]"
+
+4) COMO VALIDAR
+---------------
+- Comandos (rodados por mim, local/simulado):
+  * git apply --check contra a base → aplica limpo.
+  * Checagem de sintaxe TSX do App.tsx resultante (esbuild) → OK.
+  * Leitura do diff: navegação, modos projects/missions/routines e o
+    estado de sessão permanecem byte a byte os mesmos fora do Workspace.
+- NÃO TESTADO: renderização real (breakpoints, alturas dos painéis,
+  rolagem independente), Safari/iOS e desktop reais — F08-010.
+
+5) RISCOS E REVERSÃO
+--------------------
+- Risco: em telas lg estreitas o painel de 300px pode apertar o chat —
+  mitigação simples se o Felipe reprovar: subir o breakpoint (trocar
+  1024px no hook e o lg: do contêiner para xl, registrada aqui).
+- Reversão: git apply -R volta ao layout de coluna única atual.
+- Depende do Felipe: aprovar o comportamento no desktop dele e decidir
+  o destino do painel de Memória (junto do F08-006).
+
+====================================================================
+BLOCO F08-009 — Fase 08 — BLOQUEADO — Web Push consentido (VAPID) + alternativas
+====================================================================
+
+1) FASE + TAREFA + O QUE FALTA HOJE
+-----------------------------------
+- Fase: 08 (Blueprint cap. 12.11: "aprovado Web Push com VAPID e
+  consentimento, Gmail e chat interno; no iOS, exigir PWA instalada e
+  permissão. Deduplicar alertas, respeitar preferências"; cap. 20.1
+  FASE 08: "PWA, Web Push consentido, chat e Gmail autorizado como
+  alternativas"; roadmap-phase-gaps, Fase 08: "notificações consentidas,
+  sem Live Talk").
+- Tarefa: inscrição de push por aparelho (consentida, revogável), envio
+  pelo servidor com VAPID, deduplicação e respeito às preferências, com
+  chat interno e Gmail autorizado como alternativas quando push não
+  estiver disponível.
+- O que falta hoje (verificado, tudo zero no repo): chaves VAPID, tabela
+  de inscrições (push_subscriptions NÃO existe no schema de 51 tabelas),
+  módulo src/server/notifications (não existe), handler de push no
+  service worker, tela de consentimento. NÃO há canal nem módulo de
+  notificações: o que já existe é resultado de missão/rotina aparecendo
+  no chat pelas fases anteriores — é a alternativa visual ao push, não
+  um sistema de alertas. Gmail como canal é da Fase 05.
+
+2) SHA DE BASE + ARQUIVOS AFETADOS + DEPENDÊNCIAS
+-------------------------------------------------
+- SHA de base: 13eaba01d802c8b8a353bb27e2c12181d45f349c.
+- Arquivos quando destravar (proposta, NENHUM diff neste bloco):
+  * db/schema.ts + NOVA migração (db/migrations/ e espelho
+    netlify/database/migrations/) — tabela push_subscriptions
+    (id, user_id FK, endpoint único, keys p256dh/auth, user_agent,
+    created_at, last_seen_at, revoked_at) — MIGRAÇÃO É MUDANÇA DE BANCO:
+    exige aprovação expressa do Felipe e entra fora dos arquivos T11/T12,
+    mas no mesmo schema que outras frentes leem (coordenar a janela).
+  * NOVO src/server/notifications/push-service.ts (inscrever, revogar,
+    enviar com dedupe por delivery_key, respeitar
+    user_settings.notification_preferences — depende do F08-006 para as
+    preferências existirem de fato);
+  * NOVO netlify/functions/push-subscriptions.ts (POST/DELETE com sessão
+    + CSRF) e a chave PÚBLICA VAPID exposta por endpoint autenticado ou
+    config pública — NUNCA a privada no cliente;
+  * public/sw.js — handler "push" + "notificationclick" (sobre o SW do
+    F08-002);
+  * cliente: NOVO src/features/notifications/PushConsent.tsx (pedir
+    permissão só por gesto explícito, estado real de suporte: iOS exige
+    PWA instalada — detectar display-mode standalone e declarar quando
+    não suportado, sem fingir envio).
+  * Dependência de pacote PROPOSTA (não aplicada, regra da instrução):
+    "web-push" (biblioteca padrão Node para VAPID/envio) — registrar a
+    proposta; alternativa sem pacote é implementar o protocolo Web Push
+    (RFC 8291/8292, criptografia aes128gcm + JWT VAPID) na mão, o que eu
+    NÃO recomendo. A decisão é do Felipe.
+- Dependências de outras fases: F08-001/F08-002 (PWA/SW — prontos neste
+  arquivo), F08-006 (preferências), Fase 05 (Gmail como alternativa).
+
+3) CÓDIGO
+---------
+- NENHUM — bloco de status BLOQUEADO.
+
+4) COMO VALIDAR
+---------------
+- NÃO TESTADO: tudo. Validação futura mínima: inscrição real em dois
+  aparelhos, push com app fechado (quando suportado), revogação efetiva,
+  dedupe em retry, iOS com PWA instalada vs. sem instalar (deve declarar
+  indisponível), e prova hospedada — nunca local apenas.
+
+5) RISCOS E REVERSÃO + O QUE DEPENDE DO FELIPE (o destrave)
+----------------------------------------------------------
+- O que destrava, na ordem:
+  (a) Felipe gerar o par VAPID e gravar nos segredos do ambiente
+      (nomes propostos: VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY,
+      VAPID_SUBJECT) — segredo NUNCA neste arquivo nem no chat;
+  (b) Felipe aprovar a migração da tabela push_subscriptions;
+  (c) Felipe decidir a biblioteca "web-push" (proposta acima) ou
+      alternativa;
+  (d) F08-006 destravado para as preferências terem onde morar.
+- Riscos: push é melhor-esforço por definição (o Blueprint já registra:
+  "nenhuma entrega garantida") — o registro garantido continua sendo o
+  resultado dentro do app/chat; permissão negada/spam de alertas queima
+  a confiança do canal,
+  por isso consentimento e dedupe são parte do bloco, não enfeite.
+- Reversão (quando existir): revogar inscrições + desligar o envio por
+  flag; a migração, se aplicada, segue o docs/rollback.md do repo.
+
+====================================================================
+BLOCO F08-010 — Fase 08 — BLOQUEADO — Gate da fase em dispositivo real e prova hospedada
+====================================================================
+
+1) FASE + TAREFA + O QUE FALTA HOJE
+-----------------------------------
+- Fase: 08 (gate do cap. 20.1 FASE 08: "Safari real em iPhone, desktop,
+  teclado/leitor de tela, dois dispositivos, envio de texto/arquivo
+  extenso, download de artefato, voz com fallback, notificação app
+  fechado quando suportada, sem duplicação. Comparar visual com
+  referência oficial"; roadmap-phase-gaps, Fase 08: "Validar fluxo da
+  interface no Safari/iPhone e em dois aparelhos").
+- Tarefa: executar o roteiro de aceite da fase contra um build PUBLICADO
+  em ambiente privado/staging, nos aparelhos reais do Felipe.
+- O que falta hoje: todos os blocos de código desta fase são propostas
+  locais (F08-001 a F08-008); produção segue sob o gate do proprietário
+  (nada publicado — README e docs/homologation.md registram bloqueios de
+  deploy/créditos de fases anteriores). Sem build hospedado acessível e
+  sem os aparelhos, nenhum item do gate pode ser marcado como passe.
+
+2) SHA DE BASE + ARQUIVOS AFETADOS + DEPENDÊNCIAS
+-------------------------------------------------
+- SHA de base: 13eaba01d802c8b8a353bb27e2c12181d45f349c. Nenhum arquivo — bloco de status/roteiro.
+- Depende de: blocos F08-001 a F08-008 aplicados e integrados pelo
+  Felipe; ambiente publicado autorizado por ele; iPhone com Safari e um
+  segundo aparelho (desktop ou outro celular) com a mesma conta.
+
+3) CÓDIGO
+---------
+- NENHUM — bloco de status BLOQUEADO.
+
+4) COMO VALIDAR (o próprio roteiro, quando destravar)
+-----------------------------------------------------
+- Roteiro mínimo, registrando resultado item a item (passe/falha com
+  evidência — print/recibo — nunca "funcionou" sem prova):
+  1. Instalar o PWA no iPhone (Safari → Adicionar à Tela de Início) e no
+     desktop; abrir instalado: tema navy, ícone, standalone.
+  2. Login Google nos dois aparelhos; mesma conversa, histórico igual,
+     sem duplicar a saudação (F08-005) nem mensagens.
+  3. Enviar texto longo e arquivo extenso; baixar um artefato.
+  4. STT: ditar, corrigir o texto e enviar; repetir num navegador sem
+     suporte e confirmar o fallback (botão desabilitado + digitação).
+  5. TTS: ouvir uma resposta, parar no meio, ouvir outra.
+  6. Navegar tudo só com teclado e com leitor de tela (VoiceOver no
+     iPhone) nas telas de chat, missões e aprovações.
+  7. Comparar o visual com a referência oficial do cap. 9 (print lado a
+     lado) e registrar desvios.
+  8. (Com F08-009) push com app fechado e dedupe.
+- Estado de cada item até lá: NÃO TESTADO. Teste local/simulado dos
+  blocos NÃO conta como gate da fase.
+
+5) RISCOS E REVERSÃO + O QUE DEPENDE DO FELIPE (o destrave)
+----------------------------------------------------------
+- Destrava com: (a) decisão do Felipe de publicar um build de staging/
+  privado com os blocos integrados (deploy é ato dele — esta instrução
+  proíbe deploy por mim); (b) os aparelhos dele para o roteiro.
+- Risco de pular este gate: declarar a Fase 08 pronta com base em teste
+  local — exatamente o que o Blueprint proíbe (cap. 20.2: não inventar
+  recibos; estados só com evidência).
+- Reversão: não se aplica (nenhum código); o roteiro pode ser refeito a
+  cada novo build, registrando o SHA testado.
+
+====================================================================
+FIM DOS BLOCOS DA FASE 08 (F08-001 a F08-010)
+====================================================================
+Resumo de estados (evidência, não promessa):
+- IMPLEMENTADOS como proposta com diff + teste local/simulado: F08-001,
+  F08-002, F08-003, F08-004, F08-005, F08-007, F08-008.
+- BLOQUEADOS documentados (sem código, com destrave exato): F08-006
+  (decisão de contrato/avatar), F08-009 (VAPID + migração + biblioteca),
+  F08-010 (build hospedado + aparelhos do Felipe).
+- NADA aplicado na main, NADA publicado, NENHUM pacote novo instalado.
+- Testes locais desta entrega: 17 testes de contrato novos passando em
+  espelho local (vitest 4.0.16/node 24) + tsc --strict nos módulos novos
+  + node --check no sw.js + git apply verificado (base e cadeia
+  cumulativa). npm run check na árvore completa e qualquer prova
+  hospedada: NÃO TESTADOS.

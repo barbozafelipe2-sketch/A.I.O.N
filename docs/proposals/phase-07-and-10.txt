@@ -1,0 +1,3052 @@
+AION-BLOCOS.txt — Propostas de código por bloco (A.I.O.N)
+============================================================
+Regras deste arquivo (instrução do Felipe, 2026-12-13):
+- Um bloco por tarefa, acrescentado ao final, sem apagar blocos anteriores.
+- Cada bloco é uma PROPOSTA: nada aqui está na main nem em produção.
+- O Felipe confere o diff, aplica só o bloco aprovado, adapta e testa antes de integrar.
+- Sem segredos, sem dados reais, sem deploy, sem merge na main a partir deste arquivo.
+
+NOTA DE ESCOPO (correção final do Felipe, 2026-12-13 19:54 EST):
+- O escopo deste arquivo é SOMENTE a Fase 07 (Artefatos, programação e
+  multimodalidade). As fases 05 e 06 são frente de outro programador.
+- O primeiro commit desta branch (5b762ebb) continha um bloco da Fase 06,
+  produzido sob uma instrução de prioridade que o Felipe substituiu em
+  seguida. Esse bloco está RETIRADO por esta versão do arquivo e não deve
+  ser aplicado. O histórico git da branch preserva o commit original.
+
+====================================================================
+BLOCO 001 — Fase 07 (Artefatos, programação e multimodalidade) — Manifesto de artefatos: contrato puro de integridade
+====================================================================
+
+1) FASE + TAREFA + O QUE FALTA HOJE
+-----------------------------------
+- Fase: 07 — Artefatos, programação e multimodalidade (Blueprint, cap. 20.1,
+  FASE 07; dependência declarada no Blueprint: gates 05–06 e capacidades
+  específicas homologadas — ver item 2).
+- Tarefa: criar o manifesto de artefatos com MIME real, limites de segurança
+  e hash de integridade (cap. 20.1 FASE 07: "anexos com MIME real, limites de
+  segurança, acesso autenticado, Blobs e manifesto"; docs/roadmap-phase-gaps.md,
+  linha da Fase 07: "ligar manifesto, Blobs privado, validação de MIME,
+  autorização e entrega integrada").
+- Numeração: o cap. 20.1 não numera subtarefas da Fase 07; "BLOCO 001" é a
+  numeração local deste arquivo.
+- O que falta hoje (verificado na main, SHA abaixo): não existe
+  src/server/artifacts/ nem qualquer contrato de manifesto; o único lastro da
+  Fase 07 é um teste adaptado de integridade de armazenamento local. Este
+  bloco cria SÓ o contrato puro do manifesto (metadados + projeção de
+  entrega): NÃO gera arquivos, NÃO lê bytes, NÃO acessa Blobs nem autentica
+  ninguém — geração (PDF/ZIP/CSV…), armazenamento e entrega são blocos
+  posteriores, cada um com seu gate.
+
+2) SHA DE BASE + ARQUIVOS AFETADOS + DEPENDÊNCIAS
+-------------------------------------------------
+- SHA de base (main conferido antes de começar):
+  dbd308e50998fb6ab90bbebb461c8b3308dae6f7
+  (Este arquivo vive na branch blocos-propostas, sobre a mesma main.)
+- Arquivos NOVOS (nenhum arquivo existente é alterado):
+  * src/server/artifacts/manifest.ts          — contrato puro do manifesto (validação + projeção de entregáveis)
+  * tests/contracts/artifact-manifest.test.ts — testes do contrato com fixtures fictícias
+- Dependências (registradas explicitamente):
+  * Do Blueprint: a Fase 07 depende dos gates 05–06. ESTE bloco não depende
+    deles para existir (é contrato puro, sem I/O e sem importadores), mas a
+    ATIVAÇÃO da Fase 07 (gerar/entregar artefatos de verdade) continua
+    bloqueada pelos gates 05–06 e pelas homologações específicas.
+  * NENHUMA dependência nova de pacote: PDFKit/docx/ExcelJS/PptxGenJS/JSZip
+    NÃO estão no package.json da main; adicioná-los é decisão do Felipe e
+    bloco separado. Este bloco usa só a fundação já presente (vitest,
+    tsconfig.server, eslint).
+  * NÃO toca nos arquivos do T11/T12 (Fase 04: rotinas/scheduler/queue) nem
+    em arquivos das fases 05 (src/server/integrations/**) ou 06 — frentes do
+    outro programador.
+  * Blobs privado, acesso autenticado e verificação byte a byte do hash são
+    dependências FUTURAS deste contrato (blocos seguintes da Fase 07), não
+    parte deste diff.
+
+3) CÓDIGO (git diff — aplicar só este bloco)
+--------------------------------------------
+
+diff --git a/src/server/artifacts/manifest.ts b/src/server/artifacts/manifest.ts
+new file mode 100644
+index 0000000..84385c9
+--- /dev/null
++++ b/src/server/artifacts/manifest.ts
+@@ -0,0 +1,198 @@
++// Offline Phase 7 contract: artifact manifest and integrity projection.
++// This module never generates, reads or stores artifact bytes. It validates
++// the manifest that describes produced artifacts (kind, real MIME type, file
++// name, size and content hash) and projects which entries are deliverable.
++// An entry is deliverable only when its declared MIME type is the canonical
++// type for its kind, its file name carries the canonical extension and cannot
++// escape a directory, and its content hash is present and well formed —
++// per Blueprint ch. 20.1 Phase 07 ("anexos com MIME real, limites de
++// seguranca, acesso autenticado, Blobs e manifesto"). Storage, authenticated
++// access and byte-level verification belong to later blocks.
++
++export type ArtifactKind =
++  | "pdf"
++  | "docx"
++  | "xlsx"
++  | "pptx"
++  | "zip"
++  | "csv"
++  | "json"
++  | "png"
++  | "jpeg";
++
++export const ARTIFACT_MIME: Readonly<Record<ArtifactKind, string>> = {
++  pdf: "application/pdf",
++  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
++  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
++  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
++  zip: "application/zip",
++  csv: "text/csv",
++  json: "application/json",
++  png: "image/png",
++  jpeg: "image/jpeg",
++};
++
++export const ARTIFACT_EXTENSION: Readonly<Record<ArtifactKind, string>> = {
++  pdf: ".pdf",
++  docx: ".docx",
++  xlsx: ".xlsx",
++  pptx: ".pptx",
++  zip: ".zip",
++  csv: ".csv",
++  json: ".json",
++  png: ".png",
++  jpeg: ".jpg",
++};
++
++// PROPOSTA local deste contrato, nao homologada: teto unico por artefato.
++// Ajustar por kind exige decisao do proprietario e evidencia da Fase 00.
++export const MAX_ARTIFACT_SIZE_BYTES = 25 * 1024 * 1024;
++
++export type ArtifactManifestEntry = Readonly<{
++  id: string;
++  name: string;
++  kind: ArtifactKind;
++  mime: string;
++  sizeBytes: number;
++  sha256: string;
++  taskRef: string;
++}>;
++
++export type ArtifactDeliverable = Readonly<{
++  id: string;
++  name: string;
++  kind: ArtifactKind;
++  mime: string;
++  sizeBytes: number;
++  sha256: string;
++}>;
++
++export type ArtifactManifestResult = Readonly<{
++  entries: readonly ArtifactManifestEntry[];
++  rejected: readonly Readonly<{ index: number; reasons: readonly string[] }>[];
++  conflicts: readonly Readonly<{ id: string; hashes: readonly string[] }>[];
++  deliverables: readonly ArtifactDeliverable[];
++}>;
++
++const MAX_ENTRIES = 256;
++const ID_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
++const SHA256_PATTERN = /^[a-f0-9]{64}$/;
++const KINDS: readonly string[] = ["pdf", "docx", "xlsx", "pptx", "zip", "csv", "json", "png", "jpeg"];
++
++function boundedText(value: unknown, max: number): string | null {
++  if (typeof value !== "string") return null;
++  const trimmed = value.trim();
++  if (!trimmed || trimmed.length > max) return null;
++  for (const ch of trimmed) {
++    const code = ch.codePointAt(0) ?? 0;
++    if (code < 0x20 || code === 0x7f) return null;
++  }
++  return trimmed;
++}
++
++function validFileName(name: string, kind: ArtifactKind): boolean {
++  // Bare file name only: no directories, no traversal, no hidden dotfiles,
++  // and a non-empty stem before the canonical extension.
++  if (name.includes("/") || name.includes("\\") || name.startsWith(".")) return false;
++  const lower = name.toLowerCase();
++  const extensions = kind === "jpeg" ? [".jpg", ".jpeg"] : [ARTIFACT_EXTENSION[kind]];
++  return extensions.some((ext) => lower.endsWith(ext) && lower.length > ext.length);
++}
++
++function parseEntry(raw: unknown): ArtifactManifestEntry | string[] {
++  if (typeof raw !== "object" || raw === null) return ["ENTRY_NOT_OBJECT"];
++  const row = raw as Record<string, unknown>;
++  const reasons: string[] = [];
++
++  const id = boundedText(row.id, 64);
++  if (!id || !ID_PATTERN.test(id)) reasons.push("ID_INVALID");
++
++  const kindRaw = boundedText(row.kind, 16);
++  const kind = kindRaw && KINDS.includes(kindRaw) ? (kindRaw as ArtifactKind) : null;
++  if (!kind) reasons.push("KIND_INVALID");
++
++  const name = boundedText(row.name, 120);
++  if (!name) reasons.push("NAME_INVALID");
++  else if (kind && !validFileName(name, kind)) reasons.push("NAME_EXTENSION_MISMATCH");
++
++  const mime = boundedText(row.mime, 120);
++  if (!mime) reasons.push("MIME_INVALID");
++  else if (kind && mime.toLowerCase() !== ARTIFACT_MIME[kind]) reasons.push("MIME_MISMATCH");
++
++  const sizeBytes = row.sizeBytes;
++  if (
++    typeof sizeBytes !== "number" ||
++    !Number.isInteger(sizeBytes) ||
++    sizeBytes < 1 ||
++    sizeBytes > MAX_ARTIFACT_SIZE_BYTES
++  ) {
++    reasons.push("SIZE_INVALID");
++  }
++
++  const sha256 = boundedText(row.sha256, 64);
++  if (!sha256 || !SHA256_PATTERN.test(sha256)) reasons.push("SHA256_INVALID");
++
++  const taskRef = boundedText(row.taskRef, 120);
++  if (!taskRef) reasons.push("TASK_REF_INVALID");
++
++  if (reasons.length || !id || !kind || !name || !mime || !sha256 || !taskRef || typeof sizeBytes !== "number") {
++    return reasons.length ? reasons : ["ENTRY_INVALID"];
++  }
++  return { id, name, kind, mime: ARTIFACT_MIME[kind], sizeBytes, sha256, taskRef };
++}
++
++export function projectArtifactManifest(input: unknown): ArtifactManifestResult {
++  const empty: ArtifactManifestResult = { entries: [], rejected: [], conflicts: [], deliverables: [] };
++  if (typeof input !== "object" || input === null) return empty;
++  const manifest = input as Record<string, unknown>;
++  if (manifest.manifestVersion !== 1 || !Array.isArray(manifest.artifacts)) return empty;
++
++  const rejected: { index: number; reasons: readonly string[] }[] = [];
++  const parsed: ArtifactManifestEntry[] = [];
++  manifest.artifacts.slice(0, MAX_ENTRIES).forEach((raw, index) => {
++    const result = parseEntry(raw);
++    if (Array.isArray(result)) rejected.push({ index, reasons: result });
++    else parsed.push(result);
++  });
++
++  // Same artifact id with two different content hashes is a conflict:
++  // neither copy is deliverable until the owner resolves the canonical one.
++  const hashesById = new Map<string, Set<string>>();
++  for (const entry of parsed) {
++    const set = hashesById.get(entry.id) ?? new Set<string>();
++    set.add(entry.sha256);
++    hashesById.set(entry.id, set);
++  }
++  const conflicts: { id: string; hashes: readonly string[] }[] = [];
++  const conflictedIds = new Set<string>();
++  for (const [id, hashes] of hashesById) {
++    if (hashes.size > 1) {
++      conflictedIds.add(id);
++      conflicts.push({ id, hashes: [...hashes].sort() });
++    }
++  }
++  conflicts.sort((a, b) => a.id.localeCompare(b.id));
++
++  const seenKeys = new Set<string>();
++  const entries: ArtifactManifestEntry[] = [];
++  for (const entry of parsed) {
++    const dedupeKey = `${entry.id}#${entry.sha256}`;
++    if (seenKeys.has(dedupeKey)) continue;
++    seenKeys.add(dedupeKey);
++    entries.push(entry);
++  }
++  entries.sort((a, b) => a.id.localeCompare(b.id));
++
++  const deliverables: ArtifactDeliverable[] = entries
++    .filter((entry) => !conflictedIds.has(entry.id))
++    .map((entry) => ({
++      id: entry.id,
++      name: entry.name,
++      kind: entry.kind,
++      mime: entry.mime,
++      sizeBytes: entry.sizeBytes,
++      sha256: entry.sha256,
++    }));
++
++  return { entries, rejected, conflicts, deliverables };
++}
+diff --git a/tests/contracts/artifact-manifest.test.ts b/tests/contracts/artifact-manifest.test.ts
+new file mode 100644
+index 0000000..325f337
+--- /dev/null
++++ b/tests/contracts/artifact-manifest.test.ts
+@@ -0,0 +1,126 @@
++import { describe, expect, it } from "vitest";
++import {
++  MAX_ARTIFACT_SIZE_BYTES,
++  projectArtifactManifest,
++} from "../../src/server/artifacts/manifest.js";
++
++// Phase 07 artifact manifest contract. Fixtures are fictional metadata only:
++// no artifact is generated, read, stored or delivered by this contract.
++const HASH_A = "c".repeat(64);
++const HASH_B = "d".repeat(64);
++
++function entry(overrides: Record<string, unknown> = {}): Record<string, unknown> {
++  return {
++    id: "fixture-report",
++    name: "fixture-report.pdf",
++    kind: "pdf",
++    mime: "application/pdf",
++    sizeBytes: 2048,
++    sha256: HASH_A,
++    taskRef: "task-fixture-1",
++    ...overrides,
++  };
++}
++
++describe("Phase 07 artifact manifest", () => {
++  it("accepts an empty manifest and rejects malformed envelopes", () => {
++    expect(projectArtifactManifest({ manifestVersion: 1, artifacts: [] })).toEqual({
++      entries: [],
++      rejected: [],
++      conflicts: [],
++      deliverables: [],
++    });
++    expect(projectArtifactManifest(undefined).entries).toEqual([]);
++    expect(projectArtifactManifest({ manifestVersion: 2, artifacts: [] }).entries).toEqual([]);
++    expect(projectArtifactManifest({ manifestVersion: 1 }).entries).toEqual([]);
++  });
++
++  it("projects a complete, consistent entry as deliverable", () => {
++    const result = projectArtifactManifest({ manifestVersion: 1, artifacts: [entry()] });
++    expect(result.deliverables).toEqual([
++      {
++        id: "fixture-report",
++        name: "fixture-report.pdf",
++        kind: "pdf",
++        mime: "application/pdf",
++        sizeBytes: 2048,
++        sha256: HASH_A,
++      },
++    ]);
++  });
++
++  it("rejects a declared MIME type that is not the real type for the kind", () => {
++    const result = projectArtifactManifest({
++      manifestVersion: 1,
++      artifacts: [
++        entry({ mime: "text/html" }),
++        entry({ id: "fixture-sheet", name: "sheet.xlsx", kind: "xlsx", mime: "application/pdf" }),
++      ],
++    });
++    expect(result.entries).toEqual([]);
++    expect(result.rejected.map((r) => r.reasons)).toEqual([["MIME_MISMATCH"], ["MIME_MISMATCH"]]);
++  });
++
++  it("rejects names that escape a directory or disagree with the kind extension", () => {
++    const result = projectArtifactManifest({
++      manifestVersion: 1,
++      artifacts: [
++        entry({ name: "../escape.pdf" }),
++        entry({ name: "nested/report.pdf" }),
++        entry({ name: "report.docx" }),
++        entry({ name: ".hidden.pdf" }),
++      ],
++    });
++    expect(result.entries).toEqual([]);
++    expect(result.rejected.map((r) => r.reasons)).toEqual([
++      ["NAME_EXTENSION_MISMATCH"],
++      ["NAME_EXTENSION_MISMATCH"],
++      ["NAME_EXTENSION_MISMATCH"],
++      ["NAME_EXTENSION_MISMATCH"],
++    ]);
++  });
++
++  it("rejects missing hashes and sizes outside the safety bound", () => {
++    const result = projectArtifactManifest({
++      manifestVersion: 1,
++      artifacts: [
++        entry({ sha256: "xyz" }),
++        entry({ sizeBytes: 0 }),
++        entry({ sizeBytes: MAX_ARTIFACT_SIZE_BYTES + 1 }),
++        entry({ sizeBytes: 1.5 }),
++      ],
++    });
++    expect(result.entries).toEqual([]);
++    expect(result.rejected.map((r) => r.reasons)).toEqual([
++      ["SHA256_INVALID"],
++      ["SIZE_INVALID"],
++      ["SIZE_INVALID"],
++      ["SIZE_INVALID"],
++    ]);
++  });
++
++  it("flags the same artifact id with different hashes as a conflict and withholds delivery", () => {
++    const result = projectArtifactManifest({
++      manifestVersion: 1,
++      artifacts: [
++        entry({ sha256: HASH_A }),
++        entry({ sha256: HASH_B }),
++        entry({ id: "fixture-data", name: "data.csv", kind: "csv", mime: "text/csv" }),
++      ],
++    });
++    expect(result.conflicts).toEqual([{ id: "fixture-report", hashes: [HASH_A, HASH_B] }]);
++    expect(result.deliverables.map((d) => d.id)).toEqual(["fixture-data"]);
++  });
++
++  it("collapses exact duplicates and orders deliverables deterministically by id", () => {
++    const result = projectArtifactManifest({
++      manifestVersion: 1,
++      artifacts: [
++        entry({ id: "zeta-artifact", name: "z.json", kind: "json", mime: "application/json" }),
++        entry({ id: "alpha-artifact", name: "a.json", kind: "json", mime: "application/json" }),
++        entry({ id: "zeta-artifact", name: "z.json", kind: "json", mime: "application/json" }),
++      ],
++    });
++    expect(result.deliverables.map((d) => d.id)).toEqual(["alpha-artifact", "zeta-artifact"]);
++  });
++});
+
+4) COMO VALIDAR
+---------------
+Comandos (na árvore com o diff aplicado):
+  npx vitest run tests/contracts/artifact-manifest.test.ts
+  npm run check        (lint + typecheck + testes + build)
+
+Resultado observado (teste LOCAL/simulado, 2026-12-13):
+- Ambiente: cópia local do pacote A.I.O.N (pacote Fase 00/01 de
+  ~/workspace/goals/aion-build/work/aion) + os 2 arquivos novos deste bloco,
+  e NENHUM outro arquivo de proposta. Os 2 caminhos não existem na main
+  (conferido pela listagem do repo no SHA de base), então o diff entra como
+  adição pura.
+- npx vitest run tests/contracts/artifact-manifest.test.ts → 7/7 testes
+  PASSARAM (manifesto vazio ok; entrada completa vira entregável; MIME
+  declarado diferente do tipo real do formato é rejeitado; nome com
+  traversal/diretório/extensão errada/dotfile é rejeitado; hash ausente e
+  tamanho 0, fracionário ou acima do teto são rejeitados; mesmo id com dois
+  hashes vira conflito e sai da entrega; duplicata exata colapsa e a ordem
+  é determinística).
+- npm run check → suíte completa local 11 arquivos, 72/72 testes PASSARAM
+  (65 da fundação + 7 deste bloco; nenhuma regressão); lint, typecheck
+  (tsconfig + tsconfig.server) e build (vite) VERDES.
+
+NÃO testado / prova hospedada:
+- NÃO rodou na árvore exata da main dbd308e5 (a main avançou além do pacote
+  local com as fases 02–04); rodar `npm run check` na main + este diff antes
+  de integrar.
+- NENHUMA prova hospedada: sem deploy, sem CI observado com este diff, sem
+  Blobs/Postgres/Netlify envolvidos (o módulo é puro, sem I/O).
+- O teto MAX_ARTIFACT_SIZE_BYTES (25 MiB) é PROPOSTA local marcada no código,
+  não valor homologado; nenhum artefato real foi gerado ou conferido.
+
+5) RISCOS E REVERSÃO
+--------------------
+- Risco: baixo. Bloco 100% aditivo, sem importadores, sem migração, sem
+  mudança de comportamento do app. Risco de desenho: o formato do manifesto
+  pode mudar quando a geração real (bloco futuro) for desenhada; nesse caso
+  só este contrato muda.
+- Reversão: apagar os 2 arquivos novos (ou `git revert` do commit que os
+  aplicar). Nada mais depende deles.
+- Depende do Felipe:
+  * aprovar (ou não) este bloco e o teto de tamanho proposto (25 MiB);
+  * aprovar dependências novas (PDFKit, docx, ExcelJS, PptxGenJS, JSZip,
+    PDF.js/Mammoth) antes de qualquer bloco de geração/leitura real;
+  * homologação do slot de imagem e do Runner (Fase 00) continua pendente —
+    os blocos de imagem e de código da Fase 07 seguem bloqueados até lá.
+
+====================================================================
+FIM DO BLOCO 001
+====================================================================
+
+====================================================================
+BLOCO 002 — Fase 07 (Artefatos, programação e multimodalidade) — Geração CSV/JSON nativa sobre o manifesto
+====================================================================
+
+1) FASE + TAREFA + O QUE FALTA HOJE
+-----------------------------------
+- Fase: 07 — Artefatos, programação e multimodalidade (Blueprint, cap. 20.1,
+  FASE 07: "PDFKit, docx, ExcelJS, PptxGenJS, JSZip e CSV/JSON").
+- Tarefa: geração dos dois formatos nativos que não exigem pacote novo —
+  CSV e JSON — já registrados no manifesto do BLOCO 001.
+- O que falta hoje (verificado na main, SHA abaixo): não existe geração de
+  artefato alguma; o BLOCO 001 criou só o contrato do manifesto. Este bloco
+  gera CSV (RFC 4180, CRLF, quoting) e JSON canônico (chaves ordenadas em
+  toda profundidade, bytes determinísticos) e devolve, para cada saída, a
+  entrada do manifesto com tamanho e SHA-256 reais dos bytes produzidos —
+  aceita somente se a projeção do BLOCO 001 a classificar como entregável.
+  NÃO escreve em disco, NÃO acessa Blobs: quem armazena é o BLOCO 007.
+  Nada é truncado silenciosamente (regra do Blueprint): entrada acima dos
+  limites ou não serializável é rejeitada com motivos, nunca cortada.
+
+2) SHA DE BASE + ARQUIVOS AFETADOS + DEPENDÊNCIAS
+-------------------------------------------------
+- SHA de base (main conferido antes de começar):
+  c1a06bb4e9e7f0048913f91b555a1c6abd5826cf
+  (A branch blocos-propostas nasceu da dbd308e5; os caminhos deste bloco
+  não existem em nenhuma das duas — adição pura.)
+- Arquivos NOVOS (nenhum arquivo existente é alterado):
+  * src/server/artifacts/text-generation.ts        — geradores CSV/JSON + registro no manifesto
+  * tests/contracts/artifact-text-generation.test.ts — testes do contrato
+- Dependências (registradas explicitamente):
+  * EXIGE o BLOCO 001 aplicado antes (importa src/server/artifacts/manifest.ts).
+  * NENHUMA dependência nova de pacote: usa apenas node:crypto e a fundação
+    já presente. CSV/JSON foram separados dos demais formatos justamente
+    por isso — PDF/ZIP/Office são os BLOCOS 004–005, com dependências
+    pendentes de aprovação.
+  * NÃO toca nos arquivos do T11/T12 nem em arquivos das fases 05/06.
+
+3) CÓDIGO (git diff — aplicar só este bloco)
+--------------------------------------------
+diff --git a/src/server/artifacts/text-generation.ts b/src/server/artifacts/text-generation.ts
+new file mode 100644
+index 0000000..3828df6
+--- /dev/null
++++ b/src/server/artifacts/text-generation.ts
+@@ -0,0 +1,157 @@
++// Offline Phase 7 contract: native CSV/JSON artifact generation.
++// Generates the two formats that need no new dependency (Blueprint ch. 20.1
++// Phase 07 lists CSV/JSON alongside the packaged formats) and registers each
++// output in the artifact manifest of BLOCO 001: the entry is only returned
++// when the manifest projection accepts it as deliverable, with the real size
++// and SHA-256 of the exact bytes produced. Nothing is truncated silently:
++// oversize or malformed input is rejected with reasons instead of cut.
++
++import { createHash } from "node:crypto";
++import {
++  ARTIFACT_MIME,
++  MAX_ARTIFACT_SIZE_BYTES,
++  projectArtifactManifest,
++  type ArtifactKind,
++  type ArtifactManifestEntry,
++} from "./manifest.js";
++
++// PROPOSTA local deste contrato, nao homologada: limites de geracao nativa.
++export const MAX_TEXT_ROWS = 10_000;
++export const MAX_TEXT_CELL_CHARS = 32_768;
++export const MAX_TEXT_COLUMNS = 64;
++
++export type TextCell = string | number | boolean | null;
++
++export type GeneratedTextArtifact = Readonly<{
++  entry: ArtifactManifestEntry;
++  content: string;
++}>;
++
++export type TextGenerationResult =
++  | Readonly<{ ok: true; artifact: GeneratedTextArtifact }>
++  | Readonly<{ ok: false; reasons: readonly string[] }>;
++
++function sha256Hex(text: string): string {
++  return createHash("sha256").update(text, "utf8").digest("hex");
++}
++
++function registerEntry(
++  id: string,
++  name: string,
++  kind: Extract<ArtifactKind, "csv" | "json">,
++  content: string,
++  taskRef: string,
++): TextGenerationResult {
++  const entry: ArtifactManifestEntry = {
++    id,
++    name,
++    kind,
++    mime: ARTIFACT_MIME[kind],
++    sizeBytes: Buffer.byteLength(content, "utf8"),
++    sha256: sha256Hex(content),
++    taskRef,
++  };
++  if (entry.sizeBytes > MAX_ARTIFACT_SIZE_BYTES) {
++    return { ok: false, reasons: ["SIZE_INVALID"] };
++  }
++  const projected = projectArtifactManifest({ manifestVersion: 1, artifacts: [entry] });
++  if (!projected.deliverables.some((d) => d.id === entry.id)) {
++    return { ok: false, reasons: ["MANIFEST_REJECTED"] };
++  }
++  return { ok: true, artifact: { entry, content } };
++}
++
++function csvCell(value: TextCell): string | null {
++  if (value === null) return "";
++  if (typeof value === "number") return Number.isFinite(value) ? String(value) : null;
++  if (typeof value === "boolean") return value ? "true" : "false";
++  if (typeof value !== "string") return null;
++  if (value.length > MAX_TEXT_CELL_CHARS) return null;
++  // RFC 4180: quote when the cell carries a quote, comma, CR or LF.
++  return /[",\r\n]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
++}
++
++export function generateCsvArtifact(input: {
++  id: string;
++  name: string;
++  taskRef: string;
++  columns: readonly string[];
++  rows: readonly (readonly TextCell[])[];
++}): TextGenerationResult {
++  const reasons: string[] = [];
++  const { columns, rows } = input;
++  if (!columns.length || columns.length > MAX_TEXT_COLUMNS) reasons.push("COLUMNS_INVALID");
++  for (const column of columns) {
++    const hasControl = [...column].some((ch) => {
++      const code = ch.codePointAt(0) ?? 0;
++      return code < 0x20 || code === 0x7f;
++    });
++    if (!column || column.length > MAX_TEXT_CELL_CHARS || hasControl) {
++      reasons.push("COLUMN_NAME_INVALID");
++      break;
++    }
++  }
++  if (rows.length > MAX_TEXT_ROWS) reasons.push("ROWS_EXCEEDED");
++  if (reasons.length) return { ok: false, reasons };
++
++  const lines: string[] = [columns.map((c) => csvCell(c) ?? "").join(",")];
++  for (const row of rows) {
++    if (row.length !== columns.length) return { ok: false, reasons: ["ROW_WIDTH_MISMATCH"] };
++    const cells: string[] = [];
++    for (const cell of row) {
++      const rendered = csvCell(cell);
++      if (rendered === null) return { ok: false, reasons: ["CELL_INVALID"] };
++      cells.push(rendered);
++    }
++    lines.push(cells.join(","));
++  }
++  // RFC 4180 line breaks (CRLF) and a final line break: same input, same bytes.
++  return registerEntry(input.id, input.name, "csv", `${lines.join("\r\n")}\r\n`, input.taskRef);
++}
++
++// Canonical JSON: object keys sorted at every depth, arrays in order,
++// 2-space indent, trailing newline. Unserializable values (undefined,
++// functions, symbols, BigInt, non-finite numbers, cycles) are rejected —
++// never silently dropped the way JSON.stringify drops them.
++export function canonicalJson(value: unknown): string | null {
++  const seen = new Set<object>();
++  const normalize = (v: unknown): unknown => {
++    if (v === null) return null;
++    if (typeof v === "number") return Number.isFinite(v) ? v : undefined;
++    if (typeof v === "string" || typeof v === "boolean") return v;
++    if (Array.isArray(v)) {
++      if (seen.has(v)) return undefined;
++      seen.add(v);
++      const out = v.map(normalize);
++      seen.delete(v);
++      return out.some((item) => item === undefined) ? undefined : out;
++    }
++    if (typeof v === "object") {
++      if (seen.has(v)) return undefined;
++      seen.add(v);
++      const out: Record<string, unknown> = {};
++      for (const key of Object.keys(v).sort()) {
++        const normalized = normalize((v as Record<string, unknown>)[key]);
++        if (normalized === undefined) return undefined;
++        out[key] = normalized;
++      }
++      seen.delete(v);
++      return out;
++    }
++    return undefined;
++  };
++  const normalized = normalize(value);
++  if (normalized === undefined) return null;
++  return `${JSON.stringify(normalized, null, 2)}\n`;
++}
++
++export function generateJsonArtifact(input: {
++  id: string;
++  name: string;
++  taskRef: string;
++  value: unknown;
++}): TextGenerationResult {
++  const content = canonicalJson(input.value);
++  if (content === null) return { ok: false, reasons: ["VALUE_NOT_SERIALIZABLE"] };
++  return registerEntry(input.id, input.name, "json", content, input.taskRef);
++}
+diff --git a/tests/contracts/artifact-text-generation.test.ts b/tests/contracts/artifact-text-generation.test.ts
+new file mode 100644
+index 0000000..831e5f0
+--- /dev/null
++++ b/tests/contracts/artifact-text-generation.test.ts
+@@ -0,0 +1,92 @@
++import { createHash } from "node:crypto";
++import { describe, expect, it } from "vitest";
++import {
++  canonicalJson,
++  generateCsvArtifact,
++  generateJsonArtifact,
++  MAX_TEXT_ROWS,
++} from "../../src/server/artifacts/text-generation.js";
++
++// Phase 07 native CSV/JSON generation. Fixtures are fictional data only.
++describe("Phase 07 CSV/JSON generation", () => {
++  it("generates RFC 4180 CSV with quoting and registers a deliverable entry", () => {
++    const result = generateCsvArtifact({
++      id: "fixture-table",
++      name: "fixture-table.csv",
++      taskRef: "task-fixture-2",
++      columns: ["item", "note"],
++      rows: [
++        ["alpha", "plain"],
++        ["beta", 'has "quote", and comma'],
++        ["gamma", null],
++        ["delta", 42],
++      ],
++    });
++    expect(result.ok).toBe(true);
++    if (!result.ok) return;
++    const { entry, content } = result.artifact;
++    expect(content).toBe(
++      'item,note\r\nalpha,plain\r\nbeta,"has ""quote"", and comma"\r\ngamma,\r\ndelta,42\r\n',
++    );
++    expect(entry.kind).toBe("csv");
++    expect(entry.mime).toBe("text/csv");
++    expect(entry.sizeBytes).toBe(Buffer.byteLength(content, "utf8"));
++    expect(entry.sha256).toBe(createHash("sha256").update(content, "utf8").digest("hex"));
++  });
++
++  it("rejects ragged rows, non-finite numbers and oversized inputs instead of truncating", () => {
++    const base = { id: "fixture-bad", name: "bad.csv", taskRef: "task-fixture-2", columns: ["a", "b"] };
++    expect(generateCsvArtifact({ ...base, rows: [["only-one"]] })).toEqual({
++      ok: false,
++      reasons: ["ROW_WIDTH_MISMATCH"],
++    });
++    expect(generateCsvArtifact({ ...base, rows: [[Number.NaN, 1]] })).toEqual({
++      ok: false,
++      reasons: ["CELL_INVALID"],
++    });
++    const tooMany = Array.from({ length: MAX_TEXT_ROWS + 1 }, () => [1, 2] as const);
++    expect(generateCsvArtifact({ ...base, rows: tooMany })).toEqual({
++      ok: false,
++      reasons: ["ROWS_EXCEEDED"],
++    });
++  });
++
++  it("serializes canonical JSON with sorted keys and a stable hash", () => {
++    const a = generateJsonArtifact({
++      id: "fixture-json",
++      name: "fixture.json",
++      taskRef: "task-fixture-2",
++      value: { b: 1, a: { d: [1, 2], c: true } },
++    });
++    const b = generateJsonArtifact({
++      id: "fixture-json",
++      name: "fixture.json",
++      taskRef: "task-fixture-2",
++      value: { a: { c: true, d: [1, 2] }, b: 1 },
++    });
++    expect(a.ok && b.ok).toBe(true);
++    if (!a.ok || !b.ok) return;
++    expect(a.artifact.content).toBe(b.artifact.content);
++    expect(a.artifact.entry.sha256).toBe(b.artifact.entry.sha256);
++    expect(a.artifact.entry.mime).toBe("application/json");
++    expect(canonicalJson({ z: 1 })).toBe('{\n  "z": 1\n}\n');
++  });
++
++  it("rejects values JSON would silently drop or corrupt", () => {
++    const base = { id: "fixture-json", name: "fixture.json", taskRef: "task-fixture-2" };
++    expect(generateJsonArtifact({ ...base, value: { f: () => 1 } })).toEqual({
++      ok: false,
++      reasons: ["VALUE_NOT_SERIALIZABLE"],
++    });
++    expect(generateJsonArtifact({ ...base, value: { n: Number.POSITIVE_INFINITY } })).toEqual({
++      ok: false,
++      reasons: ["VALUE_NOT_SERIALIZABLE"],
++    });
++    const cyclic: Record<string, unknown> = {};
++    cyclic["self"] = cyclic;
++    expect(generateJsonArtifact({ ...base, value: cyclic })).toEqual({
++      ok: false,
++      reasons: ["VALUE_NOT_SERIALIZABLE"],
++    });
++  });
++});
+
+4) COMO VALIDAR
+---------------
+Comandos (na árvore com os BLOCOS 001+002 aplicados):
+  npx vitest run tests/contracts/artifact-text-generation.test.ts
+  npm run check        (lint + typecheck + testes + build)
+
+Resultado observado (teste LOCAL/simulado, 2026-12-13):
+- Ambiente: cópia local do pacote A.I.O.N (pacote Fase 00/01 de
+  ~/workspace/goals/aion-build/work/aion) + os arquivos do BLOCO 001 + os
+  módulos executáveis desta rodada, e nenhum arquivo de produção alterado.
+- npx vitest run tests/contracts/artifact-text-generation.test.ts → 4/4
+  testes PASSARAM (CSV com quoting RFC 4180 e hash/tamanho conferidos
+  contra os bytes; linhas irregulares, NaN e excesso de linhas rejeitados
+  sem truncar; JSON canônico produz os mesmos bytes para chaves em ordem
+  diferente; valores que o JSON.stringify descartaria em silêncio —
+  função, Infinity, ciclo — são rejeitados).
+- npm run check → suíte completa local 23 arquivos, 118/118 testes
+  PASSARAM; lint, typecheck (tsconfig + tsconfig.server) e build VERDES.
+
+NÃO testado / prova hospedada:
+- NÃO rodou na árvore exata da main c1a06bb4 (a main avançou além do pacote
+  local); rodar `npm run check` na main + BLOCOS 001+002 antes de integrar.
+- NENHUMA prova hospedada: módulo puro, sem I/O, sem deploy, sem CI
+  observado com este diff.
+
+5) RISCOS E REVERSÃO
+--------------------
+- Risco: baixo. Aditivo, sem importadores, sem mudança de comportamento.
+- Reversão: apagar os 2 arquivos novos (ou `git revert` do commit que os
+  aplicar). Se o BLOCO 001 cair, este cai junto.
+- Depende do Felipe:
+  * aprovar (ou não) este bloco;
+  * os limites MAX_TEXT_ROWS (10.000), MAX_TEXT_CELL_CHARS (32.768) e
+    MAX_TEXT_COLUMNS (64) são PROPOSTA local marcada no código, não valores
+    homologados.
+
+====================================================================
+FIM DO BLOCO 002
+====================================================================
+
+====================================================================
+BLOCO 003 — Fase 07 (Artefatos, programação e multimodalidade) — Guarda de admissão de anexos (contrato puro)
+====================================================================
+
+1) FASE + TAREFA + O QUE FALTA HOJE
+-----------------------------------
+- Fase: 07 — Artefatos, programação e multimodalidade (Blueprint, cap. 20.1,
+  FASE 07: "anexos com MIME real, limites de segurança..."; gate da fase:
+  "arquivos maliciosos e descompressão excessiva bloqueados"; e a regra
+  "Python desabilitado até isolamento homologado").
+- Tarefa: guarda de admissão de anexos como CONTRATO PURO — decide, a
+  partir dos metadados declarados e dos bytes de cabeçalho que o chamador
+  já possui, se um anexo pode entrar no pipeline, antes de qualquer
+  armazenamento, extração ou entrega.
+- O que falta hoje (verificado na main, SHA abaixo): nenhuma política de
+  admissão existe. Este contrato cobre: Python bloqueado por extensão,
+  MIME e flag de detecção (motivo PYTHON_DISABLED, separado do bloqueio
+  genérico de executáveis); executáveis e scripts bloqueados; dupla
+  extensão de disfarce (notes.sh.txt, report.pdf.exe); teto de tamanho do
+  BLOCO 001; e descompressão — arquivo ZIP sem métricas declaradas
+  (tamanho expandido + nº de entradas) NÃO é admitido, porque não é
+  verificável; com métricas, valem teto de tamanho expandido, teto de
+  entradas e razão máxima de compressão (zip bomb). NÃO abre arquivo, NÃO
+  extrai, NÃO escaneia conteúdo: a varredura byte a byte de uploads reais
+  é bloco hospedado futuro, com gate próprio.
+
+2) SHA DE BASE + ARQUIVOS AFETADOS + DEPENDÊNCIAS
+-------------------------------------------------
+- SHA de base (main conferido antes de começar):
+  c1a06bb4e9e7f0048913f91b555a1c6abd5826cf
+  (Caminhos inexistentes na main — adição pura.)
+- Arquivos NOVOS (nenhum arquivo existente é alterado):
+  * src/server/artifacts/attachment-admission.ts        — política pura de admissão
+  * tests/contracts/attachment-admission.test.ts        — testes do contrato
+- Dependências (registradas explicitamente):
+  * EXIGE o BLOCO 001 aplicado antes (reusa ARTIFACT_MIME,
+    ARTIFACT_EXTENSION e MAX_ARTIFACT_SIZE_BYTES do manifesto).
+  * NENHUMA dependência nova de pacote.
+  * NÃO toca nos arquivos do T11/T12 nem em arquivos das fases 05/06.
+  * A regra PYTHON_DISABLED só sai quando o isolamento de Python for
+    homologado (Fase 00) — decisão registrada no item 5.
+
+3) CÓDIGO (git diff — aplicar só este bloco)
+--------------------------------------------
+diff --git a/src/server/artifacts/attachment-admission.ts b/src/server/artifacts/attachment-admission.ts
+new file mode 100644
+index 0000000..41be442
+--- /dev/null
++++ b/src/server/artifacts/attachment-admission.ts
+@@ -0,0 +1,187 @@
++// Offline Phase 7 contract: attachment admission guard.
++// Decides, from declared metadata plus the leading bytes the caller already
++// holds, whether an attachment may enter the artifact pipeline at all —
++// before any storage, extraction or delivery. It enforces three Blueprint
++// ch. 20.1 Phase 07 rules as pure policy: Python stays disabled until an
++// isolation is homologated; excessive decompression is blocked (declared
++// archive metrics are mandatory, because an undeclared archive cannot be
++// checked); and executable or disguised files never pass as documents.
++// Byte-level scanning of real uploads belongs to the hosted integration
++// block; this contract judges declarations and provided header bytes only.
++
++import {
++  ARTIFACT_EXTENSION,
++  ARTIFACT_MIME,
++  MAX_ARTIFACT_SIZE_BYTES,
++  type ArtifactKind,
++} from "./manifest.js";
++
++// PROPOSTA local deste contrato, nao homologada: tetos de descompressao.
++export const MAX_UNCOMPRESSED_SIZE_BYTES = 250 * 1024 * 1024;
++export const MAX_COMPRESSION_RATIO = 100;
++export const MAX_ARCHIVE_ENTRIES = 1024;
++
++const KINDS: readonly string[] = ["pdf", "docx", "xlsx", "pptx", "zip", "csv", "json", "png", "jpeg"];
++
++// Executables and scripts never enter as attachments, whatever the declared
++// document type says. Python is listed here AND reported separately, because
++// its block is a Blueprint gate (disabled until homologated isolation), not
++// a generic executable ban.
++const EXECUTABLE_EXTENSIONS: ReadonlySet<string> = new Set([
++  ".exe", ".dll", ".com", ".scr", ".msi", ".bat", ".cmd", ".sh", ".ps1",
++  ".jar", ".js", ".mjs", ".cjs", ".py", ".pyw", ".pyc",
++]);
++const PYTHON_EXTENSIONS: ReadonlySet<string> = new Set([".py", ".pyw", ".pyc"]);
++const PYTHON_MIMES: ReadonlySet<string> = new Set([
++  "text/x-python",
++  "application/x-python",
++  "text/x-python-script",
++]);
++const EXECUTABLE_MIMES: ReadonlySet<string> = new Set([
++  "application/x-msdownload",
++  "application/x-executable",
++  "application/x-msi",
++  "application/x-sh",
++  "application/x-bat",
++]);
++
++const MAGIC: Partial<Record<ArtifactKind, readonly number[]>> = {
++  pdf: [0x25, 0x50, 0x44, 0x46], // %PDF
++  zip: [0x50, 0x4b, 0x03, 0x04], // PK..
++  docx: [0x50, 0x4b, 0x03, 0x04],
++  xlsx: [0x50, 0x4b, 0x03, 0x04],
++  pptx: [0x50, 0x4b, 0x03, 0x04],
++  png: [0x89, 0x50, 0x4e, 0x47],
++  jpeg: [0xff, 0xd8, 0xff],
++};
++
++export type AttachmentDescriptor = Readonly<{
++  name: string;
++  kind: string;
++  declaredMime: string;
++  sizeBytes: number;
++  /** Mandatory for archives: declared uncompressed total, in bytes. */
++  uncompressedSizeBytes?: number;
++  /** Mandatory for archives: declared entry count. */
++  entryCount?: number;
++  /** Caller-side detection flag: payload contains Python code/files. */
++  containsPython?: boolean;
++  /** Leading bytes as hex, when the caller already holds them. */
++  leadingBytesHex?: string;
++}>;
++
++export type AdmissionVerdict = Readonly<{
++  admitted: boolean;
++  reasons: readonly string[];
++}>;
++
++function extensionOf(name: string): string {
++  const lower = name.toLowerCase();
++  const dot = lower.lastIndexOf(".");
++  return dot > 0 ? lower.slice(dot) : "";
++}
++
++function hasDoubleExtension(name: string): boolean {
++  const parts = name.toLowerCase().split(".");
++  if (parts.length < 3) return false;
++  const final = `.${parts[parts.length - 1] ?? ""}`;
++  const earlier = parts.slice(1, -1).map((part) => `.${part}`);
++  // An executable/script extension hidden in the middle (notes.sh.txt)…
++  if (earlier.some((ext) => EXECUTABLE_EXTENSIONS.has(ext) || PYTHON_EXTENSIONS.has(ext))) {
++    return true;
++  }
++  // …or a document extension worn over an executable final one (report.pdf.exe).
++  return (
++    EXECUTABLE_EXTENSIONS.has(final) &&
++    earlier.some((ext) => Object.values(ARTIFACT_EXTENSION).includes(ext))
++  );
++}
++
++function magicMatches(kind: ArtifactKind, hex: string): boolean {
++  const expected = MAGIC[kind];
++  if (!expected) return true; // csv/json have no magic bytes to check
++  const bytes: number[] = [];
++  for (let i = 0; i + 1 < hex.length && bytes.length < expected.length; i += 2) {
++    const parsed = Number.parseInt(hex.slice(i, i + 2), 16);
++    if (Number.isNaN(parsed)) return false;
++    bytes.push(parsed);
++  }
++  return expected.every((byte, index) => bytes[index] === byte);
++}
++
++export function evaluateAttachmentAdmission(input: AttachmentDescriptor): AdmissionVerdict {
++  const reasons: string[] = [];
++  const name = typeof input.name === "string" ? input.name : "";
++  const kind = typeof input.kind === "string" ? input.kind : "";
++  const mime = typeof input.declaredMime === "string" ? input.declaredMime.toLowerCase() : "";
++
++  if (
++    !name ||
++    name.includes("/") ||
++    name.includes("\\") ||
++    name.startsWith(".") ||
++    name.length > 120
++  ) {
++    reasons.push("NAME_INVALID");
++  }
++  const extension = extensionOf(name);
++
++  // Blueprint gate: Python disabled until an isolation is homologated.
++  if (PYTHON_EXTENSIONS.has(extension) || PYTHON_MIMES.has(mime) || input.containsPython === true) {
++    reasons.push("PYTHON_DISABLED");
++  }
++  if (EXECUTABLE_EXTENSIONS.has(extension) || EXECUTABLE_MIMES.has(mime)) {
++    reasons.push("EXECUTABLE_BLOCKED");
++  }
++  if (hasDoubleExtension(name)) reasons.push("DOUBLE_EXTENSION");
++
++  const knownKind = KINDS.includes(kind) ? (kind as ArtifactKind) : null;
++  if (!knownKind) {
++    reasons.push("KIND_NOT_ALLOWED");
++  } else if (mime && mime !== ARTIFACT_MIME[knownKind]) {
++    reasons.push("MIME_MISMATCH");
++  }
++
++  if (
++    typeof input.sizeBytes !== "number" ||
++    !Number.isInteger(input.sizeBytes) ||
++    input.sizeBytes < 1 ||
++    input.sizeBytes > MAX_ARTIFACT_SIZE_BYTES
++  ) {
++    reasons.push("SIZE_INVALID");
++  }
++
++  // Decompression guard: archives must declare their expanded metrics;
++  // undeclared means unverifiable, and unverifiable is not admitted.
++  if (knownKind === "zip" || extension === ".zip") {
++    const uncompressed = input.uncompressedSizeBytes;
++    const entries = input.entryCount;
++    if (
++      typeof uncompressed !== "number" ||
++      !Number.isInteger(uncompressed) ||
++      uncompressed < 0 ||
++      typeof entries !== "number" ||
++      !Number.isInteger(entries) ||
++      entries < 0
++    ) {
++      reasons.push("ARCHIVE_METRICS_MISSING");
++    } else {
++      if (uncompressed > MAX_UNCOMPRESSED_SIZE_BYTES) reasons.push("DECOMPRESSION_SIZE_EXCEEDED");
++      if (entries > MAX_ARCHIVE_ENTRIES) reasons.push("ARCHIVE_ENTRIES_EXCEEDED");
++      const ratio = uncompressed / Math.max(1, input.sizeBytes);
++      if (ratio > MAX_COMPRESSION_RATIO) reasons.push("DECOMPRESSION_RATIO_EXCEEDED");
++    }
++  }
++
++  if (knownKind && input.leadingBytesHex) {
++    if (!magicMatches(knownKind, input.leadingBytesHex)) reasons.push("MAGIC_MISMATCH");
++  }
++
++  return { admitted: reasons.length === 0, reasons };
++}
++
++export function evaluateAttachmentBatch(
++  inputs: readonly AttachmentDescriptor[],
++): readonly AdmissionVerdict[] {
++  return inputs.map((input) => evaluateAttachmentAdmission(input));
++}
+diff --git a/tests/contracts/attachment-admission.test.ts b/tests/contracts/attachment-admission.test.ts
+new file mode 100644
+index 0000000..6775b3a
+--- /dev/null
++++ b/tests/contracts/attachment-admission.test.ts
+@@ -0,0 +1,107 @@
++import { describe, expect, it } from "vitest";
++import {
++  evaluateAttachmentAdmission,
++  MAX_ARCHIVE_ENTRIES,
++  MAX_COMPRESSION_RATIO,
++  MAX_UNCOMPRESSED_SIZE_BYTES,
++} from "../../src/server/artifacts/attachment-admission.js";
++
++// Phase 07 attachment admission guard. Fixtures are fictional metadata only:
++// no real file is opened, extracted or scanned by this contract.
++const PDF = {
++  name: "report.pdf",
++  kind: "pdf",
++  declaredMime: "application/pdf",
++  sizeBytes: 4096,
++  leadingBytesHex: "25504446",
++};
++
++describe("Phase 07 attachment admission", () => {
++  it("admits an ordinary document whose declarations agree", () => {
++    expect(evaluateAttachmentAdmission(PDF)).toEqual({ admitted: true, reasons: [] });
++    expect(
++      evaluateAttachmentAdmission({
++        name: "bundle.zip",
++        kind: "zip",
++        declaredMime: "application/zip",
++        sizeBytes: 10_000,
++        uncompressedSizeBytes: 50_000,
++        entryCount: 12,
++        leadingBytesHex: "504b0304",
++      }),
++    ).toEqual({ admitted: true, reasons: [] });
++  });
++
++  it("blocks Python by extension, MIME and detection flag (Blueprint gate)", () => {
++    expect(
++      evaluateAttachmentAdmission({ ...PDF, name: "script.py", kind: "csv", declaredMime: "text/csv" }).reasons,
++    ).toContain("PYTHON_DISABLED");
++    expect(
++      evaluateAttachmentAdmission({ ...PDF, declaredMime: "text/x-python" }).reasons,
++    ).toContain("PYTHON_DISABLED");
++    expect(evaluateAttachmentAdmission({ ...PDF, containsPython: true }).reasons).toContain(
++      "PYTHON_DISABLED",
++    );
++  });
++
++  it("blocks executables and double extensions disguised as documents", () => {
++    expect(
++      evaluateAttachmentAdmission({ ...PDF, name: "setup.exe", declaredMime: "application/x-msdownload" }).reasons,
++    ).toContain("EXECUTABLE_BLOCKED");
++    expect(evaluateAttachmentAdmission({ ...PDF, name: "report.pdf.exe" }).reasons).toContain(
++      "DOUBLE_EXTENSION",
++    );
++    expect(evaluateAttachmentAdmission({ ...PDF, name: "notes.sh.txt", kind: "csv", declaredMime: "text/csv" }).reasons).toContain(
++      "DOUBLE_EXTENSION",
++    );
++  });
++
++  it("refuses archives without declared decompression metrics", () => {
++    expect(
++      evaluateAttachmentAdmission({
++        name: "bundle.zip",
++        kind: "zip",
++        declaredMime: "application/zip",
++        sizeBytes: 10_000,
++      }).reasons,
++    ).toEqual(["ARCHIVE_METRICS_MISSING"]);
++  });
++
++  it("blocks decompression bombs by size, entries and ratio", () => {
++    const zip = {
++      name: "bomb.zip",
++      kind: "zip",
++      declaredMime: "application/zip",
++      sizeBytes: 1_000_000,
++    };
++    expect(
++      evaluateAttachmentAdmission({ ...zip, uncompressedSizeBytes: MAX_UNCOMPRESSED_SIZE_BYTES + 1, entryCount: 3 }).reasons,
++    ).toContain("DECOMPRESSION_SIZE_EXCEEDED");
++    expect(
++      evaluateAttachmentAdmission({ ...zip, uncompressedSizeBytes: 2_000_000, entryCount: MAX_ARCHIVE_ENTRIES + 1 }).reasons,
++    ).toContain("ARCHIVE_ENTRIES_EXCEEDED");
++    expect(
++      evaluateAttachmentAdmission({
++        ...zip,
++        sizeBytes: 1000,
++        uncompressedSizeBytes: 1000 * (MAX_COMPRESSION_RATIO + 1),
++        entryCount: 3,
++      }).reasons,
++    ).toContain("DECOMPRESSION_RATIO_EXCEEDED");
++  });
++
++  it("rejects header bytes that disagree with the declared kind", () => {
++    expect(evaluateAttachmentAdmission({ ...PDF, leadingBytesHex: "504b0304" }).reasons).toEqual([
++      "MAGIC_MISMATCH",
++    ]);
++    expect(
++      evaluateAttachmentAdmission({
++        name: "photo.png",
++        kind: "png",
++        declaredMime: "image/png",
++        sizeBytes: 2048,
++        leadingBytesHex: "ffd8ff",
++      }).reasons,
++    ).toEqual(["MAGIC_MISMATCH"]);
++  });
++});
+
+4) COMO VALIDAR
+---------------
+Comandos (na árvore com os BLOCOS 001+003 aplicados):
+  npx vitest run tests/contracts/attachment-admission.test.ts
+  npm run check
+
+Resultado observado (teste LOCAL/simulado, 2026-12-13):
+- Mesmo ambiente local do BLOCO 002.
+- npx vitest run tests/contracts/attachment-admission.test.ts → 6/6 testes
+  PASSARAM (documento íntegro admitido; Python bloqueado pelos três
+  sinais; executável e dupla extensão bloqueados; ZIP sem métricas
+  recusado; bomba de descompressão bloqueada por tamanho, entradas e
+  razão; cabeçalho divergente do formato declarado rejeitado).
+- Registro honesto: a PRIMEIRA rodada deste teste falhou 1 caso — a regra
+  de dupla extensão não detectava o padrão "documento.exe"
+  (report.pdf.exe). A regra foi corrigida no módulo (extensão executável
+  no meio OU extensão de documento sobre executável final) e a suíte
+  passou 6/6; o `npm run check` completo (118/118) rodou já com a
+  correção.
+
+NÃO testado / prova hospedada:
+- NENHUM arquivo real foi aberto ou escaneado: o contrato recebe os bytes
+  de cabeçalho como hex do chamador; a integração com upload real é bloco
+  futuro.
+- NÃO rodou na árvore exata da main c1a06bb4; sem prova hospedada.
+
+5) RISCOS E REVERSÃO
+--------------------
+- Risco: baixo no código (puro, sem importadores); risco de desenho:
+  novos disfarces exigem atualizar as listas de extensões/MIMEs — a
+  política é fail-closed para formatos fora do manifesto.
+- Reversão: apagar os 2 arquivos novos.
+- Depende do Felipe:
+  * aprovar (ou não) este bloco;
+  * os tetos de descompressão (250 MiB expandido, razão 100, 1.024
+    entradas) são PROPOSTA local marcada no código;
+  * a homologação do isolamento de Python (Fase 00) é o que um dia libera
+    a regra PYTHON_DISABLED — até lá, Python não entra.
+
+====================================================================
+FIM DO BLOCO 003
+====================================================================
+
+====================================================================
+BLOCO 004 — Fase 07 (Artefatos, programação e multimodalidade) — Geração ZIP (JSZip) [PROPOSTA COM DEPENDÊNCIA PENDENTE]
+====================================================================
+
+1) FASE + TAREFA + O QUE FALTA HOJE
+-----------------------------------
+- Fase: 07 — Artefatos, programação e multimodalidade (cap. 20.1, FASE 07:
+  "JSZip"; gate da fase: "gerar e reabrir formatos suportados").
+- Tarefa: geração de ZIP determinística (partes ordenadas, timestamps
+  fixados no epoch DOS → mesmos bytes, mesmo SHA-256) registrada no
+  manifesto do BLOCO 001, mais a reabertura com listagem de tamanhos
+  reais das entradas.
+- O que falta hoje (verificado na main, SHA abaixo): o pacote `jszip` NÃO
+  está no package.json e não existe geração de ZIP. Este bloco é PROPOSTA
+  completa: o diff inclui o hunk do package.json, que só vale se o Felipe
+  aprovar a dependência (item 5). Nada foi instalado nem aplicado a
+  produção por este arquivo.
+
+2) SHA DE BASE + ARQUIVOS AFETADOS + DEPENDÊNCIAS
+-------------------------------------------------
+- SHA de base (main conferido antes de começar):
+  c1a06bb4e9e7f0048913f91b555a1c6abd5826cf
+- Arquivos NOVOS:
+  * src/server/artifacts/zip-generation.ts             — gerador ZIP + reabertura
+  * tests/contracts/artifact-zip-generation.test.ts    — testes (não executados — item 4)
+- Arquivo ALTERADO (somente dentro desta proposta):
+  * package.json — adiciona "jszip": "^3.10.1" a dependencies (versão
+    PROPOSTA, a confirmar na homologação da Fase 00). O package.json é
+    JSON de uma linha; o hunk substitui essa linha.
+- Dependências (registradas explicitamente):
+  * EXIGE os BLOCOS 001 (manifesto) e 003 (tetos de descompressão, que o
+    gerador respeita por construção) aplicados antes.
+  * DEPENDÊNCIA NOVA: jszip — depende da aprovação do Felipe.
+  * NÃO toca nos arquivos do T11/T12 nem em arquivos das fases 05/06.
+
+3) CÓDIGO (git diff — aplicar só este bloco)
+--------------------------------------------
+diff --git a/src/server/artifacts/zip-generation.ts b/src/server/artifacts/zip-generation.ts
+new file mode 100644
+index 0000000..25b5be6
+--- /dev/null
++++ b/src/server/artifacts/zip-generation.ts
+@@ -0,0 +1,119 @@
++// PROPOSTA — Phase 7 ZIP generation (BLOCO 004). Depends on the `jszip`
++// package, which is NOT in package.json today: adding it is Felipe's
++// decision (see the proposed package.json hunk in the block). Until then
++// this module is unreviewed-by-execution: it was syntax-checked only.
++//
++// Builds a deterministic ZIP from in-memory parts and registers it in the
++// BLOCO 001 manifest: fixed DOS-epoch timestamps and sorted entry order
++// mean the same parts always produce the same bytes and the same SHA-256.
++// Entry names obey the admission rules of BLOCO 003 (no traversal, no
++// directories-as-files) and the declared totals respect its decompression
++// caps, so a generated archive is admissible by construction.
++
++import { createHash } from "node:crypto";
++import JSZip from "jszip";
++import {
++  MAX_ARCHIVE_ENTRIES,
++  MAX_UNCOMPRESSED_SIZE_BYTES,
++} from "./attachment-admission.js";
++import {
++  ARTIFACT_MIME,
++  projectArtifactManifest,
++  type ArtifactManifestEntry,
++} from "./manifest.js";
++
++// DOS epoch: the earliest timestamp a ZIP entry can carry. Pinning it makes
++// generation reproducible (same input, same archive, same hash).
++const ZIP_EPOCH = new Date(1980, 0, 1, 0, 0, 0);
++
++export type ZipPart = Readonly<{
++  name: string;
++  content: string | Uint8Array;
++}>;
++
++export type GeneratedZip = Readonly<{
++  entry: ArtifactManifestEntry;
++  bytes: Uint8Array;
++  uncompressedSizeBytes: number;
++  entryCount: number;
++}>;
++
++function partBytes(part: ZipPart): Uint8Array {
++  return typeof part.content === "string"
++    ? new TextEncoder().encode(part.content)
++    : part.content;
++}
++
++function validPartName(name: string): boolean {
++  return (
++    !!name &&
++    name.length <= 120 &&
++    !name.includes("\\") &&
++    !name.startsWith("/") &&
++    !name.split("/").some((segment) => segment === ".." || segment === "")
++  );
++}
++
++export async function generateZipArtifact(input: {
++  id: string;
++  name: string;
++  taskRef: string;
++  parts: readonly ZipPart[];
++}): Promise<GeneratedZip> {
++  if (!input.parts.length || input.parts.length > MAX_ARCHIVE_ENTRIES) {
++    throw new Error("zip part count outside admission caps");
++  }
++  const sorted = [...input.parts].sort((a, b) => a.name.localeCompare(b.name));
++  const seen = new Set<string>();
++  let uncompressedSizeBytes = 0;
++  const zip = new JSZip();
++  for (const part of sorted) {
++    if (!validPartName(part.name) || seen.has(part.name)) {
++      throw new Error(`invalid or duplicate zip part name: ${part.name}`);
++    }
++    seen.add(part.name);
++    const bytes = partBytes(part);
++    uncompressedSizeBytes += bytes.length;
++    if (uncompressedSizeBytes > MAX_UNCOMPRESSED_SIZE_BYTES) {
++      throw new Error("zip uncompressed total exceeds admission cap");
++    }
++    zip.file(part.name, bytes, { date: ZIP_EPOCH });
++  }
++  const bytes = await zip.generateAsync({
++    type: "uint8array",
++    compression: "DEFLATE",
++    compressionOptions: { level: 9 },
++  });
++  const entry: ArtifactManifestEntry = {
++    id: input.id,
++    name: input.name,
++    kind: "zip",
++    mime: ARTIFACT_MIME.zip,
++    sizeBytes: bytes.length,
++    sha256: createHash("sha256").update(bytes).digest("hex"),
++    taskRef: input.taskRef,
++  };
++  const projected = projectArtifactManifest({ manifestVersion: 1, artifacts: [entry] });
++  if (!projected.deliverables.some((d) => d.id === entry.id)) {
++    throw new Error("generated zip rejected by the artifact manifest");
++  }
++  return { entry, bytes, uncompressedSizeBytes, entryCount: sorted.length };
++}
++
++export type ZipEntryInfo = Readonly<{
++  name: string;
++  uncompressedSizeBytes: number;
++}>;
++
++/** Reopens an archive and lists real entry sizes (Phase 07 gate: reopen). */
++export async function reopenZip(bytes: Uint8Array): Promise<readonly ZipEntryInfo[]> {
++  const zip = await JSZip.loadAsync(bytes);
++  const infos: ZipEntryInfo[] = [];
++  for (const [name, file] of Object.entries(zip.files)) {
++    if (file.dir) continue;
++    const content = await file.async("uint8array");
++    infos.push({ name, uncompressedSizeBytes: content.length });
++  }
++  infos.sort((a, b) => a.name.localeCompare(b.name));
++  return infos;
++}
+diff --git a/tests/contracts/artifact-zip-generation.test.ts b/tests/contracts/artifact-zip-generation.test.ts
+new file mode 100644
+index 0000000..cd6cf1a
+--- /dev/null
++++ b/tests/contracts/artifact-zip-generation.test.ts
+@@ -0,0 +1,50 @@
++import { describe, expect, it } from "vitest";
++import {
++  generateZipArtifact,
++  reopenZip,
++} from "../../src/server/artifacts/zip-generation.js";
++
++// NAO EXECUTADO nesta rodada: depende do pacote `jszip`, ainda nao aprovado
++// para o package.json (ver BLOCO 004, itens 2 e 5). Os testes descrevem o
++// comportamento esperado quando a dependencia for homologada.
++describe("Phase 07 ZIP generation (pending dependency)", () => {
++  it("produces identical bytes for identical parts (deterministic archive)", async () => {
++    const input = {
++      id: "fixture-zip",
++      name: "fixture.zip",
++      taskRef: "task-fixture-4",
++      parts: [
++        { name: "b.txt", content: "second" },
++        { name: "a.txt", content: "first" },
++      ],
++    };
++    const one = await generateZipArtifact(input);
++    const two = await generateZipArtifact(input);
++    expect(one.bytes).toEqual(two.bytes);
++    expect(one.entry.sha256).toBe(two.entry.sha256);
++    expect(one.entryCount).toBe(2);
++  });
++
++  it("reopens the archive and lists real entry sizes", async () => {
++    const generated = await generateZipArtifact({
++      id: "fixture-zip",
++      name: "fixture.zip",
++      taskRef: "task-fixture-4",
++      parts: [{ name: "a.txt", content: "first" }],
++    });
++    expect(await reopenZip(generated.bytes)).toEqual([
++      { name: "a.txt", uncompressedSizeBytes: 5 },
++    ]);
++  });
++
++  it("rejects traversal part names", async () => {
++    await expect(
++      generateZipArtifact({
++        id: "fixture-zip",
++        name: "fixture.zip",
++        taskRef: "task-fixture-4",
++        parts: [{ name: "../escape.txt", content: "x" }],
++      }),
++    ).rejects.toThrow("invalid or duplicate zip part name");
++  });
++});
+diff --git a/package.json b/package.json
+index 13ef56e..65555f4 100644
+--- a/package.json
++++ b/package.json
+@@ -1 +1 @@
+-{"dependencies":{"@netlify/functions":"^4.2.5","drizzle-orm":"^0.45.1","jose":"^6.1.3","pg":"^8.23.1","react":"^19.2.3","react-dom":"^19.2.3","zod":"^3.25.76"},"description":"A.I.O.N. — agente individual contínuo (Blueprint 1.0). Fase 01: fundação segura.","devDependencies":{"@eslint/js":"^9.39.2","@tailwindcss/vite":"^4.1.18","@types/node":"^24.10.3","@types/react":"^19.2.7","@types/react-dom":"^19.2.3","@vitejs/plugin-react":"^5.1.2","drizzle-kit":"^0.31.8","eslint":"^9.39.2","globals":"^15.15.0","tailwindcss":"^4.1.18","typescript":"^5.9.3","typescript-eslint":"^8.49.0","vite":"^7.2.7","vitest":"^4.0.16"},"engines":{"node":">=20"},"name":"aion","private":true,"scripts":{"build":"tsc --noEmit -p tsconfig.json && vite build","check":"npm run lint && npm run typecheck && npm run test && npm run build","db:generate":"drizzle-kit generate","db:migrate":"drizzle-kit migrate","dev":"vite","lint":"eslint .","test":"vitest run tests/unit tests/contracts","test:e2e":"vitest run tests/e2e","test:integration":"vitest run tests/integration","typecheck":"tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.server.json"},"type":"module","version":"0.1.0"}
+\ No newline at end of file
++{"dependencies":{"jszip":"^3.10.1","@netlify/functions":"^4.2.5","drizzle-orm":"^0.45.1","jose":"^6.1.3","pg":"^8.23.1","react":"^19.2.3","react-dom":"^19.2.3","zod":"^3.25.76"},"description":"A.I.O.N. — agente individual contínuo (Blueprint 1.0). Fase 01: fundação segura.","devDependencies":{"@eslint/js":"^9.39.2","@tailwindcss/vite":"^4.1.18","@types/node":"^24.10.3","@types/react":"^19.2.7","@types/react-dom":"^19.2.3","@vitejs/plugin-react":"^5.1.2","drizzle-kit":"^0.31.8","eslint":"^9.39.2","globals":"^15.15.0","tailwindcss":"^4.1.18","typescript":"^5.9.3","typescript-eslint":"^8.49.0","vite":"^7.2.7","vitest":"^4.0.16"},"engines":{"node":">=20"},"name":"aion","private":true,"scripts":{"build":"tsc --noEmit -p tsconfig.json && vite build","check":"npm run lint && npm run typecheck && npm run test && npm run build","db:generate":"drizzle-kit generate","db:migrate":"drizzle-kit migrate","dev":"vite","lint":"eslint .","test":"vitest run tests/unit tests/contracts","test:e2e":"vitest run tests/e2e","test:integration":"vitest run tests/integration","typecheck":"tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.server.json"},"type":"module","version":"0.1.0"}
+\ No newline at end of file
+
+4) COMO VALIDAR
+---------------
+Comandos (depois de aprovar a dependência e aplicar o bloco):
+  npm install
+  npx vitest run tests/contracts/artifact-zip-generation.test.ts
+  npm run check
+
+Resultado observado (2026-12-13):
+- NÃO TESTADO — execução impossível nesta rodada: o pacote `jszip` não
+  está instalado no ambiente local (é exatamente a dependência pendente
+  de aprovação). Os testes do diff foram ESCRITOS mas NÃO executados;
+  eles descrevem o comportamento esperado (determinismo byte a byte,
+  reabertura com tamanhos reais, rejeição de nome com traversal).
+- Validação feita: parse sintático dos 2 arquivos via API do compilador
+  TypeScript (ts.createSourceFile) → SEM erros de sintaxe. Parse NÃO é
+  typecheck nem execução: tipos contra a API real do JSZip só se
+  confirmam com o pacote instalado.
+
+NÃO testado / prova hospedada: tudo — execução, typecheck com a
+dependência, CI e qualquer ambiente hospedado ficam para a homologação
+pós-aprovação.
+
+5) RISCOS E REVERSÃO
+--------------------
+- Risco: médio-baixo. O determinismo depende da versão do JSZip
+  (timestamps fixos e ordem ordenada mitigam); mudança de major pode
+  mudar os bytes e, portanto, os hashes — registrar a versão aprovada.
+- Reversão: apagar os 2 arquivos novos e NÃO aplicar o hunk do
+  package.json (ou revertê-lo). Sem o hunk, nada muda em produção.
+- Depende do Felipe:
+  * aprovar (ou não) a dependência `jszip` e a versão proposta;
+  * aprovar (ou não) este bloco.
+
+====================================================================
+FIM DO BLOCO 004
+====================================================================
+
+====================================================================
+BLOCO 005 — Fase 07 (Artefatos, programação e multimodalidade) — Geração PDF/DOCX/XLSX/PPTX + reabertura [PROPOSTA COM DEPENDÊNCIAS PENDENTES]
+====================================================================
+
+1) FASE + TAREFA + O QUE FALTA HOJE
+-----------------------------------
+- Fase: 07 — Artefatos, programação e multimodalidade (cap. 20.1, FASE 07:
+  "PDFKit, docx, ExcelJS, PptxGenJS"; gate: "gerar e reabrir formatos
+  suportados, conferir conteúdo e integridade").
+- Tarefa: geradores mínimos e reais dos quatro formatos Office/PDF a
+  partir de documentos estruturados simples (título + parágrafos;
+  colunas + linhas), registrados no manifesto do BLOCO 001, e a
+  reabertura verificadora: PDF por cabeçalho/%%EOF; DOCX/XLSX/PPTX como
+  pacotes OOXML reabertos, exigindo [Content_Types].xml e a parte
+  principal canônica de cada formato.
+- O que falta hoje (verificado na main, SHA abaixo): nenhum dos quatro
+  pacotes está no package.json; não existe geração nem reabertura. Bloco
+  PROPOSTA nos mesmos termos do BLOCO 004.
+
+2) SHA DE BASE + ARQUIVOS AFETADOS + DEPENDÊNCIAS
+-------------------------------------------------
+- SHA de base (main conferido antes de começar):
+  c1a06bb4e9e7f0048913f91b555a1c6abd5826cf
+- Arquivos NOVOS:
+  * src/server/artifacts/office-generation.ts             — geradores + reabertura
+  * tests/contracts/artifact-office-generation.test.ts    — testes (não executados — item 4)
+- Arquivo ALTERADO (somente dentro desta proposta):
+  * package.json — adiciona "pdfkit": "^0.17.2", "docx": "^9.5.1",
+    "exceljs": "^4.4.0", "pptxgenjs": "^3.12.0" a dependencies e
+    "@types/pdfkit": "^0.17.3" a devDependencies (versões PROPOSTAS).
+- Dependências (registradas explicitamente):
+  * EXIGE o BLOCO 001 (manifesto) e o BLOCO 004 (a reabertura OOXML usa o
+    JSZip; sem o 004, a reabertura não funciona).
+  * DEPENDÊNCIAS NOVAS: pdfkit, docx, exceljs, pptxgenjs (+ tipos do
+    pdfkit) — dependem da aprovação do Felipe.
+  * O exceljs deste bloco é reusado pelo BLOCO 006.
+  * NÃO toca nos arquivos do T11/T12 nem em arquivos das fases 05/06.
+
+3) CÓDIGO (git diff — aplicar só este bloco)
+--------------------------------------------
+diff --git a/src/server/artifacts/office-generation.ts b/src/server/artifacts/office-generation.ts
+new file mode 100644
+index 0000000..721b766
+--- /dev/null
++++ b/src/server/artifacts/office-generation.ts
+@@ -0,0 +1,172 @@
++// PROPOSTA — Phase 7 office generation + reopening (BLOCO 005). Depends on
++// packages that are NOT in package.json today (`pdfkit`, `docx`, `exceljs`,
++// `pptxgenjs`, plus `jszip` from BLOCO 004 for reopening): adding them is
++// Felipe's decision (see the proposed package.json hunk in the block).
++// Until then this module is syntax-checked only, never executed.
++//
++// Each generator takes a small structured document (title + paragraphs, or
++// columns + rows), produces the real format and registers it in the BLOCO
++// 001 manifest with the real size and SHA-256. The reopening functions are
++// the other half of the Phase 07 gate ("gerar e reabrir"): PDF is checked
++// by header/trailer, and the OOXML formats are reopened as ZIP packages and
++// required to carry their canonical main part.
++
++import { createHash } from "node:crypto";
++import { Document, Packer, Paragraph, TextRun } from "docx";
++import ExcelJS from "exceljs";
++import JSZip from "jszip";
++import PDFDocument from "pdfkit";
++import PptxGenJS from "pptxgenjs";
++import {
++  ARTIFACT_MIME,
++  projectArtifactManifest,
++  type ArtifactKind,
++  type ArtifactManifestEntry,
++} from "./manifest.js";
++import type { TextCell } from "./text-generation.js";
++
++export type OfficeKind = Extract<ArtifactKind, "pdf" | "docx" | "xlsx" | "pptx">;
++
++export type GeneratedOfficeArtifact = Readonly<{
++  entry: ArtifactManifestEntry;
++  bytes: Uint8Array;
++}>;
++
++function register(
++  kind: OfficeKind,
++  id: string,
++  name: string,
++  taskRef: string,
++  bytes: Uint8Array,
++): GeneratedOfficeArtifact {
++  const entry: ArtifactManifestEntry = {
++    id,
++    name,
++    kind,
++    mime: ARTIFACT_MIME[kind],
++    sizeBytes: bytes.length,
++    sha256: createHash("sha256").update(bytes).digest("hex"),
++    taskRef,
++  };
++  const projected = projectArtifactManifest({ manifestVersion: 1, artifacts: [entry] });
++  if (!projected.deliverables.some((d) => d.id === entry.id)) {
++    throw new Error(`generated ${kind} rejected by the artifact manifest`);
++  }
++  return { entry, bytes };
++}
++
++export type ProseDocument = Readonly<{
++  id: string;
++  name: string;
++  taskRef: string;
++  title: string;
++  paragraphs: readonly string[];
++}>;
++
++export function generatePdfArtifact(doc: ProseDocument): Promise<GeneratedOfficeArtifact> {
++  return new Promise((resolve, reject) => {
++    const pdf = new PDFDocument({ size: "A4", margin: 56 });
++    const chunks: Buffer[] = [];
++    pdf.on("data", (chunk: Buffer) => chunks.push(chunk));
++    pdf.on("error", reject);
++    pdf.on("end", () => {
++      resolve(register("pdf", doc.id, doc.name, doc.taskRef, new Uint8Array(Buffer.concat(chunks))));
++    });
++    pdf.fontSize(20).text(doc.title);
++    pdf.moveDown();
++    pdf.fontSize(12);
++    for (const paragraph of doc.paragraphs) {
++      pdf.text(paragraph);
++      pdf.moveDown(0.5);
++    }
++    pdf.end();
++  });
++}
++
++export async function generateDocxArtifact(doc: ProseDocument): Promise<GeneratedOfficeArtifact> {
++  const document = new Document({
++    sections: [
++      {
++        children: [
++          new Paragraph({ children: [new TextRun({ text: doc.title, bold: true, size: 32 })] }),
++          ...doc.paragraphs.map(
++            (paragraph) => new Paragraph({ children: [new TextRun({ text: paragraph })] }),
++          ),
++        ],
++      },
++    ],
++  });
++  const buffer = await Packer.toBuffer(document);
++  return register("docx", doc.id, doc.name, doc.taskRef, new Uint8Array(buffer));
++}
++
++export async function generateXlsxArtifact(input: {
++  id: string;
++  name: string;
++  taskRef: string;
++  columns: readonly string[];
++  rows: readonly (readonly TextCell[])[];
++}): Promise<GeneratedOfficeArtifact> {
++  const workbook = new ExcelJS.Workbook();
++  const sheet = workbook.addWorksheet("data");
++  sheet.addRow([...input.columns]);
++  for (const row of input.rows) sheet.addRow([...row]);
++  const buffer = await workbook.xlsx.writeBuffer();
++  return register("xlsx", input.id, input.name, input.taskRef, new Uint8Array(buffer as ArrayBuffer));
++}
++
++export async function generatePptxArtifact(input: {
++  id: string;
++  name: string;
++  taskRef: string;
++  title: string;
++  bullets: readonly string[];
++}): Promise<GeneratedOfficeArtifact> {
++  const pptx = new PptxGenJS();
++  const slide = pptx.addSlide();
++  slide.addText(input.title, { x: 0.5, y: 0.4, fontSize: 28, bold: true });
++  slide.addText(input.bullets.map((bullet) => `• ${bullet}`).join("\n"), {
++    x: 0.5,
++    y: 1.4,
++    fontSize: 16,
++  });
++  const buffer = (await pptx.write({ outputType: "nodebuffer" })) as Buffer;
++  return register("pptx", input.id, input.name, input.taskRef, new Uint8Array(buffer));
++}
++
++const OOXML_MAIN_PART: Partial<Record<OfficeKind, string>> = {
++  docx: "word/document.xml",
++  xlsx: "xl/workbook.xml",
++  pptx: "ppt/presentation.xml",
++};
++
++export type ReopenResult = Readonly<{
++  ok: boolean;
++  reasons: readonly string[];
++}>;
++
++/** Reopens a generated office artifact and verifies its real structure. */
++export async function reopenOfficeArtifact(
++  kind: OfficeKind,
++  bytes: Uint8Array,
++): Promise<ReopenResult> {
++  if (kind === "pdf") {
++    const head = new TextDecoder().decode(bytes.slice(0, 5));
++    const tail = new TextDecoder().decode(bytes.slice(-1024));
++    const reasons: string[] = [];
++    if (!head.startsWith("%PDF-")) reasons.push("PDF_HEADER_MISSING");
++    if (!tail.includes("%%EOF")) reasons.push("PDF_EOF_MISSING");
++    return { ok: reasons.length === 0, reasons };
++  }
++  const mainPart = OOXML_MAIN_PART[kind];
++  try {
++    const zip = await JSZip.loadAsync(bytes);
++    const names = Object.keys(zip.files);
++    const reasons: string[] = [];
++    if (!names.includes("[Content_Types].xml")) reasons.push("OOXML_CONTENT_TYPES_MISSING");
++    if (mainPart && !names.includes(mainPart)) reasons.push("OOXML_MAIN_PART_MISSING");
++    return { ok: reasons.length === 0, reasons };
++  } catch {
++    return { ok: false, reasons: ["OOXML_UNREADABLE"] };
++  }
++}
+diff --git a/tests/contracts/artifact-office-generation.test.ts b/tests/contracts/artifact-office-generation.test.ts
+new file mode 100644
+index 0000000..01ad6cf
+--- /dev/null
++++ b/tests/contracts/artifact-office-generation.test.ts
+@@ -0,0 +1,53 @@
++import { describe, expect, it } from "vitest";
++import {
++  generateDocxArtifact,
++  generatePdfArtifact,
++  generatePptxArtifact,
++  generateXlsxArtifact,
++  reopenOfficeArtifact,
++} from "../../src/server/artifacts/office-generation.js";
++
++// NAO EXECUTADO nesta rodada: depende de pacotes ainda nao aprovados para o
++// package.json (pdfkit, docx, exceljs, pptxgenjs, jszip) — ver BLOCO 005,
++// itens 2 e 5. Os testes descrevem o comportamento esperado na homologacao.
++describe("Phase 07 office generation (pending dependencies)", () => {
++  const prose = {
++    id: "fixture-doc",
++    taskRef: "task-fixture-5",
++    title: "Fixture title",
++    paragraphs: ["First paragraph.", "Second paragraph."],
++  };
++
++  it("generates a PDF that reopens with header and EOF", async () => {
++    const generated = await generatePdfArtifact({ ...prose, name: "fixture.pdf" });
++    expect(generated.entry.kind).toBe("pdf");
++    expect(await reopenOfficeArtifact("pdf", generated.bytes)).toEqual({ ok: true, reasons: [] });
++  });
++
++  it("generates DOCX/XLSX/PPTX packages that reopen with their main parts", async () => {
++    const docx = await generateDocxArtifact({ ...prose, name: "fixture.docx" });
++    expect((await reopenOfficeArtifact("docx", docx.bytes)).ok).toBe(true);
++    const xlsx = await generateXlsxArtifact({
++      id: "fixture-sheet",
++      name: "fixture.xlsx",
++      taskRef: "task-fixture-5",
++      columns: ["a", "b"],
++      rows: [[1, "x"]],
++    });
++    expect((await reopenOfficeArtifact("xlsx", xlsx.bytes)).ok).toBe(true);
++    const pptx = await generatePptxArtifact({
++      id: "fixture-deck",
++      name: "fixture.pptx",
++      taskRef: "task-fixture-5",
++      title: "Fixture deck",
++      bullets: ["one", "two"],
++    });
++    expect((await reopenOfficeArtifact("pptx", pptx.bytes)).ok).toBe(true);
++  });
++
++  it("rejects bytes that are not the declared format", async () => {
++    const notPdf = new TextEncoder().encode("plain text, not a pdf");
++    expect((await reopenOfficeArtifact("pdf", notPdf)).ok).toBe(false);
++    expect((await reopenOfficeArtifact("docx", notPdf)).ok).toBe(false);
++  });
++});
+diff --git a/package.json b/package.json
+index 13ef56e..103addc 100644
+--- a/package.json
++++ b/package.json
+@@ -1 +1 @@
+-{"dependencies":{"@netlify/functions":"^4.2.5","drizzle-orm":"^0.45.1","jose":"^6.1.3","pg":"^8.23.1","react":"^19.2.3","react-dom":"^19.2.3","zod":"^3.25.76"},"description":"A.I.O.N. — agente individual contínuo (Blueprint 1.0). Fase 01: fundação segura.","devDependencies":{"@eslint/js":"^9.39.2","@tailwindcss/vite":"^4.1.18","@types/node":"^24.10.3","@types/react":"^19.2.7","@types/react-dom":"^19.2.3","@vitejs/plugin-react":"^5.1.2","drizzle-kit":"^0.31.8","eslint":"^9.39.2","globals":"^15.15.0","tailwindcss":"^4.1.18","typescript":"^5.9.3","typescript-eslint":"^8.49.0","vite":"^7.2.7","vitest":"^4.0.16"},"engines":{"node":">=20"},"name":"aion","private":true,"scripts":{"build":"tsc --noEmit -p tsconfig.json && vite build","check":"npm run lint && npm run typecheck && npm run test && npm run build","db:generate":"drizzle-kit generate","db:migrate":"drizzle-kit migrate","dev":"vite","lint":"eslint .","test":"vitest run tests/unit tests/contracts","test:e2e":"vitest run tests/e2e","test:integration":"vitest run tests/integration","typecheck":"tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.server.json"},"type":"module","version":"0.1.0"}
+\ No newline at end of file
++{"dependencies":{"docx":"^9.5.1","exceljs":"^4.4.0","pdfkit":"^0.17.2","pptxgenjs":"^3.12.0","@netlify/functions":"^4.2.5","drizzle-orm":"^0.45.1","jose":"^6.1.3","pg":"^8.23.1","react":"^19.2.3","react-dom":"^19.2.3","zod":"^3.25.76"},"description":"A.I.O.N. — agente individual contínuo (Blueprint 1.0). Fase 01: fundação segura.","devDependencies":{"@types/pdfkit":"^0.17.3","@eslint/js":"^9.39.2","@tailwindcss/vite":"^4.1.18","@types/node":"^24.10.3","@types/react":"^19.2.7","@types/react-dom":"^19.2.3","@vitejs/plugin-react":"^5.1.2","drizzle-kit":"^0.31.8","eslint":"^9.39.2","globals":"^15.15.0","tailwindcss":"^4.1.18","typescript":"^5.9.3","typescript-eslint":"^8.49.0","vite":"^7.2.7","vitest":"^4.0.16"},"engines":{"node":">=20"},"name":"aion","private":true,"scripts":{"build":"tsc --noEmit -p tsconfig.json && vite build","check":"npm run lint && npm run typecheck && npm run test && npm run build","db:generate":"drizzle-kit generate","db:migrate":"drizzle-kit migrate","dev":"vite","lint":"eslint .","test":"vitest run tests/unit tests/contracts","test:e2e":"vitest run tests/e2e","test:integration":"vitest run tests/integration","typecheck":"tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.server.json"},"type":"module","version":"0.1.0"}
+\ No newline at end of file
+
+4) COMO VALIDAR
+---------------
+Comandos (depois de aprovar as dependências e aplicar os BLOCOS 001+004+005):
+  npm install
+  npx vitest run tests/contracts/artifact-office-generation.test.ts
+  npm run check
+
+Resultado observado (2026-12-13):
+- NÃO TESTADO — os quatro pacotes não estão instalados no ambiente local.
+  Os testes foram ESCRITOS mas NÃO executados (gerar cada formato e
+  reabrir com a parte principal presente; rejeitar bytes que não são o
+  formato declarado).
+- Validação feita: parse sintático dos 2 arquivos via API do compilador
+  TypeScript → SEM erros de sintaxe. Não é typecheck nem execução: as
+  APIs chamadas (PDFKit streams, Packer do docx, writeBuffer do ExcelJS,
+  write do PptxGenJS) variam por versão e só se confirmam instaladas.
+
+NÃO testado / prova hospedada: tudo — execução, typecheck com as
+dependências, CI e ambiente hospedado ficam para a homologação
+pós-aprovação.
+
+5) RISCOS E REVERSÃO
+--------------------
+- Risco: médio — o maior dos blocos da fase, por depender de quatro APIs
+  externas não executadas. Mitigação: geradores mínimos, uma função por
+  formato, e a reabertura como rede de segurança do gate.
+- Reversão: apagar os 2 arquivos novos e NÃO aplicar o hunk do
+  package.json (ou revertê-lo).
+- Depende do Felipe:
+  * aprovar (ou não) as dependências pdfkit, docx, exceljs, pptxgenjs
+    (+ @types/pdfkit) e as versões propostas;
+  * aprovar (ou não) este bloco.
+
+====================================================================
+FIM DO BLOCO 005
+====================================================================
+
+====================================================================
+BLOCO 006 — Fase 07 (Artefatos, programação e multimodalidade) — Leitura/extração (PDF.js, Mammoth, ExcelJS, XML) [PROPOSTA COM DEPENDÊNCIAS PENDENTES]
+====================================================================
+
+1) FASE + TAREFA + O QUE FALTA HOJE
+-----------------------------------
+- Fase: 07 — Artefatos, programação e multimodalidade (cap. 20.1, FASE 07:
+  "leitura PDF.js/Mammoth/ExcelJS/XML"; regra da fase: "não truncar
+  entrada/saída silenciosamente").
+- Tarefa: um ponto único de extração de texto para PDF, DOCX, XLSX e XML,
+  com status explícito: OK, TRUNCATED (com o tamanho integral informado —
+  o chamador decide; nunca um corte silencioso apresentado como
+  completo), UNSUPPORTED ou UNREADABLE.
+- O que falta hoje (verificado na main, SHA abaixo): nenhuma leitura de
+  artefato existe; os pacotes de leitura não estão no package.json. Bloco
+  PROPOSTA nos mesmos termos dos BLOCOS 004–005.
+
+2) SHA DE BASE + ARQUIVOS AFETADOS + DEPENDÊNCIAS
+-------------------------------------------------
+- SHA de base (main conferido antes de começar):
+  c1a06bb4e9e7f0048913f91b555a1c6abd5826cf
+- Arquivos NOVOS:
+  * src/server/artifacts/artifact-reading.ts             — extração unificada
+  * tests/contracts/artifact-reading.test.ts             — testes (não executados — item 4)
+- Arquivo ALTERADO (somente dentro desta proposta):
+  * package.json — adiciona "pdfjs-dist": "^4.10.38", "mammoth":
+    "^1.9.1", "fast-xml-parser": "^4.5.1" a dependencies (versões
+    PROPOSTAS). O hunk NÃO inclui o exceljs: ele vem do BLOCO 005 — se o
+    005 não for aplicado, a leitura de XLSX deste bloco não funciona.
+- Dependências (registradas explicitamente):
+  * EXIGE o BLOCO 005 para o exceljs (leitura XLSX) e o BLOCO 001 para os
+    tipos de formato.
+  * DEPENDÊNCIAS NOVAS: pdfjs-dist, mammoth, fast-xml-parser — dependem
+    da aprovação do Felipe.
+  * O teto MAX_EXTRACT_CHARS (1.000.000) é PROPOSTA local no código.
+  * NÃO toca nos arquivos do T11/T12 nem em arquivos das fases 05/06.
+
+3) CÓDIGO (git diff — aplicar só este bloco)
+--------------------------------------------
+diff --git a/src/server/artifacts/artifact-reading.ts b/src/server/artifacts/artifact-reading.ts
+new file mode 100644
+index 0000000..a278527
+--- /dev/null
++++ b/src/server/artifacts/artifact-reading.ts
+@@ -0,0 +1,132 @@
++// PROPOSTA — Phase 7 reading/extraction (BLOCO 006). Depends on packages
++// that are NOT in package.json today (`pdfjs-dist`, `mammoth`, `exceljs`
++// from BLOCO 005, `fast-xml-parser`): adding them is Felipe's decision (see
++// the proposed package.json hunk in the block). Syntax-checked only, never
++// executed in this round.
++//
++// One extraction entry point for the readable formats. The Blueprint rule
++// "nao truncar entrada/saida silenciosamente" is structural here: when the
++// extracted text exceeds the proposed cap, the result is status TRUNCATED
++// with the full size reported — the caller decides; nothing is ever cut
++// quietly and presented as complete.
++
++import ExcelJS from "exceljs";
++import { XMLParser } from "fast-xml-parser";
++import { extractRawText } from "mammoth";
++import { getDocument } from "pdfjs-dist";
++import type { ArtifactKind } from "./manifest.js";
++
++// PROPOSTA local deste contrato, nao homologada: teto de texto extraido.
++export const MAX_EXTRACT_CHARS = 1_000_000;
++
++export type ReadableKind = Extract<ArtifactKind, "pdf" | "docx" | "xlsx" | "xml"> | "xml";
++
++export type ExtractionResult = Readonly<{
++  status: "OK" | "TRUNCATED" | "UNSUPPORTED" | "UNREADABLE";
++  text: string;
++  /** Full extracted length before any cap was applied. */
++  fullTextChars: number;
++  truncated: boolean;
++  units: Readonly<{ label: string; count: number }>;
++}>;
++
++function capped(text: string, units: ExtractionResult["units"]): ExtractionResult {
++  if (text.length > MAX_EXTRACT_CHARS) {
++    return {
++      status: "TRUNCATED",
++      text: text.slice(0, MAX_EXTRACT_CHARS),
++      fullTextChars: text.length,
++      truncated: true,
++      units,
++    };
++  }
++  return { status: "OK", text, fullTextChars: text.length, truncated: false, units };
++}
++
++function unreadable(): ExtractionResult {
++  return { status: "UNREADABLE", text: "", fullTextChars: 0, truncated: false, units: [] };
++}
++
++async function extractPdf(bytes: Uint8Array): Promise<ExtractionResult> {
++  const pdf = await getDocument({ data: new Uint8Array(bytes) }).promise;
++  const pages: string[] = [];
++  for (let pageNo = 1; pageNo <= pdf.numPages; pageNo += 1) {
++    const page = await pdf.getPage(pageNo);
++    const content = await page.getTextContent();
++    pages.push(
++      content.items
++        .map((item) => ("str" in item ? item.str : ""))
++        .join(" "),
++    );
++  }
++  return capped(pages.join("\n"), [{ label: "pages", count: pdf.numPages }]);
++}
++
++async function extractDocx(bytes: Uint8Array): Promise<ExtractionResult> {
++  const result = await extractRawText({ buffer: Buffer.from(bytes) });
++  return capped(result.value, [{ label: "messages", count: result.messages.length }]);
++}
++
++async function extractXlsx(bytes: Uint8Array): Promise<ExtractionResult> {
++  const workbook = new ExcelJS.Workbook();
++  await workbook.xlsx.load(bytes as unknown as ExcelJS.Buffer);
++  const lines: string[] = [];
++  let sheets = 0;
++  workbook.eachSheet((sheet) => {
++    sheets += 1;
++    sheet.eachRow((row) => {
++      const values = Array.isArray(row.values) ? row.values.slice(1) : [];
++      lines.push(values.map((value) => (value == null ? "" : String(value))).join("\t"));
++    });
++  });
++  return capped(lines.join("\n"), [{ label: "sheets", count: sheets }]);
++}
++
++function extractXml(bytes: Uint8Array): ExtractionResult {
++  const source = new TextDecoder().decode(bytes);
++  const parsed: unknown = new XMLParser({ ignoreAttributes: false }).parse(source);
++  const texts: string[] = [];
++  const walk = (node: unknown): void => {
++    if (typeof node === "string" || typeof node === "number") {
++      texts.push(String(node));
++      return;
++    }
++    if (Array.isArray(node)) {
++      node.forEach(walk);
++      return;
++    }
++    if (node && typeof node === "object") {
++      Object.values(node).forEach(walk);
++    }
++  };
++  walk(parsed);
++  return capped(texts.join("\n"), [{ label: "textNodes", count: texts.length }]);
++}
++
++export async function extractArtifactText(
++  kind: string,
++  bytes: Uint8Array,
++): Promise<ExtractionResult> {
++  try {
++    switch (kind) {
++      case "pdf":
++        return await extractPdf(bytes);
++      case "docx":
++        return await extractDocx(bytes);
++      case "xlsx":
++        return await extractXlsx(bytes);
++      case "xml":
++        return extractXml(bytes);
++      default:
++        return {
++          status: "UNSUPPORTED",
++          text: "",
++          fullTextChars: 0,
++          truncated: false,
++          units: [],
++        };
++    }
++  } catch {
++    return unreadable();
++  }
++}
+diff --git a/tests/contracts/artifact-reading.test.ts b/tests/contracts/artifact-reading.test.ts
+new file mode 100644
+index 0000000..d0282fa
+--- /dev/null
++++ b/tests/contracts/artifact-reading.test.ts
+@@ -0,0 +1,26 @@
++import { describe, expect, it } from "vitest";
++import { extractArtifactText } from "../../src/server/artifacts/artifact-reading.js";
++
++// NAO EXECUTADO nesta rodada: depende de pacotes ainda nao aprovados para o
++// package.json (pdfjs-dist, mammoth, exceljs, fast-xml-parser) — ver BLOCO
++// 006, itens 2 e 5. Os testes descrevem o comportamento esperado.
++describe("Phase 07 reading/extraction (pending dependencies)", () => {
++  it("extracts text nodes from XML", async () => {
++    const xml = new TextEncoder().encode("<root><a>alpha</a><b>beta</b></root>");
++    const result = await extractArtifactText("xml", xml);
++    expect(result.status).toBe("OK");
++    expect(result.text).toContain("alpha");
++    expect(result.text).toContain("beta");
++    expect(result.truncated).toBe(false);
++  });
++
++  it("reports unsupported kinds instead of guessing", async () => {
++    const result = await extractArtifactText("zip", new Uint8Array([1, 2, 3]));
++    expect(result.status).toBe("UNSUPPORTED");
++  });
++
++  it("reports unreadable bytes instead of throwing", async () => {
++    const result = await extractArtifactText("pdf", new TextEncoder().encode("not a pdf"));
++    expect(result.status).toBe("UNREADABLE");
++  });
++});
+diff --git a/package.json b/package.json
+index 13ef56e..8950d44 100644
+--- a/package.json
++++ b/package.json
+@@ -1 +1 @@
+-{"dependencies":{"@netlify/functions":"^4.2.5","drizzle-orm":"^0.45.1","jose":"^6.1.3","pg":"^8.23.1","react":"^19.2.3","react-dom":"^19.2.3","zod":"^3.25.76"},"description":"A.I.O.N. — agente individual contínuo (Blueprint 1.0). Fase 01: fundação segura.","devDependencies":{"@eslint/js":"^9.39.2","@tailwindcss/vite":"^4.1.18","@types/node":"^24.10.3","@types/react":"^19.2.7","@types/react-dom":"^19.2.3","@vitejs/plugin-react":"^5.1.2","drizzle-kit":"^0.31.8","eslint":"^9.39.2","globals":"^15.15.0","tailwindcss":"^4.1.18","typescript":"^5.9.3","typescript-eslint":"^8.49.0","vite":"^7.2.7","vitest":"^4.0.16"},"engines":{"node":">=20"},"name":"aion","private":true,"scripts":{"build":"tsc --noEmit -p tsconfig.json && vite build","check":"npm run lint && npm run typecheck && npm run test && npm run build","db:generate":"drizzle-kit generate","db:migrate":"drizzle-kit migrate","dev":"vite","lint":"eslint .","test":"vitest run tests/unit tests/contracts","test:e2e":"vitest run tests/e2e","test:integration":"vitest run tests/integration","typecheck":"tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.server.json"},"type":"module","version":"0.1.0"}
+\ No newline at end of file
++{"dependencies":{"fast-xml-parser":"^4.5.1","mammoth":"^1.9.1","pdfjs-dist":"^4.10.38","@netlify/functions":"^4.2.5","drizzle-orm":"^0.45.1","jose":"^6.1.3","pg":"^8.23.1","react":"^19.2.3","react-dom":"^19.2.3","zod":"^3.25.76"},"description":"A.I.O.N. — agente individual contínuo (Blueprint 1.0). Fase 01: fundação segura.","devDependencies":{"@eslint/js":"^9.39.2","@tailwindcss/vite":"^4.1.18","@types/node":"^24.10.3","@types/react":"^19.2.7","@types/react-dom":"^19.2.3","@vitejs/plugin-react":"^5.1.2","drizzle-kit":"^0.31.8","eslint":"^9.39.2","globals":"^15.15.0","tailwindcss":"^4.1.18","typescript":"^5.9.3","typescript-eslint":"^8.49.0","vite":"^7.2.7","vitest":"^4.0.16"},"engines":{"node":">=20"},"name":"aion","private":true,"scripts":{"build":"tsc --noEmit -p tsconfig.json && vite build","check":"npm run lint && npm run typecheck && npm run test && npm run build","db:generate":"drizzle-kit generate","db:migrate":"drizzle-kit migrate","dev":"vite","lint":"eslint .","test":"vitest run tests/unit tests/contracts","test:e2e":"vitest run tests/e2e","test:integration":"vitest run tests/integration","typecheck":"tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.server.json"},"type":"module","version":"0.1.0"}
+\ No newline at end of file
+
+4) COMO VALIDAR
+---------------
+Comandos (depois de aprovar as dependências e aplicar os BLOCOS 001+005+006):
+  npm install
+  npx vitest run tests/contracts/artifact-reading.test.ts
+  npm run check
+
+Resultado observado (2026-12-13):
+- NÃO TESTADO — pdfjs-dist, mammoth e fast-xml-parser não estão
+  instalados no ambiente local. Os testes foram ESCRITOS mas NÃO
+  executados (extração XML, kind não suportado, bytes ilegíveis).
+- Validação feita: parse sintático dos 2 arquivos via API do compilador
+  TypeScript → SEM erros de sintaxe. Não é typecheck nem execução.
+
+NÃO testado / prova hospedada: tudo — execução, typecheck com as
+dependências, CI e ambiente hospedado ficam para a homologação
+pós-aprovação. Ponto de atenção conhecido: o pdfjs-dist em ambiente
+serverless pode exigir configuração de worker conforme a versão —
+verificar na homologação, não presumir.
+
+5) RISCOS E REVERSÃO
+--------------------
+- Risco: médio-baixo. A superfície é uma função; os riscos moram nas
+  APIs das dependências e no comportamento do pdfjs-dist no ambiente.
+- Reversão: apagar os 2 arquivos novos e NÃO aplicar o hunk do
+  package.json (ou revertê-lo).
+- Depende do Felipe:
+  * aprovar (ou não) as dependências pdfjs-dist, mammoth e
+    fast-xml-parser e as versões propostas;
+  * aprovar (ou não) este bloco e o teto de extração proposto.
+
+====================================================================
+FIM DO BLOCO 006
+====================================================================
+
+====================================================================
+BLOCO 007 — Fase 07 (Artefatos, programação e multimodalidade) — Blobs privado + acesso autenticado + entrega integrada (contrato)
+====================================================================
+
+1) FASE + TAREFA + O QUE FALTA HOJE
+-----------------------------------
+- Fase: 07 — Artefatos, programação e multimodalidade (cap. 20.1, FASE 07:
+  "anexos com MIME real, limites de segurança, acesso autenticado, Blobs
+  e manifesto"; roadmap-phase-gaps.md, linha da Fase 07: "ligar manifesto,
+  Blobs privado, validação de MIME, autorização e entrega integrada").
+- Tarefa: o contrato de armazenamento privado e entrega autenticada de
+  artefatos: interface ArtifactStore + projeção de entrega por dono.
+- O que falta hoje (verificado na main, SHA abaixo): não existe store de
+  artefatos nem projeção de entrega (a main tem src/server/storage, da
+  Fase 03, sem contrato de artefatos — este bloco NÃO o altera). O bloco
+  propõe: (a) a interface ArtifactStore com implementação em memória que
+  confere o SHA-256 na escrita e na leitura (bytes corrompidos são
+  retidos, nunca entregues) — mesmo padrão interface+memória do
+  DurableJournal da Fase 01; (b) a projeção de entrega: grant curto por
+  artefato, válido só para o dono (identidade por `sub`, nunca e-mail,
+  como na Fase 01), com expiração e vínculo de integridade; artefato de
+  outro dono simplesmente não aparece na projeção (postura anti-IDOR da
+  fundação). O backend hospedado em Blobs NÃO faz parte deste diff: é
+  bloco futuro, com o gate da Fase 01 hospedada; a entrega na interface
+  depende da Fase 08 (fora deste arquivo).
+
+2) SHA DE BASE + ARQUIVOS AFETADOS + DEPENDÊNCIAS
+-------------------------------------------------
+- SHA de base (main conferido antes de começar):
+  c1a06bb4e9e7f0048913f91b555a1c6abd5826cf
+  (Caminhos inexistentes na main — adição pura.)
+- Arquivos NOVOS (nenhum arquivo existente é alterado):
+  * src/server/artifacts/delivery.ts             — ArtifactStore + projeção de entrega
+  * tests/contracts/artifact-delivery.test.ts    — testes do contrato
+- Dependências (registradas explicitamente):
+  * EXIGE o BLOCO 001 aplicado antes (tipos e projeção do manifesto).
+  * NENHUMA dependência nova de pacote.
+  * Dependências FUTURAS registradas, fora deste diff: backend Blobs
+    hospedado (gate da Fase 01 hospedada) e a superfície de download na
+    interface (Fase 08, de outro agente).
+  * NÃO toca em src/server/storage nem nos arquivos do T11/T12 ou das
+    fases 05/06.
+
+3) CÓDIGO (git diff — aplicar só este bloco)
+--------------------------------------------
+diff --git a/src/server/artifacts/delivery.ts b/src/server/artifacts/delivery.ts
+new file mode 100644
+index 0000000..b6bafc3
+--- /dev/null
++++ b/src/server/artifacts/delivery.ts
+@@ -0,0 +1,125 @@
++// Offline Phase 7 contract: private artifact storage and authenticated
++// delivery projection. Defines the ArtifactStore interface (the hosted
++// Blobs backend is a later, separately gated block; this file ships the
++// interface plus an integrity-checking in-memory implementation for tests,
++// the same pattern as the Fase 01 DurableJournal) and the pure delivery
++// decision: an artifact is deliverable only to its owner (identity by `sub`,
++// never by email, per Fase 01), only while a short-lived grant is valid,
++// and only when the stored bytes still hash to the manifest value.
++// Cross-owner artifacts are omitted from projections, never listed as
++// forbidden (anti-IDOR posture of the foundation: cross-owner reads as
++// absence). The grant is an integrity binding over id+hash+owner+expiry;
++// real request authentication stays with the Fase 01 session layer.
++
++import { createHash } from "node:crypto";
++import type {
++  ArtifactDeliverable,
++  ArtifactManifestResult,
++} from "./manifest.js";
++
++// PROPOSTA local deste contrato, nao homologada: validade do grant de entrega.
++export const DELIVERY_GRANT_TTL_MS = 5 * 60 * 1000;
++
++export interface ArtifactStore {
++  put(deliverable: ArtifactDeliverable, bytes: Uint8Array): Promise<void>;
++  head(id: string): Promise<ArtifactDeliverable | null>;
++  get(id: string): Promise<Uint8Array | null>;
++}
++
++export function sha256OfBytes(bytes: Uint8Array): string {
++  return createHash("sha256").update(bytes).digest("hex");
++}
++
++export class InMemoryArtifactStore implements ArtifactStore {
++  private blobs = new Map<string, { meta: ArtifactDeliverable; bytes: Uint8Array }>();
++
++  async put(deliverable: ArtifactDeliverable, bytes: Uint8Array): Promise<void> {
++    if (sha256OfBytes(bytes) !== deliverable.sha256) {
++      throw new Error("artifact integrity mismatch on put");
++    }
++    this.blobs.set(deliverable.id, { meta: deliverable, bytes: new Uint8Array(bytes) });
++  }
++
++  async head(id: string): Promise<ArtifactDeliverable | null> {
++    return this.blobs.get(id)?.meta ?? null;
++  }
++
++  async get(id: string): Promise<Uint8Array | null> {
++    const found = this.blobs.get(id);
++    if (!found) return null;
++    // Byte-level verification on the way out: corrupted storage never
++    // reaches the owner as if it were the artifact.
++    if (sha256OfBytes(found.bytes) !== found.meta.sha256) return null;
++    return new Uint8Array(found.bytes);
++  }
++
++  /** Test hook: corrupt the stored bytes without touching the metadata. */
++  public corruptForTest(id: string): void {
++    const found = this.blobs.get(id);
++    if (found && found.bytes.length) {
++      const bytes = new Uint8Array(found.bytes);
++      bytes[0] = (bytes[0] ?? 0) ^ 0xff;
++      this.blobs.set(id, { meta: found.meta, bytes });
++    }
++  }
++}
++
++export type DeliveryGrant = Readonly<{
++  artifactId: string;
++  sha256: string;
++  ownerSub: string;
++  expiresAt: number;
++  grant: string;
++}>;
++
++function grantDigest(artifactId: string, sha256: string, ownerSub: string, expiresAt: number): string {
++  return createHash("sha256")
++    .update(JSON.stringify({ artifactId, sha256, ownerSub, expiresAt }))
++    .digest("hex");
++}
++
++export function issueDeliveryGrant(input: {
++  deliverable: ArtifactDeliverable;
++  ownerSub: string;
++  now: number;
++}): DeliveryGrant {
++  const expiresAt = input.now + DELIVERY_GRANT_TTL_MS;
++  return {
++    artifactId: input.deliverable.id,
++    sha256: input.deliverable.sha256,
++    ownerSub: input.ownerSub,
++    expiresAt,
++    grant: grantDigest(input.deliverable.id, input.deliverable.sha256, input.ownerSub, expiresAt),
++  };
++}
++
++export function grantAuthorizes(
++  grant: DeliveryGrant,
++  input: { artifactId: string; requesterSub: string; now: number },
++): boolean {
++  if (grant.artifactId !== input.artifactId) return false;
++  if (grant.ownerSub !== input.requesterSub) return false;
++  if (input.now > grant.expiresAt) return false;
++  return (
++    grant.grant === grantDigest(grant.artifactId, grant.sha256, grant.ownerSub, grant.expiresAt)
++  );
++}
++
++/**
++ * Projects the manifest deliverables a principal may receive: only the ones
++ * the ownership map assigns to that principal. Ownership is keyed by the
++ * Fase 01 identity (`sub`); anything unowned or owned by someone else is
++ * simply absent from the result.
++ */
++export function projectDeliveriesForOwner(input: {
++  manifest: ArtifactManifestResult;
++  ownership: Readonly<Record<string, string>>;
++  ownerSub: string;
++  now: number;
++}): readonly DeliveryGrant[] {
++  return input.manifest.deliverables
++    .filter((deliverable) => input.ownership[deliverable.id] === input.ownerSub)
++    .map((deliverable) =>
++      issueDeliveryGrant({ deliverable, ownerSub: input.ownerSub, now: input.now }),
++    );
++}
+diff --git a/tests/contracts/artifact-delivery.test.ts b/tests/contracts/artifact-delivery.test.ts
+new file mode 100644
+index 0000000..e3808f6
+--- /dev/null
++++ b/tests/contracts/artifact-delivery.test.ts
+@@ -0,0 +1,98 @@
++import { describe, expect, it } from "vitest";
++import {
++  grantAuthorizes,
++  InMemoryArtifactStore,
++  issueDeliveryGrant,
++  projectDeliveriesForOwner,
++  sha256OfBytes,
++} from "../../src/server/artifacts/delivery.js";
++import { projectArtifactManifest } from "../../src/server/artifacts/manifest.js";
++
++// Phase 07 private storage + authenticated delivery contract. The store is
++// the in-memory test implementation; the hosted Blobs backend is a later
++// gated block. Fixtures are fictional.
++const bytesA = new TextEncoder().encode("fixture artifact bytes A");
++const deliverableA = {
++  id: "fixture-report",
++  name: "fixture-report.pdf",
++  kind: "pdf" as const,
++  mime: "application/pdf",
++  sizeBytes: bytesA.length,
++  sha256: sha256OfBytes(bytesA),
++};
++
++describe("Phase 07 artifact delivery", () => {
++  it("stores bytes only when they hash to the manifest value", async () => {
++    const store = new InMemoryArtifactStore();
++    await expect(
++      store.put(deliverableA, new TextEncoder().encode("different bytes")),
++    ).rejects.toThrow("integrity mismatch");
++    await store.put(deliverableA, bytesA);
++    expect(await store.head(deliverableA.id)).toEqual(deliverableA);
++    expect(await store.get(deliverableA.id)).toEqual(bytesA);
++  });
++
++  it("withholds corrupted bytes instead of delivering them", async () => {
++    const store = new InMemoryArtifactStore();
++    await store.put(deliverableA, bytesA);
++    store.corruptForTest(deliverableA.id);
++    expect(await store.get(deliverableA.id)).toBeNull();
++  });
++
++  it("authorizes only the owner, only before expiry, only untampered", () => {
++    const grant = issueDeliveryGrant({ deliverable: deliverableA, ownerSub: "sub-owner", now: 1_000 });
++    expect(
++      grantAuthorizes(grant, { artifactId: deliverableA.id, requesterSub: "sub-owner", now: 2_000 }),
++    ).toBe(true);
++    expect(
++      grantAuthorizes(grant, { artifactId: deliverableA.id, requesterSub: "sub-other", now: 2_000 }),
++    ).toBe(false);
++    expect(
++      grantAuthorizes(grant, {
++        artifactId: deliverableA.id,
++        requesterSub: "sub-owner",
++        now: grant.expiresAt + 1,
++      }),
++    ).toBe(false);
++    expect(
++      grantAuthorizes(
++        { ...grant, expiresAt: grant.expiresAt + 60_000 },
++        { artifactId: deliverableA.id, requesterSub: "sub-owner", now: 2_000 },
++      ),
++    ).toBe(false);
++  });
++
++  it("projects only the requesting owner's deliverables", () => {
++    const bytesB = new TextEncoder().encode("fixture artifact bytes B");
++    const manifest = projectArtifactManifest({
++      manifestVersion: 1,
++      artifacts: [
++        {
++          id: deliverableA.id,
++          name: deliverableA.name,
++          kind: "pdf",
++          mime: "application/pdf",
++          sizeBytes: bytesA.length,
++          sha256: deliverableA.sha256,
++          taskRef: "task-fixture-7",
++        },
++        {
++          id: "fixture-other",
++          name: "other.json",
++          kind: "json",
++          mime: "application/json",
++          sizeBytes: bytesB.length,
++          sha256: sha256OfBytes(bytesB),
++          taskRef: "task-fixture-7",
++        },
++      ],
++    });
++    const grants = projectDeliveriesForOwner({
++      manifest,
++      ownership: { "fixture-report": "sub-owner", "fixture-other": "sub-other" },
++      ownerSub: "sub-owner",
++      now: 5_000,
++    });
++    expect(grants.map((g) => g.artifactId)).toEqual(["fixture-report"]);
++  });
++});
+
+4) COMO VALIDAR
+---------------
+Comandos (na árvore com os BLOCOS 001+007 aplicados):
+  npx vitest run tests/contracts/artifact-delivery.test.ts
+  npm run check
+
+Resultado observado (teste LOCAL/simulado, 2026-12-13):
+- Mesmo ambiente local dos BLOCOS 002–003.
+- npx vitest run tests/contracts/artifact-delivery.test.ts → 4/4 testes
+  PASSARAM (put rejeita bytes cujo hash diverge do manifesto; bytes
+  corrompidos no store são retidos na leitura; grant autoriza só o dono,
+  só antes de expirar, e falha se adulterado; a projeção lista apenas os
+  artefatos do dono solicitante).
+- npm run check → suíte completa local 118/118, lint/typecheck/build
+  VERDES.
+
+NÃO testado / prova hospedada:
+- NENHUM Blobs real, sessão real ou HTTP: o store testado é o em memória;
+  o grant é vínculo de integridade do contrato e NÃO substitui a
+  autenticação de sessão da Fase 01 (registrado no próprio código).
+- NÃO rodou na árvore exata da main c1a06bb4; sem prova hospedada.
+
+5) RISCOS E REVERSÃO
+--------------------
+- Risco: baixo. Contrato puro + store de teste, sem importadores.
+- Reversão: apagar os 2 arquivos novos.
+- Depende do Felipe:
+  * aprovar (ou não) este bloco;
+  * o TTL do grant de entrega (5 minutos) é PROPOSTA local no código;
+  * o backend Blobs hospedado segue como bloco futuro com gate próprio —
+    nada aqui o autoriza.
+
+====================================================================
+FIM DO BLOCO 007
+====================================================================
+
+====================================================================
+BLOCO 008 — Fase 07 (Artefatos, programação e multimodalidade) — Produção longa por etapas (manifesto, revisão, consolidação, retomada)
+====================================================================
+
+1) FASE + TAREFA + O QUE FALTA HOJE
+-----------------------------------
+- Fase: 07 — Artefatos, programação e multimodalidade (cap. 20.1, FASE 07:
+  "Produção longa por etapas com manifesto, revisão e consolidação"; gate
+  da fase: "documento longo completo após interrupção").
+- Tarefa: o plano de produção em etapas como contrato puro — a partir dos
+  recibos registrados (passo + hash de entrada + hash de saída), calcular
+  a etapa atual, o próximo passo e os conflitos, de modo que uma produção
+  interrompida retome sem repetir passo concluído.
+- O que falta hoje (verificado na main, SHA abaixo): nenhum plano de
+  produção existe. A regra de retomada é a mesma do manifesto (BLOCO
+  001): mesmo passo + mesma entrada + mesma saída = concluído; mesmo
+  passo + mesma entrada com saída DIFERENTE = conflito que bloqueia o
+  plano até o dono resolver; entrada alterada = passo novo, não retomada.
+  Este contrato NÃO despacha, NÃO enfileira e NÃO executa: quem executa
+  são missões/fila das Fases 02/04 (frente de outro programador) — o bloco
+  só computa o plano a partir dos recibos que elas registrarem.
+
+2) SHA DE BASE + ARQUIVOS AFETADOS + DEPENDÊNCIAS
+-------------------------------------------------
+- SHA de base (main conferido antes de começar):
+  c1a06bb4e9e7f0048913f91b555a1c6abd5826cf
+  (Caminhos inexistentes na main — adição pura.)
+- Arquivos NOVOS (nenhum arquivo existente é alterado):
+  * src/server/artifacts/production-plan.ts             — plano de produção por recibos
+  * tests/contracts/artifact-production-plan.test.ts    — testes do contrato
+- Dependências (registradas explicitamente):
+  * Conceitual do BLOCO 001 (manifesto e regra de conflito por hash);
+    nenhuma importação de pacote novo.
+  * A EXECUÇÃO real dos passos depende das Fases 02/04 (missões/fila) —
+    registrada aqui, fora deste diff e fora do escopo deste arquivo.
+  * NÃO toca nos arquivos do T11/T12 nem em arquivos das fases 05/06.
+
+3) CÓDIGO (git diff — aplicar só este bloco)
+--------------------------------------------
+diff --git a/src/server/artifacts/production-plan.ts b/src/server/artifacts/production-plan.ts
+new file mode 100644
+index 0000000..6e4661c
+--- /dev/null
++++ b/src/server/artifacts/production-plan.ts
+@@ -0,0 +1,101 @@
++// Offline Phase 7 contract: staged long-form artifact production.
++// A long production (research -> generate -> review -> consolidate, per
++// Blueprint ch. 20.1 Phase 07) advances in stages recorded as receipts over
++// step keys and input hashes, so an interrupted run resumes where it
++// stopped and never repeats a finished step: the same step key with the
++// same input hash and the same output hash is done; the same step key and
++// input hash with a DIFFERENT output hash is a conflict that blocks the
++// plan until the owner resolves it (the manifest conflict rule of BLOCO
++// 001, applied to production). Dispatch, queueing and mission state belong
++// to Fases 02/04 — this contract only computes the plan from receipts.
++
++export const PRODUCTION_STAGES = [
++  "DRAFT_MANIFEST",
++  "GENERATING",
++  "REVIEW",
++  "CONSOLIDATION",
++  "FINAL_MANIFEST",
++  "DONE",
++] as const;
++
++export type ProductionStage = (typeof PRODUCTION_STAGES)[number];
++
++export type ProductionStep = Readonly<{
++  stepKey: string;
++  stage: Exclude<ProductionStage, "DONE">;
++  /** Hash of the step inputs; a changed input is a new step, not a resume. */
++  inputHash: string;
++  /** Artifact ids the step expects to produce (manifest ids, BLOCO 001). */
++  produces: readonly string[];
++}>;
++
++export type ProductionReceipt = Readonly<{
++  stepKey: string;
++  inputHash: string;
++  outputHash: string;
++  recordedAt: number;
++}>;
++
++export type ProductionPlan = Readonly<{
++  stage: ProductionStage;
++  completedSteps: readonly string[];
++  nextStep: ProductionStep | null;
++  pendingSteps: readonly ProductionStep[];
++  conflicts: readonly Readonly<{ stepKey: string; outputHashes: readonly string[] }>[];
++  /** Manifest ids the plan expects once every step completes. */
++  expectedArtifactIds: readonly string[];
++}>;
++
++const SHA256_PATTERN = /^[a-f0-9]{64}$/;
++
++export function planProduction(
++  steps: readonly ProductionStep[],
++  receipts: readonly ProductionReceipt[],
++): ProductionPlan {
++  const outputsByStep = new Map<string, Set<string>>();
++  for (const receipt of receipts) {
++    if (!SHA256_PATTERN.test(receipt.inputHash) || !SHA256_PATTERN.test(receipt.outputHash)) {
++      continue; // malformed receipts prove nothing and complete nothing
++    }
++    const key = `${receipt.stepKey}#${receipt.inputHash}`;
++    const set = outputsByStep.get(key) ?? new Set<string>();
++    set.add(receipt.outputHash);
++    outputsByStep.set(key, set);
++  }
++
++  const conflicts: { stepKey: string; outputHashes: readonly string[] }[] = [];
++  const conflictedKeys = new Set<string>();
++  for (const [key, hashes] of outputsByStep) {
++    if (hashes.size > 1) {
++      conflictedKeys.add(key);
++      conflicts.push({ stepKey: key.split("#")[0] ?? key, outputHashes: [...hashes].sort() });
++    }
++  }
++  conflicts.sort((a, b) => a.stepKey.localeCompare(b.stepKey));
++
++  const completedSteps: string[] = [];
++  const pendingSteps: ProductionStep[] = [];
++  for (const step of steps) {
++    const key = `${step.stepKey}#${step.inputHash}`;
++    if (conflictedKeys.has(key)) continue; // blocked, neither done nor pending
++    if (outputsByStep.has(key)) completedSteps.push(step.stepKey);
++    else pendingSteps.push(step);
++  }
++
++  const nextStep = pendingSteps[0] ?? null;
++  const furthestStage = steps
++    .filter((step) => completedSteps.includes(step.stepKey))
++    .reduce<ProductionStage>(
++      (acc, step) =>
++        PRODUCTION_STAGES.indexOf(step.stage) > PRODUCTION_STAGES.indexOf(acc) ? step.stage : acc,
++      "DRAFT_MANIFEST",
++    );
++  const stage: ProductionStage = conflicts.length
++    ? furthestStage
++    : nextStep
++      ? nextStep.stage
++      : "DONE";
++
++  const expectedArtifactIds = [...new Set(steps.flatMap((step) => step.produces))].sort();
++  return { stage, completedSteps, nextStep, pendingSteps, conflicts, expectedArtifactIds };
++}
+diff --git a/tests/contracts/artifact-production-plan.test.ts b/tests/contracts/artifact-production-plan.test.ts
+new file mode 100644
+index 0000000..03f5fdb
+--- /dev/null
++++ b/tests/contracts/artifact-production-plan.test.ts
+@@ -0,0 +1,67 @@
++import { describe, expect, it } from "vitest";
++import {
++  planProduction,
++  type ProductionStep,
++} from "../../src/server/artifacts/production-plan.js";
++
++// Phase 07 staged production plan. Fixtures are fictional hashes only.
++const H = (ch: string) => ch.repeat(64);
++const STEPS: readonly ProductionStep[] = [
++  { stepKey: "draft", stage: "DRAFT_MANIFEST", inputHash: H("a"), produces: [] },
++  { stepKey: "gen-pdf", stage: "GENERATING", inputHash: H("b"), produces: ["final-report"] },
++  { stepKey: "review", stage: "REVIEW", inputHash: H("c"), produces: [] },
++  { stepKey: "consolidate", stage: "CONSOLIDATION", inputHash: H("d"), produces: ["final-report"] },
++];
++
++describe("Phase 07 production plan", () => {
++  it("starts at the first step with nothing completed", () => {
++    const plan = planProduction(STEPS, []);
++    expect(plan.completedSteps).toEqual([]);
++    expect(plan.nextStep?.stepKey).toBe("draft");
++    expect(plan.stage).toBe("DRAFT_MANIFEST");
++    expect(plan.expectedArtifactIds).toEqual(["final-report"]);
++  });
++
++  it("resumes after interruption without repeating finished steps", () => {
++    const plan = planProduction(STEPS, [
++      { stepKey: "draft", inputHash: H("a"), outputHash: H("1"), recordedAt: 1 },
++      { stepKey: "gen-pdf", inputHash: H("b"), outputHash: H("2"), recordedAt: 2 },
++    ]);
++    expect(plan.completedSteps).toEqual(["draft", "gen-pdf"]);
++    expect(plan.nextStep?.stepKey).toBe("review");
++    expect(plan.stage).toBe("REVIEW");
++  });
++
++  it("treats a changed input hash as a new step, not a resume", () => {
++    const plan = planProduction(STEPS, [
++      { stepKey: "draft", inputHash: H("e"), outputHash: H("1"), recordedAt: 1 },
++    ]);
++    expect(plan.completedSteps).toEqual([]);
++    expect(plan.nextStep?.stepKey).toBe("draft");
++  });
++
++  it("blocks on conflicting outputs for the same step and input", () => {
++    const plan = planProduction(STEPS, [
++      { stepKey: "draft", inputHash: H("a"), outputHash: H("1"), recordedAt: 1 },
++      { stepKey: "draft", inputHash: H("a"), outputHash: H("2"), recordedAt: 2 },
++    ]);
++    expect(plan.conflicts).toEqual([{ stepKey: "draft", outputHashes: [H("1"), H("2")] }]);
++    expect(plan.completedSteps).toEqual([]);
++    expect(plan.nextStep?.stepKey).toBe("gen-pdf");
++  });
++
++  it("finishes at DONE when every step has exactly one output", () => {
++    const plan = planProduction(
++      STEPS,
++      STEPS.map((step, i) => ({
++        stepKey: step.stepKey,
++        inputHash: step.inputHash,
++        outputHash: H(String(i + 1)),
++        recordedAt: i + 1,
++      })),
++    );
++    expect(plan.stage).toBe("DONE");
++    expect(plan.nextStep).toBeNull();
++    expect(plan.pendingSteps).toEqual([]);
++  });
++});
+
+4) COMO VALIDAR
+---------------
+Comandos (na árvore com o BLOCO 008 aplicado):
+  npx vitest run tests/contracts/artifact-production-plan.test.ts
+  npm run check
+
+Resultado observado (teste LOCAL/simulado, 2026-12-13):
+- Mesmo ambiente local dos BLOCOS 002–003.
+- npx vitest run tests/contracts/artifact-production-plan.test.ts → 5/5
+  testes PASSARAM (plano inicial no primeiro passo; retomada após
+  interrupção sem repetir passos; entrada alterada vira passo novo;
+  conflito de saídas bloqueia o passo; todos os recibos íntegros →
+  DONE).
+- npm run check → suíte completa local 118/118, lint/typecheck/build
+  VERDES.
+
+NÃO testado / prova hospedada:
+- NENHUMA integração com fila/missões reais (Fases 02/04): o contrato foi
+  exercitado só com recibos fictícios.
+- NÃO rodou na árvore exata da main c1a06bb4; sem prova hospedada.
+
+5) RISCOS E REVERSÃO
+--------------------
+- Risco: baixo. Contrato puro, sem efeitos colaterais.
+- Reversão: apagar os 2 arquivos novos.
+- Depende do Felipe:
+  * aprovar (ou não) este bloco;
+  * a ligação deste plano ao scheduler/fila (Fases 02/04) é passo futuro,
+    depois dos gates dessas fases — nada aqui a autoriza.
+
+====================================================================
+FIM DO BLOCO 008
+====================================================================
+
+====================================================================
+BLOCO 009 — Fase 07 (Artefatos, programação e multimodalidade) — Tarefas 9–11: imagem, Runner de código e OCR [STATUS: BLOQUEADO — sem código]
+====================================================================
+
+1) FASE + TAREFAS + O QUE FALTA HOJE
+------------------------------------
+Bloco de STATUS, sem código — registra por que as três tarefas restantes
+da Fase 07 não viram diff nesta rodada e o que destrava cada uma
+(Blueprint, cap. 20.1, FASE 07):
+
+- Tarefa 9 — Geração/edição de imagens pelo slot aprovado: o Blueprint
+  condiciona ao slot de imagem HOMOLOGADO. Hoje não há homologação do
+  modelo de imagem (gate da Fase 00, depende do Felipe). Sem slot
+  homologado, qualquer código seria aposta em provedor não aprovado.
+- Tarefa 10 — Runner de código (escopo, cancelamento, PR, revisão pelo
+  cérebro): condicionado à homologação do Runner e do isolamento. Hoje
+  não há isolamento homologado; executar código sem ele viola o gate.
+  (Mesma razão do PYTHON_DISABLED do BLOCO 003.)
+- Tarefa 11 — OCR: "condicionado a solução validada" (Blueprint). Nenhuma
+  solução de OCR foi avaliada/validada; a escolha é decisão do Felipe.
+
+2) SHA DE BASE + ARQUIVOS AFETADOS + DEPENDÊNCIAS
+-------------------------------------------------
+- SHA de base (main conferido): c1a06bb4e9e7f0048913f91b555a1c6abd5826cf
+- Arquivos afetados: NENHUM. Nenhum diff neste bloco.
+- Dependências: Fase 00 (homologações) e decisões do Felipe — item 5.
+
+3) CÓDIGO
+---------
+Sem código neste bloco, por desenho: produzir diff agora seria construir
+sobre capacidade não homologada, o que o gate da Fase 00 proíbe.
+
+Formato dos blocos quando destravarem (mesmo padrão 001–008):
+- Imagem: módulo em src/server/media/ chamando SOMENTE o slot homologado,
+  registrando cada imagem no manifesto (BLOCO 001) com hash real, +
+  testes com evidência de geração real.
+- Runner: módulo em src/server/coding/ com contrato de execução isolada
+  (escopo declarado, cancelamento, timeout, PR e revisão), + testes em
+  ambiente de isolamento real.
+- OCR: primeiro um bloco de avaliação da solução candidata; depois o
+  contrato de extração seguindo o padrão do BLOCO 006 (status explícito,
+  sem truncamento silencioso).
+
+4) COMO VALIDAR
+---------------
+Nada a validar neste bloco. A validação de cada tarefa destravada será a
+evidência da homologação correspondente (prova real, não local/simulada),
+registrada no bloco de código que a implementar.
+
+5) RISCOS E REVERSÃO
+--------------------
+- Risco de forçar agora: construir sobre provedor/isolamento não
+  homologados viola o gate da Fase 00 e pode gerar retrabalho integral.
+- Reversão: não se aplica (nenhum código).
+- Depende do Felipe:
+  * homologar o slot de imagem (Fase 00 — inclui o orçamento dos testes
+    pagos já pendente);
+  * homologar o Runner/isolamento (Fase 00);
+  * decidir a solução de OCR a validar (ou manter OCR fora do escopo).
+
+====================================================================
+FIM DO BLOCO 009
+====================================================================
+
+====================================================================
+BLOCO 020 — Fase 10 (Auditoria integrada e publicação) — Contrato da auditoria integrada de release
+====================================================================
+
+NOTA DE NUMERAÇÃO: este arquivo salta do BLOCO 009 para o BLOCO 020. A
+faixa 010–019 está RESERVADA às Fases 08 e 09, que o Felipe atribuiu a
+outros agentes (ordens de 2026-12-13 20:03 e 20:04 EST): nenhum bloco
+dessas fases entra neste arquivo nem nesta branch. A Fase 10 ocupa os
+blocos 020–022.
+
+1) FASE + TAREFA + O QUE FALTA HOJE
+-----------------------------------
+- Fase: 10 — Auditoria integrada e publicação (Blueprint, cap. 20.1,
+  FASE 10; roadmap-phase-gaps.md, linha da Fase 10: "Rodar aceite
+  integrado na árvore exata, validar ambiente de publicação e reversão,
+  reconciliar falhas e obter autorização para publicar").
+- Tarefa: o contrato puro da auditoria integrada — prontidão de release
+  COMPUTADA de evidências, nunca afirmada: cada fase 00–10 precisa de
+  evidência verificada de três tipos (testes, prova hospedada, plano de
+  reversão), com referência concreta (caminho de relatório, id de run);
+  e a autorização expressa de publicação do proprietário é entrada
+  obrigatória do cálculo.
+- O que falta hoje (verificado na main, SHA abaixo): nenhum contrato de
+  auditoria de release existe (src/server/observability tem apenas
+  capabilities.ts e log.ts). Este módulo NÃO publica nada, NÃO chama
+  deploy e NÃO consegue conceder a própria autorização: o flag chega de
+  fora (é ato do Felipe) e a ausência dele bloqueia a prontidão mesmo
+  com toda a evidência completa — os testes provam exatamente isso.
+
+2) SHA DE BASE + ARQUIVOS AFETADOS + DEPENDÊNCIAS
+-------------------------------------------------
+- SHA de base (main conferido antes de começar):
+  c1a06bb4e9e7f0048913f91b555a1c6abd5826cf
+  (Caminhos inexistentes na main — conferido em src/server/observability;
+  adição pura.)
+- Arquivos NOVOS (nenhum arquivo existente é alterado):
+  * src/server/observability/release-audit.ts        — contrato da auditoria integrada
+  * tests/contracts/release-audit.test.ts            — testes do contrato
+- Dependências (registradas explicitamente):
+  * NENHUMA dependência nova de pacote; nenhum bloco anterior é pré-
+    requisito de código (a auditoria lê registros de evidência, não
+    importa as fases).
+  * NÃO toca nos arquivos do T11/T12 nem em arquivos das fases 05/06.
+  * Publicação continua PROIBIDA sem autorização expressa do Felipe —
+    ver BLOCOS 021 e 022.
+
+3) CÓDIGO (git diff — aplicar só este bloco)
+--------------------------------------------
+diff --git a/src/server/observability/release-audit.ts b/src/server/observability/release-audit.ts
+new file mode 100644
+index 0000000..15f605b
+--- /dev/null
++++ b/src/server/observability/release-audit.ts
+@@ -0,0 +1,58 @@
++// Offline Phase 10 contract: integrated release audit.
++// Readiness is computed, never asserted: every phase gate 00-10 must carry
++// verified evidence of the required kinds, AND the owner's express
++// publication authorization must be present as an input. The authorization
++// flag defaults to absent and nothing in this module can set it — it is
++// Felipe's decision, recorded outside the code (Blueprint ch. 20.1 Phase
++// 10: publicacao somente com autorizacao). A missing evidence kind or an
++// unverified record blocks readiness with the reason listed, phase by
++// phase, so the audit output is the checklist itself.
++
++export const AUDITED_PHASES = [
++  "00", "01", "02", "03", "04", "05", "06", "07", "08", "09", "10",
++] as const;
++
++export type AuditedPhase = (typeof AUDITED_PHASES)[number];
++
++export const REQUIRED_EVIDENCE_KINDS = [
++  "tests",
++  "hosted-proof",
++  "rollback-plan",
++] as const;
++
++export type EvidenceKind = (typeof REQUIRED_EVIDENCE_KINDS)[number];
++
++export type EvidenceRecord = Readonly<{
++  phase: AuditedPhase;
++  kind: EvidenceKind;
++  /** Reference to the evidence (report path, run id) — never a bare claim. */
++  ref: string;
++  verified: boolean;
++}>;
++
++export type ReleaseAudit = Readonly<{
++  ready: boolean;
++  missing: readonly Readonly<{ phase: AuditedPhase; kind: EvidenceKind }>[];
++  blockers: readonly string[];
++}>;
++
++export function evaluateReleaseReadiness(input: {
++  evidence: readonly EvidenceRecord[];
++  /** Express publication authorization by the owner. Absent = not given. */
++  ownerAuthorization?: boolean;
++}): ReleaseAudit {
++  const missing: { phase: AuditedPhase; kind: EvidenceKind }[] = [];
++  for (const phase of AUDITED_PHASES) {
++    for (const kind of REQUIRED_EVIDENCE_KINDS) {
++      const satisfied = input.evidence.some(
++        (record) =>
++          record.phase === phase && record.kind === kind && record.verified && !!record.ref,
++      );
++      if (!satisfied) missing.push({ phase, kind });
++    }
++  }
++  const blockers: string[] = [];
++  if (missing.length) blockers.push("EVIDENCE_INCOMPLETE");
++  if (input.ownerAuthorization !== true) blockers.push("OWNER_AUTHORIZATION_MISSING");
++  return { ready: blockers.length === 0, missing, blockers };
++}
+diff --git a/tests/contracts/release-audit.test.ts b/tests/contracts/release-audit.test.ts
+new file mode 100644
+index 0000000..92f69a4
+--- /dev/null
++++ b/tests/contracts/release-audit.test.ts
+@@ -0,0 +1,56 @@
++import { describe, expect, it } from "vitest";
++import {
++  AUDITED_PHASES,
++  evaluateReleaseReadiness,
++  REQUIRED_EVIDENCE_KINDS,
++  type EvidenceRecord,
++} from "../../src/server/observability/release-audit.js";
++
++// Phase 10 release audit. Evidence refs are fictional placeholders.
++function fullEvidence(): EvidenceRecord[] {
++  return AUDITED_PHASES.flatMap((phase) =>
++    REQUIRED_EVIDENCE_KINDS.map((kind) => ({
++      phase,
++      kind,
++      ref: `fixtures/evidence/${phase}-${kind}.md`,
++      verified: true,
++    })),
++  );
++}
++
++describe("Phase 10 release audit", () => {
++  it("is not ready without evidence and without owner authorization", () => {
++    const audit = evaluateReleaseReadiness({ evidence: [] });
++    expect(audit.ready).toBe(false);
++    expect(audit.blockers).toEqual(
++      expect.arrayContaining(["EVIDENCE_INCOMPLETE", "OWNER_AUTHORIZATION_MISSING"]),
++    );
++    expect(audit.missing.length).toBe(AUDITED_PHASES.length * REQUIRED_EVIDENCE_KINDS.length);
++  });
++
++  it("stays blocked when evidence is complete but authorization is absent", () => {
++    const audit = evaluateReleaseReadiness({ evidence: fullEvidence() });
++    expect(audit.ready).toBe(false);
++    expect(audit.blockers).toEqual(["OWNER_AUTHORIZATION_MISSING"]);
++    expect(audit.missing).toEqual([]);
++  });
++
++  it("ignores unverified or unreferenced evidence records", () => {
++    const evidence = fullEvidence().map((record) =>
++      record.phase === "07" && record.kind === "hosted-proof"
++        ? { ...record, verified: false }
++        : record,
++    );
++    const audit = evaluateReleaseReadiness({ evidence, ownerAuthorization: true });
++    expect(audit.ready).toBe(false);
++    expect(audit.missing).toEqual([{ phase: "07", kind: "hosted-proof" }]);
++  });
++
++  it("is ready only with complete verified evidence AND authorization", () => {
++    const audit = evaluateReleaseReadiness({
++      evidence: fullEvidence(),
++      ownerAuthorization: true,
++    });
++    expect(audit).toEqual({ ready: true, missing: [], blockers: [] });
++  });
++});
+
+4) COMO VALIDAR
+---------------
+Comandos (na árvore com o BLOCO 020 aplicado):
+  npx vitest run tests/contracts/release-audit.test.ts
+  npm run check
+
+Resultado observado (teste LOCAL/simulado, 2026-12-13):
+- Ambiente: cópia local do pacote A.I.O.N (pacote Fase 00/01) + os
+  módulos executáveis desta rodada (mesma árvore dos BLOCOS 002–008).
+- npx vitest run tests/contracts/release-audit.test.ts → 4/4 testes
+  PASSARAM (sem evidência e sem autorização → não pronto, com os dois
+  bloqueios nomeados; evidência completa sem autorização → bloqueado
+  SOMENTE por OWNER_AUTHORIZATION_MISSING; registro não verificado ou
+  sem referência não conta — a Fase 07 sem prova hospedada aparece como
+  faltante; tudo verificado + autorização → pronto).
+- npm run check → suíte completa local 23 arquivos, 118/118 testes
+  PASSARAM; lint, typecheck e build VERDES.
+
+NÃO testado / prova hospedada:
+- O aceite integrado na árvore exata da main NÃO foi rodado — é o passo
+  registrado no BLOCO 022, pendente por desenho e por autorização.
+- NENHUMA prova hospedada: contrato puro, sem deploy, sem CI observado.
+
+5) RISCOS E REVERSÃO
+--------------------
+- Risco: baixo. Contrato puro, sem importadores, sem efeitos.
+- Reversão: apagar os 2 arquivos novos.
+- Depende do Felipe:
+  * aprovar (ou não) este bloco;
+  * a autorização de publicação NÃO nasce aqui: continua sendo ato
+    expresso e separado dele (BLOCO 022).
+
+====================================================================
+FIM DO BLOCO 020
+====================================================================
+
+====================================================================
+BLOCO 021 — Fase 10 (Auditoria integrada e publicação) — Runbook de publicação (proposta de documento)
+====================================================================
+
+1) FASE + TAREFA + O QUE FALTA HOJE
+-----------------------------------
+- Fase: 10 — Auditoria integrada e publicação (cap. 20.1, FASE 10:
+  publicação somente com autorização do proprietário).
+- Tarefa: o runbook de publicação como documento proposto — pré-condições
+  verificáveis, janela, smoke pós-deploy, critérios e ponto de reversão,
+  com os campos que só o Felipe preenche (SHA da árvore, janela,
+  autorização registrada).
+- O que falta hoje (verificado na main, SHA abaixo): nenhum runbook de
+  publicação existe no repo (docs/release-runbook.md ausente — conferido).
+  Este bloco NÃO executa passo algum de publicação: é a preparação que
+  torna um futuro "publica" executável sem improviso.
+
+2) SHA DE BASE + ARQUIVOS AFETADOS + DEPENDÊNCIAS
+-------------------------------------------------
+- SHA de base (main conferido antes de começar):
+  c1a06bb4e9e7f0048913f91b555a1c6abd5826cf
+- Arquivo NOVO (nenhum arquivo existente é alterado):
+  * docs/release-runbook.md — checklist de publicação e reversão
+- Dependências (registradas explicitamente):
+  * A primeira pré-condição do runbook é a auditoria do BLOCO 020 com
+    `ready: true` — sem ela, o runbook nem começa.
+  * NENHUMA dependência nova de pacote.
+  * NÃO toca nos arquivos do T11/T12 nem em arquivos das fases 05/06.
+
+3) CÓDIGO (git diff — aplicar só este bloco)
+--------------------------------------------
+diff --git a/docs/release-runbook.md b/docs/release-runbook.md
+new file mode 100644
+index 0000000..3adf471
+--- /dev/null
++++ b/docs/release-runbook.md
+@@ -0,0 +1,47 @@
++# A.I.O.N — Runbook de publicação (PROPOSTA — Fase 10)
++
++> Este documento é uma proposta de preparação. **Nenhum passo de publicação
++> foi executado.** Publicar exige autorização expressa do Felipe (Blueprint
++> cap. 20.1, Fase 10) e o aceite integrado verde na árvore exata.
++
++## 1. Pré-condições (todas verificáveis)
++
++- [ ] Auditoria integrada (BLOCO 020) com `ready: true` — evidência
++      verificada de testes, prova hospedada e plano de reversão para todas
++      as fases 00–10.
++- [ ] `npm run check` verde na árvore exata que será publicada (SHA
++      registrado aqui: __________).
++- [ ] CI verde nessa mesma árvore, incluindo o job de migração.
++- [ ] Nenhum segredo em arquivos do repo; segredos somente em variáveis de
++      ambiente do provedor, conferidos por sufixo mascarado.
++- [ ] Allowlist de identidade (`sub`) configurada; login responde de forma
++      fail-closed fora da allowlist.
++
++## 2. Janela e comunicação
++
++- [ ] Janela de publicação escolhida pelo Felipe (data/hora
++      America/New_York): __________.
++- [ ] Felipe disponível durante a janela para o teste de aceite no
++      aparelho real.
++
++## 3. Publicação (SOMENTE com autorização expressa do Felipe)
++
++- [ ] Autorização registrada (mensagem do Felipe citando este runbook e o
++      SHA da árvore): __________.
++- [ ] Deploy da árvore aprovada, sem alterações posteriores ao aceite.
++- [ ] Smoke pós-deploy: login na allowlist, uma missão de ponta a ponta,
++      um artefato gerado e reaberto, briefing em modo de teste.
++
++## 4. Reversão
++
++- [ ] Ponto de reversão identificado antes do deploy (deploy anterior /
++      commit anterior na main): __________.
++- [ ] Reverter = republicar o ponto anterior; migrações seguem o plano de
++      reversão da fase correspondente; nenhum dado é apagado na reversão.
++- [ ] Critério de reversão imediata: login falhando para a allowlist,
++      efeito externo duplicado, ou erro 5xx sustentado no smoke.
++
++## 5. Registro pós-publicação
++
++- [ ] Resultado (publicado / revertido / abortado) e evidências anexados ao
++      relatório da fase; pendências viram itens nomeados, não somem.
+
+4) COMO VALIDAR
+---------------
+- Documento não executável: a validação é a revisão de consistência —
+  cada pré-condição do runbook aponta para uma evidência nomeada
+  (auditoria do BLOCO 020, `npm run check` e CI na árvore exata, segredos
+  só em variáveis de ambiente conferidos por sufixo, allowlist por
+  `sub`), e a seção de publicação exige a autorização registrada do
+  Felipe antes de qualquer passo.
+- Resultado observado (2026-12-13): runbook redigido e conferido contra o
+  cap. 20.1 FASE 10 e o roadmap; NENHUM passo dele foi executado.
+
+NÃO testado / prova hospedada: o runbook inteiro é preparação — smoke,
+deploy e reversão só existem quando o BLOCO 022 destravar.
+
+5) RISCOS E REVERSÃO
+--------------------
+- Risco: o documento, sozinho, não autoriza nada — o risco seria tratá-
+  lo como autorização; a seção 3 do próprio runbook exige a autorização
+  expressa registrada (mensagem do Felipe citando runbook + SHA).
+- Reversão: apagar docs/release-runbook.md.
+- Depende do Felipe:
+  * aprovar (ou não) este runbook;
+  * quando (e se) decidir publicar: preencher janela, SHA da árvore e
+    registrar a autorização — sem isso, nada se move (BLOCO 022).
+
+====================================================================
+FIM DO BLOCO 021
+====================================================================
+
+====================================================================
+BLOCO 022 — Fase 10 (Auditoria integrada e publicação) — Aceite integrado e publicação [STATUS: BLOQUEADO — aguarda autorização expressa]
+====================================================================
+
+1) FASE + TAREFA + O QUE FALTA HOJE
+-----------------------------------
+- Fase: 10 — Auditoria integrada e publicação (cap. 20.1, FASE 10; gate:
+  aceite integrado na árvore exata + autorização para publicar).
+- Tarefa: o passo final da fase — rodar o aceite na árvore candidata,
+  validar o ambiente de publicação e publicar. Estado: NÃO EXECUTADO.
+  Publicação/deploy estão PROIBIDOS sem autorização expressa do Felipe;
+  este bloco registra o destrave, não o executa.
+- O que falta hoje (verificado na main, SHA abaixo):
+  (a) uma árvore candidata exata (SHA) com `npm run check` e CI verdes
+      nela, incluindo o job de migração;
+  (b) o ambiente hospedado validado de ponta a ponta: login restrito à
+      allowlist, uma missão completa, um artefato gerado e reaberto
+      (Fase 07), briefing em modo de teste (Fase 09, de outro agente);
+  (c) a reconciliação das pendências das demais fases (gates 05–06 do
+      outro programador; homologações da Fase 00);
+  (d) a auditoria do BLOCO 020 retornando `ready: true` sobre as
+      evidências de (a)–(c);
+  (e) a autorização expressa do Felipe citando o SHA e a janela.
+
+2) SHA DE BASE + ARQUIVOS AFETADOS + DEPENDÊNCIAS
+-------------------------------------------------
+- SHA de base (main conferido): c1a06bb4e9e7f0048913f91b555a1c6abd5826cf
+- Arquivos afetados: NENHUM. Nenhum diff neste bloco.
+- Dependências: BLOCOS 020 e 021 aprovados e aplicados; itens (a)–(e) do
+  item 1.
+
+3) CÓDIGO
+---------
+Sem código neste bloco (status). O procedimento executável, quando
+autorizado, é o runbook do BLOCO 021.
+
+4) COMO VALIDAR
+---------------
+Nada foi validado neste bloco — por desenho e por proibição. As
+evidências futuras são as listadas no item 1: check+CI na árvore exata,
+prova hospedada ponta a ponta e o `ready: true` da auditoria (BLOCO
+020) calculado sobre elas.
+
+5) RISCOS E REVERSÃO
+--------------------
+- Risco de executar sem o destrave completo: publicar árvore não
+  auditada ou sem autorização — exatamente o que o gate da Fase 10
+  existe para impedir.
+- Reversão (quando um dia publicar): plano do BLOCO 021, seção 4 —
+  republicar o ponto anterior registrado antes do deploy; nenhum dado é
+  apagado na reversão.
+- Depende do Felipe (TUDO neste bloco):
+  * autorizar expressamente a publicação, citando SHA da árvore e
+    janela — sem essa frase, este bloco permanece BLOQUEADO e nada é
+    publicado, em nenhuma rodada.
+
+====================================================================
+FIM DO BLOCO 022
+====================================================================

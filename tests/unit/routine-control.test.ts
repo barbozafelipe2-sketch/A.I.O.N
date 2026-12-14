@@ -34,7 +34,7 @@ it("reserves recent reauthentication for enable",async()=>{
   expect((await post("enable")).status).toBe(403);
   expect((await post("disable")).status).toBe(200);
   expect(mocks.change).toHaveBeenCalledTimes(1);
-  expect(mocks.change).toHaveBeenCalledWith({},"owner",id,3,false);
+  expect(mocks.change).toHaveBeenCalledWith({},"owner",id,3,false,{});
 });
 it("rejects owner injection and reports conflicts",async()=>{
   signedIn(Date.now());

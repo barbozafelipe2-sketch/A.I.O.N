@@ -39,10 +39,10 @@
     "db:migrate": "drizzle-kit migrate",
     "dev": "vite",
     "lint": "eslint .",
-    "test": "vitest run tests/unit tests/contracts",
+    "test": "vitest run tests/unit tests/contracts tests/skills",
     "test:e2e": "vitest run tests/e2e",
     "test:integration": "vitest run tests/integration",
-    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.server.json"
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.server.json && tsc --noEmit -p tsconfig.browser-tests.json"
   },
   "type": "module",
   "version": "0.1.0"
