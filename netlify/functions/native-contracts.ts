@@ -4,9 +4,11 @@ import { fail, newRequestId, ok, requireSession, safeHandler } from "../../src/s
 import { hasRecentReauth, verifyCsrfToken } from "../../src/server/auth/session.js";
 import { readProjectJson } from "../../src/server/projects/project-json.js";
 import { getNativeContract, nativeContractIds } from "../../src/server/skills/native-contracts.js";
-import { changeContract, describeAllContracts, executeContract } from "../../src/server/skills/native-contracts-runtime.js";
+import { changeContract, describeAllContracts, describeContract, executeContract } from "../../src/server/skills/native-contracts-runtime.js";
 
 const path = "/api/v1/skills/contracts";
+const scanPath = path + "/private-secret-scan";
+const scanSkillId = "guardiao-de-segredo";
 const version = z.number().int().nonnegative().max(2147483646);
 const skillId = z.enum(nativeContractIds as [string, ...string[]]);
 const command = z.discriminatedUnion("action", [
@@ -20,11 +22,16 @@ const command = z.discriminatedUnion("action", [
 export default safeHandler(path, async req => {
   const id = newRequestId(), url = new URL(req.url);
   const deny = (status: number, code: string) => fail(status, code, "Native skill unavailable", status >= 500, id);
-  if (url.pathname !== path || process.env.AION_NATIVE_SKILLS_ENABLED !== "1") return deny(404, "NOT_FOUND");
+  const privateScan = url.pathname === scanPath;
+  if ((url.pathname !== path && !privateScan) || process.env.AION_NATIVE_SKILLS_ENABLED !== "1") return deny(404, "NOT_FOUND");
   const auth = await requireSession(req, id); if ("response" in auth) return auth.response;
   const { rt, principal, session } = auth.authed;
   if (!rt.authPool || !rt.config.sessionSecret) return deny(503, "SKILL_STORAGE_UNAVAILABLE");
   if (url.search) return deny(400, "INVALID_QUERY");
+  if (req.method === "GET" && privateScan) {
+    const contract=getNativeContract(scanSkillId);
+    return contract?ok(await describeContract(rt.authPool,principal.userId,contract),id,{"cache-control":"private, no-store"}):deny(404,"NOT_FOUND");
+  }
   if (req.method === "GET") return ok({ contracts: await describeAllContracts(rt.authPool, principal.userId) }, id, { "cache-control": "private, no-store" });
   if (req.method !== "POST") return deny(405, "METHOD_NOT_ALLOWED");
   if (req.headers.get("origin") !== rt.config.appOrigin || !verifyCsrfToken(rt.config.sessionSecret, session.id, req.headers.get("x-csrf-token"))) return deny(403, "CSRF_INVALID");
@@ -33,16 +40,18 @@ export default safeHandler(path, async req => {
   try { raw = await readProjectJson(req); }
   catch (e) { return e instanceof Error && e.message === "BODY_LIMIT" ? deny(413, "BODY_LIMIT") : deny(400, "SKILL_COMMAND_INVALID"); }
   const input = command.safeParse(raw); if (!input.success) return deny(400, "SKILL_COMMAND_INVALID");
+  if (privateScan && input.data.skillId !== scanSkillId) return deny(404,"NOT_FOUND");
   const contract = getNativeContract(input.data.skillId);
   if (!contract) return deny(404, "NOT_FOUND");
   if (input.data.action === "EXECUTE") {
     const { requestId, expectedVersion } = input.data;
     const result = await executeContract(rt.authPool, principal.userId, session.id, contract,
-      { requestId, expectedVersion, input: input.data.input });
+      { requestId, expectedVersion, input: input.data.input }, privateScan);
+    if (result.kind === "OK" && privateScan) return ok(result.receipt.result,id,{"cache-control":"private, no-store"});
     if (result.kind === "OK") return ok({ receipt: result.receipt, replayed: result.replayed }, id, { "cache-control": "private, no-store" });
     return deny(result.kind === "RATE_LIMIT" ? 429 : result.kind === "UNAVAILABLE" ? 503 : result.kind === "INVALID_INPUT" ? 400 : 409, result.kind);
   }
   const changed = await changeContract(rt.authPool, principal.userId, contract, input.data);
   return changed ? ok(changed, id, { "cache-control": "private, no-store" }) : deny(409, "SKILL_REVIEW_CHANGED");
 });
-export const config: Config = { path: "/api/v1/skills/contracts" };
+export const config: Config = { path: ["/api/v1/skills/contracts", "/api/v1/skills/contracts/private-secret-scan"] };

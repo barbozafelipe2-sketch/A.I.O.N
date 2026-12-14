@@ -1,4 +1,5 @@
 import {Avatar,Icon} from "../../Visual.js";
+import {PrivateSecretScan} from "./PrivateSecretScan.js";
 import {PublicSearch} from "./PublicSearch.js";
 import { useCallback,useEffect,useRef,useState,type FormEvent } from "react";
 import {PrivateUploads} from "./PrivateUploads.js";
@@ -223,6 +224,7 @@ export function PersistentChat({userId,csrfToken,preferredName,searchEnabled,exp
     {!projectId&&<PrivateUploads userId={userId} csrfToken={csrfToken} onSend={enabled&&storedEnabled&&!busy?sendStored:undefined}/>}
     {!projectId&&searchEnabled&&<PublicSearch csrfToken={csrfToken} files={!!exportEnabled}/>}
     </div>
+    {!projectId&&<PrivateSecretScan key={userId} csrfToken={csrfToken}/>}
     <form onSubmit={e=>void submit(e)} className="grid gap-2">
       <button type="button" disabled={!!projectId} aria-label="Arquivos privados" onClick={()=>{const d=uploads.current?.querySelector("details");if(d)d.open=!d.open}}><Icon name="clip"/></button>
       <label className="sr-only" htmlFor="aion-message">Mensagem</label>

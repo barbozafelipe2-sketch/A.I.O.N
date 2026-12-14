@@ -187,7 +187,8 @@ function receiptSchema(contract: NativeContract) {
  * in one transaction, per-skill rate limit, idempotent replay bound to the
  * same input and the still-valid approval. */
 export async function executeContract(pool: AuthPool, userId: string, sessionId: string,
-  contract: NativeContract, value: unknown) {
+  contract: NativeContract, value: unknown, ephemeralScan=false) {
+  if(ephemeralScan&&contract.skillId!=="guardiao-de-segredo")return {kind:"UNAVAILABLE" as const};
   const parsed = envelope.safeParse(value);
   if (!parsed.success) return { kind: "INVALID_INPUT" as const };
   const input = contract.inputSchema.safeParse(parsed.data.input);
@@ -208,8 +209,16 @@ export async function executeContract(pool: AuthPool, userId: string, sessionId:
     if (!approved || approved.version !== parsed.data.expectedVersion) {
       await db.query("ROLLBACK"); return { kind: "APPROVAL_CHANGED" as const };
     }
-    const payloadHash = digestOf([adapter, contract.skillId, input.data, approved.version, approved.approvalRef, identity.sourceRef]);
-    const { rows: [prior] } = await db.query<{ status: string; payload_hash: string; response_ref: string | null }>(
+    const payloadHash = ephemeralScan ? null : digestOf([adapter, contract.skillId, input.data, approved.version, approved.approvalRef, identity.sourceRef]);
+    if(ephemeralScan){
+      // No fingerprint of source text and no reusable receipt. Only reject
+      // repeated opaque request identifiers through the existing audit row.
+      const duplicate=await db.query(`SELECT id FROM audit_events WHERE user_id=$1
+        AND event_type='NATIVE_SKILL_CONTRACT_RECEIPT' AND resource_id=$2 AND correlation_id=$3 LIMIT 1`,
+        [userId,contract.skillId,parsed.data.requestId]);
+      if(duplicate.rows.length){await db.query("ROLLBACK");return {kind:"CONFLICT" as const};}
+    }
+    const { rows: [prior] } = ephemeralScan ? {rows:[]} : await db.query<{ status: string; payload_hash: string; response_ref: string | null }>(
       "SELECT status,payload_hash,response_ref FROM api_idempotency WHERE user_id=$1 AND route_key=$2 AND request_id=$3 FOR UPDATE",
       [userId, route, parsed.data.requestId]);
     if (prior) {
@@ -232,7 +241,7 @@ export async function executeContract(pool: AuthPool, userId: string, sessionId:
       handlerVersion: contract.handlerVersion, sourceSha256: identity.sourceSha256,
       approvalRef: approved.approvalRef, approvalVersion: approved.version,
       result, resultSha256: digestOf(result) });
-    await db.query(`INSERT INTO api_idempotency(user_id,route_key,request_id,payload_hash,status,response_ref)
+    if(!ephemeralScan)await db.query(`INSERT INTO api_idempotency(user_id,route_key,request_id,payload_hash,status,response_ref)
       VALUES($1,$2,$3,$4,'COMPLETE',$5)`, [userId, route, parsed.data.requestId, payloadHash, JSON.stringify(receipt)]);
     await db.query(`INSERT INTO audit_events(user_id,actor_type,event_type,resource_type,resource_id,correlation_id,safe_metadata,occurred_at)
       VALUES($1,'SYSTEM','NATIVE_SKILL_CONTRACT_RECEIPT','SKILL',$2,$3,$4::jsonb,clock_timestamp())`,
