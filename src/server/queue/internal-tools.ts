@@ -8,6 +8,7 @@ const statuses=z.string().regex(/^[A-Z_]{1,32}$/);
 
 const registered={
   aion_recent_chat_status:{channel:"BRAIN_PROPOSAL",risk:"READ_ONLY",limit:5,targetKind:"CHAT",scope:null},
+  aion_recent_mission_status:{channel:"BRAIN_PROPOSAL",risk:"READ_ONLY",limit:5,targetKind:"MISSION",scope:null},
   aion_chat_status_snapshot:{channel:"APPROVED_OBJECTIVE",risk:"READ_ONLY",limit:50,targetKind:"CHAT",scope:{objectiveExecutor:"INTERNAL_CHAT_AUDIT_V1",effect:"NONE"}},
   aion_mission_status_snapshot:{channel:"APPROVED_OBJECTIVE",risk:"READ_ONLY",limit:50,targetKind:"MISSION",scope:{objectiveExecutor:"INTERNAL_MISSION_AUDIT_V1",effect:"NONE"}},
 } as const;
@@ -38,7 +39,7 @@ export async function dispatchInternalRead(db:AuthClient,request:{
   `,[userId,conversationId,taskId,expectedKind,JSON.stringify(registration.scope)]);
   if(!allowed)throw Error("INTERNAL_TOOL_SCOPE_CHANGED");
   const {rows}=await db.query<{status:string;reason_code:string|null}>(`
-    SELECT status,reason_code FROM tasks WHERE user_id=$1 AND conversation_id=$2 AND id<>$3
+    SELECT status,CASE WHEN kind='CHAT' THEN reason_code ELSE NULL END AS reason_code FROM tasks WHERE user_id=$1 AND conversation_id=$2 AND id<>$3
       AND project_id IS NULL AND kind=$5
     ORDER BY created_at DESC,id DESC LIMIT $4
   `,[userId,conversationId,taskId,registration.limit,registration.targetKind]);

@@ -1,0 +1,113 @@
+import type {AuthPool} from "../auth/identity.js";
+import {GOOGLE_ISSUER} from "../auth/oidc.js";
+import {advanceHistoryMission} from "../missions/history.js";
+import {advanceChatAuditObjective} from "../missions/chat-audit-executor.js";
+import {internalObjectiveScopes} from "../missions/chat-audit-contract.js";
+import {objectives} from "../missions/planner.js";
+import {claimHistory,finishHistory} from "../routines/vigia.js";
+
+type Env=Record<string,string|undefined>;
+type Lane="CHAT"|"OBJECTIVE"|"HISTORY"|"ROUTINE";
+type WakeResult="EMPTY"|"PUBLISHED"|"REDELIVERY_POSSIBLE"|"DEFERRED"|"DISABLED";
+type Candidate={id:string;lane:Lane};
+const maxRounds=4;
+const maxCandidates=16;
+
+/** This is a rollout switch, not authorization for an effect. Exclude the
+ * isolated pilot even if its site has the production app environment name. */
+export function sharedCoreDispatchEnabled(appEnv:string,env:Env){
+  return appEnv==="production"&&env.AION_SHARED_CORE_DISPATCH_ENABLED==="1"&&
+    env.SITE_NAME!=="aion-f04-pilot"&&env.AION_F04_PRIVATE_PILOT_ENABLED===undefined&&
+    env.AION_F04_PILOT_SITE_ID===undefined&&env.AION_F04_PILOT_DATABASE_NAME===undefined;
+}
+
+/** Pick from the authoritative task/outbox tables. This advisory queue
+ * projection is not a claim: each exact-ID handler rechecks all of the
+ * underlying approval, scope, lease and version conditions. */
+export async function dispatchCoreTurn(input:{
+  pool:AuthPool;ownerSub:string;env:Env;publishChat?:(id:string)=>Promise<WakeResult>;
+}) {
+  const {pool,ownerSub,env,publishChat}=input;
+  const useLocal=env.AION_ROUTINE_SWEEP_ENABLED==="1";
+  const {rows}=await pool.query<Candidate>(`
+    WITH eligible AS (
+      SELECT t.id,t.priority,t.last_served_at,t.deadline_at,t.created_at,
+        greatest(t.available_at,coalesce(t.eligible_wait_since,t.created_at),
+                 coalesce(t.last_served_at,t.created_at)) AS waiting_since,
+        CASE
+          WHEN $3 AND t.kind='CHAT' AND t.status='QUEUED' AND t.lease_owner IS NULL
+            AND NOT EXISTS (SELECT 1 FROM tasks active WHERE active.user_id=t.user_id
+              AND active.kind='CHAT' AND active.status IN ('RUNNING','RECONCILING'))
+            AND EXISTS (SELECT 1 FROM outbox b WHERE b.user_id=t.user_id AND b.aggregate_id=t.id
+                AND b.event_type IN ('CHAT_ACCEPTED','CHAT_WAKE') AND b.published_at IS NULL
+                AND b.available_at<=statement_timestamp()
+                AND (b.claimed_until IS NULL OR b.claimed_until<=statement_timestamp())
+                AND t.version::text=CASE WHEN b.event_type='CHAT_ACCEPTED' THEN '1' ELSE b.payload->>'expectedVersion' END)
+            THEN 'CHAT'
+          WHEN $4 AND t.kind='MISSION' AND t.status='QUEUED' AND t.lease_owner IS NULL
+            AND t.authorized_scope=ANY($7::jsonb[]) AND t.conversation_id IS NOT NULL
+            THEN 'OBJECTIVE'
+          WHEN $5 AND t.kind='MISSION' AND t.status IN ('QUEUED','RUNNING') AND t.lease_owner IS NULL
+            AND t.objective=ANY($8::text[])
+            AND EXISTS (SELECT 1 FROM routines r WHERE r.user_id=t.user_id AND r.project_id IS NULL
+              AND r.budget_microusd=0 AND t.authorized_scope=jsonb_build_object('read',true,'routineId',r.id::text))
+            THEN 'HISTORY'
+          WHEN $6 AND t.kind='ROUTINE_OCCURRENCE' AND t.result_ref IS NULL AND
+            (t.status='QUEUED' OR (t.status='RUNNING' AND t.lease_until<=statement_timestamp() AND t.lease_owner LIKE 'vigia:%'))
+            AND EXISTS (SELECT 1 FROM occurrences o JOIN outbox b ON b.user_id=o.user_id
+              AND b.event_key=o.occurrence_key AND b.aggregate_id=o.task_id
+              WHERE o.user_id=t.user_id AND o.task_id=t.id AND o.status=t.status
+                AND o.occurrence_kind IN ('SCHEDULED','MANUAL') AND o.scheduled_for<=statement_timestamp()
+                AND b.event_type='ROUTINE_OCCURRENCE_QUEUED' AND b.published_at IS NULL AND b.available_at<=statement_timestamp())
+            THEN 'ROUTINE'
+        END AS lane
+      FROM tasks t JOIN users u ON u.id=t.user_id JOIN system_controls c ON c.user_id=u.id AND c.dispatch_enabled
+      WHERE u.status='ACTIVE' AND u.google_issuer=$1 AND u.google_sub=$2 AND t.project_id IS NULL
+        AND t.cancel_requested_at IS NULL AND t.pause_requested_at IS NULL AND t.available_at<=statement_timestamp()
+        AND t.status IN ('QUEUED','RUNNING')
+    ), ranked AS (
+      SELECT *, row_number() OVER(PARTITION BY lane ORDER BY
+        CASE WHEN waiting_since<=statement_timestamp()-interval '60 seconds' THEN 0 ELSE 1 END,
+        CASE WHEN waiting_since<=statement_timestamp()-interval '60 seconds' THEN waiting_since END,
+        CASE WHEN deadline_at<=statement_timestamp()+interval '5 seconds' THEN 0 ELSE 1 END,
+        priority,deadline_at NULLS LAST,last_served_at NULLS FIRST,created_at,id) AS lane_rank
+      FROM eligible WHERE lane IS NOT NULL
+    )
+    SELECT id,lane FROM ranked WHERE lane_rank<=4
+    ORDER BY CASE WHEN waiting_since<=statement_timestamp()-interval '60 seconds' THEN 0 ELSE 1 END,
+      CASE WHEN waiting_since<=statement_timestamp()-interval '60 seconds' THEN waiting_since END,
+      CASE WHEN deadline_at<=statement_timestamp()+interval '5 seconds' THEN 0 ELSE 1 END,
+      priority,deadline_at NULLS LAST,last_served_at NULLS FIRST,created_at,id LIMIT $9
+  `,[GOOGLE_ISSUER,ownerSub,!!publishChat,
+    useLocal&&env.AION_OBJECTIVE_MISSIONS_ENABLED==="1",
+    useLocal&&env.AION_HISTORY_MISSIONS_ENABLED==="1",
+    useLocal&&env.AION_ROUTINE_WORKER_ENABLED==="1",
+    internalObjectiveScopes.map(scope=>JSON.stringify(scope)),objectives,maxCandidates]);
+  let advanced=0,failed=0,wake:WakeResult="EMPTY",attemptedChat=false;
+  for(const row of rows){
+    if(advanced>=maxRounds)break;
+    try{
+      switch(row.lane){
+        case "CHAT":
+          if(!publishChat||attemptedChat)break;
+          wake=await publishChat(row.id);
+          if(wake!=="EMPTY"){attemptedChat=true;if(wake!=="DEFERRED"&&wake!=="DISABLED")advanced++;}
+          break;
+        case "OBJECTIVE":
+          if(await advanceChatAuditObjective(pool,ownerSub,row.id))advanced++;
+          break;
+        case "HISTORY":
+          if(await advanceHistoryMission(pool,ownerSub,row.id))advanced++;
+          break;
+        case "ROUTINE":{
+          const claimed=await claimHistory(pool,ownerSub,row.id);
+          if(!claimed)break;
+          if(claimed.next==="RUNNING")await finishHistory(pool,ownerSub,claimed);
+          advanced++;
+          break;
+        }
+      }
+    }catch{failed++;}
+  }
+  return {advanced,failed,wake};
+}

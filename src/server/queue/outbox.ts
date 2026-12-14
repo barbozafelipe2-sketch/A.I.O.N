@@ -13,7 +13,7 @@ async function tx<T>(pool:AuthPool,fn:(db:AuthClient)=>Promise<T>):Promise<T>{
  */
 export class ChatOutbox{
   constructor(private readonly pool:AuthPool,private readonly environment:Wake["environment"]){}
-  async claim(userId:string):Promise<Claim|null>{
+  async claim(userId:string,selectedTaskId?:string):Promise<Claim|null>{
     return tx(this.pool,async db=>{
       const {rows:[row]}=await db.query<{id:string;event_key:string;aggregate_id:string;version:number;claim_until:string}>(`
         WITH recent_chat_steps AS (
@@ -30,6 +30,7 @@ export class ChatOutbox{
             AND t.kind='CHAT' AND t.status='QUEUED' AND t.available_at<=clock_timestamp()
             AND t.version=CASE WHEN o.event_type='CHAT_ACCEPTED' THEN 1 ELSE (o.payload->>'expectedVersion')::int END
             AND t.cancel_requested_at IS NULL AND t.pause_requested_at IS NULL
+            ${selectedTaskId===undefined?"":"AND t.id=$2"}
           ORDER BY CASE
              WHEN t.deadline_at<=clock_timestamp()+interval '5 seconds' THEN 0
              WHEN (SELECT continuation_turn FROM turn_policy) AND o.event_type='CHAT_WAKE'
@@ -41,7 +42,7 @@ export class ChatOutbox{
         UPDATE outbox o SET claimed_until=clock_timestamp()+interval '30 seconds',delivery_count=delivery_count+1
         FROM candidate c WHERE o.id=c.id
         RETURNING o.id,o.event_key,o.aggregate_id,c.version,o.claimed_until::text AS claim_until
-      `,[userId]);
+      `,selectedTaskId===undefined?[userId]:[userId,selectedTaskId]);
       if(!row)return null;
       return {id:row.id,userId,eventKey:row.event_key,claimUntil:row.claim_until,
         wake:{schemaVersion:1,eventId:row.id,taskId:row.aggregate_id,expectedVersion:row.version,environment:this.environment}};
@@ -55,8 +56,8 @@ export class ChatOutbox{
     `,[claim.id,claim.userId,claim.eventKey,claim.claimUntil]);
     return rows.length===1;
   }
-  async publishOne(userId:string,send:(wake:Wake)=>Promise<{accepted:boolean}>){
-    const claim=await this.claim(userId);if(!claim)return "EMPTY" as const;
+  async publishOne(userId:string,send:(wake:Wake)=>Promise<{accepted:boolean}>,selectedTaskId?:string){
+    const claim=await this.claim(userId,selectedTaskId);if(!claim)return "EMPTY" as const;
     try{
       const result=await send(claim.wake);
       if(!result.accepted)throw Error("WAKE_NOT_ACCEPTED");

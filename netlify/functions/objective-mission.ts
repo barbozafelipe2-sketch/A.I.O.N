@@ -18,6 +18,13 @@ export default safeHandler(base,async req=>{
   const {rt,principal,session}=auth.authed;
   if(!rt.authPool||!rt.config.sessionSecret)return deny(503,"MISSION_STORAGE_UNAVAILABLE");
   if(url.search)return deny(400,"INVALID_QUERY");
+  if(req.method==="GET"&&url.pathname===base){
+    return ok({objectives:internalObjectiveNames.map(objective=>{
+      const entry=internalObjectiveDefinitions[objective];
+      return {objective,title:entry.title,description:entry.description,
+        requiresApproval:true,externalEffects:false,estimatedCostMicrousd:0};
+    })},id);
+  }
   if(req.method==="GET"&&url.pathname.startsWith(base+"/")){
     const target=z.string().uuid().safeParse(url.pathname.slice(base.length+1));
     if(!target.success)return deny(404,"NOT_FOUND");

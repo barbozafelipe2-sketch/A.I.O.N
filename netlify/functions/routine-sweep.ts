@@ -1,3 +1,4 @@
+import {sharedCoreDispatchEnabled} from "../../src/server/queue/core-dispatch.js";
 import {runMaintenanceLanes,type MaintenanceLane} from "../../src/server/queue/maintenance-lanes.js";
 import {deliverDailyBriefing} from "../../src/server/operations/daily-briefing-delivery.js";
 import {privateRoutinePilotReady} from "../../src/server/routines/private-pilot.js";
@@ -28,11 +29,12 @@ export default async function routineSweep(){
   if(!authPool || !config.ownerGoogleSub) throw Error("ROUTINE_STORAGE_UNAVAILABLE");
   const ownerSub=config.ownerGoogleSub;
   const now=Date.now();
+  const shared=sharedCoreDispatchEnabled(config.appEnv,process.env);
   const lanes:MaintenanceLane[]=[{
     id:"ROUTINES",
     run:async()=>{await runLocalTick(authPool,ownerSub,{
-      routines:process.env.AION_ROUTINE_WORKER_ENABLED==="1",
-      missions:process.env.AION_HISTORY_MISSIONS_ENABLED==="1"
+      routines:!shared&&process.env.AION_ROUTINE_WORKER_ENABLED==="1",
+      missions:!shared&&process.env.AION_HISTORY_MISSIONS_ENABLED==="1"
     });}
   }];
   if(process.env.AION_DAILY_BRIEFING_ENABLED==="1")lanes.push({
@@ -44,13 +46,19 @@ export default async function routineSweep(){
       await consumeChatExport(authPool,ownerSub);
     }
   });
-  if(process.env.AION_OBJECTIVE_MISSIONS_ENABLED==="1")lanes.push({
+  if(!shared&&process.env.AION_OBJECTIVE_MISSIONS_ENABLED==="1")lanes.push({
     id:"OBJECTIVES",run:async()=>{await advanceChatAuditObjective(authPool,ownerSub);}
   });
   if(process.env.AION_HOSTED_CHAT_RECOVERY_ENABLED==="1")lanes.push({
     id:"CHAT_RECOVERY",run:async()=>{
       const {recoverHostedChat}=await import("../../src/server/queue/hosted-queue.js");
-      if(await recoverHostedChat(rt)==="RECOVERY_PARTIAL")throw Error("HOSTED_CHAT_RECOVERY_PARTIAL");
+      if(await recoverHostedChat(rt,process.env,!shared)==="RECOVERY_PARTIAL")throw Error("HOSTED_CHAT_RECOVERY_PARTIAL");
+    }
+  });
+  if(shared)lanes.push({
+    id:"CORE_DISPATCH",run:async()=>{
+      const {runHostedCoreTurn}=await import("../../src/server/queue/hosted-queue.js");
+      if((await runHostedCoreTurn(rt))?.failed)throw Error("CORE_DISPATCH_PARTIAL");
     }
   });
   await runMaintenanceLanes(lanes,now);

@@ -12,7 +12,7 @@ import {parkBudget} from "./pre-effect-recovery.js";
 import type {OpenText} from "../chat/context.js";
 import {prepareExecutionContext,readInternalNode,validChunkSummary,type OpenRange} from "../chat/chunk-context.js";
 import {commitInlineSegment} from "../chat/segments.js";
-import {acceptsChatReadTool,chatReadTools,executeChatReadTool,readChatToolContext} from "../chat/read-tools.js";
+import {selectChatReadTool,chatReadCatalogVersion,chatReadTools,executeChatReadTool,readChatToolContext} from "../chat/read-tools.js";
 
 export const wakeSchema=z.object({schemaVersion:z.literal(1),eventId:z.string().uuid(),taskId:z.string().uuid(),
   expectedVersion:z.number().int().positive(),environment:z.enum(["test","staging","production"])}).strict();
@@ -98,7 +98,7 @@ export class ChatExecutor{
       if(reason?.reason_code==="PRE_EFFECT_RESUME"){
         if(!resume)return null;
         const {rows:[s]}=await db.query<{fence:number}>("UPDATE steps SET status='RUNNING',lease_owner=$3,lease_until=clock_timestamp()+interval '180 seconds',fence=fence+1,version=version+1 WHERE user_id=$1 AND id=$2 RETURNING fence",[userId,resume.step_id,worker]);
-        const {rows:[t]}=await db.query<{fence:number;version:number}>("UPDATE tasks SET status='RUNNING',reason_code=NULL,lease_owner=$3,lease_until=clock_timestamp()+interval '180 seconds',fence=fence+1,version=version+1 WHERE user_id=$1 AND id=$2 RETURNING fence,version",[userId,task.id,worker]);
+        const {rows:[t]}=await db.query<{fence:number;version:number}>("UPDATE tasks SET status='RUNNING',reason_code=NULL,last_served_at=clock_timestamp(),lease_owner=$3,lease_until=clock_timestamp()+interval '180 seconds',fence=fence+1,version=version+1 WHERE user_id=$1 AND id=$2 RETURNING fence,version",[userId,task.id,worker]);
         if(!s||!t)throw Error("RESUME_CLAIM_FAILED");
         await appendConversationEvent(db,{userId,conversationId:scope.conversation_id,eventType:"TASK_RUNNING",entityId:task.id,entityVersion:t.version});
         return {userId,conversationId:scope.conversation_id,taskId:task.id,sourceId:task.source_message_id,stepId:resume.step_id,planId:resume.plan_id,operationId:resume.operation_id,taskFence:t.fence,stepFence:s.fence,worker,eventKey:task.event_key,text:task.content_text,contentRef:task.content_ref,sourceSeq:task.seq,historyBeforeSeq:task.history_before,planVersion:resume.version_no,resultRef:task.result_ref,hasToolReceipt:task.tool_result===true,epoch:control.control_epoch};
@@ -122,7 +122,7 @@ export class ChatExecutor{
       `,[userId,task.id,s.id,sha(JSON.stringify([task.content_text,task.content_ref,this.cfg.slotVersion,this.cfg.outputBudget])),"chat:"+task.id+":"+planVersion]);
       if(!op)throw Error("OPERATION_MISSING");
       const {rows:[t]}=await db.query<{fence:number;version:number}>(`
-        UPDATE tasks SET status='RUNNING',active_plan_version=$4,lease_owner=$3,lease_until=clock_timestamp()+interval '180 seconds',
+        UPDATE tasks SET status='RUNNING',active_plan_version=$4,last_served_at=clock_timestamp(),lease_owner=$3,lease_until=clock_timestamp()+interval '180 seconds',
           fence=fence+1,version=version+1,updated_at=clock_timestamp() WHERE user_id=$1 AND id=$2 RETURNING fence,version
       `,[userId,task.id,worker,planVersion]);
       if(!t)throw Error("TASK_MISSING");
@@ -177,7 +177,7 @@ export class ChatExecutor{
       const tools=offered?chatReadTools:[];
       const messages:BrainStepInput["inputMessages"]=context.kind==="READY"?
         (toolResult?[...context.messages,{role:"TOOL",text:toolResult.text}]:context.messages):[];
-      const inputRef={...context.inputRef,...(offered?{chatReadToolsVersion:1}:{}),
+      const inputRef={...context.inputRef,...(offered?{chatReadToolsVersion:chatReadCatalogVersion}:{}),
         ...(toolResult?{toolResultHash:sha(toolResult.text)}:{})};
       const contextHash=context.kind==="READY"?(offered||toolResult?sha(JSON.stringify({messages,tools})):context.contextHash):null;
       await tx(this.pool,async db=>{
@@ -280,13 +280,14 @@ export class ChatExecutor{
         await appendConversationEvent(db,{userId,conversationId:scope.conversation_id,eventType:digest===null?"TASK_PARTIAL":"TASK_QUEUED",entityId:taskId,entityVersion:next.version});
         return digest===null?"PARTIAL" as const:"CONTINUE_QUEUED" as const;
       }
-      const scopeRecord=row.input_ref?z.object({chatReadToolsVersion:z.literal(1)}).passthrough().safeParse(JSON.parse(row.input_ref)):null;
-      if(this.cfg.internalReadTools===true&&this.cfg.allowDispatch?.()!==false&&scopeRecord?.success&&row.plan_version===1&&
-        task.result_ref===null&&!node&&acceptsChatReadTool(staged.result)){
+      const scopeRecord=row.input_ref?z.object({chatReadToolsVersion:z.union([z.literal(1),z.literal(chatReadCatalogVersion)])}).passthrough().safeParse(JSON.parse(row.input_ref)):null;
+      const requestedTool=scopeRecord?.success?selectChatReadTool(staged.result,scopeRecord.data.chatReadToolsVersion):null;
+      if(this.cfg.internalReadTools===true&&this.cfg.allowDispatch?.()!==false&&requestedTool&&row.plan_version===1&&
+        task.result_ref===null&&!node){
         const {rows:[control]}=await db.query<{id:string}>(
           "SELECT c.user_id AS id FROM system_controls c JOIN users u ON u.id=c.user_id AND u.status='ACTIVE' WHERE c.user_id=$1 AND c.dispatch_enabled", [userId]);
         if(!control)return "RECONCILING" as const;
-        const result=await executeChatReadTool(db,userId,taskId,scope.conversation_id);
+        const result=await executeChatReadTool(db,userId,taskId,scope.conversation_id,requestedTool);
         await db.query("UPDATE steps SET status='DONE',output_ref=$3,lease_owner=NULL,lease_until=NULL,version=version+1 WHERE user_id=$1 AND id=$2",
           [userId,proof.step_id,result]);
         const {rows:[next]}=await db.query<{version:number}>(

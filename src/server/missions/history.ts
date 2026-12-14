@@ -82,7 +82,7 @@ const snapshot=(goal:Objective)=>{
 }
 
 // One local SQL step per transaction. No work survives outside the row lock.
-export async function advanceHistoryMission(pool:AuthPool,sub:string){
+export async function advanceHistoryMission(pool:AuthPool,sub:string,selectedTaskId?:string){
   if(!sub.trim()) throw Error("OWNER_REQUIRED");
   return tx(pool,async db=>{
     const {rows:[job]}=await db.query<Job>(`SELECT t.id,t.objective,p.strategy,t.user_id,t.status,p.id AS plan,p.version_no AS n,r.id AS routine,t.fence
@@ -97,9 +97,10 @@ export async function advanceHistoryMission(pool:AuthPool,sub:string){
         AND t.authorized_scope=jsonb_build_object('read',true,'routineId',r.id::text)
         AND p.estimated_cost_microusd=0 AND p.version_no IN (1,2)
         AND p.planned_steps=CASE p.version_no WHEN 1 THEN CASE WHEN p.strategy='GROUPS_FIRST' THEN $7::jsonb ELSE $5::jsonb END ELSE $6::jsonb END
+        ${selectedTaskId===undefined?"":"AND t.id=$8"}
       ORDER BY t.last_served_at NULLS FIRST,t.created_at,t.id LIMIT 1
       FOR UPDATE OF t SKIP LOCKED FOR SHARE OF u,c,r,p SKIP LOCKED`,
-      [GOOGLE_ISSUER,sub,objectives,JSON.stringify(Object.fromEntries(objectives.map(o=>[o,criteriaFor(o)]))),JSON.stringify(graph(1).steps),JSON.stringify(graph(2).steps),JSON.stringify(graph(1,true).steps)]);
+      [GOOGLE_ISSUER,sub,objectives,JSON.stringify(Object.fromEntries(objectives.map(o=>[o,criteriaFor(o)]))),JSON.stringify(graph(1).steps),JSON.stringify(graph(2).steps),JSON.stringify(graph(1,true).steps),...(selectedTaskId===undefined?[]:[selectedTaskId])]);
     if(!job) return null;
     const {id:task,user_id:user,n}=job;
     const {rows}=await db.query<Step>(`SELECT s.id,s.step_key,s.status,e.safe_metadata AS output,

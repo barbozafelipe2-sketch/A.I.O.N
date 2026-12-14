@@ -16,7 +16,7 @@ const stamped=z.object({task:z.string().uuid(),plan:z.string().uuid(),snapshot:t
 type Job={id:string;conversation_id:string;user_id:string;plan:string;steps:unknown;acceptance:unknown;version:number;fence:number;expired:boolean};
 type Step={id:string;step_key:string;kind:string;status:string;deps:(string|null)[];evidence:unknown};
 
-export async function advanceChatAuditObjective(pool:AuthPool,ownerSub:string){
+export async function advanceChatAuditObjective(pool:AuthPool,ownerSub:string,selectedTaskId?:string){
   if(!ownerSub.trim())return false;
   const db=await pool.connect();
   try{
@@ -32,9 +32,10 @@ export async function advanceChatAuditObjective(pool:AuthPool,ownerSub:string){
       WHERE t.user_id=$1 AND t.kind='MISSION' AND t.project_id IS NULL AND t.authorized_scope=ANY($2::jsonb[])
         AND t.status='QUEUED' AND t.available_at<=clock_timestamp() AND t.lease_owner IS NULL
         AND t.cancel_requested_at IS NULL AND t.pause_requested_at IS NULL
+        ${selectedTaskId===undefined?"":"AND t.id=$3"}
       ORDER BY CASE WHEN coalesce(t.eligible_wait_since,t.created_at)<clock_timestamp()-interval '60 seconds' THEN 0 ELSE 1 END,
         t.last_served_at NULLS FIRST,t.priority,t.deadline_at NULLS LAST,t.created_at,t.id LIMIT 1
-    `,[owner.id,internalObjectiveScopes.map(scope=>JSON.stringify(scope))]);
+    `,[owner.id,internalObjectiveScopes.map(scope=>JSON.stringify(scope)),...(selectedTaskId===undefined?[]:[selectedTaskId])]);
     if(!candidate||!await lockConversation(db,owner.id,candidate.conversation_id)){await db.query("COMMIT");return false;}
     const registration=findInternalObjective(candidate.executor);
     if(!registration){await db.query("COMMIT");return false;}

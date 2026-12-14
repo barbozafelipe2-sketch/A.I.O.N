@@ -5,6 +5,7 @@ import {composePlatformExecutor,platformExecutorEnabled,paidExecutionEnabled} fr
 import {recoverExpiredChat} from "./outbox.js";
 import {resumePreEffect} from "./pre-effect-recovery.js";
 import {wakeSchema} from "./chat-executor.js";
+import {dispatchCoreTurn,sharedCoreDispatchEnabled} from "./core-dispatch.js";
 
 /** Re-open only the same version of a queued event after its transport
  * acknowledgement has aged out. A duplicate delivered event remains fenced. */
@@ -31,14 +32,28 @@ async function resolve(rt:Runtime,env:Record<string,string|undefined>){
 }
 /** Called after committed admission or from an explicit maintenance wake.
  * No idle polling, no provider call; a lost publication remains in SQL. */
-export async function publishHostedQueue(rt:Runtime,ownerId:string,env:Record<string,string|undefined>=process.env){
+async function publishChatWake(rt:Runtime,ownerId:string,env:Record<string,string|undefined>,taskId?:string){
   if(!paidExecutionEnabled(env))return "DISABLED";
   const services=await composePlatformExecutor(rt,ownerId,env);
   if(!services||!rt.authPool)return "DISABLED";
   const {rows:[state]}=await rt.authPool.query<{dispatch_enabled:boolean;busy:boolean}>(
     "SELECT c.dispatch_enabled,EXISTS(SELECT 1 FROM tasks t WHERE t.user_id=c.user_id AND t.kind='CHAT' AND t.status IN ('RUNNING','RECONCILING')) AS busy FROM system_controls c WHERE c.user_id=$1",[ownerId]);
   if(!state?.dispatch_enabled||state.busy)return "DEFERRED";
-  return services.outbox.publishOne(ownerId,services.send);
+  return services.outbox.publishOne(ownerId,services.send,taskId);
+}
+export async function publishHostedQueue(rt:Runtime,ownerId:string,env:Record<string,string|undefined>=process.env){
+  if(!sharedCoreDispatchEnabled(rt.config.appEnv,env))return publishChatWake(rt,ownerId,env);
+  const owner=await resolve(rt,env);
+  if(!owner||owner.ownerId!==ownerId||!paidExecutionEnabled(env))return "DISABLED";
+  const result=await dispatchCoreTurn({pool:owner.pool,ownerSub:rt.config.ownerGoogleSub!,env,
+    publishChat:id=>publishChatWake(rt,ownerId,env,id)});
+  return result.wake;
+}
+export async function runHostedCoreTurn(rt:Runtime,env:Record<string,string|undefined>=process.env){
+  if(!sharedCoreDispatchEnabled(rt.config.appEnv,env)||!rt.authPool||!rt.config.ownerGoogleSub)return null;
+  const svc=env.AION_HOSTED_CHAT_RECOVERY_ENABLED==="1"&&paidExecutionEnabled(env)?await resolve(rt,env):null;
+  return dispatchCoreTurn({pool:rt.authPool,ownerSub:rt.config.ownerGoogleSub,env,
+    ...(svc?{publishChat:(id:string)=>publishChatWake(rt,svc.ownerId,env,id)}:{})});
 }
 type Services=NonNullable<Awaited<ReturnType<typeof resolve>>>;
 type RecoveryServices=Pick<Services,"pool"|"ownerId"|"limits">&{executor:Pick<Services["executor"],"recover">};
@@ -68,12 +83,12 @@ export async function sweepHostedQueue(s:RecoveryServices,{resume,expire,redrive
 }
 /** Scheduled maintenance shares the same SQL outbox, claims, receipt recovery
  * and publisher as the SDK recovery event. It never calls the model itself. */
-export async function recoverHostedChat(rt:Runtime,env:Record<string,string|undefined>=process.env){
+export async function recoverHostedChat(rt:Runtime,env:Record<string,string|undefined>=process.env,publish=true){
   if(!platformExecutorEnabled(env))return "DISABLED";
   const s=await resolve(rt,env);
   if(!s)return "DISABLED";
   const recovered=await sweepHostedQueue(s);
-  const published=await publishHostedQueue(rt,s.ownerId,env);
+  const published=publish?await publishHostedQueue(rt,s.ownerId,env):"EMPTY";
   return recovered.failed?"RECOVERY_PARTIAL":published;
 }
 

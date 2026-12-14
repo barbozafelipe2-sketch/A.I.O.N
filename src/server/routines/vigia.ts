@@ -12,7 +12,7 @@ export type Claim={task:string;fence:number;token:string};
 
 // One durable transition per transaction. A claim stores its immutable input
 // checkpoint before yielding. Only a live fence may commit a local result.
-async function advance(pool:AuthPool,sub:string,claim?:Claim,condition=false,coalesced=false){
+async function advance(pool:AuthPool,sub:string,claim?:Claim,condition=false,coalesced=false,selectedTaskId?:string){
   if(!sub.trim()) throw Error("OWNER_REQUIRED");
   const db=await pool.connect();
   const stepKey=condition?"CONDITION":"COUNT";
@@ -53,11 +53,12 @@ async function advance(pool:AuthPool,sub:string,claim?:Claim,condition=false,coa
         AND t.authorized_scope='{"read":true}'::jsonb AND v.spec->>'budgetMicrousd'='0'
         AND (${claim ? "t.id=$6 AND t.status='RUNNING' AND t.fence=$7 AND t.lease_owner=$8 AND t.lease_until>clock_timestamp()"
           : "t.status='QUEUED' OR (t.status='RUNNING' AND t.lease_until<=clock_timestamp() AND t.lease_owner LIKE 'vigia:%')"})
+        ${!claim&&selectedTaskId!==undefined?"AND t.id=$6":""}
       ORDER BY t.priority,t.available_at,t.id LIMIT 1
       FOR UPDATE OF t,o,b SKIP LOCKED FOR SHARE OF u,c,v,a SKIP LOCKED`,
       [GOOGLE_ISSUER,sub,condition?"CONDITION":historyOperation,condition?conditionObjective:historyObjective,
         JSON.stringify([condition?conditionCriterion:historyCriterion]),
-        ...(claim?[claim.task,claim.fence,claim.token]:[])]);
+        ...(claim?[claim.task,claim.fence,claim.token]:selectedTaskId===undefined?[]:[selectedTaskId])]);
     if(!item){await db.query("ROLLBACK");return null;}
     const {owner,task,occ,event,status}=item;
     const fence=claim?item.fence:item.fence+1;
@@ -129,7 +130,7 @@ async function advance(pool:AuthPool,sub:string,claim?:Claim,condition=false,coa
       await db.query("UPDATE steps SET status=$2,output_ref=$3,version=version+1,updated_at=now() WHERE task_id=$1 AND step_key=$4",[task,next,result,stepKey]);
       await db.query("UPDATE outbox SET published_at=clock_timestamp(),delivery_count=delivery_count+1 WHERE id=$1",[event]);
     }
-    const saved=await db.query(`UPDATE tasks SET status=$2,fence=$3,lease_owner=$4,
+    const saved=await db.query(`UPDATE tasks SET status=$2,fence=$3,lease_owner=$4,last_served_at=clock_timestamp(),
       lease_until=CASE WHEN $2='RUNNING' THEN clock_timestamp()+interval '60 seconds' END,
       reason_code=$5,result_ref=$6,updated_at=clock_timestamp(),version=version+1,
       active_plan_version=CASE WHEN $2='RUNNING' THEN 1 ELSE active_plan_version END
@@ -183,7 +184,7 @@ async function exactCoalescedCoverage(db:AuthClient,item:Item){
 export const claimCoalescedHistory=(pool:AuthPool,sub:string)=>advance(pool,sub,undefined,false,true);
 export const finishCoalescedHistory=(pool:AuthPool,sub:string,claim:Claim)=>advance(pool,sub,claim,false,true);
 
-export const claimHistory=(pool:AuthPool,sub:string)=>advance(pool,sub);
+export const claimHistory=(pool:AuthPool,sub:string,selectedTaskId?:string)=>advance(pool,sub,undefined,false,false,selectedTaskId);
 export const finishHistory=(pool:AuthPool,sub:string,claim:Claim)=>advance(pool,sub,claim);
 // Deliberately excluded from runVigia and any hosted entry point until the
 // native admission and worker are jointly authorized for that environment.
