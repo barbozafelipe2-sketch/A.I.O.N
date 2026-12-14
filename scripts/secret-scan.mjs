@@ -56,7 +56,7 @@ function scanFile(path) {
   for (const match of text.matchAll(ASSIGNMENT)) {
     const value = match[1] ?? "";
     if (!ALLOWED_VALUE.test(value)) {
-      findings.push(`${rel}: suspicious assignment value for ${match[0].slice(0, 24)}…`);
+      findings.push(`${rel}: suspicious credential assignment`);
     }
   }
 }

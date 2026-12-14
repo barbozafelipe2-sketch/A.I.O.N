@@ -46,10 +46,15 @@ jobs:
         with:
           node-version: 24
           cache: npm
+      - name: Scan source for credential leaks
+        run: node scripts/secret-scan.mjs
       - run: npm ci
+      - name: Block candidates with high or critical production dependency findings
+        run: npm audit --omit=dev --audit-level=high
       - name: Seal exact candidate without deployment
         run: |
           npm run release:candidate | tee "$RUNNER_TEMP/phase10/build.log"
+          node scripts/secret-scan.mjs
           cp dist/aion-release.json "$RUNNER_TEMP/phase10/"
           sha256sum "$RUNNER_TEMP/phase10/"*.json > "$RUNNER_TEMP/phase10/evidence.sha256"
       - name: Confirm main did not advance during build

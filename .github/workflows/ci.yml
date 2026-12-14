@@ -19,6 +19,8 @@ jobs:
         with:
           node-version: 24
           cache: npm
+      - name: Scan source for credential leaks
+        run: node scripts/secret-scan.mjs
       - name: Install (frozen lockfile)
         run: npm ci
       - name: Lint
@@ -29,7 +31,7 @@ jobs:
         run: npm run test
       - name: Build
         run: npm run build
-      - name: SDK production dependency audit (report only; activation remains blocked)
+      - name: Production dependency findings (release gate runs separately)
         run: |
           npm audit --omit=dev --json > /tmp/aion-audit.json || true
           node -e 'const a=require("/tmp/aion-audit.json");console.log("AION_AUDIT "+JSON.stringify(a.metadata?.vulnerabilities??{unavailable:true}));console.log("AION_AUDIT_HIGH "+JSON.stringify(Object.entries(a.vulnerabilities??{}).filter(([,v])=>["high","critical"].includes(v.severity)).map(([name,v])=>({name,severity:v.severity,isDirect:v.isDirect}))))'
@@ -41,7 +43,7 @@ jobs:
           if grep -RIn 'fictional-client-secret' dist/ 2>/dev/null; then
             echo "::error::secret-shaped value leaked into the browser bundle"; exit 1
           fi
-          echo "secret scan clean"
+          node scripts/secret-scan.mjs
 
   migration-test:
     name: migration applies on empty Postgres
