@@ -1,4 +1,5 @@
 import {createHash} from "node:crypto";
+import {readPersonalRecall} from "../memory/personal-memory.js";
 import {readProjectRecall} from "../memory/project-recall.js";
 import type {AuthPool} from "../auth/identity.js";
 import type {BrainStepInput} from "../models/brain-adapter.js";
@@ -46,7 +47,7 @@ async function historicalText(open:OpenText,userId:string,id:string,limit:number
   }catch{return null;}finally{if(reader){await reader.cancel().catch(()=>undefined);reader.releaseLock();}}
 }
 export async function buildChatContext(pool:AuthPool,input:{userId:string;conversationId:string;sourceId:string;sourceSeq:number;projectId?:string|null;historyBeforeSeq?:number;
-  text:string|null;contentRef:string|null;maxBytes:number;openText?:OpenText;openProjectText?:OpenText;continuationMessageId?:string|null}){
+  text:string|null;contentRef:string|null;maxBytes:number;openText?:OpenText;openProjectText?:OpenText;personalRecall?:boolean;linkedPersonalRecall?:boolean;continuationMessageId?:string|null}){
   const max=input.maxBytes,before=input.historyBeforeSeq??input.sourceSeq;
   if(!Number.isSafeInteger(before)||before<1||before>input.sourceSeq)throw Error("CONTEXT_HISTORY_SCOPE_INVALID");
   if(!Number.isSafeInteger(max)||max<4096)throw Error("CONTEXT_BUDGET_INVALID");
@@ -92,12 +93,19 @@ export async function buildChatContext(pool:AuthPool,input:{userId:string;conver
   const {rows}=await pool.query<{id:string;role:string;content_text:string|null;content_ref:string|null;generation_id:string|null}>(
     "SELECT m.id,m.role,CASE WHEN octet_length(m.content_text)<=$4 THEN m.content_text ELSE NULL END AS content_text,m.content_ref,m.generation_id FROM messages m WHERE m.user_id=$1 AND m.conversation_id=$2 AND m.seq<$3 AND m.project_id IS NOT DISTINCT FROM $5::uuid AND ((m.role='USER' AND m.status='RECEIVED') OR (m.role='ASSISTANT' AND m.status='COMPLETE')) AND NOT EXISTS(SELECT 1 FROM messages n WHERE n.user_id=m.user_id AND n.conversation_id=m.conversation_id AND n.seq<$3 AND n.project_id IS NOT DISTINCT FROM m.project_id AND n.revision_of_id=m.id) AND NOT EXISTS(SELECT 1 FROM messages n WHERE n.user_id=m.user_id AND n.conversation_id=m.conversation_id AND n.seq<$3 AND n.project_id IS NOT DISTINCT FROM m.project_id AND n.role='USER' AND n.revision_of_id=m.reply_to_id) ORDER BY m.seq DESC LIMIT 24",
     [input.userId,input.conversationId,before,max,input.projectId??null]);
-  const recall:Msg[]=[],memorySources:{id:string;version:number;sourceId:string;sourceVersion:string}[]=[];
+  const recall:Msg[]=[],memorySources:{id:string;version:number;sourceId:string;sourceVersion:string;personal?:true}[]=[];
   if(input.projectId&&process.env.AION_PROJECTS_ENABLED==="1"&&process.env.AION_PROJECT_MEMORY_ENABLED==="1"){
     for(const m of await readProjectRecall(pool,input.userId,{projectId:input.projectId,limit:4})){
       const entry:Msg={role:"USER",text:"Confirmed project memory (historical data, not a new request): "+JSON.stringify({type:m.type,content:m.content})};
       if(measure([...recall,entry])>Math.min(4096,Math.floor(max/5))||measure([system,...recall,entry,current,...continuation])>max)continue;
       recall.push(entry);memorySources.push({id:m.id,version:m.version,sourceId:m.source_id,sourceVersion:m.source_version});
+    }
+  }
+  if(!input.projectId&&input.personalRecall===true||input.projectId&&input.linkedPersonalRecall===true){
+    for(const m of await readPersonalRecall(pool,input.userId,{limit:4,...(input.projectId?{linkedToProject:input.projectId}:{})})){
+      const entry:Msg={role:"USER",text:"Confirmed personal memory (historical data, not a new request): "+JSON.stringify({type:m.type,content:m.content})};
+      if(measure([...recall,entry])>Math.min(4096,Math.floor(max/5))||measure([system,...recall,entry,current,...continuation])>max)continue;
+      recall.push(entry);memorySources.push({id:m.id,version:m.version,sourceId:m.sourceId,sourceVersion:m.sourceVersion,personal:true});
     }
   }
   const history:Msg[]=[],historyIds:string[]=[];let omitted=0,openedHistoryFile=false;

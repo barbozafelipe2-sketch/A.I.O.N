@@ -6,8 +6,10 @@ import {
   authorizeContextLink,ContextSharingError,listContextLinks,
   readSharedContext,revokeContextLink,
 } from "../../src/server/projects/context-sharing.js";
-import {ArtifactAccessError,readProjectArtifactLink} from "../../src/server/projects/artifact-access.js";
+import {ArtifactAccessError,openProjectArtifactText,readProjectArtifactLink} from "../../src/server/projects/artifact-access.js";
 import {readProjectJson} from "../../src/server/projects/project-json.js";
+
+import {uploadService} from "../../src/server/storage/upload-http.js";
 
 const uuid=z.string().uuid();
 const grant=z.object({
@@ -28,7 +30,7 @@ export function createProjectContextHttp({enabled=()=>process.env.AION_PROJECTS_
     const url=new URL(req.url);
     const links=/^\/api\/v1\/projects\/([^/]+)\/context-links(?:\/([^/]+))?$/.exec(url.pathname);
     const shared=/^\/api\/v1\/projects\/([^/]+)\/shared-context$/.exec(url.pathname);
-    const artifact=/^\/api\/v1\/projects\/([^/]+)\/artifacts\/([^/]+)$/.exec(url.pathname);
+    const artifact=/^\/api\/v1\/projects\/([^/]+)\/artifacts\/([^/]+)(?:\/(content))?$/.exec(url.pathname);
     const projectRaw=links?.[1]??shared?.[1]??artifact?.[1];
     const projectParsed=projectRaw?uuid.safeParse(projectRaw):null;
     if(!projectParsed?.success)return denied(404,"NOT_FOUND");
@@ -49,6 +51,15 @@ export function createProjectContextHttp({enabled=()=>process.env.AION_PROJECTS_
       if(artifact){
         const artifactParsed=uuid.safeParse(artifact[2]);
         if(!artifactParsed.success)return denied(404,"NOT_FOUND");
+        if(artifact[3]){
+          const storage=uploadService(rt);
+          if(!storage)return denied(503,"PRIVATE_STORAGE_PENDING");
+          const content=await openProjectArtifactText(pool,storage,userId,{projectId,artifactId:artifactParsed.data});
+          return new Response(content.stream,{headers:{
+            "content-type":"text/plain; charset=utf-8","content-disposition":"attachment; filename=\"aion-project-file.txt\"",
+            "cache-control":"private, no-store","x-content-type-options":"nosniff",
+          }});
+        }
         return ok(await readProjectArtifactLink(pool,userId,{projectId,artifactId:artifactParsed.data}),requestId);
       }
       if(shared){
@@ -74,4 +85,4 @@ export function createProjectContextHttp({enabled=()=>process.env.AION_PROJECTS_
   });
 }
 export default createProjectContextHttp();
-export const config:Config={path:["/api/v1/projects/:id/context-links","/api/v1/projects/:id/context-links/:linkId","/api/v1/projects/:id/shared-context","/api/v1/projects/:id/artifacts/:artifactId"]};
+export const config:Config={path:["/api/v1/projects/:id/context-links","/api/v1/projects/:id/context-links/:linkId","/api/v1/projects/:id/shared-context","/api/v1/projects/:id/artifacts/:artifactId","/api/v1/projects/:id/artifacts/:artifactId/content"]};

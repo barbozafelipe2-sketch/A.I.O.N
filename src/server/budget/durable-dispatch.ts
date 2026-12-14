@@ -53,7 +53,7 @@ async function audit(db:AuthClient,ref:Ref,event:string,metadata:object){
  */
 export class DurableDispatch{
   constructor(private readonly pool:AuthPool,private readonly journal:Journal,private readonly searchHash?:string){}
-  async authorize(ref:Ref,lease:Lease,quote:number,pricingVersion:string):Promise<boolean>{
+  async authorize(ref:Ref,lease:Lease,quote:number,pricingVersion:string,guard?:(db:AuthClient)=>Promise<boolean>):Promise<boolean>{
     const intent=assertEvidence(await this.journal.getIntent(ref.operationId,ref.attemptNo),ref,"INTENT");
     if(intent.state!=="RECORDED"||intent.maxCostMicrousd!==quote||intent.metadata.pricingVersion!==pricingVersion)return false;
     return tx(this.pool,async db=>{
@@ -67,6 +67,7 @@ export class DurableDispatch{
         const {rows:[active]}=await db.query("SELECT id FROM projects WHERE user_id=$1 AND id=$2 AND status='ACTIVE' FOR SHARE",[ref.userId,scope.project_id]);
         if(!active)return false;
       }
+      if(guard&&!await guard(db))return false;
       const {r,a}=await reservation(db,ref);
       matchPrice(intent,r);
       if(r.status!=="HELD"||a.status!=="RESERVED"||a.dispatch_started_at!==null||a.dispatch_authorized_epoch!==control.control_epoch)return false;

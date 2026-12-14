@@ -254,9 +254,9 @@ export async function changePersonalMemory(
 /** Recall: only confirmed, live, in-window, NORMAL personal/experiential
  *  memories whose provenance message is still intact. */
 export async function readPersonalRecall(
-  pool: AuthPool,
+  pool: Pick<AuthPool,"query">,
   userId: string,
-  input: { limit?: number } = {},
+  input: { limit?: number; linkedToProject?:string; lock?:boolean } = {},
 ): Promise<PersonalMemory[]> {
   const limit = Math.min(50, Math.max(1, Math.floor(input.limit ?? 20)));
   const { rows } = await pool.query<MemoryRow>(
@@ -278,9 +278,13 @@ export async function readPersonalRecall(
          WHERE successor.user_id = mem.user_id
            AND successor.supersedes_id = mem.id
            AND successor.status IN ('ACTIVE', 'DELETED'))
+       AND ($3::uuid IS NULL OR EXISTS (
+         SELECT 1 FROM project_context_links l JOIN projects p ON p.id=l.project_id AND p.user_id=l.user_id AND p.status='ACTIVE'
+         WHERE l.user_id=mem.user_id AND l.project_id=$3 AND l.entity_type='MEMORY'
+           AND l.relation='SHARED_CONTEXT' AND l.entity_id=mem.id))
      ORDER BY mem.last_confirmed_at DESC, mem.created_at DESC
-     LIMIT $2`,
-    [userId, limit]);
+     LIMIT $2 ${input.lock?"FOR SHARE OF mem,src,msg":""}`,
+    [userId, limit,input.linkedToProject??null]);
   return rows.map(mapRow);
 }
 
