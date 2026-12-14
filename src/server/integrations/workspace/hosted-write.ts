@@ -1,19 +1,43 @@
 import {createHash,createHmac,randomUUID,timingSafeEqual} from "node:crypto";
 import {z} from "zod";
 import type {AuthPool} from "../../auth/identity.js";
-import {buildUrl,checked,requestJson,IntegrationReadError} from "../hosted-read.js";
+import {buildUrl,checked,requestJson,IntegrationReadError,executeGitHubIssueWrite} from "../hosted-read.js";
+import {buildSendMessageRequest,sendGmailMessage} from "./gmail.js";
+import {buildCreateEventRequest,createCalendarEvent} from "./calendar.js";
+import {canonicalInstant,type GoogleApiTransport} from "./google-api.js";
+import {buildCreateIssueRequest} from "../github/github.js";
 
 const id=z.string().regex(/^[A-Za-z0-9_-]{1,200}$/);
 const text=z.string().min(1).max(20000).refine(s=>!s.includes(String.fromCharCode(0)));
 const cell=z.union([z.string().max(4000),z.number().finite(),z.boolean()]);
 const cells=z.array(z.array(cell).min(1).max(26)).min(1).max(100)
   .refine(rows=>rows.every(row=>row.length===rows[0]!.length));
+const email=z.string().email().max(320);
+const gmailInput=z.object({to:z.union([email,z.array(email).min(1).max(50)]),cc:z.array(email).max(50).optional(),
+  subject:z.string().trim().min(1).max(998).refine(s=>!/[\u0000-\u001f\u007f]/.test(s)),text}).strict();
+const calendarInput=z.object({summary:z.string().trim().min(1).max(998),description:z.string().max(8192).optional(),
+  start:canonicalInstant,end:canonicalInstant}).strict().refine(x=>Date.parse(x.end)>Date.parse(x.start));
+const issueInput=z.object({title:z.string().trim().min(1).max(256),body:z.string().max(16384).optional(),
+  labels:z.array(z.string().min(1).max(64)).max(16).optional()}).strict();
 export const workspaceWriteInput=z.discriminatedUnion("action",[
   z.object({action:z.literal("drive.createText"),folderId:id,name:z.string().trim().min(1).max(120),text}).strict(),
   z.object({action:z.literal("docs.appendText"),fileId:id,text}).strict(),
   z.object({action:z.literal("sheets.appendRows"),fileId:id,range:z.string().min(1).max(200),values:cells}).strict(),
+  z.object({action:z.literal("gmail.send"),message:gmailInput}).strict(),
+  z.object({action:z.literal("calendar.create"),event:calendarInput}).strict(),
+  z.object({action:z.literal("github.createIssue"),repo:z.string().regex(/^[A-Za-z0-9_-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/).refine(s=>!s.endsWith("/.")&&!s.endsWith("/..")),issue:issueInput}).strict(),
 ]);
 export type WorkspaceWriteInput=z.infer<typeof workspaceWriteInput>;
+export function extendedMissionWrite(input:WorkspaceWriteInput){
+  return input.action==="gmail.send"||input.action==="calendar.create"||input.action==="github.createIssue";
+}
+export function missionWriteEnabled(input:WorkspaceWriteInput,env:Record<string,string|undefined>=process.env){
+  if(env.AION_INTEGRATION_WRITES_ENABLED!=="1"||env.AION_MISSION_WORKSPACE_ZERO_COST_HOMOLOGATED!=="1")return false;
+  if(input.action==="gmail.send")return env.AION_MISSION_GMAIL_WRITE_ENABLED==="1";
+  if(input.action==="calendar.create")return env.AION_MISSION_CALENDAR_WRITE_ENABLED==="1";
+  if(input.action==="github.createIssue")return env.AION_MISSION_GITHUB_WRITE_ENABLED==="1";
+  return true;
+}
 export type WriteScope={userId:string;sessionId:string;secret:string};
 export type WriteReceipt={state:"CONFIRMED";fileId:string;providerRef:string;responseHash:string};
 const route="POST /api/v1/integrations/write";
@@ -79,15 +103,52 @@ const fileType={folder:"application/vnd.google-apps.folder",docs:"application/vn
 function receipt(fileId:string,providerRef:string,body:unknown):WriteReceipt{
   return {state:"CONFIRMED",fileId,providerRef,responseHash:digest(JSON.stringify(body))};
 }
-export async function executeWorkspaceWrite(pool:AuthPool,scope:WriteScope,approval:{operationId:string;expires:number;signature:string;input:WorkspaceWriteInput},access:()=>Promise<string>,beforeEffect?:()=>Promise<boolean>){
+export async function executeWorkspaceWrite(pool:AuthPool,scope:WriteScope,approval:{operationId:string;expires:number;signature:string;input:WorkspaceWriteInput},access:()=>Promise<string>,beforeEffect?:()=>Promise<boolean>,env:Record<string,string|undefined>=process.env){
   if(!verifyWorkspaceWrite(scope,approval))throw new IntegrationReadError("DENIED");
   const {operationId,input}=approval;
+  if(extendedMissionWrite(input)&&(!beforeEffect||!missionWriteEnabled(input,env)))throw new IntegrationReadError("DENIED");
   // Claim checks the exact payload hash even for an existing operation ID.
   const claimed=await claim(pool,scope,operationId,input,approval.expires);
   if(claimed==="EXISTING")return writeStatus(pool,scope.userId,operationId);
   if(claimed!=="CLAIMED")throw new IntegrationReadError(claimed==="LIMIT"?"RATE_LIMIT":"DENIED");
   let dispatched=false;
   try{
+    if(input.action==="gmail.send"||input.action==="calendar.create"||input.action==="github.createIssue"){
+      // The extended routes are mission-only and retain the outer consumed
+      // approval/lease fence immediately before the single provider effect.
+      const guard=async()=>{
+        if(!missionWriteEnabled(input,env)||!beforeEffect||!await beforeEffect())throw new IntegrationReadError("DENIED");
+        const {rows:[allowed]}=await pool.query("SELECT 1 FROM system_controls c JOIN users u ON u.id=c.user_id AND u.status='ACTIVE' WHERE c.user_id=$1 AND c.dispatch_enabled AND clock_timestamp()<to_timestamp($2::float8/1000)",[scope.userId,approval.expires]);
+        if(!allowed)throw new IntegrationReadError("DENIED");
+        dispatched=true;
+      };
+      let result:WriteReceipt;
+      if(input.action==="github.createIssue"){
+        buildCreateIssueRequest(input.repo,input.issue);
+        const data=await executeGitHubIssueWrite(input.repo,input.issue,guard,env);
+        result={state:"CONFIRMED",fileId:String(data.number),providerRef:input.repo.toLowerCase()+"#"+data.number,responseHash:data.responseHash};
+      }else{
+        const isGmail=input.action==="gmail.send";
+        const request=isGmail?buildSendMessageRequest(input.message):buildCreateEventRequest(input.event);
+        const transport:GoogleApiTransport={async request(call){
+          if(call.service!==request.service||call.method!=="POST"||call.path!==request.path||JSON.stringify(call.body)!==JSON.stringify(request.body))throw new IntegrationReadError("DENIED");
+          const token=z.string().min(1).max(8192).parse(await access());
+          await guard();
+          return requestJson(buildUrl(isGmail?"https://gmail.googleapis.com":"https://www.googleapis.com",request.path,
+            isGmail?undefined:{sendUpdates:"none"}),{method:"POST",headers:{authorization:"Bearer "+token,accept:"application/json","content-type":"application/json"},body:JSON.stringify(request.body)});
+        }};
+        if(input.action==="gmail.send"){
+          const data=await sendGmailMessage(transport,input.message);
+          result={state:"CONFIRMED",fileId:id.parse(data.id),providerRef:data.threadId,responseHash:data.responseHash};
+        }else{
+          const data=await createCalendarEvent(transport,input.event);
+          if(data.status==="cancelled"||data.start!==input.event.start||data.end!==input.event.end||data.summary!==input.event.summary)throw new IntegrationReadError("INVALID_RESPONSE");
+          result={state:"CONFIRMED",fileId:id.parse(data.id),providerRef:"primary:"+data.id,responseHash:data.responseHash};
+        }
+      }
+      await finish(pool,scope.userId,operationId,"CONFIRMED",result);
+      return {state:"CONFIRMED",receipt:result};
+    }
     const target=input.action==="drive.createText"?input.folderId:input.fileId;
     const token=z.string().min(1).max(8192).parse(await access());
     const headers={authorization:"Bearer "+token,accept:"application/json"};

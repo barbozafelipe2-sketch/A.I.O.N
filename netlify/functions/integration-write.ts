@@ -4,7 +4,7 @@ import {verifyCsrfToken,hasRecentReauth} from "../../src/server/auth/session.js"
 import {fail,newRequestId,ok,requireSession,safeHandler} from "../../src/server/http/handler.js";
 import {grant,services,settings} from "../../src/server/integrations/workspace/oauth.js";
 import {integrationErrorCode} from "../../src/server/integrations/hosted-read.js";
-import {workspaceWriteInput,prepareWorkspaceWrite,executeWorkspaceWrite,writeStatus,driveReconcileInput,reconcileDriveCreate} from "../../src/server/integrations/workspace/hosted-write.js";
+import {workspaceWriteInput,extendedMissionWrite,prepareWorkspaceWrite,executeWorkspaceWrite,writeStatus,driveReconcileInput,reconcileDriveCreate} from "../../src/server/integrations/workspace/hosted-write.js";
 
 const path="/api/v1/integrations/write";
 const operationId=z.string().uuid().toLowerCase();
@@ -40,6 +40,7 @@ export default safeHandler(path,async req=>{
     return result?ok(result,rid,headers):deny(404,"NOT_FOUND");
   }
   if(process.env.AION_INTEGRATION_WRITES_ENABLED!=="1")return deny(503,"DISABLED");
+  if(extendedMissionWrite(data.input))return deny(403,"MISSION_APPROVAL_REQUIRED");
   const service=services.parse(data.input.action.split(".")[0]);
   const cfg=settings(service,appOrigin,oauthEncryptionKeys);if(!cfg)return deny(503,"DISABLED");
   if(data.command==="prepare")return ok(prepareWorkspaceWrite(scope,data.input),rid,headers);

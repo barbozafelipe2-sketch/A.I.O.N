@@ -5,7 +5,7 @@ import { GoogleApiError, canonicalInstant } from "./workspace/google-api.js";
 import { listGmailMessages,getGmailMessage } from "./workspace/gmail.js";
 import { listCalendarEvents } from "./workspace/calendar.js";
 import { listContacts,getContact } from "./workspace/contacts.js";
-import { listGitHubIssues,getGitHubPull,projectRepo,type GitHubTransport } from "./github/github.js";
+import { listGitHubIssues,getGitHubPull,projectRepo,createGitHubIssue,githubWriteAllowlistFromEnv,githubWriteAllowed,type GitHubTransport } from "./github/github.js";
 import type { OAuthService } from "./workspace/oauth.js";
 
 const tokenString=z.string().min(1).max(8192);
@@ -198,6 +198,28 @@ export async function executeGitHubRead(input:IntegrationReadInput,config:GitHub
   return z.object({total_count:z.number().int().nonnegative(),check_runs:z.array(z.object({id:z.number().int(),name:z.string().max(512),
     status:z.string().max(64),conclusion:z.string().max(64).nullable()})).max(100)}).parse(checked(await transport.request({
       method:"GET",path:prefix+"commits/"+input.sha+"/check-runs",query:{per_page:"100"}})));
+}
+
+/** Dedicated GitHub App token for one allowlisted repository and issue
+ * creation only. No broad token, repository mutation or retry on ambiguity. */
+export async function executeGitHubIssueWrite(repoName:string,issue:unknown,beforeEffect:()=>Promise<void>,env:Record<string,string|undefined>=process.env){
+  if(env.AION_MISSION_GITHUB_WRITE_ENABLED!=="1")throw new IntegrationReadError("DENIED");
+  const config=githubReadConfig(env),allowlist=githubWriteAllowlistFromEnv(env);
+  const repo=config?.repos.find(r=>r.name.toLowerCase()===repoName.toLowerCase());
+  if(!config||!repo||!githubWriteAllowed(allowlist,repoName))throw new IntegrationReadError("DENIED");
+  const requested={metadata:"read",issues:"write"};
+  const raw=checked(await requestJson(buildUrl(githubOrigin,"app/installations/"+config.installation+"/access_tokens"),{
+    method:"POST",headers:{...ghHeaders,authorization:"Bearer "+appJwt(config),"content-type":"application/json"},
+    body:JSON.stringify({repository_ids:[repo.id],permissions:requested})}));
+  const issued=z.object({token:tokenString,permissions:z.record(z.string()),repositories:z.array(z.object({id:z.number().int(),full_name:z.string()})).length(1)}).parse(raw);
+  if(issued.repositories[0]!.id!==repo.id||issued.repositories[0]!.full_name.toLowerCase()!==repo.name.toLowerCase()||
+    issued.permissions.issues!=="write"||issued.permissions.metadata!=="read"||Object.keys(issued.permissions).some(k=>!Object.hasOwn(requested,k)))throw new IntegrationReadError("DENIED");
+  const transport:GitHubTransport={async request(req){
+    if(req.method!=="POST"||req.path!=="repos/"+repo.name+"/issues"||req.query!==undefined)throw new IntegrationReadError("DENIED");
+    await beforeEffect();
+    return requestJson(buildUrl(githubOrigin,req.path),{method:"POST",headers:{...ghHeaders,authorization:"Bearer "+issued.token,"content-type":"application/json"},body:JSON.stringify(req.body)});
+  }};
+  return createGitHubIssue(transport,repo.name,issue,allowlist);
 }
 
 export function integrationErrorCode(error:unknown):IntegrationReadError["code"]{

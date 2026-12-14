@@ -39,7 +39,10 @@ export default safeHandler(base,async req=>{
     const toolGate=canQueue&&missionToolsEnabled();
     return ok({items,canQueue,runner:netlifyRunnerCapability,runnerOperator:operator?{repo:operator.repo,model:operator.model}:null,recentReauth:hasRecentReauth(session,Date.now()),
       tools:{artifact:toolGate&&process.env.AION_F07_ARTIFACTS_ENABLED==="1"&&Number(process.versions.node.split(".")[0])>=24,
-        docs:toolGate&&process.env.AION_INTEGRATION_WRITES_ENABLED==="1"&&process.env.AION_MISSION_WORKSPACE_ZERO_COST_HOMOLOGATED==="1"}},rid,{"cache-control":"private, no-store"});
+        docs:toolGate&&process.env.AION_INTEGRATION_WRITES_ENABLED==="1"&&process.env.AION_MISSION_WORKSPACE_ZERO_COST_HOMOLOGATED==="1",
+        gmail:toolGate&&process.env.AION_INTEGRATION_WRITES_ENABLED==="1"&&process.env.AION_MISSION_WORKSPACE_ZERO_COST_HOMOLOGATED==="1"&&process.env.AION_MISSION_GMAIL_WRITE_ENABLED==="1",
+        calendar:toolGate&&process.env.AION_INTEGRATION_WRITES_ENABLED==="1"&&process.env.AION_MISSION_WORKSPACE_ZERO_COST_HOMOLOGATED==="1"&&process.env.AION_MISSION_CALENDAR_WRITE_ENABLED==="1",
+        github:toolGate&&process.env.AION_INTEGRATION_WRITES_ENABLED==="1"&&process.env.AION_MISSION_WORKSPACE_ZERO_COST_HOMOLOGATED==="1"&&process.env.AION_MISSION_GITHUB_WRITE_ENABLED==="1"}},rid,{"cache-control":"private, no-store"});
   }
   if(req.method==="GET"&&target.success&&!match?.[2]){
     const view=await cognitiveMissionView(pool,user,target.data);

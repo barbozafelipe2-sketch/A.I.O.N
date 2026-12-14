@@ -9,8 +9,8 @@ import {PostgresControls} from "../budget/postgres-controls.js";
 import {DurableDispatch} from "../budget/durable-dispatch.js";
 import {netlifyIndependentJournal} from "../journal/blob-journal.js";
 import {produce,readPrivate,submission} from "../artifacts/delivery.js";
-import {executeWorkspaceWrite,prepareWorkspaceWrite} from "../integrations/workspace/hosted-write.js";
-import {grant,services,settings} from "../integrations/workspace/oauth.js";
+import {executeWorkspaceWrite,prepareWorkspaceWrite,missionWriteEnabled} from "../integrations/workspace/hosted-write.js";
+import {grant,oauthServices,settings} from "../integrations/workspace/oauth.js";
 import {netlifyRunnerUnavailable} from "../coding/netlify-runner.js";
 import {missionStepInput,missionToolReceipt,needsApproval,effectKind,toolParams,type PreparedTool,type MissionToolReceipt} from "./mission-tool-contract.js";
 
@@ -150,7 +150,7 @@ function preflight(p:PreparedTool,env:Record<string,string|undefined>){
     return 1; // no additional paid provider call; reserve minimum positive unit
   }
   if(p.spec.kind==="workspace_write"){
-    if(env.AION_INTEGRATION_WRITES_ENABLED!=="1"||env.AION_MISSION_WORKSPACE_ZERO_COST_HOMOLOGATED!=="1")throw Error("WORKSPACE_WRITE_DISABLED");
+    if(!missionWriteEnabled(p.spec.input,env))throw Error("WORKSPACE_WRITE_DISABLED");
     return workspaceMaxCost;
   }
   throw Error(netlifyRunnerUnavailable);
@@ -307,12 +307,14 @@ export async function executeMissionTool(rt:Runtime,user:string,wake:MissionTool
         if(!await authorize())throw Error("MISSION_TOOL_DENIED");
         const {sessionSecret,appOrigin,ownerGoogleSub,oauthEncryptionKeys}=rt.config;
         if(!sessionSecret||!ownerGoogleSub||!p.approval)throw Error("WORKSPACE_CONFIG");
-        const service=services.parse(p.spec.input.action.split(".")[0]),cfg=settings(service,appOrigin,oauthEncryptionKeys);
-        if(!cfg)throw Error("WORKSPACE_CONFIG");
+        const input=p.spec.input;
+        const service=input.action==="github.createIssue"?null:oauthServices.parse(input.action.split(".")[0]);
+        const cfg=service?settings(service,appOrigin,oauthEncryptionKeys):null;
+        if(service&&!cfg)throw Error("WORKSPACE_CONFIG");
         const writeScope={userId:user,sessionId:p.approval.sessionId,secret:sessionSecret};
         const consent=prepareWorkspaceWrite(writeScope,p.spec.input,Date.now(),p.operationId);
-        const oauth=grant(pool,user,ownerGoogleSub,p.approval.sessionId,sessionSecret,cfg);
-        const result=await executeWorkspaceWrite(pool,writeScope,consent,()=>oauth.access(),()=>live(pool,c,p,true));
+        const oauth=cfg?grant(pool,user,ownerGoogleSub,p.approval.sessionId,sessionSecret,cfg):null;
+        const result=await executeWorkspaceWrite(pool,writeScope,consent,()=>{if(!oauth)throw Error("WORKSPACE_CONFIG");return oauth.access("write");},()=>live(pool,c,p,true),env);
         if(result?.state!=="CONFIRMED"||!result.receipt)throw Error("WORKSPACE_RECEIPT_UNCONFIRMED");
         const confirmed=await verifyWorkspaceReceipt(pool,user,p);
         if(!confirmed||confirmed.responseHash!==result.receipt.responseHash||confirmed.fileId!==result.receipt.fileId||confirmed.providerRef!==result.receipt.providerRef)throw Error("WORKSPACE_RECEIPT_MISMATCH");

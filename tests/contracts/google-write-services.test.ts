@@ -107,3 +107,27 @@ describe("Image artifact verification (AION-006)",()=>{
     expect(()=>verifyImageBytes(entry(png,"png"),other)).toThrowError("INTEGRITY");
   });
 });
+
+import {workspaceWriteInput,missionWriteEnabled,extendedMissionWrite} from "../../src/server/integrations/workspace/hosted-write.js";
+import {missionTool,needsApproval} from "../../src/server/missions/mission-tool-contract.js";
+describe("extended mission write admission",()=>{
+  const gmail={action:"gmail.send",message:{to:"a@example.com",subject:"Hi",text:"body"}};
+  const calendar={action:"calendar.create",event:{summary:"Sync",start:"2026-12-20T14:00:00.000Z",end:"2026-12-20T15:00:00.000Z"}};
+  const github={action:"github.createIssue",repo:"owner/repo",issue:{title:"Bug"}};
+  const env={AION_INTEGRATION_WRITES_ENABLED:"1",AION_MISSION_WORKSPACE_ZERO_COST_HOMOLOGATED:"1"};
+  it.each([gmail,calendar,github])("requires explicit approval and fails closed by default",raw=>{
+    const input=workspaceWriteInput.parse(raw);
+    expect(extendedMissionWrite(input)).toBe(true);
+    expect(needsApproval(missionTool.parse({kind:"workspace_write",input}))).toBe(true);
+    expect(missionWriteEnabled(input,env)).toBe(false);
+  });
+  it("requires a separate homologation flag per service",()=>{
+    expect(missionWriteEnabled(workspaceWriteInput.parse(gmail),{...env,AION_MISSION_GMAIL_WRITE_ENABLED:"1"})).toBe(true);
+    expect(missionWriteEnabled(workspaceWriteInput.parse(calendar),{...env,AION_MISSION_GMAIL_WRITE_ENABLED:"1"})).toBe(false);
+  });
+  it("rejects invalid recipient, calendar invitees and repository traversal",()=>{
+    expect(workspaceWriteInput.safeParse({...gmail,message:{...gmail.message,to:"bad"}}).success).toBe(false);
+    expect(workspaceWriteInput.safeParse({...calendar,event:{...calendar.event,attendees:["a@example.com"]}}).success).toBe(false);
+    expect(workspaceWriteInput.safeParse({...github,repo:"owner/.."}).success).toBe(false);
+  });
+});
