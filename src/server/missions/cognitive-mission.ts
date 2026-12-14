@@ -1,5 +1,5 @@
 import {missionTools,missionStepInput,artifactDraft,needsApproval,type MissionTool,type PreparedTool} from "./mission-tool-contract.js";
-import {missionToolHash,verifiedMissionToolText} from "./mission-tool-runtime.js";
+import {missionApprovalHash,verifiedMissionToolText} from "./mission-tool-runtime.js";
 import {createHash,randomUUID} from "node:crypto";
 import {z} from "zod";
 import type {AuthPool,AuthClient} from "../auth/identity.js";
@@ -230,6 +230,6 @@ export async function cognitiveMissionView(pool:AuthPool,userId:string,id:string
   return {...h,steps:steps.map(({input_ref,...step})=>{
     if(step.kind!=="TOOL"||step.status!=="WAITING")return step;
     const p=inputSchema.parse(JSON.parse(input_ref)).prepared;
-    return p?{...step,approval:{required:needsApproval(p.spec),paramsHash:missionToolHash(p),input:p.spec}}:step;
+    return p?{...step,approval:{required:needsApproval(p.spec),operationId:p.operationId,paramsHash:missionApprovalHash(p),input:p.spec}}:step;
   })};
 }

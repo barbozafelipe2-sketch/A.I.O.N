@@ -3,7 +3,7 @@ import {missionTool,missionToolIds,resolveRegisteredTool,toolSchemaVersion,type 
 export {missionTool,type MissionTool};
 const uuid=z.string().uuid();
 export const missionTools=z.array(missionTool);
-export const toolApproval=z.object({sessionId:uuid,expiresAt:z.number().int().positive(),paramsHash:z.string().regex(/^[a-f0-9]{64}$/)}).strict();
+export const toolApproval=z.object({approvalId:uuid.optional(),sessionId:uuid,expiresAt:z.number().int().positive(),paramsHash:z.string().regex(/^[a-f0-9]{64}$/)}).strict();
 export const preparedTool=z.object({spec:missionTool,operationId:uuid,value:z.unknown().optional(),approval:toolApproval.optional()}).strict();
 export type PreparedTool=z.infer<typeof preparedTool>;
 export const missionStepInput=z.object({instruction:z.string().min(1).max(24000),childId:uuid.optional(),tool:missionTool.optional(),prepared:preparedTool.optional()}).strict();

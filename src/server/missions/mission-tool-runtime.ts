@@ -1,3 +1,4 @@
+import {paramsHash as canonicalParamsHash} from "../security/approvals.js";
 import {dispatchRegisteredTool,toolSchemaVersion} from "../queue/tool-registry.js";
 import {createHash,randomUUID} from "node:crypto";
 import {z} from "zod";
@@ -15,6 +16,10 @@ import {missionStepInput,missionToolReceipt,needsApproval,effectKind,toolParams,
 const scope=JSON.stringify({objectiveExecutor:"COGNITIVE_MISSION_V1",effect:"NONE"});
 const hash=(s:string)=>createHash("sha256").update(s,"utf8").digest("hex");
 export const missionToolHash=(p:PreparedTool)=>hash(JSON.stringify(toolParams(p)));
+export const missionApprovalHash=(p:PreparedTool)=>canonicalParamsHash(toolParams(p));
+const approvalAction=(p:PreparedTool)=>effectKind(p.spec)+":v1";
+const approvalResource=(step:string,session:string)=>JSON.stringify({stepId:step,sessionId:session});
+const workspaceMaxCost=1;
 export const missionToolsEnabled=(env:Record<string,string|undefined>=process.env)=>env.AION_MISSION_TOOLS_ENABLED==="1";
 const pricingVersion="mission-tool-v1";
 const workerPrefix="aion-mission-tool-";
@@ -29,14 +34,34 @@ async function event(db:AuthClient,user:string,task:string,from:string,to:string
   await db.query("INSERT INTO task_events(user_id,task_id,event_seq,event_type,from_status,to_status,actor_type,reason_code,evidence_ref) SELECT $1,$2,COALESCE(MAX(event_seq),0)+1,'MISSION_TRANSITION',$3,$4,'SYSTEM',$5,$6 FROM task_events WHERE user_id=$1 AND task_id=$2",[user,task,from,to,reason,ref]);
 }
 function prepared(raw:string){const v=missionStepInput.parse(JSON.parse(raw));if(!v.prepared||!v.tool||JSON.stringify(v.tool)!==JSON.stringify(v.prepared.spec))throw Error("MISSION_TOOL_SCOPE");return v.prepared;}
-async function approvalLive(db:Pick<AuthPool,"query">,user:string,p:PreparedTool){
+async function approvalLive(db:Pick<AuthPool,"query">,user:string,task:string,step:string,p:PreparedTool,consumed=false){
   if(!needsApproval(p.spec))return true;
   const a=p.approval;
-  if(!a||a.expiresAt<=Date.now()||a.paramsHash!==missionToolHash(p))return false;
-  const {rows}=await db.query("SELECT id FROM sessions WHERE user_id=$1 AND id=$2 AND revoked_at IS NULL AND expires_at>clock_timestamp()",[user,a.sessionId]);
+  if(!a||!a.approvalId||a.expiresAt<=Date.now()||a.paramsHash!==missionApprovalHash(p))return false;
+  const {rows}=await db.query(`SELECT a.id FROM approvals a
+    JOIN sessions s ON s.user_id=a.user_id AND s.id=$7 AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp()
+    WHERE a.id=$1 AND a.user_id=$2 AND a.task_id=$3 AND a.operation_id=$4 AND a.action=$5 AND a.params_hash=$6 AND a.resource=$8
+      AND a.status=$9 AND a.expires_at>clock_timestamp() AND a.max_dispatches=1
+      AND a.max_cost_microusd=$10 AND a.consumed_dispatches=CASE WHEN $9='CONSUMED' THEN 1 ELSE 0 END
+      AND ($9<>'CONSUMED' OR EXISTS(SELECT 1 FROM approval_dispatches d JOIN operations o ON o.id=d.operation_id AND o.user_id=a.user_id
+          WHERE d.approval_id=a.id AND d.operation_id=a.operation_id AND d.attempt_no=1 AND o.approval_id=a.id AND o.status='DISPATCHING'))
+  `,[a.approvalId,user,task,p.operationId,approvalAction(p),a.paramsHash,a.sessionId,approvalResource(step,a.sessionId),consumed?"CONSUMED":"APPROVED",workspaceMaxCost]);
   return rows.length===1;
 }
-export async function approveMissionTool(pool:AuthPool,user:string,task:string,step:string,paramsHash:string,sessionId:string,expiresAt:number){
+async function consumeMissionApproval(db:AuthClient,c:Row,p:PreparedTool,approvalId:string|null,attemptNo:number,quote:number){
+  if(!needsApproval(p.spec))return approvalId===null;
+  const a=p.approval;
+  if(!a?.approvalId||a.approvalId!==approvalId||attemptNo!==1||quote>workspaceMaxCost)return false;
+  const {rows:[consumed]}=await db.query(`UPDATE approvals SET status='CONSUMED',consumed_dispatches=1,consumed_cost_microusd=$8,consumed_at=clock_timestamp(),version=version+1
+    WHERE id=$1 AND user_id=$2 AND task_id=$3 AND operation_id=$4 AND action=$5 AND params_hash=$6 AND resource=$7
+      AND status='APPROVED' AND expires_at>clock_timestamp() AND max_dispatches=1 AND consumed_dispatches=0 AND consumed_cost_microusd=0
+      AND max_cost_microusd>=$8 RETURNING id
+  `,[approvalId,c.user_id,c.id,p.operationId,approvalAction(p),missionApprovalHash(p),approvalResource(c.step_id,a.sessionId),quote]);
+  if(!consumed)return false;
+  await db.query("INSERT INTO approval_dispatches(approval_id,operation_id,attempt_no,authorized_cost_microusd) VALUES($1,$2,$3,$4)",[approvalId,p.operationId,attemptNo,quote]);
+  return true;
+}
+export async function approveMissionTool(pool:AuthPool,user:string,task:string,step:string,paramsHash:string,sessionId:string,expiresAt:number,nonce:string,approvalId:string,decision:"approve"|"deny"){
   return tx(pool,async db=>{
     await db.query("SELECT user_id FROM system_controls WHERE user_id=$1 FOR UPDATE",[user]);
     const {rows:[row]}=await db.query<{input_ref:string}>(`
@@ -47,9 +72,22 @@ export async function approveMissionTool(pool:AuthPool,user:string,task:string,s
     `,[user,task,scope,step]);
     if(!row)return false;
     const input=missionStepInput.parse(JSON.parse(row.input_ref)),p=prepared(row.input_ref);
-    if(p.spec.kind==="runner"||!needsApproval(p.spec)||missionToolHash(p)!==paramsHash)return false;
-    const next={...p,approval:{sessionId,expiresAt,paramsHash}};
-    if(!await approvalLive(db,user,next))return false;
+    if(p.spec.kind!=="workspace_write"||missionApprovalHash(p)!==paramsHash||expiresAt<=Date.now())return false;
+    const resource=approvalResource(step,sessionId);
+    const {rows:[pending]}=await db.query(`INSERT INTO approvals(id,user_id,task_id,operation_id,action,resource,params_hash,max_cost_microusd,
+      max_dispatches,consumed_cost_microusd,nonce_hash,status,expires_at)
+      SELECT $1,$2,$3,$4,$5,$6,$7,$8,1,0,$9,'PENDING',to_timestamp($10::double precision/1000)
+      FROM sessions WHERE user_id=$2 AND id=$11 AND revoked_at IS NULL AND expires_at>clock_timestamp()
+      ON CONFLICT (nonce_hash) DO NOTHING RETURNING id`,[approvalId,user,task,p.operationId,approvalAction(p),resource,paramsHash,workspaceMaxCost,hash(nonce),expiresAt,sessionId]);
+    if(!pending)return false;
+    const {rows:[approved]}=await db.query("UPDATE approvals SET status=$3,approved_at=CASE WHEN $3='APPROVED' THEN clock_timestamp() ELSE NULL END,decided_by=$2,version=version+1 WHERE id=$1 AND version=1 AND status='PENDING' AND expires_at>clock_timestamp() RETURNING id",[approvalId,user,decision==="approve"?"APPROVED":"DENIED"]);
+    if(!approved)throw Error("MISSION_APPROVAL_EXPIRED");
+    if(decision==="deny"){
+      await db.query("UPDATE tasks SET status='BLOCKED',reason_code='MISSION_TOOL_OWNER_DENIED',version=version+1 WHERE user_id=$1 AND id=$2",[user,task]);
+      await event(db,user,task,"WAITING_APPROVAL","BLOCKED","MISSION_TOOL_OWNER_DENIED",p.operationId);
+      return true;
+    }
+    const next={...p,approval:{approvalId,sessionId,expiresAt,paramsHash}};
     await db.query("UPDATE steps SET input_ref=$3,version=version+1 WHERE user_id=$1 AND id=$2",[user,step,JSON.stringify({...input,prepared:next})]);
     await db.query("UPDATE tasks SET status='QUEUED',reason_code='MISSION_TOOL_APPROVED',version=version+1 WHERE user_id=$1 AND id=$2",[user,task]);
     await event(db,user,task,"WAITING_APPROVAL","QUEUED","MISSION_TOOL_APPROVED",p.operationId);
@@ -80,19 +118,19 @@ async function claim(pool:AuthPool,user:string,wake:MissionToolWake){
       await event(db,user,task,"QUEUED","BLOCKED",netlifyRunnerUnavailable,p.operationId);
       return null;
     }
-    if(!await approvalLive(db,user,p)){
+    if(!await approvalLive(db,user,task,row.step_id,p)){
       await db.query("UPDATE tasks SET status='WAITING_APPROVAL',reason_code='MISSION_TOOL_APPROVAL_EXPIRED',version=version+1 WHERE user_id=$1 AND id=$2",[user,task]);
       return null;
     }
     const worker=workerPrefix+randomUUID();
-    await db.query("INSERT INTO operations(id,user_id,task_id,step_id,tool_id,tool_version,params_hash,risk,status,correlation_key) VALUES($1,$2,$3,$4,$5,1,$6,$7,'PREPARED',$8)",[p.operationId,user,task,row.step_id,effectKind(p.spec),missionToolHash(p),needsApproval(p.spec)?"MEDIUM":"LOW","mission-tool:"+p.operationId]);
+    await db.query("INSERT INTO operations(id,user_id,task_id,step_id,tool_id,tool_version,params_hash,risk,status,correlation_key,approval_id) VALUES($1,$2,$3,$4,$5,1,$6,$7,'PREPARED',$8,$9)",[p.operationId,user,task,row.step_id,effectKind(p.spec),missionToolHash(p),needsApproval(p.spec)?"MEDIUM":"LOW","mission-tool:"+p.operationId,p.approval?.approvalId??null]);
     const {rows:[t]}=await db.query<{fence:number}>("UPDATE tasks SET status='RUNNING',lease_owner=$3,lease_until=clock_timestamp()+interval '240 seconds',fence=fence+1,version=version+1,last_served_at=clock_timestamp() WHERE user_id=$1 AND id=$2 RETURNING fence",[user,task,worker]);
     const {rows:[s]}=await db.query<{fence:number}>("UPDATE steps SET status='RUNNING',lease_owner=$3,lease_until=clock_timestamp()+interval '240 seconds',fence=fence+1,version=version+1 WHERE user_id=$1 AND id=$2 RETURNING fence",[user,row.step_id,worker]);
     if(!t||!s)throw Error("MISSION_TOOL_CLAIM_FAILED");
     return {...row,user_id:user,fence:t.fence,step_fence:s.fence,worker,epoch:control.control_epoch};
   });
 }
-async function live(db:Pick<AuthPool,"query">,c:Row,p:PreparedTool){
+async function live(db:Pick<AuthPool,"query">,c:Row,p:PreparedTool,consumed=false){
   const {rows:[row]}=await db.query<{input_ref:string}>(`
     SELECT s.input_ref FROM tasks t JOIN system_controls ctl ON ctl.user_id=t.user_id AND ctl.dispatch_enabled
     JOIN steps s ON s.user_id=t.user_id AND s.task_id=t.id AND s.id=$3
@@ -101,7 +139,7 @@ async function live(db:Pick<AuthPool,"query">,c:Row,p:PreparedTool){
       AND t.lease_owner=$5 AND s.lease_owner=$5 AND t.fence=$6 AND s.fence=$7 AND t.lease_until>clock_timestamp() AND s.lease_until>clock_timestamp()
       AND t.cancel_requested_at IS NULL AND t.pause_requested_at IS NULL AND ctl.control_epoch=$8
   `,[c.user_id,c.id,c.step_id,scope,c.worker,c.fence,c.step_fence,c.epoch]);
-  return !!row&&missionToolHash(prepared(row.input_ref))===missionToolHash(p)&&await approvalLive(db,c.user_id,p);
+  return !!row&&missionToolHash(prepared(row.input_ref))===missionToolHash(p)&&await approvalLive(db,c.user_id,c.id,c.step_id,p,consumed);
 }
 function preflight(p:PreparedTool,env:Record<string,string|undefined>){
   if(p.spec.kind==="artifact"){
@@ -111,7 +149,7 @@ function preflight(p:PreparedTool,env:Record<string,string|undefined>){
   }
   if(p.spec.kind==="workspace_write"){
     if(env.AION_INTEGRATION_WRITES_ENABLED!=="1"||env.AION_MISSION_WORKSPACE_ZERO_COST_HOMOLOGATED!=="1")throw Error("WORKSPACE_WRITE_DISABLED");
-    return 1;
+    return workspaceMaxCost;
   }
   throw Error(netlifyRunnerUnavailable);
 }
@@ -155,7 +193,7 @@ export async function executeMissionTool(rt:Runtime,user:string,wake:MissionTool
     await journal.appendIntent({operationId:p.operationId,attemptNo:1,maxCostMicrousd:quote,recordedAt:Date.now(),metadata:{reservationId,pricingVersion}});
     const authorize=async()=>{
       if(!missionToolsEnabled(env))return false;
-      authorized=await dispatch.authorize(ref,lease,quote,pricingVersion,db=>live(db,c,p));return authorized;
+      authorized=await dispatch.authorize(ref,lease,quote,pricingVersion,db=>live(db,c,p),(db,approvalId)=>consumeMissionApproval(db,c,p,approvalId,ref.attemptNo,quote));return authorized;
     };
     let value:unknown;const actualMicrousd=0;
     await dispatchRegisteredTool({toolId:tool.id,schemaVersion:toolSchemaVersion,args:p.spec},{userId:user,taskId:task,channel:"MISSION_STEP"},{
@@ -177,7 +215,7 @@ export async function executeMissionTool(rt:Runtime,user:string,wake:MissionTool
         const writeScope={userId:user,sessionId:p.approval.sessionId,secret:sessionSecret};
         const consent=prepareWorkspaceWrite(writeScope,p.spec.input,Date.now(),p.operationId);
         const oauth=grant(pool,user,ownerGoogleSub,p.approval.sessionId,sessionSecret,cfg);
-        const result=await executeWorkspaceWrite(pool,writeScope,consent,()=>oauth.access(),()=>live(pool,c,p));
+        const result=await executeWorkspaceWrite(pool,writeScope,consent,()=>oauth.access(),()=>live(pool,c,p,true));
         if(result?.state!=="CONFIRMED"||!result.receipt)throw Error("WORKSPACE_RECEIPT_UNCONFIRMED");
         value={operationId:consent.operationId,...result.receipt};
     }});
