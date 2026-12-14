@@ -226,6 +226,62 @@ describe("chained backup capsule (AION-005)", () => {
     expect(state).toEqual({ reserved: 1, commits: 0, aborts: 1 });
   });
 
+  it("a missing segment manifest is rejected before the target is reserved", async () => {
+    const archive = new MemoryArchive();
+    const service = createPrivateBackupCapsule(archive, KEY);
+    const slices = [
+      ...Array.from({ length: 16 }, (_, i) => ({ store: "POSTGRES" as const, ref: `pg-${i}`, bytes: mib(i + 1) })),
+      { store: "BLOBS" as const, ref: "blob-0", bytes: Buffer.from("tail") },
+      { store: "JOURNAL" as const, ref: "jr-0", bytes: Buffer.from("tail") },
+    ];
+    const captured = await service.captureChain(SCOPE, sourceOf(slices));
+    expect(captured.segmentCount).toBe(2);
+    // The whole second segment capsule (its sealed manifest) is gone:
+    // the root still names it, so the chain can never verify — the
+    // restore must fail during validation, before any target exists.
+    const segmentKey = [...archive.items.keys()].find((k) => k.endsWith("/segments/1/manifest"))!;
+    archive.items.delete(segmentKey);
+    const plan = { ...SCOPE, targetId: "isolated", chainSha256: captured.chainSha256, expiresMs: 9_000 };
+    const { target, state } = makeTarget();
+    await expect(service.restoreChain(plan, makePermit(), target, () => 2_000)).rejects.toThrow();
+    expect(state.reserved).toBe(0);
+  }, 60_000);
+
+  it("a missing chunk in a later segment is rejected before the target is reserved", async () => {
+    const archive = new MemoryArchive();
+    const service = createPrivateBackupCapsule(archive, KEY);
+    const slices = [
+      ...Array.from({ length: 16 }, (_, i) => ({ store: "POSTGRES" as const, ref: `pg-${i}`, bytes: mib(i + 1) })),
+      { store: "BLOBS" as const, ref: "blob-0", bytes: Buffer.from("tail") },
+      { store: "JOURNAL" as const, ref: "jr-0", bytes: Buffer.from("tail") },
+    ];
+    const captured = await service.captureChain(SCOPE, sourceOf(slices));
+    expect(captured.segmentCount).toBe(2);
+    const chunkKey = [...archive.items.keys()].find((k) => k.includes("/BLOBS/"))!;
+    archive.items.delete(chunkKey);
+    const plan = { ...SCOPE, targetId: "isolated", chainSha256: captured.chainSha256, expiresMs: 9_000 };
+    const { target, state } = makeTarget();
+    await expect(service.restoreChain(plan, makePermit(), target, () => 2_000)).rejects.toThrow();
+    expect(state.reserved).toBe(0);
+  }, 60_000);
+
+  it("a missing root manifest leaves no anchor and no restore is possible", async () => {
+    const archive = new MemoryArchive();
+    const service = createPrivateBackupCapsule(archive, KEY);
+    const slices = [
+      { store: "POSTGRES" as const, ref: "pg-0", bytes: Buffer.from("a") },
+      { store: "BLOBS" as const, ref: "blob-0", bytes: Buffer.from("b") },
+      { store: "JOURNAL" as const, ref: "jr-0", bytes: Buffer.from("c") },
+    ];
+    const captured = await service.captureChain(SCOPE, sourceOf(slices));
+    const rootKey = [...archive.items.keys()].find((k) => k.endsWith("/chain"))!;
+    archive.items.delete(rootKey);
+    const plan = { ...SCOPE, targetId: "isolated", chainSha256: captured.chainSha256, expiresMs: 9_000 };
+    const { target, state } = makeTarget();
+    await expect(service.restoreChain(plan, makePermit(), target, () => 2_000)).rejects.toThrow();
+    expect(state.reserved).toBe(0);
+  });
+
   it("the single-capsule restore also returns a clean reconciliation report", async () => {
     const archive = new MemoryArchive();
     const service = createPrivateBackupCapsule(archive, KEY);
