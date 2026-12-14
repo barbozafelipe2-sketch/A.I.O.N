@@ -1,0 +1,61 @@
+import type {Config} from "@netlify/functions";
+import {z} from "zod";
+import {newRequestId,requireSession,safeHandler,ok,fail} from "../../src/server/http/handler.js";
+import {verifyCsrfToken,hasRecentReauth} from "../../src/server/auth/session.js";
+import {grant,services,settings,path} from "../../src/server/integrations/workspace/oauth.js";
+import {exportSources,privateFolder} from "../../src/server/integrations/workspace/export.js";
+
+const command=z.union([
+  z.object({service:services,action:z.enum(["connect","revoke","folder"])}).strict(),
+  z.object({service:services,action:z.literal("export"),id:z.string().uuid().toLowerCase(),
+    folder:z.string().regex(/^[\w-]{10,200}$/),approve:z.literal(true)}).strict()
+]);
+export default safeHandler(path,async req=>{
+  const rid=newRequestId(),auth=await requireSession(req,rid);
+  if("response" in auth)return auth.response;
+  const {rt,session,principal}=auth.authed,user=principal.userId;
+  const pool=rt.authPool,{appOrigin,sessionSecret,ownerGoogleSub,oauthEncryptionKeys}=rt.config;
+  const headers={"cache-control":"private, no-store","referrer-policy":"no-referrer"};
+  const deny=(status:number,code:string)=>fail(status,code,"Google Workspace indisponível",false,rid);
+  if(!pool||!sessionSecret||!ownerGoogleSub)return deny(503,"DISABLED");
+  const configs=services.options.map(s=>settings(s,appOrigin,oauthEncryptionKeys)).filter(c=>c!==null);
+
+  const query=new URL(req.url).searchParams;
+  if(req.method==="GET"){
+    if(query.has("state")||query.has("code")||query.has("error")){
+      const state=query.get("state")??"",c=configs.find(x=>x.service===state.split(".")[0]);
+      let status="error";
+      try{
+        if(c&&hasRecentReauth(session,Date.now())){
+          await grant(pool,user,ownerGoogleSub,session.id,sessionSecret,c).finish(state,query.get("code")??"");
+          status="connected";
+        }
+      }catch{status="error";}
+      return new Response(null,{status:303,headers:{...headers,location:appOrigin+"/?workspace="+status}});
+    }
+    const {rows}=configs.length?await pool.query<{service:string}>(
+      "SELECT service FROM oauth_credentials WHERE user_id=$1 AND provider='google' AND subject=$2 AND revoked_at IS NULL",
+      [user,ownerGoogleSub]):{rows:[]};
+    return ok(await Promise.all(configs.map(async c=>({service:c.service,connected:rows.some(r=>r.service===c.service),
+      folder:await privateFolder(pool,user,c.service)}))),rid,headers);
+  }
+  if(req.method!=="POST")return deny(405,"METHOD_NOT_ALLOWED");
+  if(!verifyCsrfToken(sessionSecret,session.id,req.headers.get("x-csrf-token")))return deny(403,"CSRF_INVALID");
+  if(!hasRecentReauth(session,Date.now()))return deny(403,"REAUTH_REQUIRED");
+  if(req.headers.get("content-type")?.split(";")[0]!=="application/json"||
+    Number(req.headers.get("content-length"))>2048)return deny(400,"INVALID_INPUT");
+  const parsed=command.safeParse(await req.json().catch(()=>null));
+  if(!parsed.success)return deny(400,"INVALID_INPUT");
+  const input=parsed.data,c=configs.find(x=>x.service===input.service);
+  if(!c)return deny(503,"DISABLED");
+  const oauth=grant(pool,user,ownerGoogleSub,session.id,sessionSecret,c);
+  try{
+    if(input.action==="connect")return ok({url:await oauth.begin()},rid,headers);
+    if(input.action==="revoke"){await oauth.revoke();return ok({revoked:true},rid,headers);}
+    if(input.action==="folder")return ok({folder:await privateFolder(pool,user,c.service,await oauth.access())},rid,headers);
+    const folder=await privateFolder(pool,user,c.service);
+    if(input.action!=="export"||!folder||input.folder!==folder)return deny(409,"FOLDER_CHANGED");
+    return ok(await exportSources(pool,user,input.id,c.service,await oauth.access(),folder),rid,headers);
+  }catch(e){return deny(409,e instanceof Error&&e.message==="RECONNECT"?"RECONNECT":"CHECK_EXPORT");}
+});
+export const config:Config={path:"/api/v1/workspace"};

@@ -1,3 +1,4 @@
+import {Workspace} from "./Workspace.js";
 import {useState} from "react";
 
 type Proposal={id:string;query:string;expires:number;signature:string;maxMicros:number;model:string};
@@ -93,6 +94,7 @@ export function PublicSearch({csrfToken,files}:{csrfToken:string;files:boolean})
           <button type="button" onClick={()=>void run(()=>save("json"))}>Gerar JSON das fontes</button></>}
         {file&&<a className="underline" href={"/api/v1/artifacts/"+encodeURIComponent(file)+"/download"}>Baixar arquivo privado</a>}
       </div>}
+      <Workspace csrfToken={csrfToken} task={result?.id}/>
     </fieldset>
     <p role="status">{busy?"Processando…":notice}</p>
   </details>;
