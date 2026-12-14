@@ -13,7 +13,8 @@ export async function privateRoutinePilotReady(pool:PilotBinding,ownerGoogleSub:
   env:Environment=process.env){
   const site=env.SITE_ID;
   const expectedDatabase=env.AION_F04_PILOT_DATABASE_NAME;
-  if(env.AION_F04_PRIVATE_PILOT_ENABLED!=="1" ||
+  if(env.APP_ENV!=="staging" || env.AION_AUTH_DB_ENABLED!=="1" ||
+    env.AION_F04_PRIVATE_PILOT_ENABLED!=="1" ||
     env.AION_ROUTINE_SWEEP_ENABLED!=="1" || env.AION_ROUTINE_WORKER_ENABLED!=="1" ||
     !ownerGoogleSub?.trim() || !site || !uuid.test(site) || !env.SITE_NAME ||
     site===productionSite || env.SITE_NAME==="aion-agent" || site!==env.AION_F04_PILOT_SITE_ID ||
@@ -21,8 +22,14 @@ export async function privateRoutinePilotReady(pool:PilotBinding,ownerGoogleSub:
   try{
     // The marker is set on the disposable database only; a copied Functions
     // environment pointing at a normal database cannot activate this pilot.
+    // ALTER DATABASE RESET does not clear the GUC on a pooled connection.
+    // Require the live database-wide grant as well as the session value.
     const {rows:[binding]}=await pool.query(`SELECT current_database() AS db,
-      current_setting('aion.f04_pilot_site', true) AS pilot_site`);
+      current_setting('aion.f04_pilot_site', true) AS pilot_site
+      FROM pg_catalog.pg_db_role_setting s
+      JOIN pg_catalog.pg_database d ON d.oid=s.setdatabase
+      WHERE d.datname=current_database() AND s.setrole=0
+        AND ('aion.f04_pilot_site=' || current_setting('aion.f04_pilot_site', true))=ANY(s.setconfig)`);
     return binding?.db===expectedDatabase&&binding.pilot_site===site;
   }catch{return false;}
 }
