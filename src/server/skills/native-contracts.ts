@@ -264,18 +264,20 @@ type ProofEventRow = {
   first_at: Date | string | null; last_at: Date | string | null;
 };
 
-export async function readExecutionProof(db: AuthSql, userId: string, input: z.infer<typeof proofInput>) {
+export async function readExecutionProof(db: AuthSql, userId: string, input: z.infer<typeof proofInput>, accountOnly = false) {
   const { rows: [task] } = await db.query<ProofTaskRow>(`
     SELECT id, kind, status, version, reason_code, updated_at FROM tasks
-    WHERE user_id = $1 AND id = $2
-  `, [userId, input.taskId]);
-  const { rows: eventRows } = await db.query<ProofEventRow>(`
+    WHERE user_id = $1 AND id = $2 AND (NOT $3::boolean OR project_id IS NULL)
+  `, [userId, input.taskId, accountOnly]);
+  const { rows: eventRows } = !task && accountOnly ? {rows:[]} : await db.query<ProofEventRow>(`
     SELECT event_type, count(*)::int AS count,
            min(occurred_at) AS first_at, max(occurred_at) AS last_at
     FROM audit_events
     WHERE user_id = $1 AND correlation_id = $2
+      AND (NOT $3::boolean OR EXISTS (SELECT 1 FROM tasks
+        WHERE user_id = $1 AND id = $2::uuid AND project_id IS NULL))
     GROUP BY event_type ORDER BY event_type ASC
-  `, [userId, input.taskId]);
+  `, [userId, input.taskId, accountOnly]);
   const byType = eventRows.map(r => ({ eventType: r.event_type, count: r.count }));
   const firsts = eventRows.map(r => r.first_at).filter((v): v is Date | string => v !== null)
     .map(v => new Date(v)).sort((a, b) => a.getTime() - b.getTime());

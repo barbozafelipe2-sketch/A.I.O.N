@@ -218,7 +218,7 @@ export class ChatExecutor{
         (c.planVersion===1||c.hasToolReceipt)&&!readInternalNode(JSON.stringify(context.inputRef));
       const skillApproval=canOffer&&this.cfg.internalReadTools===true&&this.cfg.nativeSkills===true?await approvedTaskSkill(this.pool,c.userId):null;
       const scopedApprovals=canOffer&&this.cfg.internalReadTools===true&&this.cfg.nativeSkills===true&&!receipts.some(r=>isScopedChatSkill(r.toolId))?
-        await approvedScopedChatSkills(this.pool,c.userId):[];
+        await approvedScopedChatSkills(this.pool,c.userId,c.text,this.cfg.personalRecall===true):[];
       const offerExternal=canOffer&&requestedRead&&!requestReceipt&&!!this.cfg.externalReads;
       const tools=canOffer?[...(this.cfg.internalReadTools===true?(skillApproval?chatSkillTools:chatReadTools):[]),...scopedApprovals.map(g=>scopedSkillOffer(g.toolId)),...(offerExternal?[externalReadTool]:[])].filter(t=>!receipts.some(r=>r.toolId===t.toolId)):[];
       const offered=tools.length>0;
@@ -369,12 +369,12 @@ export class ChatExecutor{
         const consent=requestedTool===approvedExternalTool?await readExternalConsent(db,userId,taskId):null;
         const read=()=>executeChatReadTool(db,userId,taskId,scope.conversation_id,requestedTool,approval);
         const readScoped=()=>this.cfg.nativeSkills===true&&!scope.root_task_id?
-          executeScopedChatSkill(db,userId,taskId,scope.conversation_id,requestedTool,scopeRecord.data.scopedSkillApprovals?.find(g=>g.toolId===requestedTool)):null;
+          executeScopedChatSkill(db,userId,taskId,scope.conversation_id,requestedTool,scopeRecord.data.scopedSkillApprovals?.find(g=>g.toolId===requestedTool),this.cfg.personalRecall===true):null;
         const consentHash=scopeRecord.data.externalConsentHash;
         const result=await dispatchRegisteredTool<string|null|Promise<string|null>>(
           {toolId:requestedTool,schemaVersion:toolSchemaVersion,args:{}},{userId,taskId,channel:"BRAIN_PROPOSAL"},{
             aion_recent_chat_status:read,aion_recent_mission_status:read,aion_skill_task_status:read,
-            aion_skill_budget_status:readScoped,aion_skill_routine_status:readScoped,aion_skill_context_anchor:readScoped,
+            aion_skill_budget_status:readScoped,aion_skill_routine_status:readScoped,aion_skill_context_anchor:readScoped,aion_skill_memory_recall:readScoped,aion_skill_execution_proof:readScoped,aion_skill_catalog_search:readScoped,aion_skill_request_check:readScoped,
             [approvedExternalTool]:()=>consentHash&&consent?.dispatchMode==="ON_REQUEST"&&consent.expiresAt>Date.now()&&consentHash===sha(JSON.stringify(consent))?
               externalRequestReceipt(taskId,scope.conversation_id,consentHash):null
           });

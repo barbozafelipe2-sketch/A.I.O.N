@@ -1,5 +1,5 @@
 import {z} from "zod";
-import {getNativeContract,readBudgetStatus,readRoutineStatus,readContextAnchor} from "../skills/native-contracts.js";
+import {getNativeContract,readBudgetStatus,readRoutineStatus,readContextAnchor,readExecutionProof} from "../skills/native-contracts.js";
 import {approvedContract,nativeContractQuota,runApprovedContract} from "../skills/native-contracts-runtime.js";
 import type {AuthClient,AuthPool} from "../auth/identity.js";
 import type {BrainStepInput,BrainStepOutput} from "../models/brain-adapter.js";
@@ -19,6 +19,10 @@ const contractByTool={
   [chatContractIds[0]]:getNativeContract("protecao-de-orcamento-e-quotas")!,
   [chatContractIds[1]]:getNativeContract("vigia")!,
   [chatContractIds[2]]:getNativeContract("ancora")!,
+  [chatContractIds[3]]:getNativeContract("knowledge-retrieval")!,
+  [chatContractIds[4]]:getNativeContract("prova-de-execucao")!,
+  [chatContractIds[5]]:getNativeContract("find-skills")!,
+  [chatContractIds[6]]:getNativeContract("contrato-anti-vagueza")!,
 };
 const localHandlers={
   [chatContractIds[0]]:(db:AuthClient,user:string)=>readBudgetStatus(db,user),
@@ -26,11 +30,43 @@ const localHandlers={
   [chatContractIds[2]]:(db:AuthClient,user:string,conversation:string)=>readContextAnchor(db,user,conversation),
 };
 type ScopedSkillId=typeof chatContractIds[number];
+const commandByName={
+  memory:chatContractIds[3],proof:chatContractIds[4],skills:chatContractIds[5],check:chatContractIds[6],
+} as const;
+/** Read-only commands use the owner message, never arbitrary model arguments. */
+export function scopedSkillCommand(source:string|null){
+  const m=source?.trim().match(/^\/(memory|proof|skills|check)\s+([\s\S]+)$/);
+  if(!m)return null;
+  const command=m[1] as keyof typeof commandByName, text=m[2]!.trim();
+  const toolId=commandByName[command];
+  const input=contractByTool[toolId].inputSchema.safeParse(command==="proof"?{taskId:text}:command==="check"?{request:text}:{query:text});
+  return input.success?{toolId,input:input.data}:null;
+}
+async function runScopedContract(db:AuthClient,userId:string,taskId:string,conversationId:string,id:ScopedSkillId,allowRecall:boolean){
+  if(Object.hasOwn(localHandlers,id))
+    return localHandlers[id as keyof typeof localHandlers](db,userId,conversationId);
+  if(id===chatContractIds[3]&&!allowRecall)return null;
+  const {rows:[source]}=await db.query<{content_text:string|null}>(`
+    SELECT m.content_text FROM tasks t JOIN messages m ON m.id=t.source_message_id AND m.user_id=t.user_id
+      AND m.conversation_id=t.conversation_id AND m.project_id IS NULL AND m.role='USER'
+    WHERE t.user_id=$1 AND t.id=$2 AND t.conversation_id=$3 AND t.project_id IS NULL AND t.kind='CHAT'
+      AND t.status IN ('RUNNING','RECONCILING') AND t.cancel_requested_at IS NULL AND t.pause_requested_at IS NULL
+    FOR SHARE OF m`,[userId,taskId,conversationId]);
+  const command=scopedSkillCommand(source?.content_text??null);
+  if(!command||command.toolId!==id)return null;
+  if(id===chatContractIds[4]){
+    const input=z.object({taskId:z.string().uuid()}).strict().parse(command.input);
+    return readExecutionProof(db,userId,input,true);
+  }
+  return contractByTool[id].run(db,userId,command.input);
+}
 export const scopedSkillGrant=z.object({toolId:z.enum(chatContractIds),approvalRef:z.string().uuid(),version:z.number().int().positive()}).strict();
 type ScopedSkillGrant=z.infer<typeof scopedSkillGrant>;
-export async function approvedScopedChatSkills(db:Pick<AuthPool,"query">,userId:string){
+export async function approvedScopedChatSkills(db:Pick<AuthPool,"query">,userId:string,source:string|null=null,allowRecall=false){
   const result:ScopedSkillGrant[]=[];
-  for(const toolId of chatContractIds){
+  const command=scopedSkillCommand(source);
+  const eligible=command?(command.toolId===chatContractIds[3]&&!allowRecall?[]:[command.toolId]):chatContractIds.slice(0,3);
+  for(const toolId of eligible){
     const approval=await approvedContract(db,userId,contractByTool[toolId]);
     if(approval)result.push({toolId,...approval});
   }
@@ -40,12 +76,12 @@ export const scopedSkillOffer=(toolId:ScopedSkillId):BrainStepInput["tools"][num
   toolId,schemaVersion:internalToolVersion,schema:{type:"object",properties:{},required:[],additionalProperties:false}
 });
 export async function executeScopedChatSkill(db:AuthClient,userId:string,taskId:string,conversationId:string,
-    toolId:string,grant:ScopedSkillGrant|undefined){
+    toolId:string,grant:ScopedSkillGrant|undefined,allowRecall=false){
   if(!grant||grant.toolId!==toolId)return null;
   const id=grant.toolId,contract=contractByTool[id];
   if(!await nativeContractQuota(db,userId,contract.skillId))return null;
   const value=await runApprovedContract(db,{userId,taskId,approvalRef:grant.approvalRef,version:grant.version,contract},
-    async()=>contract.outputSchema.parse(await localHandlers[id](db,userId,conversationId)));
+    async()=>{const raw=await runScopedContract(db,userId,taskId,conversationId,id,allowRecall);return raw===null?null:contract.outputSchema.parse(raw);});
   if(value===null)return null;
   const proof=prefix+JSON.stringify(receipt.parse({version:1,toolId:id,taskId,conversationId,rows:[],skillResult:value}));
   return Buffer.byteLength(proof,"utf8")<=4096?proof:null;

@@ -15,7 +15,7 @@ export type MissionTool=z.infer<typeof missionTool>;
 export const toolSchemaVersion="1" as const;
 export const chatToolIds=["aion_recent_chat_status","aion_recent_mission_status","aion_skill_task_status","aion_approved_external_read"] as const;
 export const missionToolIds={artifact:"mission.artifact",runner:"mission.runner",workspace_write:"mission.workspace_write",image:"mission.image"} as const;
-export const chatContractIds=["aion_skill_budget_status","aion_skill_routine_status","aion_skill_context_anchor"] as const;
+export const chatContractIds=["aion_skill_budget_status","aion_skill_routine_status","aion_skill_context_anchor","aion_skill_memory_recall","aion_skill_execution_proof","aion_skill_catalog_search","aion_skill_request_check"] as const;
 const empty=z.object({}).strict();
 const registry={
   [chatToolIds[0]]:{channel:"BRAIN_PROPOSAL",risk:"READ_ONLY",args:empty},
@@ -25,6 +25,10 @@ const registry={
   [chatContractIds[0]]:{channel:"BRAIN_PROPOSAL",risk:"READ_ONLY",args:empty},
   [chatContractIds[1]]:{channel:"BRAIN_PROPOSAL",risk:"READ_ONLY",args:empty},
   [chatContractIds[2]]:{channel:"BRAIN_PROPOSAL",risk:"READ_ONLY",args:empty},
+  [chatContractIds[3]]:{channel:"BRAIN_PROPOSAL",risk:"READ_ONLY",args:empty},
+  [chatContractIds[4]]:{channel:"BRAIN_PROPOSAL",risk:"READ_ONLY",args:empty},
+  [chatContractIds[5]]:{channel:"BRAIN_PROPOSAL",risk:"READ_ONLY",args:empty},
+  [chatContractIds[6]]:{channel:"BRAIN_PROPOSAL",risk:"READ_ONLY",args:empty},
   aion_chat_status_snapshot:{channel:"APPROVED_OBJECTIVE",risk:"READ_ONLY",args:empty},
   aion_mission_status_snapshot:{channel:"APPROVED_OBJECTIVE",risk:"READ_ONLY",args:empty},
   [missionToolIds.artifact]:{channel:"MISSION_STEP",risk:"INTERNAL_REVERSIBLE",args:missionTool.options[0]},
