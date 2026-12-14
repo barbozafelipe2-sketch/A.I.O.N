@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import {lockConversation} from "../chat/events.js";
 import type { AuthPool } from "../auth/identity.js";
 
 /**
@@ -66,7 +67,7 @@ const intactSourcesSql = `
       WHERE n.user_id = m.user_id AND n.conversation_id = m.conversation_id
         AND n.project_id IS NOT DISTINCT FROM m.project_id
         AND n.role = 'USER' AND n.revision_of_id = m.reply_to_id)
-  ORDER BY m.seq ASC`;
+  ORDER BY m.seq ASC LIMIT 1001`;
 
 function digestOf(rows: readonly SourceRow[]): { content: string; sha256: string } {
   const whole = createHash("sha256");
@@ -108,9 +109,10 @@ export async function consolidateConversation(
         [userId, projectId]);
       if (!project) throw new ConsolidationError(404, "PROJECT_NOT_FOUND");
     }
-    const throughSeq = input.throughSeq ?? Number.MAX_SAFE_INTEGER;
+    const throughSeq = input.throughSeq ?? 2147483647;
     const { rows: sources } = await db.query<SourceRow>(
       intactSourcesSql, [userId, input.conversationId, projectId, throughSeq]);
+    if(sources.length>1000)throw new ConsolidationError(409,"CONSOLIDATION_RANGE_TOO_LARGE");
     if (!sources.length) throw new ConsolidationError(409, "NOTHING_TO_CONSOLIDATE");
     const start = sources[0]!.seq;
     const end = sources[sources.length - 1]!.seq;
@@ -121,7 +123,8 @@ export async function consolidateConversation(
       `SELECT id, content, source_manifest, created_at FROM context_summaries
        WHERE user_id = $1 AND conversation_id = $2
          AND project_id IS NOT DISTINCT FROM $3::uuid
-         AND source_seq_start = $4 AND source_seq_end = $5 AND valid`,
+         AND source_seq_start = $4 AND source_seq_end = $5 AND valid AND source_manifest->>'kind'='EXTRACTIVE_DIGEST_V1'
+       ORDER BY created_at DESC,id LIMIT 1`,
       [userId, input.conversationId, projectId, start, end]);
     if (existing) {
       await db.query("COMMIT");
@@ -214,4 +217,79 @@ export async function listConsolidations(
     contentSha256: row.source_manifest.contentSha256,
     valid: row.valid, createdAt: row.created_at,
   }));
+}
+
+const contentHash=(x:string)=>createHash("sha256").update(x,"utf8").digest("hex");
+/** A semantic consolidation is an explicit owner promotion of an existing
+ * completed, budget-settled chat answer which actually saw the base digest.
+ * No second provider call and no unproven text from a client. */
+export async function confirmSemanticConsolidation(pool:AuthPool,userId:string,input:{
+  conversationId:string;projectId?:string;baseSummaryId:string;answerId:string;
+}){
+  const projectId=input.projectId??null;
+  const db=await pool.connect();
+  try{
+    await db.query("BEGIN");
+    if(!await lockConversation(db,userId,input.conversationId))
+      throw new ConsolidationError(404,"CONVERSATION_NOT_FOUND");
+    const {rows:[owner]}=await db.query(`SELECT u.id FROM users u JOIN conversations c ON c.user_id=u.id AND c.kind='MAIN'
+      WHERE u.id=$1 AND u.status='ACTIVE' AND c.id=$2
+        AND ($3::uuid IS NULL OR EXISTS(SELECT 1 FROM projects p WHERE p.user_id=u.id AND p.id=$3 AND p.status='ACTIVE'))`,
+      [userId,input.conversationId,projectId]);
+    if(!owner)throw new ConsolidationError(404,"CONVERSATION_NOT_FOUND");
+    const {rows:[base]}=await db.query<{id:string;source_seq_start:number;source_seq_end:number;content:string;source_manifest:unknown}>(`
+      SELECT id,source_seq_start,source_seq_end,content,source_manifest FROM context_summaries
+      WHERE user_id=$1 AND conversation_id=$2 AND project_id IS NOT DISTINCT FROM $3::uuid AND id=$4 AND valid
+        AND source_manifest->>'kind'='EXTRACTIVE_DIGEST_V1' FOR SHARE
+    `,[userId,input.conversationId,projectId,input.baseSummaryId]);
+    if(!base)throw new ConsolidationError(409,"BASE_SUMMARY_CHANGED");
+    const manifest=base.source_manifest as {messageIds?:unknown};
+    if(!Array.isArray(manifest?.messageIds)||!manifest.messageIds.length||manifest.messageIds.length>1000||
+      manifest.messageIds.some(x=>typeof x!=="string"))throw new ConsolidationError(409,"BASE_SUMMARY_CHANGED");
+    const expected=contentHash(JSON.stringify([base.content,base.source_seq_start,base.source_seq_end]));
+    const {rows:[answer]}=await db.query<{id:string;reply_to_id:string;input_ref:string}>(`
+      SELECT m.id,m.reply_to_id,s.input_ref FROM messages m JOIN tasks t ON t.user_id=m.user_id AND t.result_ref=m.id::text
+        AND t.source_message_id=m.reply_to_id AND t.conversation_id=m.conversation_id AND t.project_id IS NOT DISTINCT FROM m.project_id
+      JOIN plan_versions p ON p.user_id=t.user_id AND p.task_id=t.id AND p.version_no=t.active_plan_version
+      JOIN steps s ON s.user_id=t.user_id AND s.task_id=t.id AND s.plan_version_id=p.id AND s.output_ref=m.id::text
+        AND s.status='DONE' AND s.kind='COGNITIVE'
+      JOIN operations op ON op.user_id=t.user_id AND op.task_id=t.id AND op.step_id=s.id AND op.tool_id='brain.generate' AND op.status='CONFIRMED'
+      JOIN budget_reservations r ON r.user_id=t.user_id AND r.operation_id=op.id AND r.attempt_no=1 AND r.status='SETTLED'
+      JOIN inbox_receipts receipt ON receipt.user_id=t.user_id AND receipt.event_key='CHAT_RESULT:'||t.id::text AND receipt.result_ref=m.id::text
+      WHERE m.user_id=$1 AND m.conversation_id=$2 AND m.project_id IS NOT DISTINCT FROM $3::uuid
+        AND m.id=$4 AND m.role='ASSISTANT' AND m.status='COMPLETE' AND m.generation_id IS NOT NULL
+        AND m.seq>$5 AND t.kind='CHAT' AND t.status='COMPLETED'
+        AND NOT EXISTS(SELECT 1 FROM messages n WHERE n.user_id=m.user_id AND n.conversation_id=m.conversation_id
+          AND n.project_id IS NOT DISTINCT FROM m.project_id AND n.revision_of_id IN (m.id,m.reply_to_id))
+      LIMIT 1
+    `,[userId,input.conversationId,projectId,input.answerId,base.source_seq_end]);
+    if(!answer?.input_ref)throw new ConsolidationError(409,"SUMMARY_ANSWER_NOT_ATTESTED");
+    const proofs=(JSON.parse(answer.input_ref) as {summaryProofs?:{id:string;sha256:string}[]}).summaryProofs;
+    if(!Array.isArray(proofs)||proofs.length!==1||!proofs.some(x=>x?.id===base.id&&x.sha256===expected))
+      throw new ConsolidationError(409,"SUMMARY_SOURCE_NOT_ATTESTED");
+    const {rows:pieces}=await db.query<{segment_no:number;content_text:string|null;sha256:string}>(`
+      SELECT segment_no,CASE WHEN octet_length(content_text)<=12000 THEN content_text END AS content_text,sha256
+      FROM message_segments WHERE user_id=$1 AND message_id=$2 ORDER BY segment_no LIMIT 33
+    `,[userId,answer.id]);
+    if(!pieces.length||pieces.length>32||pieces.some((part,i)=>part.segment_no!==i+1||part.content_text===null||contentHash(part.content_text)!==part.sha256))
+      throw new ConsolidationError(409,"SUMMARY_CONTENT_NOT_VERIFIED");
+    const content=pieces.map(x=>x.content_text).join("");
+    if(!content.trim()||Buffer.byteLength(content,"utf8")>12000)throw new ConsolidationError(409,"SUMMARY_SIZE_INVALID");
+    const {rows:[previous]}=await db.query<{id:string}>(`
+      SELECT id FROM context_summaries WHERE user_id=$1 AND conversation_id=$2 AND project_id IS NOT DISTINCT FROM $3::uuid
+        AND valid AND source_manifest->>'kind'='OWNER_CONFIRMED_SYNTHESIS_V1' AND source_manifest->>'answerId'=$4
+        AND source_manifest->>'baseSummaryId'=$5 LIMIT 1
+    `,[userId,input.conversationId,projectId,answer.id,base.id]);
+    if(previous){await db.query("COMMIT");return {id:previous.id};}
+    const id=randomUUID(),messageIds=[...new Set([...manifest.messageIds,answer.id,answer.reply_to_id])];
+    await db.query(`INSERT INTO context_summaries(id,user_id,conversation_id,project_id,source_seq_start,source_seq_end,content,source_manifest,valid)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8::jsonb,true)`,[id,userId,input.conversationId,projectId,
+        base.source_seq_start,base.source_seq_end,content,JSON.stringify({version:1,kind:"OWNER_CONFIRMED_SYNTHESIS_V1",
+          baseSummaryId:base.id,answerId:answer.id,coverage:"BOUNDED_EXCERPT",messageIds,messageCount:messageIds.length,contentSha256:contentHash(content)})]);
+    await db.query(`INSERT INTO audit_events(user_id,actor_type,actor_id,event_type,resource_type,resource_id,safe_metadata,occurred_at)
+      VALUES($1,'USER',$1::uuid::text,'MEMORY_SYNTHESIS_CONFIRMED','CONVERSATION',$2,$3::jsonb,clock_timestamp())`,
+      [userId,input.conversationId,JSON.stringify({summaryId:id,baseSummaryId:base.id,answerId:answer.id})]);
+    await db.query("COMMIT");return {id};
+  }catch(e){await db.query("ROLLBACK").catch(()=>undefined);throw e;}
+  finally{db.release();}
 }

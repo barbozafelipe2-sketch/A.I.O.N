@@ -1,3 +1,4 @@
+import {UploadError} from "../storage/uploads.js";
 import type { AuthPool } from "../auth/identity.js";
 import { UploadService } from "../storage/uploads.js";
 
@@ -97,4 +98,26 @@ export async function openProjectArtifactText(
     throw new ArtifactAccessError(404, "ARTIFACT_NOT_FOUND");
   }
   return uploads.openProjectText(userId, input.projectId, input.artifactId);
+}
+
+export async function openProjectArtifactContent(
+  pool:AuthPool,uploads:UploadService,userId:string,input:{projectId:string;artifactId:string},
+){
+  const link=await readProjectArtifactLink(pool,userId,input);
+  if(link.status!=="READY"||!link.currentVersion)throw new ArtifactAccessError(404,"ARTIFACT_NOT_FOUND");
+  if(!link.uploadId)throw new ArtifactAccessError(409,"PROJECT_FILE_SOURCE_UNSUPPORTED");
+  try{
+    try{
+      const file=await uploads.openAttachment(userId,input.artifactId,input.projectId);
+      const known:Record<string,string>={"application/pdf":".pdf","application/zip":".zip","image/png":".png","image/jpeg":".jpg","audio/mpeg":".mp3","video/mp4":".mp4"};
+      return {...file,extension:Object.hasOwn(known,file.mime)?known[file.mime]:".bin"};
+    }catch(e){
+      if(!(e instanceof UploadError)||e.status!==404)throw e;
+      const file=await uploads.openProjectText(userId,input.projectId,input.artifactId);
+      return {...file,mime:"text/plain; charset=utf-8",extension:".txt"};
+    }
+  }catch(e){
+    if(e instanceof UploadError&&e.status===404)throw new ArtifactAccessError(404,"ARTIFACT_NOT_FOUND");
+    throw e;
+  }
 }

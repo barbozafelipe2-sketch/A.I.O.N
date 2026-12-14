@@ -36,9 +36,18 @@ export const accountAttachmentManifestSql=`SELECT u.id FROM uploads u
 export const projectTextManifestSql=`SELECT u.id FROM uploads u
   JOIN users owner ON owner.id=u.user_id AND owner.status='ACTIVE'
   JOIN artifacts a ON a.user_id=u.user_id AND a.id=u.artifact_id AND a.project_id=$3
+  JOIN projects project ON project.id=a.project_id AND project.user_id=a.user_id AND project.status='ACTIVE'
   JOIN artifact_versions v ON v.user_id=a.user_id AND v.artifact_id=a.id AND v.id=a.current_version_id
   WHERE u.user_id=$1 AND a.id=$2 AND a.status='READY' AND u.status='READY'
     AND u.purpose='CHAT_TEXT' AND v.status='READY' AND v.storage_key='manifest:'||u.id::text`;
+const projectAttachmentManifestSql=`SELECT u.id,v.sha256,v.byte_size::text AS version_bytes,v.mime_type
+  FROM uploads u
+  JOIN users owner ON owner.id=u.user_id AND owner.status='ACTIVE'
+  JOIN artifacts a ON a.user_id=u.user_id AND a.id=u.artifact_id AND a.project_id=$3
+  JOIN projects p ON p.id=a.project_id AND p.user_id=a.user_id AND p.status='ACTIVE'
+  JOIN artifact_versions v ON v.user_id=a.user_id AND v.artifact_id=a.id AND v.id=a.current_version_id
+  WHERE u.user_id=$1 AND a.id=$2 AND a.status='READY' AND u.status='READY'
+    AND u.purpose='ATTACHMENT' AND v.status='READY' AND v.storage_key='manifest:'||u.id::text`;
 const digest=(b:Uint8Array)=>createHash("sha256").update(b).digest("hex");
 const deny=(status:number,code:string):never=>{throw new UploadError(status,code);};
 async function tx<T>(pool:AuthPool,fn:(db:AuthClient)=>Promise<T>):Promise<T>{
@@ -233,10 +242,15 @@ export class UploadService{
   /** Stream only an unscoped account-owned READY attachment manifest. Same
    * per-part hash verification as openText; the served MIME is the sniffed
    * actual_mime recorded at completion, never the declared claim. */
-  async openAttachment(userId:string,artifactId:string){
-    const {rows:[u]}=await this.pool.query<{id:string}>(accountAttachmentManifestSql,[userId,artifactId]);
+  async openAttachment(userId:string,artifactId:string,projectId?:string){
+    const {rows:[u]}=projectId?
+      await this.pool.query<{id:string;sha256?:string;version_bytes?:string;mime_type?:string}>(projectAttachmentManifestSql,[userId,artifactId,projectId]):
+      await this.pool.query<{id:string;sha256?:string;version_bytes?:string;mime_type?:string}>(accountAttachmentManifestSql,[userId,artifactId]);
     if(!u)throw new UploadError(404,"CONTENT_NOT_FOUND");
     const r=await row(this.pool,userId,u.id),m=manifest(r),ps=await parts(this.pool,userId,u.id);
+    if(projectId&&(u.sha256!==m.sha256||Number(u.version_bytes)!==m.bytes||u.mime_type!==r.actual_mime||
+      !r.actual_mime||!/^[a-z0-9][a-z0-9!#%+._-]*\/[a-z0-9][a-z0-9!#%+._-]*$/i.test(r.actual_mime)))
+      deny(503,"MANIFEST_INVALID");
     if(!m.sha256||!r.actual_mime||m.bytes!==Number(r.expected_bytes)||ps.length!==m.partCount||ps.some((p,i)=>p.part_no!==i+1||p.storage_key!==privateObjectKey({userId,objectId:u.id,partNo:p.part_no},p.sha256)||Number(p.byte_size)!==expectedPart(r,m,p.part_no)))deny(503,"MANIFEST_INVALID");
     const objects=this.objects,whole=createHash("sha256");let i=0;
     const stream=new ReadableStream<Uint8Array>({async pull(controller){

@@ -6,7 +6,7 @@ import {
   changePersonalMemory,confirmPersonalMemory,listPersonalMemories,
   PersonalMemoryError,proposePersonalMemory,readPersonalRecall,
 } from "../../src/server/memory/personal-memory.js";
-import {consolidateConversation,ConsolidationError,listConsolidations} from "../../src/server/memory/consolidation.js";
+import {confirmSemanticConsolidation,consolidateConversation,ConsolidationError,listConsolidations} from "../../src/server/memory/consolidation.js";
 import {RetrievalError,searchConversationHistory} from "../../src/server/chat/retrieval.js";
 import {readProjectJson} from "../../src/server/projects/project-json.js";
 
@@ -21,7 +21,8 @@ const propose=z.object({
 }).strict();
 const version=z.object({memoryId:uuid,expectedVersion:z.number().int().min(1).max(2147483646)}).strict();
 const correction=version.extend({content:z.string().trim().min(1).max(4000)});
-const consolidate=z.object({conversationId:uuid,projectId:uuid.optional(),throughSeq:z.number().int().positive().optional()}).strict();
+const synthesis=z.object({conversationId:uuid,projectId:uuid.optional(),baseSummaryId:uuid,answerId:uuid,confirm:z.literal(true)}).strict();
+const consolidate=z.object({conversationId:uuid,projectId:uuid.optional(),throughSeq:z.number().int().positive().max(2147483647).optional()}).strict();
 
 type ServiceError=PersonalMemoryError|ConsolidationError|RetrievalError;
 const isServiceError=(e:unknown):e is ServiceError=>
@@ -33,7 +34,7 @@ export function createPersonalMemoryHttp({enabled=()=>process.env.AION_PERSONAL_
     const denied=(status:number,code:string)=>fail(status,code,"personal memory request unavailable",status>=500,requestId);
     if(!enabled())return denied(404,"NOT_FOUND");
     const url=new URL(req.url);
-    const action=/^\/api\/v1\/memory(?:\/(propose|confirm|correct|forget|consolidate|search))?$/.exec(url.pathname)?.[1];
+    const action=/^\/api\/v1\/memory(?:\/(propose|confirm|correct|forget|consolidate|synthesis|search))?$/.exec(url.pathname)?.[1];
     if(url.pathname!=="/api/v1/memory"&&!action)return denied(404,"NOT_FOUND");
     const isPost=action!==undefined&&action!=="search";
     if(req.method!==(isPost?"POST":"GET"))return denied(405,"METHOD_NOT_ALLOWED");
@@ -67,6 +68,11 @@ export function createPersonalMemoryHttp({enabled=()=>process.env.AION_PERSONAL_
         const parsed=propose.safeParse(raw);if(!parsed.success)return denied(400,"INVALID_BODY");
         return ok(await proposePersonalMemory(pool,userId,parsed.data),requestId);
       }
+      if(action==="synthesis"){
+        if(process.env.AION_SEMANTIC_SUMMARY_CONFIRM_ENABLED!=="1")return denied(404,"NOT_FOUND");
+        const input=synthesis.safeParse(raw);if(!input.success)return denied(400,"INVALID_BODY");
+        return ok(await confirmSemanticConsolidation(pool,userId,input.data),requestId);
+      }
       if(action==="consolidate"){
         const parsed=consolidate.safeParse(raw);if(!parsed.success)return denied(400,"INVALID_BODY");
         const summary=await consolidateConversation(pool,userId,parsed.data);
@@ -86,4 +92,4 @@ export function createPersonalMemoryHttp({enabled=()=>process.env.AION_PERSONAL_
   });
 }
 export default createPersonalMemoryHttp();
-export const config:Config={path:["/api/v1/memory","/api/v1/memory/propose","/api/v1/memory/confirm","/api/v1/memory/correct","/api/v1/memory/forget","/api/v1/memory/consolidate","/api/v1/memory/search"]};
+export const config:Config={path:["/api/v1/memory","/api/v1/memory/propose","/api/v1/memory/confirm","/api/v1/memory/correct","/api/v1/memory/forget","/api/v1/memory/consolidate","/api/v1/memory/synthesis","/api/v1/memory/search"]};

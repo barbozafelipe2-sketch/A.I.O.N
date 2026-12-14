@@ -16,6 +16,7 @@ import {selectChatReadTool,chatReadCatalogVersion,chatReadTools,chatSkillTools,n
 
 import {approvedTaskSkill,taskSkillTool} from "../skills/native-runtime.js";
 
+import {verifySummaryRecall,type SummaryProof} from "../memory/summary-recall.js";
 import {readPersonalRecall} from "../memory/personal-memory.js";
 
 export const wakeSchema=z.object({schemaVersion:z.literal(1),eventId:z.string().uuid(),taskId:z.string().uuid(),
@@ -24,7 +25,7 @@ type Journal=DurableJournal&{getReceipt(operationId:string,attemptNo:number):Pro
 type Price={version:string;inputPerMillionMicros:number;outputPerMillionMicros:number};
 type Permit=(request:{operationId:string;maxCostMicrousd:number;pricingVersion:string})=>Promise<boolean>;
 type Config={environment:Wake["environment"];ownerId:string;slotVersion:string;outputBudget:number;timeoutMs:number;
-  price:Price;limits:BudgetLimits;homologated:boolean;allowDispatch?:()=>boolean;contextBytes?:number;autoContinue?:boolean;autoChunk?:boolean;internalReadTools?:boolean;nativeSkills?:boolean;projectChat?:boolean;personalRecall?:boolean;linkedPersonalRecall?:boolean;openText?:OpenText;openRange?:OpenRange;openProjectText?:(userId:string,projectId:string,id:string)=>ReturnType<OpenText>;openProjectRange?:(userId:string,projectId:string,id:string,offset:number,length:number,hash:string)=>Promise<Uint8Array>};
+  price:Price;limits:BudgetLimits;homologated:boolean;allowDispatch?:()=>boolean;contextBytes?:number;autoContinue?:boolean;autoChunk?:boolean;internalReadTools?:boolean;nativeSkills?:boolean;projectChat?:boolean;personalRecall?:boolean;linkedPersonalRecall?:boolean;summaryRecall?:boolean;openText?:OpenText;openRange?:OpenRange;openProjectText?:(userId:string,projectId:string,id:string)=>ReturnType<OpenText>;openProjectRange?:(userId:string,projectId:string,id:string,offset:number,length:number,hash:string)=>Promise<Uint8Array>};
 type Claim={userId:string;conversationId:string;projectId:string|null;taskId:string;sourceId:string;stepId:string;planId:string;
   operationId:string;taskFence:number;stepFence:number;worker:string;eventKey:string;text:string|null;contentRef:string|null;sourceSeq:number;historyBeforeSeq:number;planVersion:number;resultRef:string|null;hasToolReceipt:boolean;epoch:number};
 type Ref={userId:string;operationId:string;attemptNo:number;reservationId:string};
@@ -177,7 +178,7 @@ export class ChatExecutor{
       const openProjectText:OpenText|undefined=projectId&&this.cfg.openProjectText?(user,id)=>this.cfg.openProjectText!(user,projectId,id):undefined;
       const openRange:OpenRange|undefined=projectId?(this.cfg.openProjectRange?(user,id,offset,length,hash)=>this.cfg.openProjectRange!(user,projectId,id,offset,length,hash):undefined):this.cfg.openRange;
       const context=await prepareExecutionContext(this.pool,{...c,maxBytes:this.cfg.contextBytes??24000,outputBudget:this.cfg.outputBudget,autoChunk:this.cfg.autoChunk===true,openText:this.cfg.openText,openProjectText,openRange,
-        personalRecall:!projectId&&this.cfg.personalRecall===true,linkedPersonalRecall:!!projectId&&this.cfg.linkedPersonalRecall===true});
+        personalRecall:!projectId&&this.cfg.personalRecall===true,linkedPersonalRecall:!!projectId&&this.cfg.linkedPersonalRecall===true,summaryRecall:this.cfg.summaryRecall===true});
       const receipts=c.hasToolReceipt&&this.cfg.internalReadTools===true?await readChatToolContexts(this.pool,c.userId,c.taskId,c.conversationId,c.planVersion):[];
       if(c.hasToolReceipt&&(!receipts.length||context.kind!=="READY"||(!c.resultRef&&receipts.length!==c.planVersion-1))){
         await this.block(c,"CHAT_TOOL_CONTEXT_UNAVAILABLE");return "BLOCKED" as const;
@@ -205,12 +206,15 @@ export class ChatExecutor{
         if(contextHash)await db.query("UPDATE operations SET params_hash=$3 WHERE user_id=$1 AND id=$2 AND status='PREPARED'",[c.userId,c.operationId,contextHash]);
       });
       if(context.kind==="BLOCKED"){await this.block(c,context.reason);return "BLOCKED" as const;}
-      const snapshot=context.inputRef as {memorySources?:{id:string;version:number;sourceId:string;sourceVersion:string;personal?:true}[]};
+      const snapshot=context.inputRef as {summaryProofs?:SummaryProof[];memorySources?:{id:string;version:number;sourceId:string;sourceVersion:string;personal?:true}[]};
+      const summaries=snapshot.summaryProofs??[];
       const personal=snapshot.memorySources?.filter(m=>m.personal===true)??[];
       const brain=this.makeBrain(async request=>{
         if(this.cfg.allowDispatch?.()===false||!ref||request.operationId!==c.operationId||request.pricingVersion!==this.cfg.price.version)return false;
         const granted=await this.dispatch.authorize(ref,c,request.maxCostMicrousd,request.pricingVersion,
-          personal.length?async db=>{
+          personal.length||summaries.length?async db=>{
+            if(!await verifySummaryRecall(db,{userId:c.userId,conversationId:c.conversationId,projectId},summaries))return false;
+            if(!personal.length)return true;
             if(projectId){
               const {rows:links}=await db.query<{entity_id:string}>(`
                 SELECT entity_id FROM project_context_links

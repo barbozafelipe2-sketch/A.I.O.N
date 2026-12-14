@@ -6,7 +6,7 @@ import {
   authorizeContextLink,ContextSharingError,listContextLinks,
   readSharedContext,revokeContextLink,
 } from "../../src/server/projects/context-sharing.js";
-import {ArtifactAccessError,openProjectArtifactText,readProjectArtifactLink} from "../../src/server/projects/artifact-access.js";
+import {ArtifactAccessError,openProjectArtifactContent,readProjectArtifactLink} from "../../src/server/projects/artifact-access.js";
 import {readProjectJson} from "../../src/server/projects/project-json.js";
 
 import {uploadService} from "../../src/server/storage/upload-http.js";
@@ -54,9 +54,9 @@ export function createProjectContextHttp({enabled=()=>process.env.AION_PROJECTS_
         if(artifact[3]){
           const storage=uploadService(rt);
           if(!storage)return denied(503,"PRIVATE_STORAGE_PENDING");
-          const content=await openProjectArtifactText(pool,storage,userId,{projectId,artifactId:artifactParsed.data});
+          const content=await openProjectArtifactContent(pool,storage,userId,{projectId,artifactId:artifactParsed.data});
           return new Response(content.stream,{headers:{
-            "content-type":"text/plain; charset=utf-8","content-disposition":"attachment; filename=\"aion-project-file.txt\"",
+            "content-type":content.mime,"content-disposition":'attachment; filename="aion-project-file'+content.extension+'"',
             "cache-control":"private, no-store","x-content-type-options":"nosniff",
           }});
         }
