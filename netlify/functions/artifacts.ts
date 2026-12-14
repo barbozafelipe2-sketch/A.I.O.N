@@ -5,6 +5,7 @@ import { z } from "zod";
 import { fail, newRequestId, ok, requireSession, safeHandler } from "../../src/server/http/handler.js";
 import { verifyCsrfToken } from "../../src/server/auth/session.js";
 import { produce, readPrivate, submission } from "../../src/server/artifacts/delivery.js";
+import { dispatchCapabilityJob } from "../../src/server/artifacts/capability-dispatch.js";
 import { listArtifacts, previewArtifact } from "../../src/server/artifacts/library.js";
 import { uploadService } from "../../src/server/storage/upload-http.js";
 
@@ -23,6 +24,22 @@ async function readBounded(req:Request){
       chunks.push(value);
     }
     return submission.parse(JSON.parse(new TextDecoder("utf8",{fatal:true}).decode(Buffer.concat(chunks))));
+  }finally{await reader.cancel();}
+}
+async function readJsonBounded(req:Request,max:number){
+  const reader=req.body?.getReader();
+  if(!reader||Number(req.headers.get("content-length"))>max)throw Error("INVALID_BODY");
+  const chunks:Uint8Array[]=[];
+  let total=0;
+  try{
+    for(;;){
+      const {done,value}=await reader.read();
+      if(done)break;
+      total+=value.length;
+      if(total>max)throw Error("INVALID_BODY");
+      chunks.push(value);
+    }
+    return JSON.parse(new TextDecoder("utf8",{fatal:true}).decode(Buffer.concat(chunks))) as unknown;
   }finally{await reader.cancel();}
 }
 export default safeHandler("/api/v1/artifacts",async req=>{
@@ -89,6 +106,26 @@ export default safeHandler("/api/v1/artifacts",async req=>{
       return deny(503,"PRODUCTION_INCOMPLETE");
     }
   }
+  if(req.method==="POST"&&path==="/api/v1/artifacts/jobs"){
+    if(!rt.config.sessionSecret||!verifyCsrfToken(rt.config.sessionSecret,session.id,req.headers.get("x-csrf-token")))
+      return deny(403,"CSRF_INVALID");
+    if(req.headers.get("content-type")?.split(";")[0]?.trim()!=="application/json")return deny(415,"JSON_REQUIRED");
+    const input=await readJsonBounded(req,65_536).catch(()=>null);
+    if(input===null)return deny(400,"INVALID_BODY");
+    try{
+      const result=await dispatchCapabilityJob({rt,userId:principal.userId,sessionId:session.id},input,req.signal);
+      if(result.kind==="image")return new Response(Uint8Array.from(result.bytes),{headers:{...headers,
+        "content-type":"application/octet-stream","content-length":String(result.bytes.length)}});
+      return ok(result.value,requestId,headers);
+    }catch(error){
+      const code=error instanceof Error?error.message:"";
+      if(error instanceof z.ZodError)return deny(400,"INVALID_JOB");
+      if(code==="CAPABILITY_OWNER_MISMATCH"||code==="CAPABILITY_DENIED")return deny(403,code);
+      if(code==="IMAGE_DISABLED"||code==="DRIVE_DISABLED"||code==="RUNNER_DISABLED")return deny(503,code);
+      if(code==="DEADLINE_OR_CANCELLED"||code==="RECONNECT")return deny(409,code);
+      throw error;
+    }
+  }
   const match=/^\/api\/v1\/artifacts\/([^/]+)(?:\/(download|text|preview))?$/.exec(path);
   const id=z.string().uuid().toLowerCase().safeParse(match?.[1]);
   if(req.method!=="GET"||!id.success)return deny(404,"NOT_FOUND");
@@ -108,4 +145,4 @@ export default safeHandler("/api/v1/artifacts",async req=>{
   }
   return ok(match?.[2]==="text"?{entry:file.entry,text:file.text}:file.entry,requestId,headers);
 });
-export const config:Config={path:["/api/v1/artifacts/chat/:message/:format","/api/v1/artifacts","/api/v1/artifacts/:id","/api/v1/artifacts/:id/download","/api/v1/artifacts/:id/text","/api/v1/artifacts/:id/preview"]};
+export const config:Config={path:["/api/v1/artifacts/chat/:message/:format","/api/v1/artifacts","/api/v1/artifacts/jobs","/api/v1/artifacts/:id","/api/v1/artifacts/:id/download","/api/v1/artifacts/:id/text","/api/v1/artifacts/:id/preview"]};
