@@ -46,7 +46,7 @@ async function historicalText(open:OpenText,userId:string,id:string,limit:number
   }catch{return null;}finally{if(reader){await reader.cancel().catch(()=>undefined);reader.releaseLock();}}
 }
 export async function buildChatContext(pool:AuthPool,input:{userId:string;conversationId:string;sourceId:string;sourceSeq:number;projectId?:string|null;historyBeforeSeq?:number;
-  text:string|null;contentRef:string|null;maxBytes:number;openText?:OpenText;continuationMessageId?:string|null}){
+  text:string|null;contentRef:string|null;maxBytes:number;openText?:OpenText;openProjectText?:OpenText;continuationMessageId?:string|null}){
   const max=input.maxBytes,before=input.historyBeforeSeq??input.sourceSeq;
   if(!Number.isSafeInteger(before)||before<1||before>input.sourceSeq)throw Error("CONTEXT_HISTORY_SCOPE_INVALID");
   if(!Number.isSafeInteger(max)||max<4096)throw Error("CONTEXT_BUDGET_INVALID");
@@ -57,7 +57,12 @@ export async function buildChatContext(pool:AuthPool,input:{userId:string;conver
     [input.userId,input.conversationId,input.sourceId,input.projectId]);
     if(!owned)throw Error("PROJECT_CONTEXT_NOT_FOUND");
   }
-  const original=input.text!==null?{stream:new Response(input.text).body!,bytes:size(input.text),sha256:hash(input.text)}:await input.openText?.(input.userId,input.contentRef!);
+  // Scope discipline: inside a project the ONLY opener is the
+  // project-scoped one (caller binds the projectId); in Main Chat it is the
+  // account opener. The two never substitute for each other, so a project
+  // turn can never pull an account file (or vice versa) into context.
+  const scopedOpenText=input.projectId?input.openProjectText:input.openText;
+  const original=input.text!==null?{stream:new Response(input.text).body!,bytes:size(input.text),sha256:hash(input.text)}:await scopedOpenText?.(input.userId,input.contentRef!);
   if(!original)throw Error("PRIVATE_CONTENT_UNAVAILABLE");
   const scan=await scanContextText(original.stream,max,Math.max(4,Math.floor((max-2048)/6)));
   if(scan.bytes!==original.bytes||scan.sha256!==original.sha256)throw Error("CONTEXT_SOURCE_INTEGRITY");
@@ -107,9 +112,13 @@ export async function buildChatContext(pool:AuthPool,input:{userId:string;conver
         text=s.map(v=>v.content_text!).join("");
       }
     }
-    if(text===null&&!r.generation_id&&!input.projectId&&r.role==="USER"&&r.content_ref&&input.openText&&!openedHistoryFile){
+    // Historical file recovery (Fase 03): reopen at most one bounded,
+    // hash-verified stored text object, through the opener of the SAME
+    // scope as the history being built. Project history therefore recovers
+    // project files only; Main history recovers account files only.
+    if(text===null&&!r.generation_id&&r.role==="USER"&&r.content_ref&&scopedOpenText&&!openedHistoryFile){
       openedHistoryFile=true;
-      text=await historicalText(input.openText,input.userId,r.content_ref,Math.min(8192,Math.floor(max/3)));
+      text=await historicalText(scopedOpenText,input.userId,r.content_ref,Math.min(8192,Math.floor(max/3)));
     }
     if(text===null){omitted++;continue;}
     const m:Msg={role:r.role==="USER"?"USER":"ASSISTANT",text};

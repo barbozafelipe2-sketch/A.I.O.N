@@ -2,6 +2,8 @@ import {createHash} from "node:crypto";
 import {z} from "zod";
 import type {AuthPool} from "../auth/identity.js";
 import {appendConversationEvent,lockConversation} from "./events.js";
+import {accountTextManifestSql,projectTextManifestSql} from "../storage/uploads.js";
+import {invalidateSummariesForMessage} from "../memory/consolidation.js";
 
 const uuid=z.string().uuid().transform(s=>s.toLowerCase());
 const base={clientMessageId:uuid,expectedVersion:z.number().int().positive().max(2147483647)};
@@ -42,56 +44,73 @@ export function makeChatRevision(deps:{pool:AuthPool;allowStoredText?:boolean;au
       const db=await deps.pool.connect();
       try{
         await db.query("BEGIN");
-        const {rows:[scope]}=await db.query<{conversation_id:string}>("SELECT m.conversation_id FROM messages m JOIN conversations c ON c.user_id=m.user_id AND c.id=m.conversation_id WHERE m.user_id=$1 AND m.id=$2 AND m.project_id IS NULL AND c.kind='MAIN'",[userId,targetId]);
+        // The revision inherits the target message's scope (Fase 03): a
+        // project message is revised inside its project, a Main message in
+        // Main Chat. The scope is derived from the stored message, never
+        // from the request, so a revision can never cross scopes.
+        const {rows:[scope]}=await db.query<{conversation_id:string;project_id:string|null}>("SELECT m.conversation_id,m.project_id FROM messages m JOIN conversations c ON c.user_id=m.user_id AND c.id=m.conversation_id WHERE m.user_id=$1 AND m.id=$2 AND c.kind='MAIN'",[userId,targetId]);
         if(!scope||!await lockConversation(db,userId,scope.conversation_id))throw new RevisionError(404,"MESSAGE_NOT_FOUND");
-        const conversationId=scope.conversation_id;
+        const conversationId=scope.conversation_id,projectId=scope.project_id;
+        if(projectId){
+          const {rows:[project]}=await db.query<{id:string}>("SELECT id FROM projects WHERE user_id=$1 AND id=$2 AND status='ACTIVE' FOR SHARE",[userId,projectId]);
+          if(!project)throw new RevisionError(404,"MESSAGE_NOT_FOUND");
+        }
         const {rows:[prior]}=await db.query<{payload_hash:string;response_ref:string|null}>("SELECT payload_hash,response_ref FROM api_idempotency WHERE user_id=$1 AND route_key=$2 AND request_id=$3",[userId,route,data.clientMessageId]);
         if(prior){
           if(prior.payload_hash!==hash)throw new RevisionError(409,"IDEMPOTENCY_CONFLICT");
           if(!prior.response_ref)throw Error("REVISION_RECEIPT_MISSING");
           await db.query("COMMIT");return response(JSON.parse(prior.response_ref) as Receipt,202);
         }
-        const {rows:[target]}=await db.query<Source>("SELECT id,seq,role,status,version,reply_to_id,content_text,content_ref FROM messages WHERE user_id=$1 AND conversation_id=$2 AND project_id IS NULL AND id=$3 FOR UPDATE",[userId,conversationId,targetId]);
+        const {rows:[target]}=await db.query<Source>("SELECT id,seq,role,status,version,reply_to_id,content_text,content_ref FROM messages WHERE user_id=$1 AND conversation_id=$2 AND project_id IS NOT DISTINCT FROM $4 AND id=$3 FOR UPDATE",[userId,conversationId,targetId,projectId]);
         if(!target||target.role!==(action==="EDIT"?"USER":"ASSISTANT"))throw new RevisionError(404,"MESSAGE_NOT_FOUND");
         if(target.version!==data.expectedVersion)throw new RevisionError(409,"REVISION_VERSION_CHANGED");
-        const {rows:[superseded]}=await db.query("SELECT id FROM messages WHERE user_id=$1 AND conversation_id=$2 AND project_id IS NULL AND revision_of_id=$3 LIMIT 1",[userId,conversationId,targetId]);
+        const {rows:[superseded]}=await db.query("SELECT id FROM messages WHERE user_id=$1 AND conversation_id=$2 AND project_id IS NOT DISTINCT FROM $4 AND revision_of_id=$3 LIMIT 1",[userId,conversationId,targetId,projectId]);
         if(superseded)throw new RevisionError(409,"REVISION_SUPERSEDED");
         let source=target;
         if(action==="REGENERATE"){
           if(!target.reply_to_id||!["COMPLETE","PARTIAL"].includes(target.status))throw new RevisionError(409,"RESPONSE_NOT_FINAL");
-          const {rows:[prompt]}=await db.query<Source>("SELECT id,seq,role,status,version,reply_to_id,content_text,content_ref FROM messages WHERE user_id=$1 AND conversation_id=$2 AND project_id IS NULL AND id=$3 AND role='USER'",[userId,conversationId,target.reply_to_id]);
+          const {rows:[prompt]}=await db.query<Source>("SELECT id,seq,role,status,version,reply_to_id,content_text,content_ref FROM messages WHERE user_id=$1 AND conversation_id=$2 AND project_id IS NOT DISTINCT FROM $4 AND id=$3 AND role='USER'",[userId,conversationId,target.reply_to_id,projectId]);
           if(!prompt)throw new RevisionError(404,"SOURCE_NOT_FOUND");
           source=prompt;
-          const {rows:[completed]}=await db.query("SELECT id FROM tasks WHERE user_id=$1 AND conversation_id=$2 AND source_message_id=$3 AND result_ref=$4 AND kind='CHAT' AND project_id IS NULL AND status IN ('COMPLETED','PARTIAL')",[userId,conversationId,source.id,targetId]);
+          const {rows:[completed]}=await db.query("SELECT id FROM tasks WHERE user_id=$1 AND conversation_id=$2 AND source_message_id=$3 AND result_ref=$4 AND kind='CHAT' AND project_id IS NOT DISTINCT FROM $5 AND status IN ('COMPLETED','PARTIAL')",[userId,conversationId,source.id,targetId,projectId]);
           if(!completed)throw new RevisionError(409,"RESPONSE_NOT_FINAL");
         }
-        const {rows:[newPrompt]}=await db.query("SELECT id FROM messages WHERE user_id=$1 AND conversation_id=$2 AND project_id IS NULL AND revision_of_id=$3 LIMIT 1",[userId,conversationId,source.id]);
+        const {rows:[newPrompt]}=await db.query("SELECT id FROM messages WHERE user_id=$1 AND conversation_id=$2 AND project_id IS NOT DISTINCT FROM $4 AND revision_of_id=$3 LIMIT 1",[userId,conversationId,source.id,projectId]);
         if(newPrompt)throw new RevisionError(409,"SOURCE_SUPERSEDED");
-        const {rows:[active]}=await db.query("SELECT id FROM tasks WHERE user_id=$1 AND conversation_id=$2 AND source_message_id=$3 AND kind='CHAT' AND project_id IS NULL AND status NOT IN "+terminal+" LIMIT 1",[userId,conversationId,source.id]);
+        const {rows:[active]}=await db.query("SELECT id FROM tasks WHERE user_id=$1 AND conversation_id=$2 AND source_message_id=$3 AND kind='CHAT' AND project_id IS NOT DISTINCT FROM $4 AND status NOT IN "+terminal+" LIMIT 1",[userId,conversationId,source.id,projectId]);
         if(active)throw new RevisionError(409,"SOURCE_TASK_ACTIVE");
-        const {rows:[original]}=await db.query<{history_before:number|null}>("SELECT (acceptance->>'historyBeforeSeq')::int AS history_before FROM tasks WHERE user_id=$1 AND conversation_id=$2 AND source_message_id=$3 AND kind='CHAT' AND project_id IS NULL ORDER BY created_at,id LIMIT 1",[userId,conversationId,source.id]);
+        const {rows:[original]}=await db.query<{history_before:number|null}>("SELECT (acceptance->>'historyBeforeSeq')::int AS history_before FROM tasks WHERE user_id=$1 AND conversation_id=$2 AND source_message_id=$3 AND kind='CHAT' AND project_id IS NOT DISTINCT FROM $4 ORDER BY created_at,id LIMIT 1",[userId,conversationId,source.id,projectId]);
         if(!original)throw new RevisionError(409,"SOURCE_TASK_MISSING");
         const historyBeforeSeq=original.history_before??source.seq;
         if(!Number.isSafeInteger(historyBeforeSeq)||historyBeforeSeq<1||historyBeforeSeq>source.seq)throw Error("REVISION_SCOPE_INVALID");
         let messageId=source.id,seq=source.seq;
         if(action==="EDIT"){
           if(data.contentRef){
-            const {rows:[owned]}=await db.query("SELECT a.id FROM artifacts a JOIN uploads u ON u.user_id=a.user_id AND u.artifact_id=a.id JOIN artifact_versions v ON v.user_id=a.user_id AND v.artifact_id=a.id AND v.id=a.current_version_id WHERE a.user_id=$1 AND a.id=$2 AND a.status='READY' AND u.status='READY' AND u.purpose='CHAT_TEXT' AND v.status='READY' AND v.storage_key='manifest:'||u.id::text",[userId,data.contentRef]);
+            // Same scope discipline as admission: the replacement file must
+            // live in the revision's own scope (project or Main account).
+            const {rows:[owned]}=projectId
+              ?await db.query(projectTextManifestSql,[userId,data.contentRef,projectId])
+              :await db.query(accountTextManifestSql,[userId,data.contentRef]);
             if(!owned)throw new RevisionError(404,"CONTENT_NOT_FOUND");
           }
           const {rows:[used]}=await db.query("SELECT id FROM messages WHERE user_id=$1 AND client_message_id=$2",[userId,data.clientMessageId]);
           if(used)throw new RevisionError(409,"IDEMPOTENCY_CONFLICT");
           const {rows:[m]}=await db.query<{id:string;seq:number}>(`
-            INSERT INTO messages(user_id,conversation_id,client_message_id,role,content_text,content_ref,revision_of_id,status,seq)
-            SELECT $1,$2,$3,'USER',$4,$5,$6,'RECEIVED',COALESCE(MAX(seq),0)+1 FROM messages WHERE user_id=$1 AND conversation_id=$2 RETURNING id,seq
-          `,[userId,conversationId,data.clientMessageId,data.text??null,data.contentRef??null,targetId]);
+            INSERT INTO messages(user_id,conversation_id,client_message_id,role,content_text,content_ref,revision_of_id,project_id,status,seq)
+            SELECT $1,$2,$3,'USER',$4,$5,$6,$7,'RECEIVED',COALESCE(MAX(seq),0)+1 FROM messages WHERE user_id=$1 AND conversation_id=$2 RETURNING id,seq
+          `,[userId,conversationId,data.clientMessageId,data.text??null,data.contentRef??null,targetId,projectId]);
           if(!m)throw Error("REVISION_MESSAGE_MISSING");
           messageId=m.id;seq=m.seq;
+          // A correction supersedes the old text everywhere it was used:
+          // consolidation summaries built over the target stop being valid
+          // in this same transaction (Fase 03 consolidation discipline).
+          await invalidateSummariesForMessage(db,userId,targetId);
           await appendConversationEvent(db,{userId,conversationId,eventType:"MESSAGE_RECEIVED",entityId:messageId,entityVersion:1});
         }else if(source.content_ref&&!deps.allowStoredText)throw new RevisionError(422,"REFERENCES_NOT_SUPPORTED");
         const snapshot={schemaVersion:1,conversationId,throughSeq:seq,historyBeforeSeq,revisionAction:action,revisionTargetId:targetId,
+          ...(projectId?{projectId}:{}),
           ...(action==="REGENERATE"?{revisionOfResponseId:targetId}:{})};
-        const {rows:[task]}=await db.query<{id:string;created_at:Date}>("INSERT INTO tasks(user_id,conversation_id,kind,title,objective,acceptance,status,source_message_id,request_hash) VALUES($1,$2,'CHAT',$3,'Answer accepted revision',$4::jsonb,'QUEUED',$5,$6) RETURNING id,created_at",[userId,conversationId,action==="EDIT"?"Edited prompt response":"Regenerate response",JSON.stringify(snapshot),messageId,hash]);
+        const {rows:[task]}=await db.query<{id:string;created_at:Date}>("INSERT INTO tasks(user_id,conversation_id,project_id,kind,title,objective,acceptance,authorized_scope,status,source_message_id,request_hash) VALUES($1,$2,$3,'CHAT',$4,'Answer accepted revision',$5::jsonb,$6::jsonb,'QUEUED',$7,$8) RETURNING id,created_at",[userId,conversationId,projectId,action==="EDIT"?"Edited prompt response":"Regenerate response",JSON.stringify(snapshot),projectId?JSON.stringify({kind:"AION_PROJECT_CHAT_V1",projectId}):null,messageId,hash]);
         if(!task)throw Error("REVISION_TASK_MISSING");
         const receipt:Receipt={messageId,taskId:task.id,seq,status:"QUEUED",acceptedAt:task.created_at.toISOString(),action,revisionOfId:targetId};
         await db.query("INSERT INTO outbox(user_id,event_type,aggregate_id,event_key,payload) VALUES($1,'CHAT_ACCEPTED',$2,$3,$4::jsonb)",[userId,task.id,"CHAT_ACCEPTED:"+task.id,JSON.stringify({...receipt,conversationId})]);

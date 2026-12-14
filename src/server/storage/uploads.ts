@@ -29,6 +29,16 @@ export const accountAttachmentManifestSql=`SELECT u.id FROM uploads u
   JOIN artifact_versions v ON v.user_id=a.user_id AND v.artifact_id=a.id AND v.id=a.current_version_id
   WHERE u.user_id=$1 AND a.id=$2 AND a.status='READY' AND u.status='READY'
     AND u.purpose='ATTACHMENT' AND v.status='READY' AND v.storage_key='manifest:'||u.id::text`;
+/** Project-scoped twin of accountTextManifestSql (Fase 03): the artifact
+ *  must belong to exactly the given project of the same owner. Account
+ *  files (project_id IS NULL) never match here, and project files never
+ *  match the account query — the two scopes stay disjoint. */
+export const projectTextManifestSql=`SELECT u.id FROM uploads u
+  JOIN users owner ON owner.id=u.user_id AND owner.status='ACTIVE'
+  JOIN artifacts a ON a.user_id=u.user_id AND a.id=u.artifact_id AND a.project_id=$3
+  JOIN artifact_versions v ON v.user_id=a.user_id AND v.artifact_id=a.id AND v.id=a.current_version_id
+  WHERE u.user_id=$1 AND a.id=$2 AND a.status='READY' AND u.status='READY'
+    AND u.purpose='CHAT_TEXT' AND v.status='READY' AND v.storage_key='manifest:'||u.id::text`;
 const digest=(b:Uint8Array)=>createHash("sha256").update(b).digest("hex");
 const deny=(status:number,code:string):never=>{throw new UploadError(status,code);};
 async function tx<T>(pool:AuthPool,fn:(db:AuthClient)=>Promise<T>):Promise<T>{
@@ -184,6 +194,27 @@ export class UploadService{
    * independently hash-verified before it is emitted. No arbitrary key. */
   async openText(userId:string,artifactId:string){
     const {rows:[u]}=await this.pool.query<{id:string}>(accountTextManifestSql,[userId,artifactId]);
+    if(!u)throw new UploadError(404,"CONTENT_NOT_FOUND");
+    const r=await row(this.pool,userId,u.id),m=manifest(r),ps=await parts(this.pool,userId,u.id);
+    if(!m.sha256||m.bytes!==Number(r.expected_bytes)||ps.length!==m.partCount||ps.some((p,i)=>p.part_no!==i+1||p.storage_key!==privateObjectKey({userId,objectId:u.id,partNo:p.part_no},p.sha256)||Number(p.byte_size)!==expectedPart(r,m,p.part_no)))deny(503,"MANIFEST_INVALID");
+    const objects=this.objects,whole=createHash("sha256");let i=0;
+    const stream=new ReadableStream<Uint8Array>({async pull(controller){
+      try{
+        const p=ps[i++];
+        if(!p){if(whole.digest("hex")!==m.sha256)throw Error("CONTENT_INTEGRITY");controller.close();return;}
+        const b=await objects.read({userId,objectId:u.id,partNo:p.part_no},p.sha256);
+        if(!b||b.byteLength!==Number(p.byte_size))throw Error("CONTENT_INTEGRITY");
+        whole.update(b);controller.enqueue(b);
+      }catch{controller.error(new Error("PRIVATE_CONTENT_UNAVAILABLE"));}
+    }});
+    return {stream,bytes:m.bytes!,sha256:m.sha256!};
+  }
+  /** Stream only a READY text manifest owned by the account AND filed
+   * under exactly the given project (Fase 03 project file recovery). Same
+   * per-part hash verification as openText; the project predicate keeps
+   * account files and other projects' files unreachable through here. */
+  async openProjectText(userId:string,projectId:string,artifactId:string){
+    const {rows:[u]}=await this.pool.query<{id:string}>(projectTextManifestSql,[userId,artifactId,projectId]);
     if(!u)throw new UploadError(404,"CONTENT_NOT_FOUND");
     const r=await row(this.pool,userId,u.id),m=manifest(r),ps=await parts(this.pool,userId,u.id);
     if(!m.sha256||m.bytes!==Number(r.expected_bytes)||ps.length!==m.partCount||ps.some((p,i)=>p.part_no!==i+1||p.storage_key!==privateObjectKey({userId,objectId:u.id,partNo:p.part_no},p.sha256)||Number(p.byte_size)!==expectedPart(r,m,p.part_no)))deny(503,"MANIFEST_INVALID");

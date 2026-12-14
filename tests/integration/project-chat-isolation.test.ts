@@ -48,9 +48,16 @@ describe.runIf(enabled)("project boundaries in the existing chat",()=>{
       expect(res.status).toBe(200);
       expect((await res.json() as {messages:{id:string;superseded:boolean}[]}).messages.map(m=>[m.id,m.superseded])).toEqual([[main,false],[mainCurrent,false]]);
       const admit=makeChatAdmission({pool:db,authenticate:async()=>({userId:owner,csrfValid:true})});
-      const denied=await admit(new Request("https://aion.test/api/v1/chat/messages",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({clientMessageId:randomUUID(),projectId:a.id,text:"Still closed"})}));
-      expect(denied.status).toBe(422);
+      // Project admission is open (Fase 03): an owned ACTIVE project
+      // accepts the turn and binds it to the project scope.
+      const accepted=await admit(new Request("https://aion.test/api/v1/chat/messages",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({clientMessageId:randomUUID(),projectId:a.id,text:"Project admission"})}));
+      expect(accepted.status).toBe(202);
+      expect(await accepted.json()).toMatchObject({status:"QUEUED",projectId:a.id});
       await repo.patch(a.id,{expectedVersion:1,fields:{status:"ARCHIVED"}});
+      // After archiving, the same admission is a plain NOT_FOUND: the
+      // project scope closes with the project lifecycle.
+      const closed=await admit(new Request("https://aion.test/api/v1/chat/messages",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({clientMessageId:randomUUID(),projectId:a.id,text:"Still closed"})}));
+      expect(closed.status).toBe(404);
       await expect(buildChatContext(db,{...context,sourceId:alphaCurrent,sourceSeq:5,projectId:a.id})).rejects.toThrow("PROJECT_CONTEXT_NOT_FOUND");
     }finally{await db.end();}
   });

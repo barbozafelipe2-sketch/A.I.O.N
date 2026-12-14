@@ -1,0 +1,89 @@
+import type {Config} from "@netlify/functions";
+import {z} from "zod";
+import {verifyCsrfToken} from "../../src/server/auth/session.js";
+import {fail,newRequestId,ok,requireSession,safeHandler} from "../../src/server/http/handler.js";
+import {
+  changePersonalMemory,confirmPersonalMemory,listPersonalMemories,
+  PersonalMemoryError,proposePersonalMemory,readPersonalRecall,
+} from "../../src/server/memory/personal-memory.js";
+import {consolidateConversation,ConsolidationError,listConsolidations} from "../../src/server/memory/consolidation.js";
+import {RetrievalError,searchConversationHistory} from "../../src/server/chat/retrieval.js";
+import {readProjectJson} from "../../src/server/projects/project-json.js";
+
+const uuid=z.string().uuid();
+const propose=z.object({
+  category:z.enum(["PERSONAL","EXPERIENCE"]),
+  type:z.enum(["PREFERENCE","FACT","DECISION","RESTRICTION","COMMITMENT","EXPERIENCE","HYPOTHESIS","PROCEDURE"]),
+  content:z.string().trim().min(1).max(4000),
+  sourceMessageId:uuid,
+  sensitivity:z.enum(["NORMAL","SENSITIVE"]).optional(),
+  canonicalKey:z.string().trim().min(1).max(200).optional(),
+}).strict();
+const version=z.object({memoryId:uuid,expectedVersion:z.number().int().min(1).max(2147483646)}).strict();
+const correction=version.extend({content:z.string().trim().min(1).max(4000)});
+const consolidate=z.object({conversationId:uuid,projectId:uuid.optional(),throughSeq:z.number().int().positive().optional()}).strict();
+
+type ServiceError=PersonalMemoryError|ConsolidationError|RetrievalError;
+const isServiceError=(e:unknown):e is ServiceError=>
+  e instanceof PersonalMemoryError||e instanceof ConsolidationError||e instanceof RetrievalError;
+
+export function createPersonalMemoryHttp({enabled=()=>process.env.AION_PERSONAL_MEMORY_ENABLED==="1",authenticate=requireSession}={}){
+  return safeHandler("/api/v1/memory",async req=>{
+    const requestId=newRequestId();
+    const denied=(status:number,code:string)=>fail(status,code,"personal memory request unavailable",status>=500,requestId);
+    if(!enabled())return denied(404,"NOT_FOUND");
+    const url=new URL(req.url);
+    const action=/^\/api\/v1\/memory(?:\/(propose|confirm|correct|forget|consolidate|search))?$/.exec(url.pathname)?.[1];
+    if(url.pathname!=="/api/v1/memory"&&!action)return denied(404,"NOT_FOUND");
+    const isPost=action!==undefined&&action!=="search";
+    if(req.method!==(isPost?"POST":"GET"))return denied(405,"METHOD_NOT_ALLOWED");
+    const auth=await authenticate(req,requestId);
+    if("response" in auth)return auth.response;
+    const {rt,principal,session}=auth.authed;
+    if(!rt.authPool)return denied(503,"MEMORY_UNAVAILABLE");
+    const pool=rt.authPool,userId=principal.userId;
+    try{
+      if(!action){
+        if(url.search)return denied(400,"INVALID_QUERY");
+        const [recall,items]=await Promise.all([
+          readPersonalRecall(pool,userId),
+          listPersonalMemories(pool,userId),
+        ]);
+        return ok({recall,items},requestId);
+      }
+      if(action==="search"){
+        const query=url.searchParams.get("q")??"";
+        const projectId=url.searchParams.get("projectId");
+        if(projectId&&!uuid.safeParse(projectId).success)return denied(400,"INVALID_QUERY");
+        const hits=await searchConversationHistory(pool,userId,{query,...(projectId?{projectId}:{})});
+        return ok({hits},requestId);
+      }
+      if(req.headers.get("origin")!==url.origin||!rt.config.sessionSecret||
+        !verifyCsrfToken(rt.config.sessionSecret,session.id,req.headers.get("x-csrf-token")))
+        return denied(403,"CSRF_INVALID");
+      let raw:unknown;
+      try{raw=await readProjectJson(req);}catch(e){return e instanceof Error&&e.message==="BODY_LIMIT"?denied(413,"BODY_LIMIT"):denied(400,"INVALID_BODY");}
+      if(action==="propose"){
+        const parsed=propose.safeParse(raw);if(!parsed.success)return denied(400,"INVALID_BODY");
+        return ok(await proposePersonalMemory(pool,userId,parsed.data),requestId);
+      }
+      if(action==="consolidate"){
+        const parsed=consolidate.safeParse(raw);if(!parsed.success)return denied(400,"INVALID_BODY");
+        const summary=await consolidateConversation(pool,userId,parsed.data);
+        const all=await listConsolidations(pool,userId,parsed.data);
+        return ok({summary,items:all},requestId);
+      }
+      const schema=action==="correct"?correction:version;
+      const parsed=schema.safeParse(raw);if(!parsed.success)return denied(400,"INVALID_BODY");
+      const result=action==="confirm"
+        ?await confirmPersonalMemory(pool,userId,parsed.data)
+        :await changePersonalMemory(pool,userId,parsed.data);
+      return result?ok(result,requestId):denied(409,"MEMORY_NOT_CONFIRMABLE");
+    }catch(e){
+      if(isServiceError(e))return denied(e.status,e.code);
+      throw e;
+    }
+  });
+}
+export default createPersonalMemoryHttp();
+export const config:Config={path:["/api/v1/memory","/api/v1/memory/propose","/api/v1/memory/confirm","/api/v1/memory/correct","/api/v1/memory/forget","/api/v1/memory/consolidate","/api/v1/memory/search"]};

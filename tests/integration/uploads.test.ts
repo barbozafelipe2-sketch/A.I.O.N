@@ -95,7 +95,10 @@ describe.runIf(enabled)("Private resumable upload",()=>{
     await a.put(owner,u.uploadId,1,invalid,hash(invalid));expect((await a.complete(owner,u.uploadId)).reason).toBe("INVALID_UTF8_TEXT");
     await expect(a.openText(owner,u.artifactId)).rejects.toMatchObject({status:404});
     const binary=bytes("file"),b=await a.create(owner,{displayName:"file.pdf",mimeType:"application/pdf",expectedBytes:4,purpose:"ATTACHMENT"});
-    await a.put(owner,b.uploadId,1,binary,hash(binary));expect((await a.complete(owner,b.uploadId)).reason).toBe("ATTACHMENT_SCAN_PENDING");
+    // Declared PDF but the bytes are plain text: real-MIME sniffing (Fase 07)
+    // quarantines with the precise ATTACHMENT_TYPE_MISMATCH, replacing the
+    // former blanket ATTACHMENT_SCAN_PENDING quarantine.
+    await a.put(owner,b.uploadId,1,binary,hash(binary));expect((await a.complete(owner,b.uploadId)).reason).toBe("ATTACHMENT_TYPE_MISMATCH");
     expect(await a.cancel(owner,b.uploadId)).toEqual({status:"CANCELLED"});
     await expect(a.put(owner,b.uploadId,1,binary,hash(binary))).rejects.toMatchObject({status:409});
   });

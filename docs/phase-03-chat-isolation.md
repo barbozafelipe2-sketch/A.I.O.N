@@ -3,17 +3,22 @@
 Main Chat remains unscoped (`project_id IS NULL`). It does not display or feed
 project messages to the model, and revisions in another scope cannot supersede
 its history. The hosted chat worker and local fixture worker are still Main
-Chat only. Project chat admission rejects `projectId`, including for an owned
-active project, rather than silently falling back to Main Chat.
+Chat only.
+
+Project chat admission is now implemented in the admission service: a
+`projectId` is accepted only for an owned ACTIVE project, verified inside the
+admission transaction; the message and its task carry the project scope, the
+stored-text manifest resolves inside that same scope, and anything else is a
+plain NOT_FOUND — a project turn never silently falls back to Main Chat.
+Revisions inherit the scope of the message they target. The content, segment
+and task HTTP reads in the chat function remain Main-scoped on purpose; the
+project read surface is the dedicated project-history route below.
 
 The internal context builder supports an explicit project context only when the
 source belongs to an active project owned by the authenticated user in the
 selected conversation. Historical and continuation messages match that exact
-project. This is not an activated project chat surface. Before activation, add
-an authenticated project admission contract, transactional project lifecycle
-checks, project-scoped event and response reads, and threaded handling of
-project identity across attachments, chunk manifests, edits and all recovery
-paths.
+project, and historical file recovery reopens project files only through the
+project-scoped opener.
 
 ## Read-only project history (off by default)
 
@@ -43,8 +48,12 @@ Restored SQL references open only for the correct owner; missing or corrupted
 bytes fail the content stream and are never presented as a successful read.
 This is not a hosted Blobs restore test and does not restore project assets.
 
-There is no project-artifact route. The existing `/api/v1/artifacts/:id/content`
+There is no project-artifact content route. The existing `/api/v1/artifacts/:id/content`
 handler calls the owner-scoped `openText`; the project-history route explicitly
-excludes file-backed entries. The next safe local milestone is a read-only
-project artifact link/provenance contract, with same-owner and active-project
-tests, before any hosted artifact route or retention workflow is considered.
+excludes file-backed entries. The read-only project artifact link/provenance
+contract has landed as a service (`src/server/projects/artifact-access.ts`,
+with the project-scoped manifest open `UploadService.openProjectText`) and a
+flag-gated provenance route (`GET /api/v1/projects/:id/artifacts/:artifactId`,
+`AION_PROJECT_CONTEXT_ENABLED`), covered by same-owner and active-project
+integration tests. Hosted artifact content routes and retention workflows are
+still not considered proven.
