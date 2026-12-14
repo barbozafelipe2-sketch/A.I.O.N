@@ -224,9 +224,10 @@ export function PersistentChat({userId,csrfToken,preferredName,searchEnabled,exp
     {!projectId&&searchEnabled&&<PublicSearch csrfToken={csrfToken} files={!!exportEnabled}/>}
     </div>
     <form onSubmit={e=>void submit(e)} className="grid gap-2">
+      {!enabled&&<p id="aion-draft-status" className="text-sm text-slate-300">Você pode escrever nesta aba. A mensagem não será enviada enquanto o servidor estiver indisponível.</p>}
       <button type="button" disabled={!!projectId} aria-label="Arquivos privados" onClick={()=>{const d=uploads.current?.querySelector("details");if(d)d.open=!d.open}}><Icon name="clip"/></button>
       <label className="sr-only" htmlFor="aion-message">Mensagem</label>
-      <textarea id="aion-message" placeholder="Digite sua mensagem ou fale..." rows={1} value={draft} disabled={busy||!enabled} onChange={e=>setDraft(e.target.value)} className="rounded-lg border border-slate-600 bg-slate-900 p-3"/>
+      <textarea id="aion-message" aria-describedby={!enabled?"aion-draft-status":undefined} placeholder={enabled?"Digite sua mensagem ou fale...":"Escreva um rascunho…"} rows={1} value={draft} disabled={busy} onChange={e=>setDraft(e.target.value)} className="rounded-lg border border-slate-600 bg-slate-900 p-3"/>
       <div className="flex gap-2">
       <button type="button" disabled={!enabled||busy||!sttSupported} aria-pressed={listening} onClick={toggleMic} title={sttSupported?"Falar: a fala vira texto editável antes de enviar":"Voz indisponível neste navegador — digite a mensagem"} className="rounded-lg border border-slate-600 p-2 disabled:opacity-50" aria-label={listening?"Parar gravação":"Falar"}><Icon name="mic"/></button>
       <button type="submit" disabled={!enabled||busy||!draft.trim()} className="flex-1 rounded-lg bg-sky-500 p-2 disabled:opacity-50" aria-label={busy?"Enviando…":pending?.text===draft?"Tentar novamente":"Enviar"}>{busy?"…":pending?.text===draft?"↻":<Icon name="send"/>}</button>

@@ -20,7 +20,7 @@ describe("private chat readiness diagnosis",()=>{
   });
   it.each([
     ["NETLIFY_AI_GATEWAY_KEY","","GATEWAY_CREDENTIAL"],
-    ["OPENAI_BASE_URL","https://untrusted.invalid/openai/v1","GATEWAY_ROUTE"],
+    ["NETLIFY_AI_GATEWAY_URL","","GATEWAY_ROUTE"],
     ["AWL_API_KEY","","ASYNC_QUEUE"],
     ["AION_PRICE_VERSION","","PRICE_CONFIGURATION"],
     ["AION_OUTPUT_BUDGET","2048","PRICE_CONFIGURATION"],
@@ -28,6 +28,12 @@ describe("private chat readiness diagnosis",()=>{
     const env={...base,[key]:value};
     expect(platformExecutorConfigIssue(model,env)).toBe(label);
     expect(readPlatformExecutorConfig(model,env)).toBeNull();
+  });
+  it("uses the injected binding without forwarding a key to the unmatched override",()=>{
+    const gateway=base.NETLIFY_AI_GATEWAY_URL+"/.netlify/ai/";
+    const env={...base,NETLIFY_AI_GATEWAY_URL:gateway,OPENAI_BASE_URL:"https://different.invalid/v1"};
+    expect(platformExecutorConfigIssue(model,env)).toBeNull();
+    expect(readPlatformExecutorConfig(model,env)).toMatchObject({baseUrl:gateway,key:base.NETLIFY_AI_GATEWAY_KEY});
   });
   it("identifies an unsupported model without exposing its identifier",()=>{
     expect(platformExecutorConfigIssue("different-model",base)).toBe("MODEL_SELECTION");

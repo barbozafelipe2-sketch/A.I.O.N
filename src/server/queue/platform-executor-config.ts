@@ -1,16 +1,20 @@
-/** Keep deployment pins when present. Without one, bind the OpenAI URL to
- * the origin independently injected by Netlify; never attach the key to
- * an unrelated OPENAI_BASE_URL from team or project settings. */
+/** Netlify issues a paired gateway URL and key. If the provider-specific
+ * override is absent or invalid, use that pair rather than trusting the
+ * override or sending a credential to a different origin. Manual pins stay exact. */
 export function platformOpenAiGatewayUrl(env:Record<string,string|undefined>){
-  const candidate=env.OPENAI_BASE_URL;
-  const trusted=env.AION_HOMOLOGATED_GATEWAY_URL??env.NETLIFY_AI_GATEWAY_URL;
-  if(!candidate||!trusted)return null;
-  try{
-    const url=new URL(candidate), authority=new URL(trusted);
-    if([url,authority].some(value=>value.protocol!=="https:"||value.username||value.password||value.search||value.hash))return null;
-    if(env.AION_HOMOLOGATED_GATEWAY_URL ? candidate!==trusted : url.origin!==authority.origin)return null;
-    return candidate;
-  }catch{return null;}
+  const secure=(value:string|undefined)=>{
+    if(!value)return null;
+    try{
+      const url=new URL(value);
+      return url.protocol==="https:"&&!url.username&&!url.password&&!url.search&&!url.hash?url:null;
+    }catch{return null;}
+  };
+  const candidate=env.OPENAI_BASE_URL,requested=secure(candidate);
+  const pinned=env.AION_HOMOLOGATED_GATEWAY_URL;
+  if(pinned!==undefined)return requested&&candidate===pinned?candidate:null;
+  const injected=env.NETLIFY_AI_GATEWAY_URL,authority=secure(injected);
+  if(!authority)return null;
+  return requested?.origin===authority.origin?candidate??null:injected??null;
 }
 
 /** The chat entrypoint and worker share one configuration check. It performs
