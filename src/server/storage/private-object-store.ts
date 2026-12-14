@@ -4,6 +4,8 @@ import { getStore } from "@netlify/blobs";
 export interface ImmutableBlobDriver {
   get(key:string,options:{type:"arrayBuffer";consistency:"strong"}):Promise<ArrayBuffer|null>;
   set(key:string,value:ArrayBuffer,options:{onlyIfNew:true}):Promise<{modified:boolean}>;
+  /** Optional: only drivers that can physically delete support orphan cleanup. */
+  delete?(key:string):Promise<void>;
 }
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const digest=(bytes:Uint8Array)=>createHash("sha256").update(bytes).digest("hex");
@@ -30,6 +32,16 @@ export class PrivateObjectStore {
     const bytes=new Uint8Array(value);
     if(bytes.byteLength>this.maxPartBytes||digest(bytes)!==sha256)throw Error("OBJECT_INTEGRITY");
     return bytes;
+  }
+  /** Physically delete one part and confirm it is gone. Used only by the
+   * orphan cleanup, never by the upload path (parts are immutable there). */
+  async remove(scope:ObjectScope,sha256:string){
+    if(!this.driver.delete)throw Error("OBJECT_DELETE_UNSUPPORTED");
+    const key=privateObjectKey(scope,sha256);
+    await this.driver.delete(key);
+    const confirmed=await this.driver.get(key,{type:"arrayBuffer",consistency:"strong"});
+    if(confirmed!==null)throw Error("OBJECT_DELETE_UNCONFIRMED");
+    return {ref:key};
   }
 }
 /** Candidate provider wiring, not used by hosted routes until homologation. */

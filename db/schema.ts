@@ -1215,6 +1215,7 @@ export const skillVersions = pgTable(
     contentHash: text("content_hash").notNull(),
     sourceRef: text("source_ref").notNull(),
     approvalRef: text("approval_ref"),
+    grantedPermissions: jsonb("granted_permissions").notNull().default([]),
     status: varchar("status", { length: 16 })
       .$type<"CANDIDATE" | "APPROVED" | "RETIRED">()
       .notNull(),

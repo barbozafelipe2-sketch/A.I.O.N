@@ -1,0 +1,1 @@
+ALTER TABLE "skill_versions" ADD COLUMN "granted_permissions" jsonb DEFAULT '[]'::jsonb NOT NULL;

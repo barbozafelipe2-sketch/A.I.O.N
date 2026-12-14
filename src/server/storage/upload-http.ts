@@ -39,9 +39,16 @@ export async function uploadHttp(req:Request){
     if(path==="/api/v1/uploads"&&req.method==="GET")return ok(service.policy,requestId);
     const artifact=path.match(/^\/api\/v1\/artifacts\/([^/]+)\/content$/);
     if(artifact&&uuid.safeParse(artifact[1]).success&&req.method==="GET"){
-      const content=await service.openText(userId,artifact[1]!);
-      return new Response(content.stream,{headers:{"content-type":"text/plain; charset=utf-8","content-disposition":"attachment; filename=\"aion-content.txt\"",
-        "cache-control":"private, no-store","x-content-type-options":"nosniff","content-length":String(content.bytes),"x-content-sha256":content.sha256!}});
+      try{
+        const content=await service.openText(userId,artifact[1]!);
+        return new Response(content.stream,{headers:{"content-type":"text/plain; charset=utf-8","content-disposition":"attachment; filename=\"aion-content.txt\"",
+          "cache-control":"private, no-store","x-content-type-options":"nosniff","content-length":String(content.bytes),"x-content-sha256":content.sha256!}});
+      }catch(e){
+        if(!(e instanceof UploadError)||e.code!=="CONTENT_NOT_FOUND")throw e;
+        const file=await service.openAttachment(userId,artifact[1]!);
+        return new Response(file.stream,{headers:{"content-type":file.mime,"content-disposition":"attachment",
+          "cache-control":"private, no-store","x-content-type-options":"nosniff","content-length":String(file.bytes),"x-content-sha256":file.sha256}});
+      }
     }
     const match=path.match(/^\/api\/v1\/uploads\/([^/]+)(?:\/(complete|parts\/(\d+)))?$/);
     if(!match||!uuid.safeParse(match[1]).success)return fail(404,"NOT_FOUND","route not found",false,requestId);

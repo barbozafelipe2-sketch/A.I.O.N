@@ -2,6 +2,7 @@ import {createHash,randomUUID} from "node:crypto";
 import {z} from "zod";
 import type {AuthClient,AuthPool} from "../auth/identity.js";
 import {PrivateObjectStore,privateObjectKey} from "./private-object-store.js";
+import {decideAttachment} from "../files/mime-sniff.js";
 
 const positive=z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const hash=z.string().regex(/^[a-f0-9]{64}$/);
@@ -22,6 +23,12 @@ export const accountTextManifestSql=`SELECT u.id FROM uploads u
   JOIN artifact_versions v ON v.user_id=a.user_id AND v.artifact_id=a.id AND v.id=a.current_version_id
   WHERE u.user_id=$1 AND a.id=$2 AND a.status='READY' AND u.status='READY'
     AND u.purpose='CHAT_TEXT' AND v.status='READY' AND v.storage_key='manifest:'||u.id::text`;
+export const accountAttachmentManifestSql=`SELECT u.id FROM uploads u
+  JOIN users owner ON owner.id=u.user_id AND owner.status='ACTIVE'
+  JOIN artifacts a ON a.user_id=u.user_id AND a.id=u.artifact_id AND a.project_id IS NULL
+  JOIN artifact_versions v ON v.user_id=a.user_id AND v.artifact_id=a.id AND v.id=a.current_version_id
+  WHERE u.user_id=$1 AND a.id=$2 AND a.status='READY' AND u.status='READY'
+    AND u.purpose='ATTACHMENT' AND v.status='READY' AND v.storage_key='manifest:'||u.id::text`;
 const digest=(b:Uint8Array)=>createHash("sha256").update(b).digest("hex");
 const deny=(status:number,code:string):never=>{throw new UploadError(status,code);};
 async function tx<T>(pool:AuthPool,fn:(db:AuthClient)=>Promise<T>):Promise<T>{
@@ -54,9 +61,11 @@ export class UploadService{
     return tx(this.pool,async db=>{
       const {rows:[u]}=await db.query("SELECT id FROM users WHERE id=$1 AND status='ACTIVE' FOR UPDATE",[userId]);
       if(!u)deny(404,"OWNER_NOT_FOUND");
-      // Count all reserved bytes, including abandoned/quarantined uploads,
-      // until a separately verified physical cleanup releases the quota.
-      const {rows:[q]}=await db.query<{total:string}>("SELECT COALESCE(sum(expected_bytes),0)::text AS total FROM uploads WHERE user_id=$1",[userId]);
+      // Count all reserved bytes, including abandoned/quarantined uploads.
+      // Only EXPIRED uploads are excluded: that status is set exclusively by
+      // the verified physical orphan cleanup (blobs and part rows deleted),
+      // which is what actually releases the quota.
+      const {rows:[q]}=await db.query<{total:string}>("SELECT COALESCE(sum(expected_bytes),0)::text AS total FROM uploads WHERE user_id=$1 AND status<>'EXPIRED'",[userId]);
       if(BigInt(q?.total??"0")+BigInt(input.expectedBytes)>BigInt(this.policy.ownerQuotaBytes))deny(413,"OWNER_STORAGE_QUOTA");
       const id=randomUUID(),artifactId=randomUUID(),partCount=Math.ceil(input.expectedBytes/this.policy.partBytes);
       const m:Manifest={version:1,partBytes:this.policy.partBytes,partCount};
@@ -123,18 +132,27 @@ export class UploadService{
     const isText=r.purpose==="CHAT_TEXT";
     const decoder=new TextDecoder("utf-8",{fatal:true});
     let total=0,validText=true,nonWhitespace=false;
+    const headChunks:Uint8Array[]=[];let headBytes=0;
     for(const p of ps){
       const bytes=await this.objects.read({userId,objectId:id,partNo:p.part_no},p.sha256);
       if(!bytes||bytes.byteLength!==Number(p.byte_size))deny(503,"PART_STORAGE_UNAVAILABLE");
       whole.update(bytes!);total+=bytes!.byteLength;
+      if(!isText&&headBytes<512){const take=bytes!.subarray(0,512-headBytes);headChunks.push(take);headBytes+=take.byteLength;}
       if(isText&&validText){try{
         const text=decoder.decode(bytes!,{stream:true});if(text.includes("\0"))validText=false;if(text.trim())nonWhitespace=true;
       }catch{validText=false;}}
     }
     if(isText&&validText){try{if(decoder.decode().trim())nonWhitespace=true;}catch{validText=false;}}
     const sha256=whole.digest("hex");
+    // Attachments are decided by real MIME sniffing (magic bytes), not by a
+    // blanket pending-scan quarantine: the detected family must match the
+    // declared type. Sniffing verifies type only — it is not a malware
+    // scan — so unknown or mismatched families remain quarantined.
+    const head=new Uint8Array(headBytes);{let o=0;for(const c of headChunks){head.set(c,o);o+=c.byteLength;}}
+    const attachment=isText?null:decideAttachment(r.mime_declared,head);
     const reason=total!==Number(r.expected_bytes)||(r.expected_hash!==null&&r.expected_hash!==sha256)?"UPLOAD_HASH_MISMATCH":
-      !isText?"ATTACHMENT_SCAN_PENDING":!validText||!nonWhitespace?"INVALID_UTF8_TEXT":null;
+      !isText?(attachment?.action==="QUARANTINE"?attachment.reason:null):!validText||!nonWhitespace?"INVALID_UTF8_TEXT":null;
+    const readyMime=isText?"text/plain":attachment?.action==="READY"?attachment.actualMime:null;
     await tx(this.pool,async db=>{
       const current=await row(db,userId,id,true);
       if(current.status==="READY")return;
@@ -145,10 +163,10 @@ export class UploadService{
         return;
       }
       const final:Manifest={...m,sha256,bytes:total};
-      const {rows:[v]}=await db.query<{id:string}>("INSERT INTO artifact_versions(user_id,artifact_id,version_no,storage_key,sha256,byte_size,mime_type,status) VALUES($1,$2,1,$3,$4,$5,'text/plain','READY') RETURNING id",[userId,r.artifact_id,"manifest:"+id,sha256,total]);
+      const {rows:[v]}=await db.query<{id:string}>("INSERT INTO artifact_versions(user_id,artifact_id,version_no,storage_key,sha256,byte_size,mime_type,status) VALUES($1,$2,1,$3,$4,$5,$6,'READY') RETURNING id",[userId,r.artifact_id,"manifest:"+id,sha256,total,readyMime]);
       if(!v)throw Error("ARTIFACT_VERSION_MISSING");
       await db.query("UPDATE artifacts SET status='READY',current_version_id=$3,version=version+1,updated_at=clock_timestamp() WHERE user_id=$1 AND id=$2",[userId,r.artifact_id,v.id]);
-      await db.query("UPDATE uploads SET status='READY',actual_mime='text/plain',manifest_ref=$3,updated_at=clock_timestamp() WHERE user_id=$1 AND id=$2",[userId,id,JSON.stringify(final)]);
+      await db.query("UPDATE uploads SET status='READY',actual_mime=$3,manifest_ref=$4,updated_at=clock_timestamp() WHERE user_id=$1 AND id=$2",[userId,id,readyMime,JSON.stringify(final)]);
     });
     return this.status(userId,id);
   }
@@ -180,6 +198,26 @@ export class UploadService{
       }catch{controller.error(new Error("PRIVATE_CONTENT_UNAVAILABLE"));}
     }});
     return {stream,bytes:m.bytes!,sha256:m.sha256!};
+  }
+  /** Stream only an unscoped account-owned READY attachment manifest. Same
+   * per-part hash verification as openText; the served MIME is the sniffed
+   * actual_mime recorded at completion, never the declared claim. */
+  async openAttachment(userId:string,artifactId:string){
+    const {rows:[u]}=await this.pool.query<{id:string}>(accountAttachmentManifestSql,[userId,artifactId]);
+    if(!u)throw new UploadError(404,"CONTENT_NOT_FOUND");
+    const r=await row(this.pool,userId,u.id),m=manifest(r),ps=await parts(this.pool,userId,u.id);
+    if(!m.sha256||!r.actual_mime||m.bytes!==Number(r.expected_bytes)||ps.length!==m.partCount||ps.some((p,i)=>p.part_no!==i+1||p.storage_key!==privateObjectKey({userId,objectId:u.id,partNo:p.part_no},p.sha256)||Number(p.byte_size)!==expectedPart(r,m,p.part_no)))deny(503,"MANIFEST_INVALID");
+    const objects=this.objects,whole=createHash("sha256");let i=0;
+    const stream=new ReadableStream<Uint8Array>({async pull(controller){
+      try{
+        const p=ps[i++];
+        if(!p){if(whole.digest("hex")!==m.sha256)throw Error("CONTENT_INTEGRITY");controller.close();return;}
+        const b=await objects.read({userId,objectId:u.id,partNo:p.part_no},p.sha256);
+        if(!b||b.byteLength!==Number(p.byte_size))throw Error("CONTENT_INTEGRITY");
+        whole.update(b);controller.enqueue(b);
+      }catch{controller.error(new Error("PRIVATE_CONTENT_UNAVAILABLE"));}
+    }});
+    return {stream,bytes:m.bytes!,sha256:m.sha256!,mime:r.actual_mime!};
   }
   /** Read only the verified blob parts covering the requested original bytes. */
   async readTextRange(userId:string,artifactId:string,offset:number,length:number,sourceHash:string){

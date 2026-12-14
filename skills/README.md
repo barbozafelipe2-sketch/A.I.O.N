@@ -14,6 +14,10 @@ O módulo source-review lê apenas a revisão fixa e devolve metadados. O adapta
 
 Execute `npm exec -- vitest run tests/skills`. Para verificar também as origens, use uma cópia local da revisão acima em `AION_OLYMPUS_CHECKOUT` e execute `npm exec -- vitest run tests/integration/skill-sources.test.ts`. A verificação de 13/12/2026 leu 673.642 bytes na primeira passagem, zero na segunda e recusou 78 cópias adulteradas.
 
+## Ligação à execução (gate)
+
+O módulo `execution` liga a seleção ao contexto autorizado de uma tarefa: para cada skill candidata, ele exige evidência de homologação aprovada (`skill_versions` com status APPROVED, `approval_ref` e as `granted_permissions` registradas na aprovação — migração 0005) cobrindo todas as permissões pedidas pela tarefa, e devolve somente o conjunto autorizado, com as permissões mínimas pedidas. Toda decisão — autorizada ou negada — é persistida como evidência em `audit_events` (tipo SKILL_AUTHORIZED/SKILL_DENIED, só metadados seguros) e o custo medido de um uso autorizado entra no `cost_ledger` (categoria `skill:execution`). Sem evidência aprovada, a skill permanece desabilitada e a recusa fica registrada: hoje nenhuma das 78 origens tem linha APPROVED, portanto o gate nega tudo — por dado, não por trava escondida. O gate não carrega conteúdo de skill nem executa nada; os controles nativos seguem como únicos executores.
+
 ## Homologação
 
 O módulo essential-review lista três cenários por essencial. Cada chave é formada pelo ID da skill, uma barra e o nome do cenário. O avaliador exige referência de licença e resultado para a revisão exata. Os testes do avaliador usam exemplos sintéticos. Um revisor precisa autenticar e conferir os relatórios e a licença antes de qualquer decisão. O módulo não altera o manifesto nem ativa skills.

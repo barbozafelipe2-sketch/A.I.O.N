@@ -5,6 +5,8 @@ import { z } from "zod";
 import { fail, newRequestId, ok, requireSession, safeHandler } from "../../src/server/http/handler.js";
 import { verifyCsrfToken } from "../../src/server/auth/session.js";
 import { produce, readPrivate, submission } from "../../src/server/artifacts/delivery.js";
+import { listArtifacts, previewArtifact } from "../../src/server/artifacts/library.js";
+import { uploadService } from "../../src/server/storage/upload-http.js";
 
 async function readBounded(req:Request){
   const max=5_700_000;
@@ -46,6 +48,31 @@ export default safeHandler("/api/v1/artifacts",async req=>{
     const state=await chatExport(rt.authPool,principal.userId,message.data,format.data,req.method==="POST");
     return state?ok(state,requestId,headers):deny(404,"NOT_FOUND");
   }
+  if(req.method==="GET"&&path==="/api/v1/artifacts"){
+    const query=new URL(req.url).searchParams;
+    const projectRaw=query.get("projectId");
+    let projectId:string|null=null;
+    if(projectRaw!==null&&projectRaw!=="account"){
+      const parsed=z.string().uuid().toLowerCase().safeParse(projectRaw);
+      if(!parsed.success)return deny(400,"INVALID_PROJECT");
+      projectId=parsed.data;
+    }
+    const limitRaw=query.get("limit");
+    const limit=limitRaw===null?undefined:Number(limitRaw);
+    if(limit!==undefined&&(!Number.isSafeInteger(limit)||limit<1||limit>100))return deny(400,"INVALID_LIMIT");
+    try{
+      const page=await listArtifacts(rt.authPool,principal.userId,{
+        projectId,
+        ...(query.get("cursor")?{cursor:query.get("cursor")!}:{}),
+        ...(limit!==undefined?{limit}:{}),
+      });
+      return ok(page,requestId,headers);
+    }catch(error){
+      const code=error instanceof Error?error.message:"";
+      if(code==="LIBRARY_CURSOR_INVALID"||code==="LIBRARY_PROJECT_INVALID"||code==="LIBRARY_LIMIT_INVALID")return deny(400,code);
+      throw error;
+    }
+  }
   if(req.method==="POST"&&path==="/api/v1/artifacts"){
     if(!rt.config.sessionSecret||!verifyCsrfToken(rt.config.sessionSecret,session.id,req.headers.get("x-csrf-token")))
       return deny(403,"CSRF_INVALID");
@@ -62,9 +89,15 @@ export default safeHandler("/api/v1/artifacts",async req=>{
       return deny(503,"PRODUCTION_INCOMPLETE");
     }
   }
-  const match=/^\/api\/v1\/artifacts\/([^/]+)(?:\/(download|text))?$/.exec(path);
+  const match=/^\/api\/v1\/artifacts\/([^/]+)(?:\/(download|text|preview))?$/.exec(path);
   const id=z.string().uuid().toLowerCase().safeParse(match?.[1]);
   if(req.method!=="GET"||!id.success)return deny(404,"NOT_FOUND");
+  if(match?.[2]==="preview"){
+    const uploads=uploadService(rt);
+    const preview=await previewArtifact(rt.authPool,principal.userId,id.data,
+      uploads?{textReader:{readRange:(userId,artifactId,offset,length,sourceHash)=>uploads.readTextRange(userId,artifactId,offset,length,sourceHash)}}:{});
+    return preview?ok(preview,requestId,headers):deny(404,"NOT_FOUND");
+  }
   const file=await readPrivate(rt.authPool,principal.userId,id.data);
   if(!file)return deny(404,"NOT_FOUND");
   if(match?.[2]==="download"){
@@ -75,4 +108,4 @@ export default safeHandler("/api/v1/artifacts",async req=>{
   }
   return ok(match?.[2]==="text"?{entry:file.entry,text:file.text}:file.entry,requestId,headers);
 });
-export const config:Config={path:["/api/v1/artifacts/chat/:message/:format","/api/v1/artifacts","/api/v1/artifacts/:id","/api/v1/artifacts/:id/download","/api/v1/artifacts/:id/text"]};
+export const config:Config={path:["/api/v1/artifacts/chat/:message/:format","/api/v1/artifacts","/api/v1/artifacts/:id","/api/v1/artifacts/:id/download","/api/v1/artifacts/:id/text","/api/v1/artifacts/:id/preview"]};
