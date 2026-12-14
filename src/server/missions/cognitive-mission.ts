@@ -13,15 +13,15 @@ const uuid=z.string().uuid();
 const text=z.string().trim().min(1).max(2000);
 export const freeMissionRequest=z.object({clientRequestId:uuid,title:z.string().trim().min(1).max(200),objective:text,
   criteria:z.array(z.string().trim().min(1).max(500)).min(1).max(16),approve:z.literal(true),
-  maxRevisions:z.number().int().min(0).max(5).default(1),priority:z.number().int().min(1).max(5).default(3),tools:missionTools.optional()}).strict();
-const missionSettings=z.object({criteria:z.array(z.string()).min(1).max(16),maxRevisions:z.number().int().min(0).max(5),revision:z.number().int().nonnegative(),tools:missionTools.optional()}).strict();
+  maxRevisions:z.number().int().nonnegative().safe().optional(),deadlineAt:z.string().datetime().optional(),priority:z.number().int().min(1).max(5).default(3),tools:missionTools.optional()}).strict();
+const missionSettings=z.object({criteria:z.array(z.string()).min(1).max(16),maxRevisions:z.number().int().nonnegative().safe().optional(),metCriteria:z.array(z.number().int().nonnegative()).optional(),revision:z.number().int().nonnegative(),tools:missionTools.optional()}).strict();
 const plannerOutput=z.object({steps:z.array(z.object({key:z.string().regex(/^work_[a-z0-9_]{1,40}$/),instruction:text,
-  dependsOn:z.array(z.string().regex(/^work_[a-z0-9_]{1,40}$/)).max(128)}).strict()).min(1).max(128)}).strict();
+  dependsOn:z.array(z.string().regex(/^work_[a-z0-9_]{1,40}$/))}).strict()).min(1),hasMore:z.boolean().default(false)}).strict();
 const verification=z.object({pass:z.boolean(),criteria:z.array(z.object({index:z.number().int().nonnegative(),met:z.boolean(),evidence:z.string().trim().min(1).max(500)}).strict()).min(1).max(16),
   gaps:z.array(z.string().trim().min(1).max(500)).max(16)}).strict();
 const inputSchema=missionStepInput;
 type GraphStep=ObjectiveStep&{instruction:string;tool?:MissionTool};
-type Head={id:string;user_id:string;conversation_id:string;objective:string;acceptance:unknown;active_plan_version:number;version:number;fence:number;priority:number;status:string;cancel_requested_at:Date|null;pause_requested_at:Date|null};
+type Head={id:string;user_id:string;conversation_id:string;objective:string;acceptance:unknown;active_plan_version:number;version:number;fence:number;priority:number;status:string;deadline_at?:Date|null;cancel_requested_at:Date|null;pause_requested_at:Date|null};
 type Step={id:string;step_key:string;kind:string;status:string;input_ref:string;output_ref:string|null;checkpoint_ref:string|null};
 const hash=(s:string)=>createHash("sha256").update(s,"utf8").digest("hex");
 export const cognitiveMissionEnabled=(env:Record<string,string|undefined>=process.env)=>env.AION_COGNITIVE_MISSIONS_ENABLED==="1";
@@ -47,6 +47,8 @@ async function savePlan(db:AuthClient,h:Head,version:number,previous:string|null
 }
 export async function createCognitiveMission(pool:AuthPool,userId:string,raw:unknown){
   const data=freeMissionRequest.parse(raw),fingerprint=hash(JSON.stringify(data)),route="COGNITIVE_MISSION_V1";
+  const {clientRequestId,title,objective,criteria,approve,maxRevisions,deadlineAt,priority,tools}=data;
+  const legacyFingerprint=deadlineAt===undefined?hash(JSON.stringify({clientRequestId,title,objective,criteria,approve,maxRevisions:maxRevisions??1,priority,tools})):null;
   return tx(pool,async db=>{
     const {rows:[owner]}=await db.query("SELECT u.id FROM users u JOIN system_controls c ON c.user_id=u.id AND c.dispatch_enabled WHERE u.id=$1 AND u.status='ACTIVE' FOR SHARE OF u,c",[userId]);
     if(!owner)return null;
@@ -54,11 +56,11 @@ export async function createCognitiveMission(pool:AuthPool,userId:string,raw:unk
     const {rows:[c]}=await db.query<{id:string}>("SELECT id FROM conversations WHERE user_id=$1 AND kind='MAIN' FOR UPDATE",[userId]);
     if(!c)throw Error("MISSION_CONVERSATION_MISSING");
     const {rows:[prior]}=await db.query<{payload_hash:string;response_ref:string}>("SELECT payload_hash,response_ref FROM api_idempotency WHERE user_id=$1 AND route_key=$2 AND request_id=$3",[userId,route,data.clientRequestId]);
-    if(prior)return prior.payload_hash===fingerprint?prior.response_ref:null;
-    const id=randomUUID(),settings={criteria:data.criteria,maxRevisions:data.maxRevisions,revision:0,...(data.tools?{tools:data.tools}:{})};
-    await db.query("INSERT INTO tasks(id,user_id,conversation_id,kind,title,objective,acceptance,authorized_scope,status,priority,active_plan_version,eligible_wait_since) VALUES($1,$2,$3,'MISSION',$4,$5,$6::jsonb,$7::jsonb,'QUEUED',$8,1,clock_timestamp())",[id,userId,c.id,data.title,data.objective,JSON.stringify(settings),scope,data.priority]);
+    if(prior)return (prior.payload_hash===fingerprint||prior.payload_hash===legacyFingerprint)?prior.response_ref:null;
+    const id=randomUUID(),settings={criteria:data.criteria,...(data.maxRevisions===undefined?{}:{maxRevisions:data.maxRevisions}),revision:0,...(data.tools?{tools:data.tools}:{})};
+    await db.query("INSERT INTO tasks(id,user_id,conversation_id,kind,title,objective,acceptance,authorized_scope,status,priority,active_plan_version,eligible_wait_since,deadline_at) VALUES($1,$2,$3,'MISSION',$4,$5,$6::jsonb,$7::jsonb,'QUEUED',$8,1,clock_timestamp(),$9)",[id,userId,c.id,data.title,data.objective,JSON.stringify(settings),scope,data.priority,data.deadlineAt??null]);
     const h:Head={id,user_id:userId,conversation_id:c.id,objective:data.objective,acceptance:settings,active_plan_version:1,version:1,fence:0,priority:data.priority,status:"QUEUED",cancel_requested_at:null,pause_requested_at:null};
-    await savePlan(db,h,1,null,[{key:"plan",kind:"COGNITIVE",dependsOn:[],instruction:"Return only JSON {\"steps\":[{\"key\":\"work_example\",\"instruction\":\"specific cognitive work\",\"dependsOn\":[]}]}. Plan the objective into a dependency DAG of feasible text/analysis steps. Use work_ keys, no external actions, no claims of execution. Do not include synthesis or verification; runtime adds those."}],new Map(),"OWNER_APPROVED");
+    await savePlan(db,h,1,null,[{key:"plan",kind:"COGNITIVE",dependsOn:[],instruction:"Return only JSON {\"steps\":[{\"key\":\"work_example\",\"instruction\":\"specific cognitive work\",\"dependsOn\":[]}]}. Plan the objective into a dependency DAG of feasible text/analysis steps. Use work_ keys, no external actions, no claims of execution. Do not include synthesis or verification; runtime adds those. Return a complete JSON page within one response. Set hasMore to true if another planning page is needed; otherwise false."}],new Map(),"OWNER_APPROVED");
     await db.query("INSERT INTO api_idempotency(user_id,route_key,request_id,payload_hash,status,response_ref) VALUES($1,$2,$3,$4,'COMPLETE',$5)",[userId,route,data.clientRequestId,fingerprint,id]);
     await event(db,userId,id,null,"QUEUED","OWNER_APPROVED",null);
     return id;
@@ -100,7 +102,7 @@ export async function advanceCognitiveMission(pool:AuthPool,ownerSub:string,task
     if(!owner)return false;
     const {rows:[candidate]}=await db.query<{conversation_id:string}>("SELECT conversation_id FROM tasks WHERE user_id=$1 AND id=$2 AND kind='MISSION' AND authorized_scope=$3::jsonb AND status='QUEUED'",[owner.id,taskId,scope]);
     if(!candidate||!await lockConversation(db,owner.id,candidate.conversation_id))return false;
-    const {rows:[h]}=await db.query<Head>("SELECT id,user_id,conversation_id,objective,acceptance,active_plan_version,version,fence,priority,status,cancel_requested_at,pause_requested_at FROM tasks WHERE user_id=$1 AND id=$2 AND kind='MISSION' AND authorized_scope=$3::jsonb AND status='QUEUED' AND project_id IS NULL AND cancel_requested_at IS NULL AND pause_requested_at IS NULL FOR UPDATE",[owner.id,taskId,scope]);
+    const {rows:[h]}=await db.query<Head>("SELECT id,user_id,conversation_id,objective,acceptance,active_plan_version,version,fence,priority,status,deadline_at,cancel_requested_at,pause_requested_at FROM tasks WHERE user_id=$1 AND id=$2 AND kind='MISSION' AND authorized_scope=$3::jsonb AND status='QUEUED' AND project_id IS NULL AND cancel_requested_at IS NULL AND pause_requested_at IS NULL FOR UPDATE",[owner.id,taskId,scope]);
     if(!h)return false;
     const settings=missionSettings.parse(h.acceptance),version=h.active_plan_version;
     const {rows:[p]}=await db.query<{id:string;planned_steps:unknown}>("SELECT id,planned_steps FROM plan_versions WHERE user_id=$1 AND task_id=$2 AND version_no=$3",[h.user_id,h.id,version]);
@@ -131,17 +133,32 @@ export async function advanceCognitiveMission(pool:AuthPool,ownerSub:string,task
       s.status="DONE";s.output_ref=child.result_ref;s.checkpoint_ref=checkpoint;
       const carried=new Map(steps.filter(x=>x.status==="DONE").map(x=>[key(version,x),x]));
       const existing:GraphStep[]=validated.plan.steps.map(x=>{const input=inputSchema.parse(JSON.parse(byKey.get(x.key)!.input_ref));return {...x,instruction:input.instruction,...(input.tool?{tool:input.tool}:{})};});
-      const replan=async(next:GraphStep[],revision:number,reason:string)=>{
+      const replan=async(next:GraphStep[],revision:number,reason:string,metCriteria=settings.metCriteria)=>{
+        const graph=next.map(({instruction:_,tool:__,...node})=>node);
+        if(Buffer.byteLength(JSON.stringify(next),"utf8")>2_000_000||validateObjectivePlan({schemaVersion:1,steps:graph}).kind!=="VALID")return finish("PARTIAL","MISSION_PLAN_GRAPH_REVIEW",child.result_ref);
         // Every carried row has a verified child receipt. No completed work is rerun.
         await savePlan(db,h,version+1,p.id,next,carried,reason);
-        await db.query("UPDATE tasks SET active_plan_version=$3,acceptance=$4::jsonb WHERE user_id=$1 AND id=$2",[h.user_id,h.id,version+1,JSON.stringify({...settings,revision})]);
+        await db.query("UPDATE tasks SET active_plan_version=$3,acceptance=$4::jsonb WHERE user_id=$1 AND id=$2",[h.user_id,h.id,version+1,JSON.stringify({...settings,revision,metCriteria})]);
         return finish("QUEUED",reason);
       };
-      if(k==="plan"){
+      if(k==="plan"||/^plan_page_[0-9]+$/.test(k)){
         let planned:z.infer<typeof plannerOutput>;
         try{planned=plannerOutput.parse(jsonOnly(output));}catch{return finish("PARTIAL","MISSION_PLAN_REVIEW",child.result_ref);}
-        const work:GraphStep[]=planned.steps.map(x=>({key:x.key,kind:"COGNITIVE",dependsOn:["plan",...x.dependsOn],instruction:x.instruction}));
-        const extras:GraphStep[]=[],workKeys=work.map(x=>x.key),effectKeys:string[]=[];
+        const work:GraphStep[]=planned.steps.map(x=>({key:x.key,kind:"COGNITIVE",dependsOn:[k,...x.dependsOn],instruction:x.instruction}));
+        const priorWork=existing.filter(x=>x.key.startsWith("work_"));
+        if(k!=="plan"){
+          const stepSignature=(x:GraphStep)=>JSON.stringify([x.instruction.trim().replace(/\s+/g," ").toLowerCase(),x.dependsOn.filter(d=>d.startsWith("work_")).slice().sort()]);
+          const prior=new Set(priorWork.map(stepSignature));
+          if(work.every(x=>prior.has(stepSignature(x))))return finish("PARTIAL","MISSION_NO_PLAN_PROGRESS",child.result_ref);
+        }
+        const allWork=[...priorWork,...work];
+        const workKeys=allWork.map(x=>x.key);
+        if(planned.hasMore){
+          const instruction="Continue the planning DAG, adding distinct necessary work. Existing work keys (never redefine; may reference in dependsOn): "+JSON.stringify(workKeys)+". Return only JSON {steps:[{key,instruction,dependsOn}],hasMore:boolean}, using work_ keys. Do not repeat a prior subgoal or return an empty page.";
+          if(Buffer.byteLength(instruction,"utf8")>14000)return finish("PARTIAL","MISSION_PLAN_CONTEXT_LIMIT",child.result_ref);
+          return replan([...existing,...work,{key:"plan_page_"+(version+1),kind:"COGNITIVE",priority:5,dependsOn:[k],instruction}],settings.revision,"MISSION_PLAN_PAGE_CONFIRMED");
+        }
+        const extras:GraphStep[]=[],effectKeys:string[]=[];
         for(const [i,tool] of (settings.tools??[]).entries()){
           const k="tool_"+i,previous=effectKeys.at(-1);
           const deps=previous?[...workKeys,previous]:workKeys.slice();
@@ -166,18 +183,29 @@ export async function advanceCognitiveMission(pool:AuthPool,ownerSub:string,task
         const deliverable=byKey.get(finalKey);
         if(!deliverable?.output_ref)throw Error("MISSION_DELIVERABLE_MISSING");
         if(review.pass&&review.criteria.every(x=>x.met)&&!review.gaps.length)return finish("COMPLETED","MISSION_COGNITIVE_REVIEW_PASSED",deliverable.output_ref);
-        if(settings.revision>=settings.maxRevisions)return finish("PARTIAL","MISSION_CRITERIA_UNMET",deliverable.output_ref);
+        if(settings.maxRevisions!==undefined&&settings.revision>=settings.maxRevisions)return finish("PARTIAL","MISSION_CRITERIA_UNMET",deliverable.output_ref);
+        const metCriteria=review.criteria.filter(x=>x.met).map(x=>x.index);
+        if(settings.metCriteria&&(!settings.metCriteria.every(index=>metCriteria.includes(index))||metCriteria.length<=settings.metCriteria.length))
+          return finish("PARTIAL","MISSION_NO_REVIEW_PROGRESS",deliverable.output_ref);
         const rev=settings.revision+1,newKey="revision_"+rev;
-        return replan([...existing,{key:newKey,kind:"COGNITIVE",dependsOn:[finalKey,k,...existing.filter(x=>x.kind==="TOOL").map(x=>x.key)],instruction:"Revise the deliverable using the verifier findings. Do not invent evidence or repeat effects."},{key:"verify_"+rev,kind:"VERIFY",dependsOn:[newKey,...existing.filter(x=>x.kind==="TOOL").map(x=>x.key)],instruction:existing.find(x=>x.key==="verify")!.instruction}],rev,"MISSION_REPLAN_FROM_REVIEW");
+        return replan([...existing,{key:newKey,kind:"COGNITIVE",dependsOn:[finalKey,k,...existing.filter(x=>x.kind==="TOOL").map(x=>x.key)],instruction:"Revise the deliverable using the verifier findings. Do not invent evidence or repeat effects."},{key:"verify_"+rev,kind:"VERIFY",dependsOn:[newKey,...existing.filter(x=>x.kind==="TOOL").map(x=>x.key)],instruction:existing.find(x=>x.key==="verify")!.instruction}],rev,"MISSION_REPLAN_FROM_REVIEW",metCriteria);
       }
       return finish("QUEUED","MISSION_STEP_CONFIRMED",child.result_ref);
     }
+    if(h.deadline_at&&h.deadline_at.getTime()<=Date.now())return finish("PARTIAL","MISSION_DEADLINE_REACHED");
     const selected=selectObjectiveSteps(validated.plan,steps.filter(s=>s.status==="DONE").map(s=>key(version,s)));
     if(selected.kind!=="READY")return finish("PARTIAL","MISSION_REVIEW_REQUIRED");
     const node=validated.plan.steps.find(s=>s.key===selected.nextKeys[0]),step=node&&byKey.get(node.key);
     if(!node||!step||step.status!=="READY")return finish("BLOCKED","MISSION_STEP_NOT_READY");
     const dependencies:{key:string;text:string}[]=[];
-    try{for(const dep of node.dependsOn){if(dep==="plan")continue;dependencies.push({key:dep,text:await stepText(db,h,byKey.get(dep)!)});}}
+    let dependencyBytes=2;
+    try{for(const dep of node.dependsOn){
+      if(dep==="plan"||/^plan_page_[0-9]+$/.test(dep))continue;
+      const entry={key:dep,text:await stepText(db,h,byKey.get(dep)!)};
+      dependencyBytes+=Buffer.byteLength(JSON.stringify(entry),"utf8")+1;
+      if(dependencyBytes>(node.kind==="TOOL"?100000:20000))return finish("PARTIAL","MISSION_CONTEXT_LIMIT");
+      dependencies.push(entry);
+    }}
     catch{return finish("BLOCKED","MISSION_DEPENDENCY_INTEGRITY");}
     if(node.kind==="TOOL"){
       const input=inputSchema.parse(JSON.parse(step.input_ref));

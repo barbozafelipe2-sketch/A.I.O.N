@@ -52,7 +52,7 @@ export default safeHandler(base,async req=>{
   const data=freeMissionRequest.safeParse(raw);if(!data.success)return deny(400,"INVALID_MISSION");
   if(data.data.tools?.some(tool=>tool.kind==="runner"))return deny(503,netlifyRunnerUnavailable);
   if(data.data.tools?.length&&!missionToolsEnabled())return deny(503,"MISSION_TOOLS_DISABLED");
-  const id=await createCognitiveMission(pool,user,data.data);if(!id)return deny(409,"MISSION_CONFLICT");
+  const id=await createCognitiveMission(pool,user,raw);if(!id)return deny(409,"MISSION_CONFLICT");
   await publishHostedQueue(rt,user).catch(()=>undefined);
   await publishHostedQueue(rt,user).catch(()=>undefined);
   return ok({taskId:id,status:"QUEUED"},rid);

@@ -2,7 +2,7 @@ import {z} from "zod";
 import {missionTool,missionToolIds,resolveRegisteredTool,toolSchemaVersion,type MissionTool} from "../queue/tool-registry.js";
 export {missionTool,type MissionTool};
 const uuid=z.string().uuid();
-export const missionTools=z.array(missionTool).max(8);
+export const missionTools=z.array(missionTool);
 export const toolApproval=z.object({sessionId:uuid,expiresAt:z.number().int().positive(),paramsHash:z.string().regex(/^[a-f0-9]{64}$/)}).strict();
 export const preparedTool=z.object({spec:missionTool,operationId:uuid,value:z.unknown().optional(),approval:toolApproval.optional()}).strict();
 export type PreparedTool=z.infer<typeof preparedTool>;

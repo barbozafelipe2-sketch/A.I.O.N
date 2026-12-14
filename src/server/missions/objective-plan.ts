@@ -15,14 +15,21 @@ const instant=z.string().refine(value=>{
 const step=z.object({
   key:stepKey,
   kind:z.enum(["COGNITIVE","DETERMINISTIC","TOOL","VERIFY"]),
-  dependsOn:z.array(stepKey).max(128),
+  dependsOn:z.array(stepKey),
   deadlineAt:instant.optional(),
   priority:z.number().int().min(1).max(5).optional(),
 }).strict();
-const planSchema=z.object({
+// Operational envelope for one stored/walked graph, not a step quota.
+const graphEnvelope=z.unknown().refine(value=>{
+  try{return Buffer.byteLength(JSON.stringify(value)??"","utf8")<=2_000_000;}catch{return false;}
+},"PLAN_GRAPH_BYTES").pipe(z.object({
   schemaVersion:z.literal(1),
-  steps:z.array(step).min(1).max(512),
-}).strict();
+  steps:z.array(step).min(1),
+}).strict());
+const planSchema=graphEnvelope;
+const checkpointSchema=z.unknown().refine(value=>{
+  try{return Buffer.byteLength(JSON.stringify(value)??"","utf8")<=2_000_000;}catch{return false;}
+},"PLAN_CHECKPOINT_BYTES").pipe(z.array(stepKey));
 
 export type ObjectiveStep=z.infer<typeof step>;
 export type ObjectivePlan=z.infer<typeof planSchema>;
@@ -78,7 +85,7 @@ export function validateObjectivePlan(raw:unknown):PlanValidation{
 export function selectObjectiveSteps(raw:unknown,completed:unknown):StepSelection{
   const parsed=planSchema.safeParse(raw);
   if(!parsed.success)return invalid("INVALID_PLAN");
-  const done=z.array(stepKey).max(512).safeParse(completed);
+  const done=checkpointSchema.safeParse(completed);
   if(!done.success)return invalid("INVALID_CHECKPOINT");
   const steps=parsed.data.steps;
   const graph=graphIssue(steps);if(graph)return invalid(graph);
@@ -109,7 +116,7 @@ export function buildReplan(previousRaw:unknown,completedRaw:unknown,replacement
   const previous=planSchema.safeParse(previousRaw);
   if(!previous.success)return invalid("INVALID_PLAN");
   const prevIssue=graphIssue(previous.data.steps);if(prevIssue)return invalid(prevIssue);
-  const done=z.array(stepKey).max(512).safeParse(completedRaw);
+  const done=checkpointSchema.safeParse(completedRaw);
   if(!done.success)return invalid("INVALID_CHECKPOINT");
   const checkpoint=checkpointIssue(previous.data.steps,done.data);if(checkpoint)return invalid(checkpoint);
   const replacement=planSchema.safeParse(replacementRaw);
@@ -134,7 +141,7 @@ export function buildReplan(previousRaw:unknown,completedRaw:unknown,replacement
   }
   const pending=replacement.data.steps.filter(s=>!carriedKeys.has(s.key));
   const merged=[...carried,...pending];
-  const mergedIssue=graphIssue(merged);if(mergedIssue)return invalid(mergedIssue);
+  const mergedCheck=validateObjectivePlan({schemaVersion:1,steps:merged});if(mergedCheck.kind!=="VALID")return mergedCheck;
   // A carried step may only depend on carried steps (guaranteed by the closed
   // checkpoint), and pending steps keep the merged graph acyclic (checked).
   const supersededKeys=previous.data.steps.filter(s=>!doneSet.has(s.key)).map(s=>s.key);
