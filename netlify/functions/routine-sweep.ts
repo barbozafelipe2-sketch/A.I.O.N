@@ -1,3 +1,4 @@
+import {runMaintenanceLanes,type MaintenanceLane} from "../../src/server/queue/maintenance-lanes.js";
 import {deliverDailyBriefing} from "../../src/server/operations/daily-briefing-delivery.js";
 import {privateRoutinePilotReady} from "../../src/server/routines/private-pilot.js";
 import type {Config} from "@netlify/functions";
@@ -25,23 +26,33 @@ export default async function routineSweep(){
     return;
   }
   if(!authPool || !config.ownerGoogleSub) throw Error("ROUTINE_STORAGE_UNAVAILABLE");
-  await runLocalTick(authPool,config.ownerGoogleSub,{
-    routines:process.env.AION_ROUTINE_WORKER_ENABLED==="1",
-    missions:process.env.AION_HISTORY_MISSIONS_ENABLED==="1"
+  const ownerSub=config.ownerGoogleSub;
+  const now=Date.now();
+  const lanes:MaintenanceLane[]=[{
+    id:"ROUTINES",
+    run:async()=>{await runLocalTick(authPool,ownerSub,{
+      routines:process.env.AION_ROUTINE_WORKER_ENABLED==="1",
+      missions:process.env.AION_HISTORY_MISSIONS_ENABLED==="1"
+    });}
+  }];
+  if(process.env.AION_DAILY_BRIEFING_ENABLED==="1")lanes.push({
+    id:"BRIEFING",run:async()=>{await deliverDailyBriefing(authPool,ownerSub,now);}
   });
-  if(process.env.AION_DAILY_BRIEFING_ENABLED==="1"){
-    await deliverDailyBriefing(authPool,config.ownerGoogleSub,Date.now());
-  }
-  if(process.env.AION_F07_CHAT_EXPORT_ENABLED==="1"){
-    const {consumeChatExport}=await import("../../src/server/artifacts/chat-export.js");
-    await consumeChatExport(authPool,config.ownerGoogleSub);
-  }
-  if(process.env.AION_OBJECTIVE_MISSIONS_ENABLED==="1"){
-    await advanceChatAuditObjective(authPool,config.ownerGoogleSub);
-  }
-  if(process.env.AION_HOSTED_CHAT_RECOVERY_ENABLED==="1"){
-    const {recoverHostedChat}=await import("../../src/server/queue/hosted-queue.js");
-    if(await recoverHostedChat(rt)==="RECOVERY_PARTIAL")throw Error("HOSTED_CHAT_RECOVERY_PARTIAL");
-  }
+  if(process.env.AION_F07_CHAT_EXPORT_ENABLED==="1")lanes.push({
+    id:"CHAT_EXPORT",run:async()=>{
+      const {consumeChatExport}=await import("../../src/server/artifacts/chat-export.js");
+      await consumeChatExport(authPool,ownerSub);
+    }
+  });
+  if(process.env.AION_OBJECTIVE_MISSIONS_ENABLED==="1")lanes.push({
+    id:"OBJECTIVES",run:async()=>{await advanceChatAuditObjective(authPool,ownerSub);}
+  });
+  if(process.env.AION_HOSTED_CHAT_RECOVERY_ENABLED==="1")lanes.push({
+    id:"CHAT_RECOVERY",run:async()=>{
+      const {recoverHostedChat}=await import("../../src/server/queue/hosted-queue.js");
+      if(await recoverHostedChat(rt)==="RECOVERY_PARTIAL")throw Error("HOSTED_CHAT_RECOVERY_PARTIAL");
+    }
+  });
+  await runMaintenanceLanes(lanes,now);
 }
 export const config:Config={schedule:"*/15 * * * *"};
