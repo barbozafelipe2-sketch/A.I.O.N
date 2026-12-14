@@ -1,3 +1,4 @@
+import {canEnableLocalCondition} from "./claim-local-condition.js";
 import {civilWindow} from "./civil-window.js";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
@@ -164,19 +165,21 @@ function project(row:Locked){
 }
 
 // Only changes the admission switch. The approved spec and cursor are immutable here.
-export async function setRoutineEnabled(pool:AuthPool,owner:string,id:string,expectedVersion:number,enabled:boolean){
+export async function setRoutineEnabled(pool:AuthPool,owner:string,id:string,expectedVersion:number,enabled:boolean,options:{localConditions?:true}={}){
   const db=await pool.connect();
   try {
     await db.query("BEGIN");
-    const {rows:[state]}=await db.query<{enabled:boolean;version:number}>(`
-      SELECT r.enabled,r.version FROM routines r JOIN users u ON u.id=r.user_id
+    const {rows:[state]}=await db.query<{enabled:boolean;version:number;is_condition:boolean}>(`
+      SELECT r.enabled,r.version,r.spec->>'kind'='CONDITION' AS is_condition FROM routines r JOIN users u ON u.id=r.user_id
       WHERE r.user_id=$1 AND r.id=$2 AND u.status='ACTIVE' FOR UPDATE OF r FOR SHARE OF u`,[owner,id]);
     const reject=async()=>{
       await db.query("ROLLBACK");
       return null;
     };
     if(!state || state.version!==expectedVersion) return await reject();
-    if(enabled){
+    if(enabled && state.is_condition){
+      if(options.localConditions!==true || !await canEnableLocalCondition(db,owner,id)) return await reject();
+    }else if(enabled){
       const {rows:[row]}=await db.query<Locked>(authorizedRoutine+" FOR SHARE OF c,v,a",[owner,id]);
       if(!row) return await reject();
       try { project(row); } catch { return await reject(); }

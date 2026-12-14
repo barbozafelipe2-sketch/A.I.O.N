@@ -1,13 +1,14 @@
 import {OccurrenceHistory} from "./OccurrenceHistory.js";
 import {useEffect,useState} from "react";
-import {z} from "zod";
-import {buildDraft,days,instant,kinds,localValue,routine,supported,type Routine} from "./editor.js";
+import {buildDraft,days,instant,kinds,localValue,supported,type Routine} from "./editor.js";
+import {OccurrenceConditions} from "./OccurrenceConditions.js";
+import {readRoutineDesk} from "./condition-editor.js";
 
 const field="block w-full min-w-0 rounded-lg border border-slate-600 bg-slate-900 px-2 py-2 text-white";
 const button="rounded-lg border border-slate-500 px-3 py-2 disabled:opacity-50";
 const primary="rounded-lg bg-sky-400 px-3 py-2 font-semibold text-slate-950 disabled:opacity-50";
 const base="/api/v1/routines";
-const list=z.object({items:z.array(routine),workerEnabled:z.boolean()});
+
 const zone=()=>Intl.DateTimeFormat().resolvedOptions().timeZone;
 const date=(value:string)=>new Date(value).toLocaleString("pt-BR",{timeZoneName:"short"});
 function summary(r:Routine){
@@ -60,7 +61,7 @@ function Editor({existing,onSave,onClose,busy}:{existing?:Routine;onSave:(form:F
 }
 
 export function RoutineDesk({csrfToken}:{csrfToken:string}){
-  const [data,setData]=useState<z.infer<typeof list>>(),[revision,reload]=useState(0);
+  const [data,setData]=useState<ReturnType<typeof readRoutineDesk>>(),[revision,reload]=useState(0);
   const [editing,edit]=useState<Routine|"new"|null>(null),[pending,filter]=useState(false);
   const [busy,lock]=useState(false),[notice,note]=useState(""),[request,renew]=useState(()=>crypto.randomUUID());
   useEffect(()=>{
@@ -69,7 +70,7 @@ export function RoutineDesk({csrfToken}:{csrfToken:string}){
       try{
         const res=await fetch(base,{credentials:"same-origin",cache:"no-store",signal:c.signal});
         if(!res.ok) throw Error();
-        const next=list.parse((await res.json()).data);
+        const next=readRoutineDesk((await res.json()).data);
         if(!c.signal.aborted)setData(next);
       }catch{if(!c.signal.aborted){setData(undefined);note("Não foi possível consultar as rotinas. Tente atualizar.");}}
       finally{if(!c.signal.aborted)lock(false);}
@@ -82,16 +83,17 @@ export function RoutineDesk({csrfToken}:{csrfToken:string}){
       const res=await fetch(base+path,{method,credentials:"same-origin",headers:{"content-type":"application/json","x-csrf-token":csrfToken},body:JSON.stringify(body)});
       if(!res.ok){
         const code=(await res.json().catch(()=>null))?.error?.code;
-        if(res.status===409){edit(null);reload(n=>n+1);note("Versão ou autorização indisponível. Confira os dados atualizados e a liberação global.");return;}
+        if(res.status===409){edit(null);reload(n=>n+1);note("Versão ou autorização indisponível. Confira os dados atualizados e a liberação global.");return false;}
         note(code==="REAUTH_REQUIRED"?"Entre novamente para aprovar ou ativar.":res.status===400?"Confira o calendário, o fuso e o prazo de validade.":"Não foi possível confirmar a alteração.");
-        lock(false);return;
+        lock(false);return false;
       }
-      edit(null);filter(false);note(message);renew(crypto.randomUUID());reload(n=>n+1);
-    }catch{lock(false);note("Conexão interrompida. Atualize para conferir antes de repetir.");}
+      edit(null);filter(false);note(message);renew(crypto.randomUUID());reload(n=>n+1);return true;
+    }catch{lock(false);note("Conexão interrompida. Atualize para conferir antes de repetir.");return false;}
   }
   const existing=editing==="new"?undefined:editing??undefined;
   const review=(r:Routine)=>!r.approvalStatus&&!!r.nextDueAt&&supported(r);
   const items=data?.items.filter(r=>!pending||review(r))??[];
+  const conditionPending=data?.conditions.filter(r=>!r.approvalStatus).length??0;
   return <section className="space-y-4 rounded-2xl border border-slate-700 p-4 text-left text-sm" aria-label="Rotinas e aprovações">
     <div className="flex flex-wrap items-center gap-2"><h2 className="mr-auto text-lg font-semibold">Rotinas</h2>
       {!editing&&<><button className={button} disabled={busy} onClick={()=>{note("");reload(n=>n+1);}}>Atualizar</button>
@@ -103,8 +105,8 @@ export function RoutineDesk({csrfToken}:{csrfToken:string}){
       catch(e){note((e as Error).message);}
     }}/>:data&&<>
       <div className="flex flex-wrap gap-2"><button className={button} aria-pressed={!pending} onClick={()=>filter(false)}>Todas</button>
-        <button className={button} aria-pressed={pending} onClick={()=>filter(true)}>Aprovações ({data.items.filter(review).length})</button></div>
-      {!items.length&&<p>{pending?"Nenhuma aprovação pendente.":"Crie uma rotina para começar."}</p>}
+        <button className={button} aria-pressed={pending} onClick={()=>filter(true)}>Aprovações ({data.items.filter(review).length+conditionPending})</button></div>
+      {!items.length&&(!pending||!conditionPending)&&<p>{pending?"Nenhuma aprovação pendente.":"Crie uma rotina para começar."}</p>}
       {items.map(r=>{
         const s=r.spec.schedule,valid=r.approvalStatus==="APPROVED"&&!r.expired;
         const control=(action:string,message:string)=>void save("/"+r.id+"/"+action,{expectedVersion:r.version},message);
@@ -142,6 +144,10 @@ export function RoutineDesk({csrfToken}:{csrfToken:string}){
             canRun={r.enabled&&valid&&supported(r)&&!!r.nextDueAt}/>
         </article>;
       })}
+      {data.conditionAuthoringAvailable===true&&<OccurrenceConditions
+        conditions={data.conditions} sources={data.items.filter(r=>supported(r)&&r.hasGrants
+          &&r.approvalStatus==="APPROVED"&&!r.expired)}
+        pendingOnly={pending} busy={busy} activationAvailable={data.conditionActivationAvailable===true} submit={save} onNotice={note}/>}
     </>}
   </section>;
 }

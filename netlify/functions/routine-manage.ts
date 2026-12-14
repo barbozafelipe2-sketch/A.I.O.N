@@ -4,7 +4,7 @@ import {hasRecentReauth,verifyCsrfToken} from "../../src/server/auth/session.js"
 import {fail,newRequestId,ok,requireSession,safeHandler} from "../../src/server/http/handler.js";
 import {manageRoutine,RoutineInputError} from "../../src/server/routines/manage.js";
 
-export const routineAuthoringHandler=(options:{localConditions?:true}={})=>safeHandler("/api/v1/routines",async req=>{
+export const routineAuthoringHandler=(options:{localConditions?:true;localConditionActivation?:true}={})=>safeHandler("/api/v1/routines",async req=>{
   const requestId=newRequestId();
   const deny=(status:number,code:string)=>fail(status,code,"Routine request rejected",status>=500,requestId);
   const match=/^\/api\/v1\/routines(?:\/([^/]+)(\/approve)?)?$/.exec(new URL(req.url).pathname);
@@ -34,7 +34,8 @@ export const routineAuthoringHandler=(options:{localConditions?:true}={})=>safeH
         AND ($3 OR r.spec->>'kind' IS DISTINCT FROM 'CONDITION')
       ORDER BY r.updated_at DESC,r.id LIMIT 100`,[principal.userId,id,options.localConditions===true]);
     if(id && !rows.length) return deny(404,"NOT_FOUND");
-    return ok(id?rows[0]:{items:rows,workerEnabled:process.env.AION_ROUTINE_SWEEP_ENABLED==="1" &&
+    return ok(id?rows[0]:{items:rows,...(options.localConditions===true?{conditionAuthoringAvailable:true,
+      ...(options.localConditionActivation===true?{conditionActivationAvailable:true}:{})}:{}),workerEnabled:process.env.AION_ROUTINE_SWEEP_ENABLED==="1" &&
       process.env.AION_ROUTINE_WORKER_ENABLED==="1"},requestId);
   }
   if(!verifyCsrfToken(rt.config.sessionSecret,session.id,req.headers.get("x-csrf-token"))) return deny(403,"CSRF_INVALID");

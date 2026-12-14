@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import type { AuthPool } from "../auth/identity.js";
+import type { AuthClient, AuthPool } from "../auth/identity.js";
+import {historyOperation,historyObjective,historyCriterion} from "./history-contract.js";
 import { evaluateLocalCondition, type ConditionState } from "./local-condition-policy.js";
 
 export const conditionObjective = "Record a local routine completion threshold";
@@ -105,3 +106,43 @@ export async function claimLocalCondition(pool:AuthPool,owner:string,routine:str
     throw error;
   }finally{db.release();}
 }
+
+// Called by the existing control transaction after it locks the condition
+// routine. Both immutable revisions and live grants remain locked until commit.
+export async function canEnableLocalCondition(db:AuthClient,owner:string,routine:string) {
+  const readGrant=(id:string,source:boolean)=>db.query<{spec:unknown;approval:string}>(`
+    SELECT v.spec,a.id AS approval FROM routines r
+    JOIN users u ON u.id=r.user_id AND u.status='ACTIVE'
+    JOIN system_controls c ON c.user_id=r.user_id AND c.dispatch_enabled
+    JOIN routine_versions v ON v.user_id=r.user_id AND v.routine_id=r.id
+      AND v.version_no=r.schedule_version AND v.spec=r.spec AND v.scope_snapshot=r.scope
+    JOIN approvals a ON a.id=v.approval_ref AND a.user_id=r.user_id
+      AND a.action='ROUTINE_ACTIVATE' AND a.resource=v.id::text AND a.params_hash=v.spec_hash
+      AND v.spec_hash=encode(sha256(convert_to(v.spec::text,'UTF8')),'hex')
+      AND a.status='APPROVED' AND a.approved_at<=clock_timestamp()
+      AND a.expires_at>clock_timestamp() AND a.consumed_at IS NULL
+      AND a.max_cost_microusd=0 AND a.consumed_cost_microusd=0
+      AND a.consumed_dispatches<a.max_dispatches
+    WHERE r.user_id=$1 AND r.id=$2 AND r.project_id IS NULL AND r.budget_microusd=0
+      AND r.scope='{"read":true}'::jsonb AND v.spec->'scope'=r.scope
+      AND ($3::boolean OR r.next_due_at IS NULL)
+    FOR SHARE OF r,u,c,v,a`,[owner,id,source]);
+  const {rows:[target]}=await readGrant(routine,false);
+  if(!target) return false;
+  const parsed=conditionIntent.safeParse(target.spec);
+  if(!parsed.success) return false;
+  const sourceId=parsed.data.condition.routineId;
+  if(sourceId===routine) return false;
+  const {rows:[source]}=await readGrant(sourceId,true);
+  if(!source || !verifiedHistorySource.safeParse(source.spec).success) return false;
+  const {rows:[live]}=await db.query<{valid:boolean}>(`SELECT count(*)=2 AS valid
+    FROM approvals WHERE id IN ($1,$2) AND expires_at>clock_timestamp()`,[target.approval,source.approval]);
+  return live?.valid===true;
+}
+
+const verifiedHistorySource=z.object({
+  kind:z.enum(["ONCE","INTERVAL","DAILY","WEEKLY","MONTHLY"]),
+  enabled:z.literal(true),budgetMicrousd:z.literal(0),
+  operation:z.literal(historyOperation),objective:z.literal(historyObjective),
+  acceptanceCriteria:z.tuple([z.literal(historyCriterion)]),
+});

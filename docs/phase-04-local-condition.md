@@ -64,6 +64,10 @@ Approval uses the same owner session, CSRF, recent reauthentication, revision ID
 spec hash, expected version, expiry, and idempotency checks as ordinary routines.
 The source is checked again at approval. Approval does not enable the routine; the
 normal owner revoke path remains usable. Edits produce a new unapproved revision.
-Activation is separate: the existing enable endpoint only supports calendar
-routines. No condition UI, production activation, or hosted scheduler linkage is
-introduced here.
+Activation remains separate and requires the explicit internal routineControlHandler
+option, a fresh owner session, CSRF and the current expectedVersion. The mounted
+handler cannot activate conditions. Both the target and history source must have
+current immutable read-only snapshots and live zero-cost activation grants, checked
+under lock. Source disable alone does not revoke its historical evidence or grant;
+revocation, expiry, wrong ownership or changed current revision blocks activation.
+No condition UI, production activation, or hosted scheduler linkage is introduced.
