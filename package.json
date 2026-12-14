@@ -36,7 +36,7 @@
     "vitest": "^4.0.16"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=24"
   },
   "name": "aion",
   "private": true,

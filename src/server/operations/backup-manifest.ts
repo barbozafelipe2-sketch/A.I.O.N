@@ -122,6 +122,95 @@ export function buildBackupManifest(
   return { manifest, problems };
 }
 
+export interface StoreReconciliation {
+  store: BackupStore;
+  expectedEntries: number;
+  observedEntries: number;
+  expectedBytes: number;
+  observedBytes: number;
+  /** SHA-256 over the store's canonical [ref, hash, bytes] rows (expected side). */
+  expectedDigest: string;
+  /** Same canonical digest over what the restore target actually holds. */
+  observedDigest: string;
+  verified: boolean;
+}
+
+export type ReconciliationDivergence =
+  | { type: "MISSING_ENTRY"; store: BackupStore; ref: string }
+  | { type: "UNEXPECTED_ENTRY"; store: BackupStore; ref: string }
+  | { type: "DIGEST_MISMATCH"; store: BackupStore; ref: string }
+  | { type: "SIZE_MISMATCH"; store: BackupStore; ref: string };
+
+export interface ReconciliationReport {
+  stores: StoreReconciliation[];
+  divergences: ReconciliationDivergence[];
+  /** True only when every expected entry was observed intact and nothing extra appeared. */
+  clean: boolean;
+}
+
+function storeDigest(rows: readonly { ref: string; hash: string; bytes: number }[]): string {
+  const sorted = [...rows].sort((a, b) => (a.ref < b.ref ? -1 : a.ref > b.ref ? 1 : 0));
+  return createHash("sha256")
+    .update(JSON.stringify(sorted.map((r) => [r.ref, r.hash, r.bytes])))
+    .digest("hex");
+}
+
+/**
+ * Post-restore reconciliation (AION-005): compare what the manifest says
+ * was restored against what the isolated target actually holds, per
+ * store, with counts, bytes and a canonical digest on each side. A
+ * divergence is reported — never silently absorbed — and a restore may
+ * only be treated as sound when the report is clean. This is the
+ * evidence a reviewer (restore-review.ts) needs before anyone talks
+ * about resuming operation; it unlocks nothing by itself.
+ */
+export function reconcileRestored(
+  expected: readonly BackupEntry[],
+  observed: readonly { store: BackupStore; ref: string; hash: string; bytes: number }[],
+): ReconciliationReport {
+  const divergences: ReconciliationDivergence[] = [];
+  const stores: StoreReconciliation[] = [];
+  const storeNames = new Set<BackupStore>([
+    ...expected.map((e) => e.store),
+    ...observed.map((o) => o.store),
+  ]);
+  for (const store of storeNames) {
+    const exp = expected.filter((e) => e.store === store);
+    const obs = observed.filter((o) => o.store === store);
+    const obsByRef = new Map(obs.map((o) => [o.ref, o]));
+    const expRefs = new Set(exp.map((e) => e.ref));
+    for (const e of exp) {
+      const o = obsByRef.get(e.ref);
+      if (!o) {
+        divergences.push({ type: "MISSING_ENTRY", store, ref: e.ref });
+        continue;
+      }
+      if (o.hash !== e.hash) divergences.push({ type: "DIGEST_MISMATCH", store, ref: e.ref });
+      if (o.bytes !== e.bytes) divergences.push({ type: "SIZE_MISMATCH", store, ref: e.ref });
+    }
+    for (const o of obs) {
+      if (!expRefs.has(o.ref)) divergences.push({ type: "UNEXPECTED_ENTRY", store, ref: o.ref });
+    }
+    const expectedDigest = storeDigest(exp);
+    const observedDigest = storeDigest(obs);
+    stores.push({
+      store,
+      expectedEntries: exp.length,
+      observedEntries: obs.length,
+      expectedBytes: exp.reduce((acc, e) => acc + e.bytes, 0),
+      observedBytes: obs.reduce((acc, o) => acc + o.bytes, 0),
+      expectedDigest,
+      observedDigest,
+      verified:
+        exp.length === obs.length &&
+        expectedDigest === observedDigest &&
+        !divergences.some((d) => d.store === store),
+    });
+  }
+  stores.sort((a, b) => (a.store < b.store ? -1 : a.store > b.store ? 1 : 0));
+  return { stores, divergences, clean: divergences.length === 0 };
+}
+
 export type RestoreStepKind =
   | "VERIFY_MANIFEST"
   | "RESTORE_POSTGRES"

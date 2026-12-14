@@ -50,6 +50,13 @@ export interface Reservation {
   status: ReservationStatus;
   controlEpoch: number;
   createdAt: number;
+  /**
+   * A HELD reservation older than this instant is stale: the expiry
+   * sweep moves it to UNCERTAIN (funds keep holding — expiry is not
+   * proof of non-charge) until reconciliation resolves it by operation
+   * id, via settle with the real cost or release with proof.
+   */
+  expiresAt: number;
   settledAt: number | null;
   /** Exact buckets this reservation holds funds in (scope + key). A
    *  reservation stays bound to its original periods until reconciliation. */
@@ -86,6 +93,7 @@ export class BudgetError extends Error {
       | "PRICING_UNVERIFIED"
       | "RESERVATION_NOT_FOUND"
       | "RESERVATION_NOT_HELD"
+      | "DUPLICATE_RESERVATION"
       | "RELEASE_UNPROVEN"
       | "INVALID_AMOUNT",
     message: string,
@@ -144,6 +152,10 @@ function newId(prefix: string): string {
   return `${prefix}_${idCounter.toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
+/** Default hold lifetime: a dispatch that has not settled or been
+ *  released within this window is stale and must be reconciled. */
+export const DEFAULT_RESERVATION_TTL_MS = 15 * 60_000;
+
 export class BudgetLedger {
   private buckets = new Map<string, Bucket>();
   private reservations = new Map<string, Reservation>();
@@ -151,8 +163,17 @@ export class BudgetLedger {
   private controls = new Map<string, SystemControl>();
   private settledEventKeys = new Set<string>();
   private mutex = new AsyncMutex();
+  private readonly reservationTtlMs: number;
 
-  constructor(private readonly limits: BudgetLimits) {}
+  constructor(
+    private readonly limits: BudgetLimits,
+    options: { reservationTtlMs?: number } = {},
+  ) {
+    this.reservationTtlMs = options.reservationTtlMs ?? DEFAULT_RESERVATION_TTL_MS;
+    if (!Number.isSafeInteger(this.reservationTtlMs) || this.reservationTtlMs <= 0) {
+      throw new BudgetError("INVALID_AMOUNT", "reservation TTL must be a positive integer");
+    }
+  }
 
   // --- kill switch -----------------------------------------------------------
 
@@ -280,6 +301,23 @@ export class BudgetLedger {
       if (amount <= 0) {
         throw new BudgetError("INVALID_AMOUNT", "quote must be positive");
       }
+      // One live reservation per (operation, attempt): a second hold for
+      // the same attempt would double-count the same dispatch. A prior
+      // RELEASED reservation does not block — release only happens with
+      // proof nothing executed, so the attempt may legitimately retry.
+      for (const prior of this.reservations.values()) {
+        if (
+          prior.userId === input.userId &&
+          prior.operationId === input.operationId &&
+          prior.attemptNo === input.attemptNo &&
+          prior.status !== "RELEASED"
+        ) {
+          throw new BudgetError(
+            "DUPLICATE_RESERVATION",
+            `operation ${input.operationId} attempt ${input.attemptNo} already has a ${prior.status} reservation`,
+          );
+        }
+      }
       const buckets = this.applicableBuckets(input.userId, input.rootTaskId ?? null, input.now);
       for (const b of buckets) {
         if (b.spentMicrousd + b.reservedMicrousd + amount > b.limitMicrousd) {
@@ -299,6 +337,7 @@ export class BudgetLedger {
         status: "HELD",
         controlEpoch: control.controlEpoch,
         createdAt: input.now,
+        expiresAt: input.now + this.reservationTtlMs,
         settledAt: null,
         bucketRefs: buckets.map((b) => ({ scope: b.scope, bucketKey: b.bucketKey })),
       };
@@ -368,7 +407,10 @@ export class BudgetLedger {
     return this.mutex.run(() => {
       const r = this.reservations.get(input.reservationId);
       if (!r) throw new BudgetError("RESERVATION_NOT_FOUND", "unknown reservation");
-      if (r.status !== "HELD") {
+      // HELD releases on proof; UNCERTAIN is exactly the state that waits
+      // for that proof, so it releases on proof too. Without proof an
+      // UNCERTAIN reservation stays UNCERTAIN — never silently freed.
+      if (r.status !== "HELD" && r.status !== "UNCERTAIN") {
         throw new BudgetError("RESERVATION_NOT_HELD", `reservation is ${r.status}`);
       }
       if (!input.provenNotCharged) {
@@ -389,6 +431,105 @@ export class BudgetLedger {
       r.settledAt = input.now;
       return { ...r };
     });
+  }
+
+  // --- expiry + reconciliation by operation id --------------------------------
+
+  /**
+   * Expiry sweep: every HELD reservation past its TTL becomes UNCERTAIN.
+   * Funds keep holding — expiry proves nothing about whether the
+   * provider charged; only reconciliation (settle with the real cost,
+   * or release with proof of non-charge) resolves the hold. Returns the
+   * reservations that transitioned, so the caller can drive recovery.
+   */
+  async expireStaleReservations(now: number): Promise<Reservation[]> {
+    return this.mutex.run(() => {
+      const expired: Reservation[] = [];
+      for (const r of this.reservations.values()) {
+        if (r.status === "HELD" && r.expiresAt <= now) {
+          r.status = "UNCERTAIN";
+          expired.push({ ...r });
+        }
+      }
+      return expired;
+    });
+  }
+
+  /** All reservations recorded for one operation, oldest attempt first. */
+  async findByOperation(userId: string, operationId: string): Promise<Reservation[]> {
+    return this.mutex.run(() =>
+      [...this.reservations.values()]
+        .filter((r) => r.userId === userId && r.operationId === operationId)
+        .sort((a, b) => a.attemptNo - b.attemptNo)
+        .map((r) => ({ ...r })),
+    );
+  }
+
+  /**
+   * Resolve a HELD/UNCERTAIN reservation located by its operation id —
+   * the recovery path after a crash, a timeout or an expired hold, when
+   * the caller knows the operation but not the reservation id. SETTLE
+   * records the real (proven) cost; RELEASE frees the hold only with
+   * proof of non-charge. Anything else leaves the hold untouched.
+   */
+  async reconcileByOperation(input: {
+    userId: string;
+    operationId: string;
+    attemptNo: number;
+    resolution:
+      | {
+          type: "SETTLE";
+          actualMicrousd: number;
+          accuracy: "ESTIMATED" | "REPORTED" | "VERIFIED";
+          eventKey: string;
+        }
+      | { type: "RELEASE"; provenNotCharged: boolean };
+    now: number;
+  }): Promise<{ reservation: Reservation; duplicate: boolean }> {
+    const found = await this.mutex.run(() => {
+      for (const r of this.reservations.values()) {
+        if (
+          r.userId === input.userId &&
+          r.operationId === input.operationId &&
+          r.attemptNo === input.attemptNo
+        ) {
+          return { ...r };
+        }
+      }
+      return null;
+    });
+    if (!found) {
+      throw new BudgetError(
+        "RESERVATION_NOT_FOUND",
+        `no reservation for operation ${input.operationId} attempt ${input.attemptNo}`,
+      );
+    }
+    // SETTLE delegates unconditionally: settle() itself answers an
+    // idempotent replay (same eventKey) with duplicate:true and rejects
+    // a conflicting confirmation on a terminal reservation. RELEASE on
+    // a terminal reservation is a caller error and is rejected here.
+    if (
+      input.resolution.type === "RELEASE" &&
+      (found.status === "SETTLED" || found.status === "RELEASED")
+    ) {
+      throw new BudgetError("RESERVATION_NOT_HELD", `reservation is ${found.status}`);
+    }
+    if (input.resolution.type === "SETTLE") {
+      const { reservation, duplicate } = await this.settle({
+        reservationId: found.id,
+        actualMicrousd: input.resolution.actualMicrousd,
+        accuracy: input.resolution.accuracy,
+        eventKey: input.resolution.eventKey,
+        now: input.now,
+      });
+      return { reservation, duplicate };
+    }
+    const reservation = await this.release({
+      reservationId: found.id,
+      provenNotCharged: input.resolution.provenNotCharged,
+      now: input.now,
+    });
+    return { reservation, duplicate: false };
   }
 
   async getReservation(id: string): Promise<Reservation | null> {

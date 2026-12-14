@@ -6,19 +6,24 @@ a fase com gate de evidência por fase (cap. 20.1). Pronúncia do nome:
 
 ## Estado
 
-- **Fase 00** (pré-homologação, parte independente): executada —
-  `docs/homologation.md`. Provas ao vivo de AI Gateway, Agent Runner,
-  Database, Scheduled Functions e Async Workloads estão BLOCKED (exigem
-  deploy publicado/créditos) e os slots de modelo seguem **não
-  homologados**.
-- **Fase 01** (fundação segura): código + testes + docs neste repositório;
-  gate em `docs/acceptance-matrix.md`. Nada publicado.
+- **Fases 01–09**: implementadas na `main` (fundação e segurança, cérebro
+  e chat, memória, VIGIA e missões, integrações, Skill Engine, artefatos,
+  interface e operação), com homologação por fase registrada em
+  `docs/acceptance-matrix.md` — implementação não é homologação: os
+  gates pendentes de cada fase constam da matriz.
+- **Fase 00** (pré-homologação): parte independente executada —
+  `docs/homologation.md`. Provas ao vivo que exigem créditos seguem
+  BLOCKED e os slots de modelo, **não homologados**.
+- **Fase 10** (homologação final e publicação): iniciada. Há versão
+  publicada na Netlify (`aion-agent`); o SHA publicado pode divergir do
+  HEAD da `main` — a correspondência é verificada no gate de release,
+  não presumida.
 
 ## Estrutura
 
-- `src/` — frontend React + TypeScript + Vite + Tailwind (shell mínimo;
-  a interface completa é a Fase 08) e `src/server/` (config, auth,
-  security, budget, journal, observability, http).
+- `src/` — frontend React + TypeScript + Vite + Tailwind (interface da
+  Fase 08) e `src/server/` (config, auth, security, budget, journal,
+  observability, http).
 - `netlify/functions/` — adaptadores finos sobre os serviços do servidor.
 - `db/schema.ts` + `db/migrations/` — schema Drizzle (51 tabelas) e
   migrações.
