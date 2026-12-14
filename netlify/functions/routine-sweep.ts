@@ -13,7 +13,8 @@ export default async function routineSweep(){
     process.env.AION_F04_PRIVATE_PILOT_ENABLED!==undefined ||
     process.env.AION_F04_PILOT_SITE_ID!==undefined ||
     process.env.AION_F04_PILOT_DATABASE_NAME!==undefined;
-  const {authPool,config}=getRuntime();
+  const rt=getRuntime();
+  const {authPool,config}=rt;
   if(pilotSite){
     if(!authPool || !config.ownerGoogleSub ||
       !await privateRoutinePilotReady(authPool,config.ownerGoogleSub)) return;
@@ -37,6 +38,10 @@ export default async function routineSweep(){
   }
   if(process.env.AION_OBJECTIVE_MISSIONS_ENABLED==="1"){
     await advanceChatAuditObjective(authPool,config.ownerGoogleSub);
+  }
+  if(process.env.AION_HOSTED_CHAT_RECOVERY_ENABLED==="1"){
+    const {recoverHostedChat}=await import("../../src/server/queue/hosted-queue.js");
+    if(await recoverHostedChat(rt)==="RECOVERY_PARTIAL")throw Error("HOSTED_CHAT_RECOVERY_PARTIAL");
   }
 }
 export const config:Config={schedule:"*/15 * * * *"};

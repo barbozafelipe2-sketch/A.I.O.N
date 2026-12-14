@@ -2,8 +2,9 @@ import {z} from "zod";
 import type {AuthClient,AuthPool} from "../auth/identity.js";
 import type {BrainStepInput,BrainStepOutput} from "../models/brain-adapter.js";
 import {publicChatTaskReason} from "./public-task-reason.js";
+import {dispatchInternalRead,internalToolVersion} from "../queue/internal-tools.js";
 
-const toolId="aion_recent_chat_status", schemaVersion="1", prefix="AION_CHAT_TOOL_V1:";
+const toolId="aion_recent_chat_status", schemaVersion=internalToolVersion, prefix="AION_CHAT_TOOL_V1:";
 const args=z.object({}).strict();
 const taskStatus=z.string().regex(/^[A-Z_]{1,32}$/);
 const receipt=z.object({
@@ -30,14 +31,8 @@ export function acceptsChatReadTool(result:BrainStepOutput){
  * pause/cancel and approval checks. Only local status codes from the same
  * main chat can leave this reader, never message text or project data. */
 export async function executeChatReadTool(db:AuthClient,userId:string,taskId:string,conversationId:string){
-  const {rows}=await db.query<{status:string;reason_code:string|null}>(`
-    SELECT t.status,t.reason_code FROM tasks t
-    JOIN users u ON u.id=t.user_id AND u.status='ACTIVE'
-    JOIN conversations c ON c.id=t.conversation_id AND c.user_id=t.user_id AND c.kind='MAIN'
-    WHERE t.user_id=$1 AND t.conversation_id=$2 AND t.id<>$3
-      AND t.kind='CHAT' AND t.project_id IS NULL
-    ORDER BY t.created_at DESC,t.id DESC LIMIT 5
-  `,[userId,conversationId,taskId]);
+  const rows=await dispatchInternalRead(db,{toolId,schemaVersion,args:{}},
+    {scope:{userId,taskId,conversationId},channel:"BRAIN_PROPOSAL",enabled:true});
   return prefix+JSON.stringify(receipt.parse({version:1,toolId,taskId,conversationId,
     rows:rows.map(row=>({status:row.status,reason:publicChatTaskReason(row.reason_code)}))}));
 }

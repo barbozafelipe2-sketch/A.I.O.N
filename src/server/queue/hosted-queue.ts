@@ -66,6 +66,17 @@ export async function sweepHostedQueue(s:RecoveryServices,{resume,expire,redrive
   try{await redrive(s.pool,s.ownerId);}catch{counts.failed++;}
   return counts;
 }
+/** Scheduled maintenance shares the same SQL outbox, claims, receipt recovery
+ * and publisher as the SDK recovery event. It never calls the model itself. */
+export async function recoverHostedChat(rt:Runtime,env:Record<string,string|undefined>=process.env){
+  if(!platformExecutorEnabled(env))return "DISABLED";
+  const s=await resolve(rt,env);
+  if(!s)return "DISABLED";
+  const recovered=await sweepHostedQueue(s);
+  const published=await publishHostedQueue(rt,s.ownerId,env);
+  return recovered.failed?"RECOVERY_PARTIAL":published;
+}
+
 /** No event-supplied owner or prompt is trusted. SDK performs transport
  * authentication; the executor checks the version and ownership in SQL. */
 export async function handleHostedEvent(name:string,data:unknown,env:Record<string,string|undefined>=process.env){
@@ -75,13 +86,10 @@ export async function handleHostedEvent(name:string,data:unknown,env:Record<stri
   const wake=wakeSchema.safeParse(data);
   if(isWake&&(!wake.success||wake.data.environment!=="production"))return "INVALID_EVENT";
   if(isSweep&&data!==null&&data!==undefined&&(typeof data!=="object"||Object.keys(data).length!==0))return "INVALID_EVENT";
-  const rt=getRuntime(env),s=await resolve(rt,env);
+  const rt=getRuntime(env);
+  if(isSweep)return recoverHostedChat(rt,env);
+  const s=await resolve(rt,env);
   if(!s)return "DISABLED";
-  if(isSweep){
-    const recovery=await sweepHostedQueue(s);
-    const publication=await publishHostedQueue(rt,s.ownerId,env);
-    return recovery.failed?"RECOVERY_PARTIAL":publication;
-  }
   if(!wake.success)return "INVALID_EVENT";
   if(!paidExecutionEnabled(env))return "DISABLED";
   const outcome=await s.executor.consume(wake.data);

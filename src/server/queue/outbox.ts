@@ -16,7 +16,13 @@ export class ChatOutbox{
   async claim(userId:string):Promise<Claim|null>{
     return tx(this.pool,async db=>{
       const {rows:[row]}=await db.query<{id:string;event_key:string;aggregate_id:string;version:number;claim_until:string}>(`
-        WITH candidate AS (
+        WITH recent_chat_steps AS (
+          SELECT p.version_no FROM steps s JOIN plan_versions p ON p.id=s.plan_version_id AND p.user_id=s.user_id AND p.task_id=s.task_id
+          JOIN tasks t ON t.id=s.task_id AND t.user_id=s.user_id AND t.kind='CHAT' AND t.project_id IS NULL
+          WHERE s.user_id=$1 AND s.kind='COGNITIVE' ORDER BY s.created_at DESC,s.id DESC LIMIT 3
+        ), turn_policy AS (
+          SELECT count(*)=3 AND coalesce(bool_and(version_no=1),false) AS continuation_turn FROM recent_chat_steps
+        ), candidate AS (
           SELECT o.id,t.version FROM outbox o JOIN tasks t ON t.user_id=o.user_id AND t.id=o.aggregate_id
           WHERE o.user_id=$1 AND o.event_type IN ('CHAT_ACCEPTED','CHAT_WAKE')
             AND o.published_at IS NULL AND o.available_at<=clock_timestamp()
@@ -24,7 +30,12 @@ export class ChatOutbox{
             AND t.kind='CHAT' AND t.status='QUEUED' AND t.available_at<=clock_timestamp()
             AND t.version=CASE WHEN o.event_type='CHAT_ACCEPTED' THEN 1 ELSE (o.payload->>'expectedVersion')::int END
             AND t.cancel_requested_at IS NULL AND t.pause_requested_at IS NULL
-          ORDER BY t.priority,t.deadline_at NULLS LAST,t.created_at,o.created_at,o.id
+          ORDER BY CASE
+             WHEN t.deadline_at<=clock_timestamp()+interval '5 seconds' THEN 0
+             WHEN (SELECT continuation_turn FROM turn_policy) AND o.event_type='CHAT_WAKE'
+               AND o.available_at<=clock_timestamp()-interval '60 seconds' THEN 1
+             WHEN o.event_type='CHAT_ACCEPTED' THEN 2 ELSE 3 END,
+            t.priority,t.deadline_at NULLS LAST,t.created_at,o.created_at,o.id
           LIMIT 1 FOR UPDATE OF o SKIP LOCKED
         )
         UPDATE outbox o SET claimed_until=clock_timestamp()+interval '30 seconds',delivery_count=delivery_count+1

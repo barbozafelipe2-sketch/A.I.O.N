@@ -5,6 +5,7 @@ import {GOOGLE_ISSUER} from "../auth/oidc.js";
 import {appendConversationEvent,lockConversation} from "../chat/events.js";
 import {selectObjectiveSteps,validateObjectivePlan} from "./objective-plan.js";
 import {chatAuditScope,isChatAuditPlan} from "./chat-audit-contract.js";
+import {dispatchInternalRead,internalToolVersion} from "../queue/internal-tools.js";
 
 const table=z.object({
   observedAt:z.string().datetime(),
@@ -95,12 +96,11 @@ export async function advanceChatAuditObjective(pool:AuthPool,ownerSub:string){
         WHERE user_id=$1 AND id=$2 AND status='READY'`,[owner.id,stepId,id]);
     };
     if(collect.status==="READY"){
-      const {rows:groups}=await db.query<{status:string;count:number}>(`
-        SELECT s.status,count(*)::int AS count FROM (
-          SELECT status FROM tasks WHERE user_id=$1 AND conversation_id=$2 AND kind='CHAT' AND project_id IS NULL
-          ORDER BY created_at DESC,id DESC LIMIT 50
-        ) s GROUP BY s.status ORDER BY s.status
-      `,[owner.id,job.conversation_id]);
+      const histories=await dispatchInternalRead(db,{toolId:"aion_chat_status_snapshot",schemaVersion:internalToolVersion,args:{}},
+        {scope:{userId:owner.id,conversationId:job.conversation_id,taskId:job.id},channel:"APPROVED_OBJECTIVE",enabled:true});
+      const grouped=new Map<string,number>();
+      for(const row of histories)grouped.set(row.status,(grouped.get(row.status)??0)+1);
+      const groups=[...grouped].sort(([a],[b])=>a.localeCompare(b,"en")).map(([status,count])=>({status,count}));
       const snapshot=table.parse({observedAt:new Date().toISOString(),groups});
       await save(collect.id,{task:job.id,plan:job.plan,snapshot,digest:digest(JSON.stringify(snapshot))});
       return await finish("QUEUED","OBJECTIVE_SNAPSHOT_SAVED",null);
