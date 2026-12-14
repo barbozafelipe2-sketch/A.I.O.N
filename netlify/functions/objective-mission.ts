@@ -50,4 +50,4 @@ export default safeHandler(base,async req=>{
     return result?ok({taskId:result},id):deny(409,"MISSION_CONFLICT");
   }catch(e){if(e instanceof InvalidObjectiveMission)return deny(400,"INVALID_MISSION");throw e;}
 });
-export const config:Config={path:[base,base+"/:id"]};
+export const config:Config={path:["/api/v1/missions/objectives","/api/v1/missions/objectives/:id"]};

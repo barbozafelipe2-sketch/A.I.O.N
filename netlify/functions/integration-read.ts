@@ -58,4 +58,4 @@ export default safeHandler(path,async req=>{
     return deny(code==="DENIED"||code==="RECONNECT"?403:code==="NOT_FOUND"?404:code==="RATE_LIMIT"?429:code==="INVALID_INPUT"?400:503,code);
   }
 });
-export const config:Config={path};
+export const config:Config={path:"/api/v1/integrations/read"};

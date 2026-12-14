@@ -31,4 +31,4 @@ export default safeHandler(path,async req=>{
   const changed=await changeTaskSkill(rt.authPool,principal.userId,input.data);
   return changed?ok(changed,id):deny(409,"SKILL_REVIEW_CHANGED");
 });
-export const config:Config={path};
+export const config:Config={path:"/api/v1/skills/task-management"};
