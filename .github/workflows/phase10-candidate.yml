@@ -1,0 +1,68 @@
+name: Phase 10 candidate evidence
+on:
+  workflow_dispatch:
+    inputs:
+      candidate_sha:
+        description: Exact SHA of main after phases 01–09 finish
+        required: true
+        type: string
+      ci_run_id:
+        description: Successful CI push run for that exact SHA
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: aion-phase10-candidate
+  cancel-in-progress: false
+
+jobs:
+  candidate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Verify exact main and CI evidence
+        env:
+          EXPECTED_SHA: ${{ inputs.candidate_sha }}
+          CI_RUN_ID: ${{ inputs.ci_run_id }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$EXPECTED_SHA" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$CI_RUN_ID" =~ ^[1-9][0-9]*$ ]]
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          mkdir -p "$RUNNER_TEMP/phase10"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CI_RUN_ID" > "$RUNNER_TEMP/phase10/ci-run.json"
+          jq -e --arg sha "$EXPECTED_SHA" '.head_sha == $sha and .head_branch == "main" and .event == "push" and .conclusion == "success" and .path == ".github/workflows/ci.yml"' "$RUNNER_TEMP/phase10/ci-run.json"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CI_RUN_ID/jobs?per_page=100" > "$RUNNER_TEMP/phase10/ci-jobs.json"
+          jq -e '([.jobs[] | select(.conclusion == "success") | .name] | index("lint / typecheck / unit+contract / build") != null and index("migration applies on empty Postgres") != null)' "$RUNNER_TEMP/phase10/ci-jobs.json"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Seal exact candidate without deployment
+        run: |
+          npm run release:candidate | tee "$RUNNER_TEMP/phase10/build.log"
+          cp dist/aion-release.json "$RUNNER_TEMP/phase10/"
+          sha256sum "$RUNNER_TEMP/phase10/"*.json > "$RUNNER_TEMP/phase10/evidence.sha256"
+      - name: Confirm main did not advance during build
+        env:
+          EXPECTED_SHA: ${{ inputs.candidate_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$EXPECTED_SHA"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: phase10-candidate-${{ inputs.candidate_sha }}
+          path: |
+            dist/
+            ${{ runner.temp }}/phase10/
+          retention-days: 14
+          if-no-files-found: error

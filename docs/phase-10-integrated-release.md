@@ -1,0 +1,25 @@
+# Fase 10 — fechamento integrado, sem publicação automática
+
+Base inicial: adfe3d3 (14/12/2026). As fases 01–09 são executadas em paralelo por outros agentes. Este gate não substitui as respectivas implementações, não altera seus módulos e não aprova automaticamente seus resultados.
+
+## Candidato exato
+
+1. Após os agentes terminarem, obter o HEAD atual de main e confirmar os diffs, pendências e a conclusão do CI desse SHA. Não usar a aprovação de um SHA anterior.
+2. Executar manualmente o workflow **Phase 10 candidate evidence** com o SHA completo e o ID do CI push bem-sucedido. Ele verifica a origem/resultado do CI via GitHub, constrói e sela dist + migrações, confere main novamente e guarda evidência temporária. Não faz deploy, não usa token Netlify, não inicia modelos ou Runner.
+3. Preservar selo independente, build, CI e identificadores; coletar evidência do pacote Functions real separadamente. O selo de assets não representa o backend.
+
+## Gate obrigatório
+
+O caderno de evidência JSON v1 contém release (stamp v1), expectedSeal (digest independente), ci {commitSha,runId,conclusion,evidenceSha256}, chapters (20 entradas únicas numeradas 1–20) e checks (13 entradas com chaves definidas em scripts/phase10-gate.mjs). Cada entrada inclui commitSha, status, environment, evidenceRef, evidenceSha256, responsible, startedAt, endedAt e metrics quando exigidas. PASS requer prova independente; não use evidência simulada como hospedada. SHA e timestamps precisam corresponder ao mesmo candidato. As janelas de 24h e 72h devem ser reais, não comprimidas. Registrar resultados FAIL/BLOCKED/NOT_RUN sem fabricar evidências; o gate recusa todos. Nenhuma exceção automática aos requisitos obrigatórios.
+
+Executar: node scripts/review-phase10.mjs SHA_ATUAL_MAIN EVIDENCIA.json. O resultado READY_FOR_MANUAL_OWNER_REVIEW é revisão estrutural local, não uma autorização de publicação. O operador verifica pessoalmente as origens e hashes dos comprovantes, incluindo teste de segurança, custos, acessibilidade, restauração isolada, rollback, testes com app fechado, Safari físico e métricas. A matriz por capítulo deve cobrir requisitos e critérios específicos do Blueprint, não apenas links genéricos.
+
+Após autorização explícita, opcionalmente revisar seu registro com node scripts/review-phase10.mjs SHA_ATUAL_MAIN EVIDENCIA.json SITE_ID APROVACAO.json. O registro contém candidate, seal, evidenceDigest, siteId, expiresAt, decision=APPROVE_PUBLICATION e revoked=false. Ele vincula os dados ao candidato e detecta mudanças, mas não autentica o proprietário: verificação independente da aprovação e do estado vigente é obrigatória. READY_FOR_MANUAL_PUBLICATION_RECHECK ainda não autoriza uma operação automática.
+
+## Publicação
+
+Manter bloqueio de autopublicação. Não iniciar build pago sem autorização. Revalidar main, CI, gates, orçamento e aprovação imediatamente antes de uma única publicação controlada. Conferir ID, SHA, assets e Functions do deploy, smoke real (login, chat, retomada, arquivo e controles) e conciliar ledger. Se falha crítica, manter despacho desligado, usar o procedimento de rollback existente e registrar evidências; não reverter dados automaticamente. Se main mudar durante a revisão, reabrir o gate para o novo candidato.
+
+## Estado inicial
+
+Implementação do gate e testes de contrato: pendentes de CI deste commit. Homologação hospedada, janela 72h, restore, aprovação e publicação: NOT_RUN. Nenhum gasto ou deploy nesta entrega. Ver docs/roteiro-validacao-00-10.md e docs/rollback.md.

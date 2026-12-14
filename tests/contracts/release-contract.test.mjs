@@ -42,3 +42,45 @@ describe("release seals and rollback review", () => {
     } finally { await rm(root,{recursive:true,force:true}); }
   });
 });
+
+import {evaluatePhase10,phase10Checks,reviewPhase10Approval} from "../../scripts/phase10-gate.mjs";
+
+describe("Phase 10 integrated release gate",()=>{
+  const commitSha="a".repeat(40), digest="b".repeat(64);
+  const startedAt="2026-12-10T00:00:00.000Z",endedAt="2026-12-13T00:00:00.000Z",nowMs=Date.parse(endedAt);
+  const release={version:1,commitSha,assetsSha256:digest,migrationsSha256:digest};
+  const evidence={commitSha,status:"PASS",environment:"PRIVATE_HOSTED",evidenceRef:"synthetic evidence only",evidenceSha256:digest,responsible:"fixture",startedAt,endedAt};
+  const fixture=()=>({version:1,release,expectedSeal:releaseDigest(release),ci:{commitSha,runId:"123",conclusion:"success",evidenceSha256:digest},
+    chapters:Array.from({length:20},(_,i)=>({chapter:i+1,...evidence})),
+    checks:phase10Checks.map(key=>({...evidence,key,environment:key==="physical_safari"?"PHYSICAL_DEVICE":"PRIVATE_HOSTED",
+      metrics:{durationSeconds:259200,interruptions:10,duplicateEffects:0,unauthorizedModelCalls:0,unresolvedCritical:0,unreconciledCosts:0}}))});
+  const review=(data)=>evaluatePhase10(data,{currentMain:commitSha,nowMs});
+  it("requires exact current SHA, seal, CI, all chapters and checks",()=>{
+    const data=fixture();
+    expect(review(data).status).toBe("READY_FOR_MANUAL_OWNER_REVIEW");
+    expect(review({...data,expectedSeal:"c".repeat(64)}).blockers).toContain("RELEASE_SEAL_MISMATCH");
+    expect(review({...data,ci:{...data.ci,commitSha:"c".repeat(40)}}).blockers).toContain("CI_SHA_MISMATCH");
+    expect(evaluatePhase10(data,{currentMain:"c".repeat(40),nowMs}).blockers).toContain("MAIN_CHANGED");
+    data.chapters[19].chapter=1;
+    expect(review(data).blockers).toContain("CHAPTERS_INCOMPLETE");
+  });
+  it("blocks simulated proof, incomplete duration, duplicate effects and NOT_RUN",()=>{
+    const data=fixture();
+    data.checks.find(x=>x.key==="app_closed").environment="LOCAL";
+    data.checks.find(x=>x.key==="idle_24h").metrics.unauthorizedModelCalls=1;
+    data.checks.find(x=>x.key==="operation_72h").metrics.durationSeconds=100;
+    data.checks.find(x=>x.key==="interruptions").metrics.interruptions=9;
+    data.checks.find(x=>x.key==="restore").metrics.duplicateEffects=1;
+    data.checks.find(x=>x.key==="physical_safari").status="NOT_RUN";
+    expect(review(data).blockers).toEqual(expect.arrayContaining(["app_closed:HOSTED_REQUIRED","idle_24h:IDLE_PROOF_REQUIRED","operation_72h:SOAK_PROOF_REQUIRED","interruptions:TEN_INTERRUPTION_PROOFS_REQUIRED","restore:ZERO_DUPLICATES_REQUIRED","physical_safari:EVIDENCE_NOT_ACCEPTED"]));
+  });
+  it("binds separate owner review to exact evidence without authorizing automatic publication",()=>{
+    const result=review(fixture());
+    const approval={candidate:commitSha,seal:result.seal,evidenceDigest:result.evidenceDigest,siteId:"site",expiresAt:"2026-12-14T00:00:00.000Z",decision:"APPROVE_PUBLICATION",revoked:false};
+    const context={currentMain:commitSha,siteId:"site",nowMs};
+    expect(reviewPhase10Approval(result,approval,context)).toMatchObject({status:"READY_FOR_MANUAL_PUBLICATION_RECHECK",publicationAuthorized:false});
+    expect(reviewPhase10Approval(result,{...approval,evidenceDigest:digest},context).status).toBe("BLOCKED_APPROVAL_OR_BASELINE");
+    expect(reviewPhase10Approval(result,approval,{...context,currentMain:"c".repeat(40)}).status).toBe("BLOCKED_APPROVAL_OR_BASELINE");
+    expect(reviewPhase10Approval(result,approval,{...context,nowMs:Date.parse(approval.expiresAt)}).status).toBe("BLOCKED_APPROVAL_OR_BASELINE");
+  });
+});
