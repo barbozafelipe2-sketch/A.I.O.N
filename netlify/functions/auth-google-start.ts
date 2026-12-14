@@ -46,4 +46,9 @@ export default safeHandler("/api/auth/google/start", async (req: Request): Promi
   });
 });
 
-export const config: Config = { path: "/api/auth/google/start" };
+// Throttle new sign-in attempts at Netlify, before creating durable OIDC state.
+// This intentionally does not limit chat requests or the OAuth callback.
+export const config: Config = {
+  path: "/api/auth/google/start",
+  rateLimit: { action: "rate_limit", aggregateBy: ["ip", "domain"], windowLimit: 20, windowSize: 60 },
+};
