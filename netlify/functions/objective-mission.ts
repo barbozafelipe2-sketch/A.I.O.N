@@ -4,11 +4,11 @@ import {fail,newRequestId,ok,requireSession,safeHandler} from "../../src/server/
 import {hasRecentReauth,verifyCsrfToken} from "../../src/server/auth/session.js";
 import {readProjectJson} from "../../src/server/projects/project-json.js";
 import {createObjectiveMission,InvalidObjectiveMission,resumeObjectiveMission} from "../../src/server/missions/objective-missions.js";
-import {chatAuditCriteria,chatAuditPlan} from "../../src/server/missions/chat-audit-contract.js";
+import {chatAuditPlan,internalObjectiveNames,internalObjectiveDefinitions,internalObjectiveScopes} from "../../src/server/missions/chat-audit-contract.js";
 
 const base="/api/v1/missions/objectives";
 const command=z.object({clientRequestId:z.string().uuid(),conversationId:z.string().uuid(),
-  objective:z.literal("CHAT_STATUS_AUDIT"),approve:z.literal(true)}).strict();
+  objective:z.enum(internalObjectiveNames),approve:z.literal(true)}).strict();
 
 export default safeHandler(base,async req=>{
   const id=newRequestId(),url=new URL(req.url);
@@ -22,8 +22,8 @@ export default safeHandler(base,async req=>{
     const target=z.string().uuid().safeParse(url.pathname.slice(base.length+1));
     if(!target.success)return deny(404,"NOT_FOUND");
     const {rows:[scope]}=await rt.authPool.query(
-      "SELECT id FROM tasks WHERE id=$1 AND user_id=$2 AND kind='MISSION' AND project_id IS NULL AND authorized_scope->>'objectiveExecutor'='INTERNAL_CHAT_AUDIT_V1'",
-      [target.data,principal.userId]);
+      "SELECT id FROM tasks WHERE id=$1 AND user_id=$2 AND kind='MISSION' AND project_id IS NULL AND authorized_scope=ANY($3::jsonb[])",
+      [target.data,principal.userId,internalObjectiveScopes.map(scope=>JSON.stringify(scope))]);
     if(!scope)return deny(404,"NOT_FOUND");
     const result=await resumeObjectiveMission(rt.authPool,principal.userId,target.data);
     return result?ok(result,id):deny(404,"NOT_FOUND");
@@ -34,11 +34,12 @@ export default safeHandler(base,async req=>{
   let raw:unknown;try{raw=await readProjectJson(req);}catch(e){return e instanceof Error&&e.message==="BODY_LIMIT"?deny(413,"BODY_LIMIT"):deny(400,"INVALID_MISSION");}
   const parsed=command.safeParse(raw);if(!parsed.success)return deny(400,"INVALID_MISSION");
   try{
+    const registration=internalObjectiveDefinitions[parsed.data.objective];
     const result=await createObjectiveMission(rt.authPool,principal.userId,{
-      clientRequestId:parsed.data.clientRequestId,title:"Auditoria de estados do chat",
-      objective:"Conferir os estados recentes no chat principal",
-      acceptance:[...chatAuditCriteria],plan:chatAuditPlan
-    },{kind:"INTERNAL_CHAT_AUDIT_V1",conversationId:parsed.data.conversationId});
+      clientRequestId:parsed.data.clientRequestId,title:registration.title,
+      objective:registration.description,
+      acceptance:[...registration.criteria],plan:chatAuditPlan
+    },{kind:registration.scope.objectiveExecutor,conversationId:parsed.data.conversationId});
     return result?ok({taskId:result},id):deny(409,"MISSION_CONFLICT");
   }catch(e){if(e instanceof InvalidObjectiveMission)return deny(400,"INVALID_MISSION");throw e;}
 });

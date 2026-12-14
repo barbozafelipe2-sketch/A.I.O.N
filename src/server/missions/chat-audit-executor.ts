@@ -4,7 +4,7 @@ import type {AuthPool} from "../auth/identity.js";
 import {GOOGLE_ISSUER} from "../auth/oidc.js";
 import {appendConversationEvent,lockConversation} from "../chat/events.js";
 import {selectObjectiveSteps,validateObjectivePlan} from "./objective-plan.js";
-import {chatAuditScope,isChatAuditPlan} from "./chat-audit-contract.js";
+import {findInternalObjective,internalObjectiveScopes,isChatAuditPlan} from "./chat-audit-contract.js";
 import {dispatchInternalRead,internalToolVersion} from "../queue/internal-tools.js";
 
 const table=z.object({
@@ -26,16 +26,18 @@ export async function advanceChatAuditObjective(pool:AuthPool,ownerSub:string){
       WHERE u.google_issuer=$1 AND u.google_sub=$2 AND u.status='ACTIVE' FOR SHARE OF u,c
     `,[GOOGLE_ISSUER,ownerSub]);
     if(!owner){await db.query("COMMIT");return false;}
-    const {rows:[candidate]}=await db.query<{id:string;conversation_id:string}>(`
-      SELECT t.id,t.conversation_id FROM tasks t JOIN conversations c ON c.id=t.conversation_id
+    const {rows:[candidate]}=await db.query<{id:string;conversation_id:string;executor:string}>(`
+      SELECT t.id,t.conversation_id,t.authorized_scope->>'objectiveExecutor' AS executor FROM tasks t JOIN conversations c ON c.id=t.conversation_id
         AND c.user_id=t.user_id AND c.kind='MAIN'
-      WHERE t.user_id=$1 AND t.kind='MISSION' AND t.project_id IS NULL AND t.authorized_scope=$2::jsonb
+      WHERE t.user_id=$1 AND t.kind='MISSION' AND t.project_id IS NULL AND t.authorized_scope=ANY($2::jsonb[])
         AND t.status='QUEUED' AND t.available_at<=clock_timestamp() AND t.lease_owner IS NULL
         AND t.cancel_requested_at IS NULL AND t.pause_requested_at IS NULL
       ORDER BY CASE WHEN coalesce(t.eligible_wait_since,t.created_at)<clock_timestamp()-interval '60 seconds' THEN 0 ELSE 1 END,
         t.last_served_at NULLS FIRST,t.priority,t.deadline_at NULLS LAST,t.created_at,t.id LIMIT 1
-    `,[owner.id,JSON.stringify(chatAuditScope)]);
+    `,[owner.id,internalObjectiveScopes.map(scope=>JSON.stringify(scope))]);
     if(!candidate||!await lockConversation(db,owner.id,candidate.conversation_id)){await db.query("COMMIT");return false;}
+    const registration=findInternalObjective(candidate.executor);
+    if(!registration){await db.query("COMMIT");return false;}
     const {rows:[job]}=await db.query<Job>(`
       SELECT t.id,t.conversation_id,t.user_id,p.id AS plan,p.planned_steps AS steps,
         t.acceptance,t.version,t.fence,coalesce(t.deadline_at<=clock_timestamp(),false) AS expired
@@ -45,7 +47,7 @@ export async function advanceChatAuditObjective(pool:AuthPool,ownerSub:string){
         AND t.available_at<=clock_timestamp() AND t.lease_owner IS NULL AND t.cancel_requested_at IS NULL AND t.pause_requested_at IS NULL
         AND p.version_no=1 AND p.estimated_cost_microusd=0
       FOR UPDATE OF t
-    `,[candidate.id,owner.id,candidate.conversation_id,JSON.stringify(chatAuditScope)]);
+    `,[candidate.id,owner.id,candidate.conversation_id,JSON.stringify(registration.scope)]);
     if(!job){await db.query("COMMIT");return false;}
     const finish=async(status:"QUEUED"|"BLOCKED"|"COMPLETED",reason:string,ref:string|null)=>{
       const {rows:[task]}=await db.query<{version:number}>(`
@@ -65,7 +67,7 @@ export async function advanceChatAuditObjective(pool:AuthPool,ownerSub:string){
     if(job.expired)return await finish("BLOCKED","OBJECTIVE_DEADLINE_EXPIRED",null);
     const plan=validateObjectivePlan({schemaVersion:1,steps:job.steps});
     const criteria=z.array(z.string()).safeParse(job.acceptance);
-    if(plan.kind!=="VALID"||!criteria.success||!isChatAuditPlan(plan.plan,criteria.data))
+    if(plan.kind!=="VALID"||!criteria.success||!isChatAuditPlan(plan.plan,criteria.data,registration.criteria))
       return await finish("BLOCKED","OBJECTIVE_CONTRACT_CHANGED",null);
     const {rows}=await db.query<Step>(`
       SELECT s.id,s.step_key,s.kind,s.status,e.safe_metadata AS evidence,
@@ -96,7 +98,7 @@ export async function advanceChatAuditObjective(pool:AuthPool,ownerSub:string){
         WHERE user_id=$1 AND id=$2 AND status='READY'`,[owner.id,stepId,id]);
     };
     if(collect.status==="READY"){
-      const histories=await dispatchInternalRead(db,{toolId:"aion_chat_status_snapshot",schemaVersion:internalToolVersion,args:{}},
+      const histories=await dispatchInternalRead(db,{toolId:registration.toolId,schemaVersion:internalToolVersion,args:{}},
         {scope:{userId:owner.id,conversationId:job.conversation_id,taskId:job.id},channel:"APPROVED_OBJECTIVE",enabled:true});
       const grouped=new Map<string,number>();
       for(const row of histories)grouped.set(row.status,(grouped.get(row.status)??0)+1);
@@ -114,14 +116,14 @@ export async function advanceChatAuditObjective(pool:AuthPool,ownerSub:string){
     if(total>50||new Set(prior.groups.map(g=>g.status)).size!==prior.groups.length)
       return await finish("BLOCKED","OBJECTIVE_EVIDENCE_INVALID",null);
     const message=randomUUID();
-    const key="CHAT_AUDIT_RESULT:"+job.id;
+    const key=registration.receiptPrefix+job.id;
     const {rows:[receipt]}=await db.query(`
       INSERT INTO inbox_receipts(user_id,event_key,result_ref,processed_at)
       VALUES($1,$2,$3,clock_timestamp()) ON CONFLICT(event_key) DO NOTHING RETURNING id
     `,[owner.id,key,message]);
     if(!receipt)throw Error("OBJECTIVE_RECEIPT_CONFLICT");
     const labels=prior.groups.map(g=>g.status+": "+g.count).join(", ");
-    const body="Auditoria do chat: "+total+" tarefa(s) na amostra de até 50."
+    const body=registration.resultPrefix+": "+total+" tarefa(s) na amostra de até 50."
       +(labels?" Estados no momento da coleta: "+labels+".":"")
       +" Coleta: "+prior.observedAt+". Nenhuma tarefa foi executada por esta leitura.";
     const {rows:[projection]}=await db.query<{version:number}>(`
@@ -130,7 +132,7 @@ export async function advanceChatAuditObjective(pool:AuthPool,ownerSub:string){
       FROM messages WHERE user_id=$2 AND conversation_id=$3 RETURNING version
     `,[message,owner.id,job.conversation_id,body]);
     if(!projection)throw Error("OBJECTIVE_RESULT_MISSING");
-    await save(verify.id,{digest:proof.data.digest,total,receiptKey:key,checks:["CHAT_STATUS_CAPTURED","CHAT_STATUS_RECEIPT_VERIFIED"]});
+    await save(verify.id,{digest:proof.data.digest,total,receiptKey:key,checks:registration.criteria});
     await appendConversationEvent(db,{userId:owner.id,conversationId:job.conversation_id,eventType:"MESSAGE_COMPLETED",entityId:message,entityVersion:projection.version});
     return await finish("COMPLETED","OBJECTIVE_RECEIPT_VERIFIED",message);
   }catch(e){await db.query("ROLLBACK").catch(()=>undefined);throw e;}

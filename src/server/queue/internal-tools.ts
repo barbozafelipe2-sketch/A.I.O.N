@@ -7,8 +7,9 @@ type Scope=z.infer<typeof scopeSchema>;
 const statuses=z.string().regex(/^[A-Z_]{1,32}$/);
 
 const registered={
-  aion_recent_chat_status:{channel:"BRAIN_PROPOSAL",risk:"READ_ONLY",limit:5},
-  aion_chat_status_snapshot:{channel:"APPROVED_OBJECTIVE",risk:"READ_ONLY",limit:50},
+  aion_recent_chat_status:{channel:"BRAIN_PROPOSAL",risk:"READ_ONLY",limit:5,targetKind:"CHAT",scope:null},
+  aion_chat_status_snapshot:{channel:"APPROVED_OBJECTIVE",risk:"READ_ONLY",limit:50,targetKind:"CHAT",scope:{objectiveExecutor:"INTERNAL_CHAT_AUDIT_V1",effect:"NONE"}},
+  aion_mission_status_snapshot:{channel:"APPROVED_OBJECTIVE",risk:"READ_ONLY",limit:50,targetKind:"MISSION",scope:{objectiveExecutor:"INTERNAL_MISSION_AUDIT_V1",effect:"NONE"}},
 } as const;
 type ToolId=keyof typeof registered;
 export const internalToolVersion="1";
@@ -33,13 +34,13 @@ export async function dispatchInternalRead(db:AuthClient,request:{
     WHERE t.user_id=$1 AND t.conversation_id=$2 AND t.id=$3 AND t.project_id IS NULL AND t.kind=$4
       AND t.cancel_requested_at IS NULL AND t.pause_requested_at IS NULL
       AND ( ($4='CHAT' AND t.status IN ('RUNNING','RECONCILING'))
-         OR ($4='MISSION' AND t.status='QUEUED' AND t.authorized_scope->>'objectiveExecutor'='INTERNAL_CHAT_AUDIT_V1') )
-  `,[userId,conversationId,taskId,expectedKind]);
+         OR ($4='MISSION' AND t.status='QUEUED' AND t.authorized_scope=$5::jsonb) )
+  `,[userId,conversationId,taskId,expectedKind,JSON.stringify(registration.scope)]);
   if(!allowed)throw Error("INTERNAL_TOOL_SCOPE_CHANGED");
   const {rows}=await db.query<{status:string;reason_code:string|null}>(`
     SELECT status,reason_code FROM tasks WHERE user_id=$1 AND conversation_id=$2 AND id<>$3
-      AND project_id IS NULL AND kind='CHAT'
+      AND project_id IS NULL AND kind=$5
     ORDER BY created_at DESC,id DESC LIMIT $4
-  `,[userId,conversationId,taskId,registration.limit]);
+  `,[userId,conversationId,taskId,registration.limit,registration.targetKind]);
   return z.array(z.object({status:statuses,reason_code:z.string().nullable()}).strict()).max(registration.limit).parse(rows);
 }
