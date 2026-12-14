@@ -1,0 +1,51 @@
+import {z} from "zod";
+import {job} from "../artifacts/capabilities.js";
+import {workspaceWriteInput} from "../integrations/workspace/hosted-write.js";
+const uuid=z.string().uuid();
+const artifactFormat=z.enum(["pdf","docx","pptx","xlsx","zip","csv","json"]);
+const runnerRequest=job.options[1].omit({kind:true,owner:true,operation:true,deadline:true}).strict();
+export const missionTool=z.discriminatedUnion("kind",[
+  z.object({kind:z.literal("artifact"),format:artifactFormat,name:z.string().trim().min(1).max(120),instruction:z.string().trim().min(1).max(2000)}).strict(),
+  z.object({kind:z.literal("workspace_write"),input:workspaceWriteInput}).strict(),
+  z.object({kind:z.literal("runner"),request:runnerRequest}).strict(),
+]);
+export type MissionTool=z.infer<typeof missionTool>;
+
+export const toolSchemaVersion="1" as const;
+export const chatToolIds=["aion_recent_chat_status","aion_recent_mission_status","aion_skill_task_status","aion_approved_external_read"] as const;
+export const missionToolIds={artifact:"mission.artifact",runner:"mission.runner",workspace_write:"mission.workspace_write"} as const;
+const empty=z.object({}).strict();
+const registry={
+  [chatToolIds[0]]:{channel:"BRAIN_PROPOSAL",risk:"READ_ONLY",args:empty},
+  [chatToolIds[1]]:{channel:"BRAIN_PROPOSAL",risk:"READ_ONLY",args:empty},
+  [chatToolIds[2]]:{channel:"BRAIN_PROPOSAL",risk:"READ_ONLY",args:empty},
+  [chatToolIds[3]]:{channel:"BRAIN_PROPOSAL",risk:"READ_ONLY",args:empty},
+  aion_chat_status_snapshot:{channel:"APPROVED_OBJECTIVE",risk:"READ_ONLY",args:empty},
+  aion_mission_status_snapshot:{channel:"APPROVED_OBJECTIVE",risk:"READ_ONLY",args:empty},
+  [missionToolIds.artifact]:{channel:"MISSION_STEP",risk:"INTERNAL_REVERSIBLE",args:missionTool.options[0]},
+  [missionToolIds.workspace_write]:{channel:"MISSION_STEP",risk:"EXTERNAL_WRITE",args:missionTool.options[1]},
+  [missionToolIds.runner]:{channel:"MISSION_STEP",risk:"EXTERNAL_WRITE",args:missionTool.options[2]},
+} as const;
+export type ToolId=keyof typeof registry;
+export type ToolChannel=typeof registry[ToolId]["channel"];
+const trustedScope=z.object({userId:uuid,taskId:uuid}).strict();
+type Invocation={toolId:string;schemaVersion:string;args:unknown};
+export function resolveRegisteredTool(call:Invocation,channel:ToolChannel){
+  const id=call.toolId as ToolId;
+  if(call.schemaVersion!==toolSchemaVersion||!Object.hasOwn(registry,id))return null;
+  const entry=registry[id];
+  return entry.channel===channel&&entry.args.safeParse(call.args).success?{id,risk:entry.risk}:null;
+}
+
+/** Dispatch only a registered exact-version invocation for a trusted caller.
+ * Entrypoints retain their DB authorization, consent, cost and receipt fences.
+ * No handler can be supplied by a model or selected outside its channel. */
+export function dispatchRegisteredTool<T>(call:Invocation,context:{userId:string;taskId:string;channel:ToolChannel},
+    handles:Partial<Record<ToolId,()=>T>>):T{
+  const {userId,taskId,channel}=context;
+  const entry=resolveRegisteredTool(call,channel);
+  if(!entry||!trustedScope.safeParse({userId,taskId}).success||!Object.hasOwn(handles,entry.id))throw Error("TOOL_NOT_REGISTERED");
+  const handle=handles[entry.id];
+  if(!handle)throw Error("TOOL_NOT_REGISTERED");
+  return handle();
+}

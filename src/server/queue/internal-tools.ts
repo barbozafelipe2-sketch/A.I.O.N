@@ -1,6 +1,7 @@
 import {z} from "zod";
 import type {AuthClient} from "../auth/identity.js";
 
+import {resolveRegisteredTool,toolSchemaVersion} from "./tool-registry.js";
 const id=z.string().uuid();
 const scopeSchema=z.object({userId:id,conversationId:id,taskId:id}).strict();
 type Scope=z.infer<typeof scopeSchema>;
@@ -13,7 +14,7 @@ const registered={
   aion_mission_status_snapshot:{channel:"APPROVED_OBJECTIVE",risk:"READ_ONLY",limit:50,targetKind:"MISSION",scope:{objectiveExecutor:"INTERNAL_MISSION_AUDIT_V1",effect:"NONE"}},
 } as const;
 type ToolId=keyof typeof registered;
-export const internalToolVersion="1";
+export const internalToolVersion=toolSchemaVersion;
 
 /** Server-owned catalog. The caller, not a model argument, provides the
  * scope, channel and authorization. No dynamic imports, remote URLs, files,
@@ -24,9 +25,8 @@ export async function dispatchInternalRead(db:AuthClient,request:{
   const name=request.toolId;
   const registration=Object.hasOwn(registered,name)?registered[name]:null;
   const scope=scopeSchema.safeParse(trusted.scope);
-  if(!trusted.enabled||!scope.success||request.schemaVersion!==internalToolVersion||
-    !registration||registration.channel!==trusted.channel||registration.risk!=="READ_ONLY"||
-    !z.object({}).strict().safeParse(request.args).success)throw Error("INTERNAL_TOOL_NOT_AUTHORIZED");
+  if(!trusted.enabled||!scope.success||resolveRegisteredTool(request,trusted.channel)?.risk!=="READ_ONLY"||
+    !registration||registration.channel!==trusted.channel)throw Error("INTERNAL_TOOL_NOT_AUTHORIZED");
   const {userId,conversationId,taskId}=scope.data;
   const expectedKind=registration.channel==="BRAIN_PROPOSAL"?"CHAT":"MISSION";
   const {rows:[allowed]}=await db.query(`

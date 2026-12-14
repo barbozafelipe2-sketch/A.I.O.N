@@ -1,3 +1,4 @@
+import {dispatchRegisteredTool,toolSchemaVersion} from "./tool-registry.js";
 import {readExternalConsent,type ExternalChatRuntime} from "./approved-external-read.js";
 import {createHash,randomUUID} from "node:crypto";
 import {z} from "zod";
@@ -359,10 +360,14 @@ export class ChatExecutor{
         const approval=requestedTool===taskSkillTool&&this.cfg.nativeSkills===true&&scopeRecord?.success?
           scopeRecord.data.nativeSkillApproval:undefined;
         const consent=requestedTool===approvedExternalTool?await readExternalConsent(db,userId,taskId):null;
-        const result=requestedTool===approvedExternalTool?
-          (consent?.dispatchMode==="ON_REQUEST"&&consent.expiresAt>Date.now()&&scopeRecord.data.externalConsentHash===sha(JSON.stringify(consent))?
-            externalRequestReceipt(taskId,scope.conversation_id,scopeRecord.data.externalConsentHash):null):
-          await executeChatReadTool(db,userId,taskId,scope.conversation_id,requestedTool,approval);
+        const read=()=>executeChatReadTool(db,userId,taskId,scope.conversation_id,requestedTool,approval);
+        const consentHash=scopeRecord.data.externalConsentHash;
+        const result=await dispatchRegisteredTool<string|null|Promise<string|null>>(
+          {toolId:requestedTool,schemaVersion:toolSchemaVersion,args:{}},{userId,taskId,channel:"BRAIN_PROPOSAL"},{
+            aion_recent_chat_status:read,aion_recent_mission_status:read,aion_skill_task_status:read,
+            [approvedExternalTool]:()=>consentHash&&consent?.dispatchMode==="ON_REQUEST"&&consent.expiresAt>Date.now()&&consentHash===sha(JSON.stringify(consent))?
+              externalRequestReceipt(taskId,scope.conversation_id,consentHash):null
+          });
         if(result===null){
           const {rows:[blocked]}=await db.query<{version:number}>(
             "UPDATE tasks SET status='BLOCKED',reason_code='CHAT_SKILL_APPROVAL_CHANGED',lease_owner=NULL,lease_until=NULL,version=version+1,updated_at=clock_timestamp() WHERE user_id=$1 AND id=$2 RETURNING version",

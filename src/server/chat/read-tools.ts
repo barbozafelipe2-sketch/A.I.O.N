@@ -6,15 +6,15 @@ import {dispatchInternalRead,internalToolVersion} from "../queue/internal-tools.
 
 import {runApprovedTaskSkill,taskSkillTool} from "../skills/native-runtime.js";
 
-export const approvedExternalTool="aion_approved_external_read" as const;
+import {chatToolIds,resolveRegisteredTool} from "../queue/tool-registry.js";
+export const approvedExternalTool=chatToolIds[3];
 export const externalReadCatalogVersion=4;
-const names=["aion_recent_chat_status","aion_recent_mission_status",taskSkillTool,approvedExternalTool] as const;
+const names=chatToolIds;
 const name=z.enum(names);
 type ChatReadTool=z.infer<typeof name>;
 export const chatReadCatalogVersion=2;
 export const nativeSkillCatalogVersion=3;
 const schemaVersion=internalToolVersion, prefix="AION_CHAT_TOOL_V1:";
-const args=z.object({}).strict();
 const taskStatus=z.string().regex(/^[A-Z_]{1,32}$/);
 const receipt=z.object({
   version:z.literal(1),toolId:name,taskId:z.string().uuid(),conversationId:z.string().uuid(),
@@ -34,7 +34,7 @@ export function selectChatReadTool(result:BrainStepOutput,catalogVersion:number)
   if(result.status!=="COMPLETE"||result.contentSegments.length)return null;
   const parse=(call:{toolId:string;schemaVersion:string;args:unknown})=>{
     const parsed=name.safeParse(call.toolId);
-    if(!parsed.success||call.schemaVersion!==schemaVersion||!args.safeParse(call.args).success)return null;
+    if(!parsed.success||!resolveRegisteredTool(call,"BRAIN_PROPOSAL"))return null;
     if(catalogVersion===1)return parsed.data===names[0]?parsed.data:null;
     if(catalogVersion===chatReadCatalogVersion)return parsed.data===taskSkillTool||parsed.data===approvedExternalTool?null:parsed.data;
     if(catalogVersion===nativeSkillCatalogVersion)return parsed.data===approvedExternalTool?null:parsed.data;

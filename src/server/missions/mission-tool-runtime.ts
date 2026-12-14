@@ -1,3 +1,4 @@
+import {dispatchRegisteredTool,toolSchemaVersion} from "../queue/tool-registry.js";
 import {createHash,randomUUID} from "node:crypto";
 import {z} from "zod";
 import type {AuthPool,AuthClient} from "../auth/identity.js";
@@ -154,7 +155,9 @@ export async function executeMissionTool(rt:Runtime,user:string,wake:MissionTool
       authorized=await dispatch.authorize(ref,lease,quote,pricingVersion,db=>live(db,c,p));return authorized;
     };
     let value:unknown,actualMicrousd=0;
-    if(p.spec.kind==="runner"){
+    await dispatchRegisteredTool({toolId:tool.id,schemaVersion:toolSchemaVersion,args:p.spec},{userId:user,taskId:task,channel:"MISSION_STEP"},{
+    "mission.runner":async()=>{
+      if(p.spec.kind!=="runner")throw Error("MISSION_TOOL_SCOPE");
       const cfg=runnerConfig(env);if(!cfg)throw Error("RUNNER_DISABLED");
       const deadline=Date.now()+90000;
       // Persist the server-selected deadline before the provider call so a
@@ -162,14 +165,18 @@ export async function executeMissionTool(rt:Runtime,user:string,wake:MissionTool
       await pool.query("INSERT INTO audit_events(user_id,actor_type,event_type,resource_type,resource_id,safe_metadata,occurred_at) VALUES($1,'SYSTEM','MISSION_RUNNER_REQUEST','OPERATION',$2,$3::jsonb,clock_timestamp())",[user,p.operationId,JSON.stringify({deadline,paramsHash})]);
       const result=await executeHostedRunner({...p.spec.request,kind:"runner",owner:user,operation:p.operationId,deadline},cfg,AbortSignal.timeout(95000),authorize);
       value=result.value;actualMicrousd=result.actualMicrousd;
-    }else{
-      if(!await authorize())throw Error("MISSION_TOOL_DENIED");
-      if(p.spec.kind==="artifact"){
+    },
+    "mission.artifact":async()=>{
+        if(p.spec.kind!=="artifact")throw Error("MISSION_TOOL_SCOPE");
+        if(!await authorize())throw Error("MISSION_TOOL_DENIED");
         const entry=await produce(pool,user,submission.parse({id:p.operationId,taskRef:task,name:p.spec.name,kind:p.spec.format,source:"generate",value:p.value}));
         const verified=await readPrivate(pool,user,entry.id);
         if(!verified||verified.entry.sha256!==entry.sha256||verified.entry.taskRef!==task)throw Error("ARTIFACT_PROOF");
         value=entry;
-      }else{
+    },
+    "mission.workspace_write":async()=>{
+        if(p.spec.kind!=="workspace_write")throw Error("MISSION_TOOL_SCOPE");
+        if(!await authorize())throw Error("MISSION_TOOL_DENIED");
         const {sessionSecret,appOrigin,ownerGoogleSub,oauthEncryptionKeys}=rt.config;
         if(!sessionSecret||!ownerGoogleSub||!p.approval)throw Error("WORKSPACE_CONFIG");
         const service=services.parse(p.spec.input.action.split(".")[0]),cfg=settings(service,appOrigin,oauthEncryptionKeys);
@@ -180,8 +187,7 @@ export async function executeMissionTool(rt:Runtime,user:string,wake:MissionTool
         const result=await executeWorkspaceWrite(pool,writeScope,consent,()=>oauth.access(),()=>live(pool,c,p));
         if(result?.state!=="CONFIRMED"||!result.receipt)throw Error("WORKSPACE_RECEIPT_UNCONFIRMED");
         value={operationId:consent.operationId,...result.receipt};
-      }
-    }
+    }});
     const receipt=missionToolReceipt.parse({operationId:p.operationId,kind:p.spec.kind,paramsHash,actualMicrousd,value});
     const record=staged.parse({receipt,reservationId});
     const manifest=JSON.stringify(record);
