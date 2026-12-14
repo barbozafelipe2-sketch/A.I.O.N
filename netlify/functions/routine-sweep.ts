@@ -3,6 +3,7 @@ import {privateRoutinePilotReady} from "../../src/server/routines/private-pilot.
 import type {Config} from "@netlify/functions";
 import {getRuntime} from "../../src/server/http/runtime.js";
 import {runLocalTick} from "../../src/server/routines/tick.js";
+import {advanceChatAuditObjective} from "../../src/server/missions/chat-audit-executor.js";
 
 export default async function routineSweep(){
   if(process.env.AION_ROUTINE_SWEEP_ENABLED!=="1") return;
@@ -33,6 +34,9 @@ export default async function routineSweep(){
   if(process.env.AION_F07_CHAT_EXPORT_ENABLED==="1"){
     const {consumeChatExport}=await import("../../src/server/artifacts/chat-export.js");
     await consumeChatExport(authPool,config.ownerGoogleSub);
+  }
+  if(process.env.AION_OBJECTIVE_MISSIONS_ENABLED==="1"){
+    await advanceChatAuditObjective(authPool,config.ownerGoogleSub);
   }
 }
 export const config:Config={schedule:"*/15 * * * *"};

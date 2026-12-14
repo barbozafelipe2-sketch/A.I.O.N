@@ -2,6 +2,7 @@ import {randomUUID} from "node:crypto";
 import {z} from "zod";
 import type {AuthPool,AuthClient} from "../auth/identity.js";
 import {validateObjectivePlan,selectObjectiveSteps,buildReplan,type ObjectivePlan} from "./objective-plan.js";
+import {chatAuditScope,isChatAuditPlan} from "./chat-audit-contract.js";
 
 // F04 general objective missions. Unlike history.ts (a two-objective fixture
 // runner), this service persists any validated objective plan: steps carry
@@ -89,22 +90,33 @@ async function insertPlan(db:AuthClient,user:string,task:string,version:number,p
   return planId;
 }
 
-export async function createObjectiveMission(pool:AuthPool,user:string,raw:unknown):Promise<string|null>{
+export async function createObjectiveMission(pool:AuthPool,user:string,raw:unknown,
+  execution?:Readonly<{kind:"INTERNAL_CHAT_AUDIT_V1";conversationId:string}>):Promise<string|null>{
   const parsed=createRequest.safeParse(raw);
   if(!parsed.success) throw new InvalidObjectiveMission();
   const data=parsed.data;
   const validated=validateObjectivePlan(data.plan);
   if(validated.kind!=="VALID") throw new InvalidObjectiveMission(validated.reason);
   const plan=validated.plan;
+  if(execution&&(!isChatAuditPlan(plan,data.acceptance)||execution.kind!=="INTERNAL_CHAT_AUDIT_V1"||
+    !z.string().uuid().safeParse(execution.conversationId).success)) throw new InvalidObjectiveMission("UNREGISTERED_EXECUTION_PLAN");
+  const identity={...data,plan,...(execution?{execution}:{})};
   return tx(pool,async db=>{
     const {rows:[owner]}=await db.query(`SELECT id FROM users WHERE id=$1 AND status='ACTIVE' FOR SHARE`,[user]);
     if(!owner) return null;
+    if(execution){
+      const {rows:[conversation]}=await db.query(
+        "SELECT id FROM conversations WHERE id=$1 AND user_id=$2 AND kind='MAIN' FOR SHARE",
+        [execution.conversationId,user]);
+      if(!conversation)return null;
+    }
     const task=randomUUID();
-    if(!await admit(db,user,"MISSION_OBJECTIVE_V1",data.clientRequestId,{...data,plan},task))
-      return priorRef(db,user,"MISSION_OBJECTIVE_V1",data.clientRequestId,{...data,plan});
-    await db.query(`INSERT INTO tasks(id,user_id,kind,title,objective,acceptance,authorized_scope,status,priority,deadline_at,active_plan_version,eligible_wait_since)
-      VALUES($1,$2,'MISSION',$3,$4,$5,'{}','QUEUED',$6,$7,1,now())`,
-      [task,user,data.title,data.objective,JSON.stringify(data.acceptance),data.priority??3,data.deadlineAt??null]);
+    if(!await admit(db,user,"MISSION_OBJECTIVE_V1",data.clientRequestId,identity,task))
+      return priorRef(db,user,"MISSION_OBJECTIVE_V1",data.clientRequestId,identity);
+    await db.query(`INSERT INTO tasks(id,user_id,kind,title,objective,acceptance,authorized_scope,status,priority,deadline_at,active_plan_version,eligible_wait_since,conversation_id)
+      VALUES($1,$2,'MISSION',$3,$4,$5,$8::jsonb,'QUEUED',$6,$7,1,now(),$9)`,
+      [task,user,data.title,data.objective,JSON.stringify(data.acceptance),data.priority??3,data.deadlineAt??null,
+        JSON.stringify(execution?chatAuditScope:{}),execution?.conversationId??null]);
     await insertPlan(db,user,task,1,null,plan,
       {objective:data.objective,criteria:data.acceptance,strategy:"OBJECTIVE_PLAN",reason:"OWNER_REQUEST"},
       {keys:new Set(),refs:new Map()});
@@ -115,8 +127,8 @@ export async function createObjectiveMission(pool:AuthPool,user:string,raw:unkno
 
 type PersistedStep={step_key:string;kind:string;status:string;output_ref:string|null;checkpoint_ref:string|null};
 async function loadActivePlan(db:AuthClient,user:string,task:string,lock:boolean){
-  const {rows:[head]}=await db.query<{id:string;status:string;active_plan_version:number;version:number}>(
-    `SELECT id,status,active_plan_version,version FROM tasks WHERE user_id=$1 AND id=$2 AND kind='MISSION'${lock?" FOR UPDATE":""}`,[user,task]);
+  const {rows:[head]}=await db.query<{id:string;status:string;active_plan_version:number;version:number;authorized_scope:{objectiveExecutor?:string}|null}>(
+    `SELECT id,status,active_plan_version,version,authorized_scope FROM tasks WHERE user_id=$1 AND id=$2 AND kind='MISSION'${lock?" FOR UPDATE":""}`,[user,task]);
   if(!head) return null;
   const version=head.active_plan_version;
   const {rows:[pv]}=await db.query<{id:string;planned_steps:ObjectivePlan["steps"]}>(
@@ -140,7 +152,7 @@ export async function replanObjectiveMission(pool:AuthPool,user:string,taskId:st
   const data=parsed.data;
   return tx(pool,async db=>{
     const loaded=await loadActivePlan(db,user,taskId,true);
-    if(!loaded) return null;
+    if(!loaded||loaded.head.authorized_scope?.objectiveExecutor==="INTERNAL_CHAT_AUDIT_V1") return null;
     if(!await admit(db,user,"MISSION_OBJECTIVE_REPLAN_V1",data.clientRequestId,{taskId,replacement:data.replacement},taskId))
       return priorRef(db,user,"MISSION_OBJECTIVE_REPLAN_V1",data.clientRequestId,{taskId,replacement:data.replacement});
     const previous:ObjectivePlan={schemaVersion:1,steps:loaded.planSteps};
