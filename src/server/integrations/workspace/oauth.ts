@@ -7,9 +7,18 @@ import {newOpaqueToken,newPkcePair,sha256Hex,GOOGLE_AUTHORIZE_URL,AUTH_FLOW_TTL_
 
 export const services=z.enum(["drive","docs","sheets"]);
 export type Service=z.infer<typeof services>;
-const scope="https://www.googleapis.com/auth/drive.file";
+export const oauthServices=z.enum(["drive","docs","sheets","gmail","calendar","contacts"]);
+export type OAuthService=z.infer<typeof oauthServices>;
+const scopes:Record<OAuthService,string>={
+  drive:"https://www.googleapis.com/auth/drive.file",
+  docs:"https://www.googleapis.com/auth/drive.file",
+  sheets:"https://www.googleapis.com/auth/drive.file",
+  gmail:"https://www.googleapis.com/auth/gmail.readonly",
+  calendar:"https://www.googleapis.com/auth/calendar.readonly",
+  contacts:"https://www.googleapis.com/auth/contacts.readonly",
+};
 export const path="/api/v1/workspace";
-export function settings(service:Service,origin:string,raw?:string){
+export function settings(service:OAuthService,origin:string,raw?:string){
   const env=process.env,prefix="AION_"+service.toUpperCase();
   const client_id=env[prefix+"_CLIENT_ID"],client_secret=env[prefix+"_CLIENT_SECRET"];
   const version=env.OAUTH_ACTIVE_VERSION;
@@ -27,6 +36,7 @@ export function settings(service:Service,origin:string,raw?:string){
 type Config=NonNullable<ReturnType<typeof settings>>;
 export function grant(pool:AuthPool,user:string,sub:string,session:string,secret:string,c:Config){
   const {client_id,client_secret,redirect_uri,service,version}=c;
+  const scope=scopes[service];
   const flows=new PostgresAuthFlowStore(pool,secret+":workspace");
   const binding=JSON.stringify([user,sub,service,client_id]);
   const stateHash=(state:string)=>sha256Hex(JSON.stringify([binding,session,state]));
@@ -76,8 +86,12 @@ export function grant(pool:AuthPool,user:string,sub:string,session:string,secret
     return {raw:Buffer.concat([cipher.update(data.subarray(12,-16)),cipher.final()]).toString(),stored:row.ciphertext};
   }
   async function access(){
-    const {raw}=await credential();
-    return (await token({grant_type:"refresh_token",refresh_token:raw})).access_token;
+    const {raw,stored}=await credential();
+    const result=await token({grant_type:"refresh_token",refresh_token:raw});
+    // A refresh started before a disconnect must not authorize a new read.
+    const {rows}=await pool.query("SELECT 1 FROM oauth_credentials WHERE "+where+" AND ciphertext=$4",[...params,stored]);
+    if(!rows.length)throw Error("RECONNECT");
+    return result.access_token;
   }
   async function revoke(){
     const {raw,stored}=await credential();

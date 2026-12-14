@@ -1,6 +1,7 @@
 import {useEffect,useState} from "react";
 
-const labels={drive:"Drive (JSON)",docs:"Google Docs",sheets:"Google Sheets"};
+const labels={drive:"Drive (JSON)",docs:"Google Docs",sheets:"Google Sheets",gmail:"Gmail",calendar:"Google Calendar",contacts:"Google Contacts"};
+const isExport=(service:keyof typeof labels)=>service==="drive"||service==="docs"||service==="sheets";
 type Target={service:keyof typeof labels;connected:boolean;folder:string|null};
 const endpoint="/api/v1/workspace";
 export function Workspace({csrfToken,task}:{csrfToken:string;task?:string}){
@@ -39,17 +40,17 @@ export function Workspace({csrfToken,task}:{csrfToken:string;task?:string}){
   }
   if(!targets.length)return null;
   return <fieldset disabled={busy} className="grid gap-2">
-    <legend>Google · exportar fontes</legend>
-    <p>Conectar permite acesso offline aos arquivos autorizados para o app. Depois de voltar, abra a pesquisa no histórico.</p>
+    <legend>Google · conexões e exportação de fontes</legend>
+    <p>Cada serviço solicita consentimento separado. Drive, Docs e Sheets acessam arquivos autorizados para o app; Gmail, Agenda e Contatos têm escopo de leitura. Revogue quando quiser.</p>
     {targets.map(t=><div key={t.service} className="flex flex-wrap gap-2">
       <strong>{labels[t.service]}</strong>
       <button type="button" onClick={()=>void act(t,"connect")}>{t.connected?"Reconectar":"Conectar"}</button>
       {t.connected&&<button type="button" onClick={()=>void act(t,"revoke")}>Revogar</button>}
-      {t.connected&&task&&t.folder&&<>
+      {isExport(t.service)&&t.connected&&task&&t.folder&&<>
         <a target="_blank" rel="noreferrer" href={"https://drive.google.com/drive/folders/"+t.folder}>Ver pasta</a>
         <button type="button" onClick={()=>void act(t,"export")}>Exportar ou conferir cópia</button>
       </>}
-      {t.connected&&!t.folder&&<button type="button" onClick={()=>void act(t,"folder")}>Criar ou localizar pasta privada</button>}
+      {isExport(t.service)&&t.connected&&!t.folder&&<button type="button" onClick={()=>void act(t,"folder")}>Criar ou localizar pasta privada</button>}
     </div>)}
     <p role="status">{busy?"Aguarde…":notice}</p>
     {saved&&saved.task===task&&<a className="break-all underline" target="_blank" rel="noreferrer"
