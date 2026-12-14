@@ -1,5 +1,5 @@
 import {canEnableLocalCondition} from "./claim-local-condition.js";
-import {civilWindow} from "./civil-window.js";
+import {civilWindow,projectExpiredCivilPrefix} from "./civil-window.js";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import {historyOperation,historyObjective,historyCriterion} from "./history-contract.js";
@@ -154,10 +154,16 @@ function project(row:Locked){
     const after = new Date(row.due.getTime()-1).toISOString();
     const now = new Date(Math.max(row.observed.getTime(),row.due.getTime())).toISOString();
     const prefix=calendar.kind==="INTERVAL"
-      ? projectExpiredUtcPrefix(calendar,row.due.toISOString(),now,maxLatenessSeconds) : null;
+      ? projectExpiredUtcPrefix(calendar,row.due.toISOString(),now,maxLatenessSeconds)
+      : calendar.kind==="ONCE" ? null
+      : projectExpiredCivilPrefix(calendar,row.due.toISOString(),now,maxLatenessSeconds);
     const expiredPrefix=prefix&&prefix.count>=MAX_LATE_POLICY_WINDOW_SIZE?prefix:null;
+    const civilNext=(expiredPrefix as {nextScheduledFor?:string|null}|null)?.nextScheduledFor??undefined;
     const {window,slot} = calendar.kind==="ONCE" || calendar.kind==="INTERVAL"
-      ? utcWindow(calendar,after,row.due,now,expiredPrefix?.lastScheduledFor) : civilWindow(calendar,row.due,now,maxLatenessSeconds);
+      ? utcWindow(calendar,after,row.due,now,expiredPrefix?.lastScheduledFor)
+      : expiredPrefix&&civilNext ? civilWindow(calendar,new Date(civilNext),now,maxLatenessSeconds)
+      : expiredPrefix ? {window:[],slot:null}
+      : civilWindow(calendar,row.due,now,maxLatenessSeconds);
     const decisions = classifyLateOccurrenceWindow({after,now,occurrences:window,
       policy:latePolicy!=="CATCH_UP_BOUNDED" ? {kind:"SKIP",maxLatenessSeconds}
         : {kind:latePolicy,maxLatenessSeconds,maxCatchUp:maxCatchUp ?? 0}});
