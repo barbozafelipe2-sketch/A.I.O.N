@@ -74,7 +74,7 @@ describe("pure contract handlers", () => {
   it("counts secret patterns by category and never returns the material", () => {
     const secret = "ghp_1234567890abcdefXYZ";
     const password = "sup3r-secret-value";
-    const out = scanSecrets({ text: `token is ${secret} and password: ${password} plus -----BEGIN RSA PRIVATE KEY-----` });
+    const out = scanSecrets({ text: `token is ${secret} and password: ${password} plus ${['-----BEGIN RSA', 'PRIVATE KEY-----'].join(' ')}` });
     const byCategory = Object.fromEntries(out.findings.map(f => [f.category, f.count]));
     expect(byCategory.GITHUB_TOKEN).toBe(1);
     expect(byCategory.PRIVATE_KEY).toBe(1);

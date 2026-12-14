@@ -5,7 +5,7 @@ const base={
   NETLIFY_AI_GATEWAY_KEY:"fixture-gateway-key",
   NETLIFY_AI_GATEWAY_URL:"https://gateway.invalid",
   OPENAI_BASE_URL:"https://gateway.invalid/openai/v1",
-  AWL_API_KEY:"fixture-queue-key",
+  AWL_API_KEY:"fixture-awl-key-for-test",
   AION_PRICE_VERSION:"synthetic-price",
   AION_INPUT_PRICE_MICROS:"1000000",
   AION_OUTPUT_PRICE_MICROS:"5000000",
