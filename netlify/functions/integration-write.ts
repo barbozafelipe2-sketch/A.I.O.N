@@ -4,7 +4,7 @@ import {verifyCsrfToken,hasRecentReauth} from "../../src/server/auth/session.js"
 import {fail,newRequestId,ok,requireSession,safeHandler} from "../../src/server/http/handler.js";
 import {grant,services,settings} from "../../src/server/integrations/workspace/oauth.js";
 import {integrationErrorCode} from "../../src/server/integrations/hosted-read.js";
-import {workspaceWriteInput,prepareWorkspaceWrite,executeWorkspaceWrite,writeStatus} from "../../src/server/integrations/workspace/hosted-write.js";
+import {workspaceWriteInput,prepareWorkspaceWrite,executeWorkspaceWrite,writeStatus,driveReconcileInput,reconcileDriveCreate} from "../../src/server/integrations/workspace/hosted-write.js";
 
 const path="/api/v1/integrations/write";
 const operationId=z.string().uuid().toLowerCase();
@@ -12,6 +12,7 @@ const command=z.discriminatedUnion("command",[
   z.object({command:z.literal("prepare"),input:workspaceWriteInput}).strict(),
   z.object({command:z.literal("confirm"),input:workspaceWriteInput,operationId,expires:z.number().int().safe(),signature:z.string().regex(/^[a-f0-9]{64}$/),approve:z.literal(true)}).strict(),
   z.object({command:z.literal("status"),operationId}).strict(),
+  z.object({command:z.literal("reconcileDrive"),operationId,input:driveReconcileInput}).strict(),
 ]);
 async function bounded(req:Request){
   if(req.headers.get("content-type")?.split(";")[0]!=="application/json")return null;
@@ -41,7 +42,13 @@ export default safeHandler(path,async req=>{
   const cfg=settings(service,appOrigin,oauthEncryptionKeys);if(!cfg)return deny(503,"DISABLED");
   if(data.command==="prepare")return ok(prepareWorkspaceWrite(scope,data.input),rid,headers);
   const oauth=grant(pool,scope.userId,ownerGoogleSub,session.id,sessionSecret,cfg);
-  try{return ok(await executeWorkspaceWrite(pool,scope,data,()=>oauth.access()),rid,headers);}
+  try{
+    if(data.command==="reconcileDrive"){
+      const result=await reconcileDriveCreate(pool,scope,data.operationId,data.input,()=>oauth.access());
+      return result?ok(result,rid,headers):deny(404,"NOT_FOUND");
+    }
+    return ok(await executeWorkspaceWrite(pool,scope,data,()=>oauth.access()),rid,headers);
+  }
   catch(e){
     const code=integrationErrorCode(e);
     return deny(code==="DENIED"||code==="RECONNECT"?403:code==="RATE_LIMIT"?429:503,code);

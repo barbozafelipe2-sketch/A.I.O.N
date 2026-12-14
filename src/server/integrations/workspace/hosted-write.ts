@@ -19,6 +19,7 @@ export type WriteReceipt={state:"CONFIRMED";fileId:string;providerRef:string;res
 const route="POST /api/v1/integrations/write";
 const digest=(s:string)=>createHash("sha256").update(s,"utf8").digest("hex");
 const fingerprint=(input:WorkspaceWriteInput)=>digest(JSON.stringify(input));
+export const driveReconcileInput=workspaceWriteInput.options[0];
 export function prepareWorkspaceWrite(scope:WriteScope,input:WorkspaceWriteInput,now=Date.now(),operationId=randomUUID()){
   const expires=now+120000;
   const signature=sign(scope,operationId,expires,input);
@@ -81,10 +82,7 @@ function receipt(fileId:string,providerRef:string,body:unknown):WriteReceipt{
 export async function executeWorkspaceWrite(pool:AuthPool,scope:WriteScope,approval:{operationId:string;expires:number;signature:string;input:WorkspaceWriteInput},access:()=>Promise<string>,beforeEffect?:()=>Promise<boolean>){
   if(!verifyWorkspaceWrite(scope,approval))throw new IntegrationReadError("DENIED");
   const {operationId,input}=approval;
-  const known=await writeStatus(pool,scope.userId,operationId);
-  // Replays cannot reissue an external effect. The stored result is scoped
-  // to the authenticated user, and a changed input has a different signature.
-  if(known)return known;
+  // Claim checks the exact payload hash even for an existing operation ID.
   const claimed=await claim(pool,scope,operationId,input,approval.expires);
   if(claimed==="EXISTING")return writeStatus(pool,scope.userId,operationId);
   if(claimed!=="CLAIMED")throw new IntegrationReadError(claimed==="LIMIT"?"RATE_LIMIT":"DENIED");
@@ -141,4 +139,66 @@ export async function executeWorkspaceWrite(pool:AuthPool,scope:WriteScope,appro
     await finish(pool,scope.userId,operationId,dispatched?"UNCERTAIN":"DENIED").catch(()=>undefined);
     throw e;
   }
+}
+
+const driveReceiptFile=z.object({id,name:z.string(),mimeType:z.literal("text/plain"),trashed:z.literal(false),ownedByMe:z.literal(true),shared:z.literal(false),
+  parents:z.array(id).length(1),appProperties:z.object({aionOperation:z.string().uuid()}),
+  sha256Checksum:z.string().regex(/^[a-f0-9]{64}$/),size:z.string().regex(/^[0-9]{1,16}$/)});
+const driveList=z.object({files:z.array(z.object({id})).max(2),nextPageToken:z.string().optional(),incompleteSearch:z.boolean().optional()});
+
+export function verifiedDriveCreateReceipt(raw:unknown,expectedId:string,operationId:string,input:z.infer<typeof driveReconcileInput>):WriteReceipt|null{
+  const matched=driveReceiptFile.safeParse(raw);
+  if(!matched.success)return null;
+  const file=matched.data;
+  if(file.id!==expectedId||file.name!==input.name||file.parents[0]!==input.folderId||file.appProperties.aionOperation!==operationId||
+    file.sha256Checksum!==digest(input.text)||file.size!==String(Buffer.byteLength(input.text,"utf8")))return null;
+  return receipt(file.id,file.id,{fileId:file.id,operationId,parent:file.parents[0],sha256:file.sha256Checksum,size:file.size});
+}
+
+/** Read-only provider reconciliation for an explicitly selected prior create.
+ * Missing/ambiguous evidence cannot clear uncertainty or permit a retry. */
+export async function reconcileDriveCreate(pool:AuthPool,scope:WriteScope,operationId:string,raw:unknown,access:()=>Promise<string>){
+  if(!z.string().uuid().safeParse(operationId).success)throw new IntegrationReadError("DENIED");
+  const input=driveReconcileInput.parse(raw),payloadHash=fingerprint(input);
+  const readBound=async()=>{
+    const {rows:[row]}=await pool.query<{status:string;payload_hash:string;response_ref:string|null}>(`SELECT w.status,w.payload_hash,w.response_ref
+    FROM api_idempotency w JOIN users u ON u.id=w.user_id AND u.status='ACTIVE'
+    JOIN sessions s ON s.user_id=w.user_id AND s.id=$4 AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp()
+    WHERE w.user_id=$1 AND w.route_key=$2 AND w.request_id=$3`,[scope.userId,route,operationId,scope.sessionId]);
+    if(!row||row.payload_hash!==payloadHash)throw new IntegrationReadError("DENIED");
+    return row;
+  };
+  const currentStatus=async()=>{
+    const row=await readBound();
+    return {state:row.status,receipt:row.status==="CONFIRMED"&&row.response_ref?JSON.parse(row.response_ref) as WriteReceipt:null};
+  };
+  const record=await readBound();
+  if(record.status!=="UNCERTAIN"&&record.status!=="PENDING")return currentStatus();
+  const token=z.string().min(1).max(8192).parse(await access());
+  const headers={authorization:"Bearer "+token,accept:"application/json"};
+  const list=driveList.parse(checked(await requestJson(buildUrl(drive,"drive/v3/files",{
+    q:"'"+input.folderId+"' in parents and trashed = false and appProperties has { key='aionOperation' and value='"+operationId+"' }",
+    spaces:"drive",corpora:"user",fields:"nextPageToken,incompleteSearch,files(id)",pageSize:"2"
+  }),{method:"GET",headers})));
+  if(list.incompleteSearch!==false||list.nextPageToken||list.files.length!==1)return currentStatus();
+  const fileId=list.files[0]!.id;
+  const file=checked(await requestJson(buildUrl(drive,"drive/v3/files/"+fileId,{
+    fields:"id,name,mimeType,trashed,ownedByMe,shared,parents,appProperties,sha256Checksum,size"
+  }),{method:"GET",headers}));
+  const found=verifiedDriveCreateReceipt(file,fileId,operationId,input);
+  if(!found)return currentStatus();
+  const db=await pool.connect();
+  try{
+    await db.query("BEGIN");
+    const {rows:[changed]}=await db.query(`UPDATE api_idempotency w SET status='CONFIRMED',response_ref=$5
+      WHERE w.user_id=$1 AND w.route_key=$2 AND w.request_id=$3 AND w.payload_hash=$4 AND w.status IN ('UNCERTAIN','PENDING')
+        AND EXISTS(SELECT 1 FROM users u JOIN sessions s ON u.id=s.user_id AND s.id=$6 AND s.revoked_at IS NULL
+          AND s.expires_at>clock_timestamp() WHERE u.id=w.user_id AND u.status='ACTIVE')
+      RETURNING request_id`,[scope.userId,route,operationId,payloadHash,JSON.stringify(found),scope.sessionId]);
+    if(changed)await db.query(`INSERT INTO audit_events(user_id,actor_type,event_type,resource_type,resource_id,safe_metadata,occurred_at)
+      VALUES($1,'SYSTEM','WORKSPACE_WRITE_RECONCILED','INTEGRATION',$2,$3::jsonb,clock_timestamp())`,
+      [scope.userId,operationId,JSON.stringify({fileId,kind:"DRIVE_SHA256_READBACK",responseHash:found.responseHash})]);
+    await db.query("COMMIT");
+    return changed?{state:"CONFIRMED",receipt:found}:currentStatus();
+  }catch(error){await db.query("ROLLBACK").catch(()=>undefined);throw error;}finally{db.release();}
 }

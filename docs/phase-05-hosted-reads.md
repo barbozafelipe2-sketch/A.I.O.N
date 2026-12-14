@@ -31,3 +31,10 @@ A resposta cognitiva da busca já autorizada pode ser persistida e recuperada co
 ## Escrita Workspace com autorização individual
 
 POST /api/v1/integrations/write suporta prepare/confirm/status para drive.createText, docs.appendText e sheets.appendRows. Flag AION_INTEGRATION_WRITES_ENABLED=0 por padrão. A confirmação HMAC vincula usuário, sessão, parâmetros, prazo e operação; requer CSRF e reautenticação. O alvo precisa ser próprio, privado, do tipo correto e editável via drive.file. A reserva idempotente e o limite de 5 ações/minuto antecedem a chamada externa, o kill switch e a credencial são rechecados antes da execução. Google Docs usa controle de revisão, Sheets usa RAW, Drive marca o arquivo com o ID da operação. Retornos ambíguos ficam UNCERTAIN/PENDING para inspeção, jamais repetidos automaticamente. Não habilita env, OAuth, envio de e-mail ou criação de eventos e issues. O fluxo autônomo depende da política de ferramentas e aprovação persistente do executor central. Reconciliar os efeitos ambíguos por leitura independente do fornecedor permanece pendente.
+
+
+### Recovering an uncertain Drive text create
+
+The existing Workspace write endpoint accepts an explicit owner-only `reconcileDrive` command with the original operation ID and exact original `drive.createText` input. It uses the existing Origin, CSRF, fresh reauthentication, Drive grant and rollout gate. It issues only list/get requests, then verifies a unique private, owned, nontrashed item with the exact operation property, folder, name, size and provider SHA-256. The DB transition matches the original payload hash and live owner session. Incomplete or ambiguous search, absent checksum or changed content leaves the write unconfirmed; no write is replayed. This does not independently prove unknown Docs or Sheets appends.
+
+Reference: [Google Drive v3 files](https://developers.google.com/workspace/drive/api/reference/rest/v3/files), [files.list](https://developers.google.com/workspace/drive/api/reference/rest/v3/files/list), and [search predicates](https://developers.google.com/workspace/drive/api/guides/search-files).
