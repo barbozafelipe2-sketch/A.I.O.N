@@ -1,5 +1,6 @@
 import {useEffect,useRef,useState,type FormEvent} from "react";
 import {z} from "zod";
+import {canControlCognitiveMission,cognitiveActions} from "../../shared/mission-controls.js";
 
 const base="/api/v1/missions/cognitive";
 const control="rounded-lg border border-slate-600 bg-slate-950 px-3 py-2 text-sm text-white disabled:opacity-50";
@@ -23,7 +24,6 @@ const labels:Record<string,string>={QUEUED:"Na fila",RUNNING:"Em execução",WAI
   RECONCILING:"Conferindo resultado, sem reexecutar",PAUSED:"Pausada",BLOCKED:"Bloqueada",PARTIAL:"Entrega parcial",
   FAILED:"Falhou",COMPLETED:"Concluída",CANCELLED:"Cancelada",DONE:"Registrada",READY:"Pronta",WAITING:"Aguardando"};
 const label=(s:string)=>Object.hasOwn(labels,s)?labels[s]:"Estado não reconhecido";
-const terminal=new Set(["COMPLETED","PARTIAL","FAILED","BLOCKED","CANCELLED"]);
 class MissionError extends Error{constructor(readonly status:number,readonly code:string){super(code);}}
 async function api(path:string,csrf:string,options:{body?:unknown;signal?:AbortSignal}={}){
   const res=await fetch(path,{signal:options.signal,cache:"no-store",credentials:"same-origin",...(options.body!==undefined?{
@@ -177,8 +177,7 @@ export function CognitiveMissionDesk({csrfToken}:{csrfToken:string}){
         {active.result_ref&&<p className="text-sm text-slate-300">Resultado registrado no chat principal. Referência: <code>{active.result_ref}</code></p>}
       </div>
       <div className="flex flex-wrap gap-2">
-        {(["pause","resume","cancel"] as const).filter(action=>action==="pause"?["QUEUED","WAITING_APPROVAL","WAITING_BUDGET"].includes(active.status):
-          action==="resume"?active.status==="PAUSED":!terminal.has(active.status)).map(action=><button className={control} type="button" key={action} disabled={busy}
+        {cognitiveActions.filter(action=>canControlCognitiveMission(action,active.status,active.reason_code)).map(action=><button className={control} type="button" key={action} disabled={busy}
           onClick={()=>{if(action==="cancel"&&!window.confirm("Cancelar esta missão? Um efeito já iniciado ainda pode precisar de reconciliação."))return;
             void send(base+"/"+active.id+"/"+action,{},()=>setNotice("Solicitação registrada. Consulte o estado atualizado."));}}>{({pause:"Pausar",resume:"Retomar",cancel:"Cancelar"})[action]}</button>)}
       </div>
