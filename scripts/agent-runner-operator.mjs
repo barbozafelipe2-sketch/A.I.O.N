@@ -45,17 +45,35 @@ async function run(){
       warning:"Paid operator pilot. Reference credits are NOT a spending cap. Review the complete prompt before approval."});
     return;
   }
+  const prompt="Operator pilot "+plan.operation+". No merge or production publish. "+plan.prompt;
   if(mode==="start"){
     if(arg!=="approve-paid-preview-"+hash)throw Error("EXPLICIT_OPERATOR_APPROVAL_REQUIRED");
     // Never retry creation after a timeout, malformed response or lost local write.
     save("intent.json",{hash,at:new Date().toISOString()},true);
     const task=cli("create",["--agent","claude","--model",plan.model,"--branch",plan.branch,
-      "--prompt","Operator pilot "+plan.operation+". No merge or production publish. "+plan.prompt]);
+      "--prompt",prompt]);
     console.log({taskId:bind(task)});
   }
   if(read("intent.json").hash!==hash)throw Error("PLAN_CHANGED");
   if(mode==="recover"){
-    const task=JSON.parse(read("create.json").raw);
+    if(existsSync(join(dir,"create.json"))){
+      const saved=read("create.json");
+      if(saved.hash!==hash)throw Error("PLAN_CHANGED");
+      try{
+        const task=JSON.parse(saved.raw);
+        if(id.safeParse(task?.id).success){console.log({taskId:bind(task)});return}
+      }catch(e){if(!(e instanceof SyntaxError))throw e}
+    }
+    // Discover only. Never infer identity from ordering, time or task title.
+    const listed=cli("list",[]);
+    const rows=z.array(z.object({id,prompt:z.string().optional()})).parse(
+      Array.isArray(listed)?listed:listed.tasks);
+    const matches=rows.filter(row=>row.prompt===prompt);
+    if(matches.length>1)throw Error("AMBIGUOUS_TASK");
+    const candidate=arg?id.parse(arg):matches[0]?.id;
+    if(!candidate||(matches.length&&matches[0].id!==candidate))throw Error("CHECK_TASK_IN_DASHBOARD");
+    const task=cli("show",[candidate]);
+    if(task.id!==candidate||task.prompt!==prompt)throw Error("UNVERIFIED_TASK");
     console.log({taskId:bind(task)});
     return;
   }

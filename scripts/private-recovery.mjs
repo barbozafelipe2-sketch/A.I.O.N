@@ -17,7 +17,20 @@ const {BlobJournal}=await import("../src/server/journal/blob-journal.ts");
 hooks.deregister();
 
 const tables=["projects","conversations","messages","message_segments","memories","memory_sources",
- "artifacts","artifact_versions","operations","operation_attempts","cost_ledger"];
+ "artifacts","artifact_versions","operations","operation_attempts","cost_ledger",
+ "tasks","plan_versions","steps","task_events","checkpoints","budget_reservations","budget_buckets",
+ "routines","routine_versions","occurrences","uploads","upload_parts","approvals"];
+const edges=["step_dependencies","routine_condition_states","reservation_buckets","approval_dispatches"];
+const relations=[...tables,...edges];
+const types={uuid:"uuid",text:"text",varchar:"text",int4:"integer",int8:"bigint",int2:"smallint",
+ bool:"boolean",timestamptz:"timestamptz",timestamp:"timestamp",jsonb:"jsonb",json:"json",numeric:"numeric",date:"date",float8:"float8"};
+function columns(schema,table){
+ check(Array.isArray(schema[table])&&schema[table].length,"SCHEMA_REQUIRED");
+ return schema[table].map(({name,type})=>{
+  check(/^[a-z_][a-z0-9_]*$/.test(name)&&Object.hasOwn(types,type),"UNSUPPORTED_COLUMN");
+  return '"'+name+'" '+types[type];
+ }).join(",");
+}
 const uuid=z.string().uuid().toLowerCase();
 const sha=x=>createHash("sha256").update(x).digest("hex");
 const env=k=>z.string().min(1).parse(process.env["AION_DR_"+k]);
@@ -56,6 +69,19 @@ async function snapshot(db,owner,site){
   check(size<=limit,"CAPSULE_TOO_LARGE");
   out[group].push(header,Buffer.from("\n"),data);
  }
+ const schema={};
+ for(const table of relations){
+  const {rows}=await db.query("SELECT column_name AS name,udt_name AS type FROM information_schema.columns WHERE table_schema='public' AND table_name=$1 ORDER BY ordinal_position",[table]);
+  schema[table]=rows;
+  columns(schema,table);
+ }
+ add("POSTGRES","schema",encode(schema));
+ for(const table of edges){
+  const filter=table==="reservation_buckets"?"EXISTS(SELECT 1 FROM public.budget_reservations b WHERE b.id=t.reservation_id AND b.user_id=$1)":
+   table==="approval_dispatches"?"EXISTS(SELECT 1 FROM public.approvals a WHERE a.id=t.approval_id AND a.user_id=$1)":"t.user_id=$1";
+  const {rows}=await db.query("SELECT row_to_json(t)::text AS body FROM public."+table+" t WHERE "+filter+" ORDER BY 1",[owner]);
+  for(const row of rows)add("POSTGRES",table,Buffer.from(row.body));
+ }
  for(const table of tables){
   let after=null;
   for(;;){
@@ -93,7 +119,7 @@ async function capture(){
   await db.query("BEGIN ISOLATION LEVEL READ COMMITTED");
   await db.query("SET LOCAL idle_in_transaction_session_timeout='90s'");
   await db.query("SET LOCAL lock_timeout='3s'");
-  await db.query("LOCK TABLE "+tables.map(t=>"public."+t).join(",")+" IN SHARE MODE NOWAIT");
+  await db.query("LOCK TABLE "+relations.map(t=>"public."+t).join(",")+" IN SHARE MODE NOWAIT");
   check((await db.query("SELECT id FROM public.users WHERE id=$1 AND status='ACTIVE'",[ownerId])).rowCount===1,"INVALID_OWNER");
   const first=await snapshot(db,ownerId,sourceId);
   const scope={ownerId,sourceId,snapshotId:randomUUID(),cutoffMs:Date.now()};
@@ -152,17 +178,30 @@ async function restore(plan,digest){
      await db.query("CREATE SCHEMA quarantine");
      await db.query("REVOKE ALL ON SCHEMA quarantine FROM PUBLIC");
      await db.query("CREATE TABLE quarantine.inventory(kind text, ref text, checksum text, PRIMARY KEY(kind,ref))");
-     for(const t of tables)await db.query("CREATE TABLE quarantine."+t+"(id uuid PRIMARY KEY, payload json NOT NULL)");
+     await db.query("CREATE SCHEMA recovered");
+     await db.query("REVOKE ALL ON SCHEMA recovered FROM PUBLIC");
+     let schema;
+     const expected=new Map();
+     for(const t of relations)await db.query("CREATE TABLE quarantine."+t+"(id text PRIMARY KEY, payload json NOT NULL)");
      for(const kind of ["POSTGRES","BLOBS","JOURNAL"]){
       const keys=[...buffers.keys()].filter(k=>k.startsWith(kind+"/")).sort();
       for(const [ref,data] of unpack(Buffer.concat(keys.map(k=>buffers.get(k))))){
        if(kind==="POSTGRES"){
-        check(tables.includes(ref)&&decode(data).user_id===plan.ownerId,"FOREIGN_ROW");
-        const id=uuid.parse(decode(data).id);
+        if(ref==="schema"){
+         check(!schema,"DUPLICATE_SCHEMA");
+         schema=decode(data);
+         for(const t of relations)await db.query("CREATE TABLE recovered."+t+"("+columns(schema,t)+")");
+         continue;
+        }
+        check(schema&&relations.includes(ref),"UNKNOWN_RELATION");
+        if(!["approval_dispatches","reservation_buckets"].includes(ref))check(decode(data).user_id===plan.ownerId,"FOREIGN_ROW");
+        const id=edges.includes(ref)?sha(data):uuid.parse(decode(data).id);
+        expected.set(ref+"/"+id,sha(data));
         await db.query("INSERT INTO quarantine."+ref+" VALUES($1,$2::json)",[id,data.toString("utf8")]);
         const {rows:[saved]}=await db.query("SELECT payload::text AS value FROM quarantine."+ref+" WHERE id=$1",[id]);
         check(sha(saved.value)===sha(data),"ROW_MISMATCH");
        }else{
+        expected.set(kind+"/"+ref,sha(data));
         const target=stores[kind];
         check((await target.set(ref,binary(data),{onlyIfNew:true})).modified,"STORE_CONFLICT");
         copied.push([target,ref]);
@@ -172,6 +211,15 @@ async function restore(plan,digest){
        }
       }
      }
+     check(schema,"NEW_CAPTURE_REQUIRED");
+     for(const t of relations){
+      await db.query("INSERT INTO recovered."+t+" SELECT (json_populate_record(NULL::recovered."+t+",payload)).* FROM quarantine."+t);
+     }
+     await db.query("UPDATE recovered.routines SET enabled=false");
+     await db.query("UPDATE recovered.tasks SET lease_owner=NULL,lease_until=NULL,status='BLOCKED' WHERE status NOT IN ('COMPLETED','CANCELLED','FAILED')");
+     await db.query("UPDATE recovered.steps SET lease_owner=NULL,lease_until=NULL,status='BLOCKED' WHERE status NOT IN ('COMPLETED','CANCELLED','FAILED')");
+     await db.query("UPDATE recovered.approvals SET status='REVOKED' WHERE status IN ('PENDING','APPROVED')");
+     await db.query("CREATE VIEW quarantine.pending_review AS SELECT o.id,o.status,r.id AS reservation_id,r.status AS reservation_status FROM recovered.operations o LEFT JOIN recovered.budget_reservations r ON r.operation_id=o.id WHERE o.status IN ('UNCERTAIN','DISPATCHING') OR r.status='HELD'");
      const journal=await new BlobJournal(stores.JOURNAL).listSince(0);
      for(const entry of journal){
       const found=await db.query("SELECT 1 FROM quarantine.operations WHERE id=$1",[entry.operationId]);
@@ -179,8 +227,35 @@ async function restore(plan,digest){
      }
      await db.query("CREATE TABLE quarantine.receipt(plan_hash text PRIMARY KEY, dispatch_enabled boolean CHECK(dispatch_enabled=false))");
      await db.query("INSERT INTO quarantine.receipt VALUES($1,false)",[digest]);
+     const projected=new Map();
+     async function fingerprint(t){
+      const {rows}=await db.query("SELECT row_to_json(r)::text AS body FROM recovered."+t+" r ORDER BY 1");
+      return sha(encode(rows));
+     }
+     for(const t of relations)projected.set(t,await fingerprint(t));
      committing=true;
      await db.query("COMMIT");
+     const inspect=(key,data)=>{
+       check(expected.get(key)===sha(data),"POST_COMMIT_MISMATCH");
+       expected.delete(key);
+     };
+     for(const t of relations){
+      check(projected.get(t)===await fingerprint(t),"PROJECTION_MISMATCH");
+      const {rows}=await db.query("SELECT id,payload::text AS body FROM quarantine."+t);
+      for(const row of rows)inspect(t+"/"+row.id,row.body);
+     }
+     const inventory=await db.query("SELECT kind,ref,checksum FROM quarantine.inventory");
+     const remote=new Map(inventory.rows.map(r=>[r.kind+"/"+r.ref,r.checksum]));
+     for(const [kind,target] of Object.entries(stores)){
+      for(const {key} of (await target.list()).blobs){
+       const path=kind+"/"+key;
+       check(remote.has(path)&&remote.get(path)===expected.get(path),"INVENTORY_CONFLICT");
+       inspect(path,Buffer.from(await target.get(key,{type:"arrayBuffer"})));
+       remote.delete(path);
+      }
+     }
+     check(!remote.size&&!expected.size,"INCOMPLETE_RESTORE");
+     await db.query("CREATE TABLE quarantine.verified AS SELECT plan_hash,clock_timestamp() AS verified_at FROM quarantine.receipt WHERE dispatch_enabled=false");
     },
     async abort(){
      // A lost COMMIT response is ambiguous. Preserve evidence until inspected.

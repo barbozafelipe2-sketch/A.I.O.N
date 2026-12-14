@@ -17,7 +17,7 @@ async function lock(db:AuthClient,ref:Ref,searchHash?:string,missionTool?:Missio
   // Only actual model dispatches need the global brain lock. The two
   // registered non-model effects are fenced by their durable operation and attempt.
   // Keep the existing lock order for any old operation that owned the brain.
-  const usesBrain=missionTool?.id!=="mission.artifact"&&missionTool?.id!=="mission.workspace_write";
+  const usesBrain=!missionTool?.id.startsWith("capability.")&&missionTool?.id!=="mission.artifact"&&missionTool?.id!=="mission.workspace_write";
   let brain:{owner:string|null;fence:number}|undefined;
   if(usesBrain){
     await db.query("INSERT INTO execution_locks(lock_name) VALUES('brain') ON CONFLICT(lock_name) DO NOTHING");
@@ -35,10 +35,10 @@ async function lock(db:AuthClient,ref:Ref,searchHash?:string,missionTool?:Missio
   if(!task||!step||!lockedOp||lockedOp.task_id!==op.task_id||lockedOp.step_id!==op.step_id)throw Error("OPERATION_SCOPE_CHANGED");
   // Default callers remain restricted to brain.generate. Only a matching
   // internally prepared public search can use the separate accounting path.
-  const supported=missionTool!==undefined?["mission.artifact","mission.runner","mission.workspace_write"].includes(missionTool.id)&&lockedOp.tool_id===missionTool.id&&step.kind==="TOOL"&&lockedOp.params_hash===missionTool.paramsHash&&/^[a-f0-9]{64}$/.test(missionTool.paramsHash):searchHash===undefined ? lockedOp.tool_id==="brain.generate" && step.kind==="COGNITIVE"
+  const supported=missionTool!==undefined?["mission.artifact","mission.runner","mission.workspace_write","capability.image","capability.drive"].includes(missionTool.id)&&lockedOp.tool_id===missionTool.id&&step.kind==="TOOL"&&lockedOp.params_hash===missionTool.paramsHash&&/^[a-f0-9]{64}$/.test(missionTool.paramsHash):searchHash===undefined ? lockedOp.tool_id==="brain.generate" && step.kind==="COGNITIVE"
     : lockedOp.tool_id==="gateway.web_search" && step.kind==="SEARCH" &&
       /^[a-f0-9]{64}$/.test(searchHash) && lockedOp.params_hash===searchHash;
-  if(!supported||lockedOp.risk!==(missionTool&&missionTool.id!=="mission.artifact"?"MEDIUM":"LOW")||(lockedOp.approval_id!==null&&lockedOp.tool_id!=="mission.workspace_write"))throw Error("OPERATION_NOT_SUPPORTED");
+  if(!supported||lockedOp.risk!==(missionTool&&missionTool.id!=="mission.artifact"?"MEDIUM":"LOW")||(lockedOp.approval_id!==null&&lockedOp.tool_id!=="mission.workspace_write"&&!lockedOp.tool_id.startsWith("capability.")))throw Error("OPERATION_NOT_SUPPORTED");
   return {control,brain,usesBrain,op:lockedOp,task,step};
 }
 async function releaseBrain(db:AuthClient,operationId:string){
@@ -85,7 +85,7 @@ export class DurableDispatch{
       const {r,a}=await reservation(db,ref);
       matchPrice(intent,r);
       if(r.status!=="HELD"||a.status!=="RESERVED"||a.dispatch_started_at!==null||a.dispatch_authorized_epoch!==control.control_epoch)return false;
-      if(op.tool_id==="mission.workspace_write"&&(!op.approval_id||!consume))return false;
+      if((op.tool_id==="mission.workspace_write"||op.tool_id.startsWith("capability."))&&(!op.approval_id||!consume))return false;
       if(consume&&!await consume(db,op.approval_id))return false;
       if(usesBrain)await db.query("UPDATE execution_locks SET owner=$1,fence=fence+1,lease_until=NULL,updated_at=clock_timestamp() WHERE lock_name='brain'",[ref.operationId]);
       await db.query("UPDATE operation_attempts SET status='DISPATCHING',started_at=clock_timestamp(),dispatch_started_at=clock_timestamp() WHERE id=$1",[a.id]);
@@ -153,7 +153,7 @@ export class DurableDispatch{
         const {rows}=await db.query("UPDATE budget_buckets SET reserved_microusd=reserved_microusd-$3,spent_microusd=spent_microusd+$4,version=version+1 WHERE user_id=$1 AND id=$2 AND reserved_microusd>=$3 RETURNING id",[ref.userId,id,r.amount_microusd,actual]);
         if(rows.length!==1)throw Error("BUCKET_MISMATCH");
       }
-      await db.query("INSERT INTO cost_ledger(user_id,reservation_id,operation_id,attempt_id,category,amount_microusd,entry_type,accuracy,pricing_version,occurred_at,event_key) VALUES($1,$2,$3,$4,$9,$5,'CHARGE',$6,$7,clock_timestamp(),$8)",[ref.userId,r.id,op.id,a.id,actual,accuracy,r.pricing_version,eventKey,this.missionTool?this.missionTool.id==="mission.runner"?"RUNNER":this.missionTool.id==="mission.artifact"?"ARTIFACT":"WORKSPACE":this.searchHash===undefined?"BRAIN":"SEARCH"]);
+      await db.query("INSERT INTO cost_ledger(user_id,reservation_id,operation_id,attempt_id,category,amount_microusd,entry_type,accuracy,pricing_version,occurred_at,event_key) VALUES($1,$2,$3,$4,$9,$5,'CHARGE',$6,$7,clock_timestamp(),$8)",[ref.userId,r.id,op.id,a.id,actual,accuracy,r.pricing_version,eventKey,this.missionTool?this.missionTool.id==="capability.image"?"IMAGE":this.missionTool.id==="capability.drive"?"DRIVE":this.missionTool.id==="mission.runner"?"RUNNER":this.missionTool.id==="mission.artifact"?"ARTIFACT":"WORKSPACE":this.searchHash===undefined?"BRAIN":"SEARCH"]);
       await db.query("UPDATE budget_reservations SET status='SETTLED',settled_at=clock_timestamp() WHERE id=$1",[r.id]);
       await db.query("UPDATE operation_attempts SET status='CONFIRMED',finished_at=clock_timestamp() WHERE id=$1",[a.id]);
       await db.query("UPDATE operations SET status='CONFIRMED',version=version+1 WHERE id=$1",[op.id]);

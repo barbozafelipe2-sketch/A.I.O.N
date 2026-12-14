@@ -3,9 +3,9 @@ import { chatExport,exportKind } from "../../src/server/artifacts/chat-export.js
 import type { Config } from "@netlify/functions";
 import { z } from "zod";
 import { fail, newRequestId, ok, requireSession, safeHandler } from "../../src/server/http/handler.js";
-import { verifyCsrfToken } from "../../src/server/auth/session.js";
+import { verifyCsrfToken,hasRecentReauth } from "../../src/server/auth/session.js";
 import { produce, readPrivate, submission } from "../../src/server/artifacts/delivery.js";
-import { dispatchCapabilityJob } from "../../src/server/artifacts/capability-dispatch.js";
+import { approvedJob } from "../../src/server/artifacts/approved-job.js";
 import { listArtifacts, previewArtifact } from "../../src/server/artifacts/library.js";
 import { uploadService } from "../../src/server/storage/upload-http.js";
 
@@ -113,7 +113,8 @@ export default safeHandler("/api/v1/artifacts",async req=>{
     const input=await readJsonBounded(req,65_536).catch(()=>null);
     if(input===null)return deny(400,"INVALID_BODY");
     try{
-      const result=await dispatchCapabilityJob({rt,userId:principal.userId,sessionId:session.id},input,req.signal);
+      if(!hasRecentReauth(session,Date.now()))return deny(403,"REAUTH_REQUIRED");
+      const result=await approvedJob(rt,principal.userId,session.id,input,req.signal);
       if(result.kind==="image")return new Response(Uint8Array.from(result.bytes),{headers:{...headers,
         "content-type":"application/octet-stream","content-length":String(result.bytes.length)}});
       return ok(result.value,requestId,headers);
@@ -122,7 +123,7 @@ export default safeHandler("/api/v1/artifacts",async req=>{
       if(error instanceof z.ZodError)return deny(400,"INVALID_JOB");
       if(code==="CAPABILITY_OWNER_MISMATCH"||code==="CAPABILITY_DENIED")return deny(403,code);
       if(code==="IMAGE_DISABLED"||code==="DRIVE_DISABLED"||code==="RUNNER_DISABLED")return deny(503,code);
-      if(code==="DEADLINE_OR_CANCELLED"||code==="RECONNECT")return deny(409,code);
+      if(code==="RESULT_PENDING"||code==="INSUFFICIENT_BUDGET"||code==="CONSENT_INVALID"||code==="DEADLINE_OR_CANCELLED"||code==="RECONNECT")return deny(409,code);
       throw error;
     }
   }
