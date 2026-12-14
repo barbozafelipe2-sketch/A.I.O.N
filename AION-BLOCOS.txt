@@ -384,3 +384,443 @@ NÃO testado / prova hospedada:
 ====================================================================
 FIM DO BLOCO 001
 ====================================================================
+
+
+====================================================================
+BLOCO 002 — Fase 07 (Artefatos, programação e multimodalidade) — Manifesto de artefatos: contrato puro de integridade
+====================================================================
+
+1) FASE + TAREFA + O QUE FALTA HOJE
+-----------------------------------
+- Fase: 07 — Artefatos, programação e multimodalidade (Blueprint, cap. 20.1,
+  FASE 07; dependência declarada no Blueprint: gates 05–06 e capacidades
+  específicas homologadas — ver item 2).
+- Tarefa: criar o manifesto de artefatos com MIME real, limites de segurança
+  e hash de integridade (cap. 20.1 FASE 07: "anexos com MIME real, limites de
+  segurança, acesso autenticado, Blobs e manifesto"; docs/roadmap-phase-gaps.md,
+  linha da Fase 07: "ligar manifesto, Blobs privado, validação de MIME,
+  autorização e entrega integrada").
+- Numeração: o cap. 20.1 não numera subtarefas da Fase 07; "BLOCO 002" é a
+  numeração local deste arquivo.
+- O que falta hoje (verificado na main, SHA abaixo): não existe
+  src/server/artifacts/ nem qualquer contrato de manifesto; o único lastro da
+  Fase 07 é um teste adaptado de integridade de armazenamento local. Este
+  bloco cria SÓ o contrato puro do manifesto (metadados + projeção de
+  entrega): NÃO gera arquivos, NÃO lê bytes, NÃO acessa Blobs nem autentica
+  ninguém — geração (PDF/ZIP/CSV…), armazenamento e entrega são blocos
+  posteriores, cada um com seu gate.
+
+2) SHA DE BASE + ARQUIVOS AFETADOS + DEPENDÊNCIAS
+-------------------------------------------------
+- SHA de base (main conferido antes de começar):
+  dbd308e50998fb6ab90bbebb461c8b3308dae6f7
+  (Este arquivo vive na branch blocos-propostas, sobre a mesma main.)
+- Arquivos NOVOS (nenhum arquivo existente é alterado):
+  * src/server/artifacts/manifest.ts          — contrato puro do manifesto (validação + projeção de entregáveis)
+  * tests/contracts/artifact-manifest.test.ts — testes do contrato com fixtures fictícias
+- Dependências (registradas explicitamente):
+  * Do Blueprint: a Fase 07 depende dos gates 05–06. ESTE bloco não depende
+    deles para existir (é contrato puro, sem I/O e sem importadores), mas a
+    ATIVAÇÃO da Fase 07 (gerar/entregar artefatos de verdade) continua
+    bloqueada pelos gates 05–06 e pelas homologações específicas.
+  * NENHUMA dependência nova de pacote: PDFKit/docx/ExcelJS/PptxGenJS/JSZip
+    NÃO estão no package.json da main; adicioná-los é decisão do Felipe e
+    bloco separado. Este bloco usa só a fundação já presente (vitest,
+    tsconfig.server, eslint).
+  * NÃO toca nos arquivos do T11/T12 (Fase 04: rotinas/scheduler/queue) nem
+    em arquivos da Fase 05 (src/server/integrations/**), frente do outro
+    programador.
+  * Blobs privado, acesso autenticado e verificação byte a byte do hash são
+    dependências FUTURAS deste contrato (blocos seguintes da Fase 07), não
+    parte deste diff.
+
+3) CÓDIGO (git diff — aplicar só este bloco)
+--------------------------------------------
+
+diff --git a/src/server/artifacts/manifest.ts b/src/server/artifacts/manifest.ts
+new file mode 100644
+index 0000000..84385c9
+--- /dev/null
++++ b/src/server/artifacts/manifest.ts
+@@ -0,0 +1,198 @@
++// Offline Phase 7 contract: artifact manifest and integrity projection.
++// This module never generates, reads or stores artifact bytes. It validates
++// the manifest that describes produced artifacts (kind, real MIME type, file
++// name, size and content hash) and projects which entries are deliverable.
++// An entry is deliverable only when its declared MIME type is the canonical
++// type for its kind, its file name carries the canonical extension and cannot
++// escape a directory, and its content hash is present and well formed —
++// per Blueprint ch. 20.1 Phase 07 ("anexos com MIME real, limites de
++// seguranca, acesso autenticado, Blobs e manifesto"). Storage, authenticated
++// access and byte-level verification belong to later blocks.
++
++export type ArtifactKind =
++  | "pdf"
++  | "docx"
++  | "xlsx"
++  | "pptx"
++  | "zip"
++  | "csv"
++  | "json"
++  | "png"
++  | "jpeg";
++
++export const ARTIFACT_MIME: Readonly<Record<ArtifactKind, string>> = {
++  pdf: "application/pdf",
++  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
++  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
++  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
++  zip: "application/zip",
++  csv: "text/csv",
++  json: "application/json",
++  png: "image/png",
++  jpeg: "image/jpeg",
++};
++
++export const ARTIFACT_EXTENSION: Readonly<Record<ArtifactKind, string>> = {
++  pdf: ".pdf",
++  docx: ".docx",
++  xlsx: ".xlsx",
++  pptx: ".pptx",
++  zip: ".zip",
++  csv: ".csv",
++  json: ".json",
++  png: ".png",
++  jpeg: ".jpg",
++};
++
++// PROPOSTA local deste contrato, nao homologada: teto unico por artefato.
++// Ajustar por kind exige decisao do proprietario e evidencia da Fase 00.
++export const MAX_ARTIFACT_SIZE_BYTES = 25 * 1024 * 1024;
++
++export type ArtifactManifestEntry = Readonly<{
++  id: string;
++  name: string;
++  kind: ArtifactKind;
++  mime: string;
++  sizeBytes: number;
++  sha256: string;
++  taskRef: string;
++}>;
++
++export type ArtifactDeliverable = Readonly<{
++  id: string;
++  name: string;
++  kind: ArtifactKind;
++  mime: string;
++  sizeBytes: number;
++  sha256: string;
++}>;
++
++export type ArtifactManifestResult = Readonly<{
++  entries: readonly ArtifactManifestEntry[];
++  rejected: readonly Readonly<{ index: number; reasons: readonly string[] }>[];
++  conflicts: readonly Readonly<{ id: string; hashes: readonly string[] }>[];
++  deliverables: readonly ArtifactDeliverable[];
++}>;
++
++const MAX_ENTRIES = 256;
++const ID_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
++const SHA256_PATTERN = /^[a-f0-9]{64}$/;
++const KINDS: readonly string[] = ["pdf", "docx", "xlsx", "pptx", "zip", "csv", "json", "png", "jpeg"];
++
++function boundedText(value: unknown, max: number): string | null {
++  if (typeof value !== "string") return null;
++  const trimmed = value.trim();
++  if (!trimmed || trimmed.length > max) return null;
++  for (const ch of trimmed) {
++    const code = ch.codePointAt(0) ?? 0;
++    if (code < 0x20 || code === 0x7f) return null;
++  }
++  return trimmed;
++}
++
++function validFileName(name: string, kind: ArtifactKind): boolean {
++  // Bare file name only: no directories, no traversal, no hidden dotfiles,
++  // and a non-empty stem before the canonical extension.
++  if (name.includes("/") || name.includes("\\") || name.startsWith(".")) return false;
++  const lower = name.toLowerCase();
++  const extensions = kind === "jpeg" ? [".jpg", ".jpeg"] : [ARTIFACT_EXTENSION[kind]];
++  return extensions.some((ext) => lower.endsWith(ext) && lower.length > ext.length);
++}
++
++function parseEntry(raw: unknown): ArtifactManifestEntry | string[] {
++  if (typeof raw !== "object" || raw === null) return ["ENTRY_NOT_OBJECT"];
++  const row = raw as Record<string, unknown>;
++  const reasons: string[] = [];
++
++  const id = boundedText(row.id, 64);
++  if (!id || !ID_PATTERN.test(id)) reasons.push("ID_INVALID");
++
++  const kindRaw = boundedText(row.kind, 16);
++  const kind = kindRaw && KINDS.includes(kindRaw) ? (kindRaw as ArtifactKind) : null;
++  if (!kind) reasons.push("KIND_INVALID");
++
++  const name = boundedText(row.name, 120);
++  if (!name) reasons.push("NAME_INVALID");
++  else if (kind && !validFileName(name, kind)) reasons.push("NAME_EXTENSION_MISMATCH");
++
++  const mime = boundedText(row.mime, 120);
++  if (!mime) reasons.push("MIME_INVALID");
++  else if (kind && mime.toLowerCase() !== ARTIFACT_MIME[kind]) reasons.push("MIME_MISMATCH");
++
++  const sizeBytes = row.sizeBytes;
++  if (
++    typeof sizeBytes !== "number" ||
++    !Number.isInteger(sizeBytes) ||
++    sizeBytes < 1 ||
++    sizeBytes > MAX_ARTIFACT_SIZE_BYTES
++  ) {
++    reasons.push("SIZE_INVALID");
++  }
++
++  const sha256 = boundedText(row.sha256, 64);
++  if (!sha256 || !SHA256_PATTERN.test(sha256)) reasons.push("SHA256_INVALID");
++
++  const taskRef = boundedText(row.taskRef, 120);
++  if (!taskRef) reasons.push("TASK_REF_INVALID");
++
++  if (reasons.length || !id || !kind || !name || !mime || !sha256 || !taskRef || typeof sizeBytes !== "number") {
++    return reasons.length ? reasons : ["ENTRY_INVALID"];
++  }
++  return { id, name, kind, mime: ARTIFACT_MIME[kind], sizeBytes, sha256, taskRef };
++}
++
++export function projectArtifactManifest(input: unknown): ArtifactManifestResult {
++  const empty: ArtifactManifestResult = { entries: [], rejected: [], conflicts: [], deliverables: [] };
++  if (typeof input !== "object" || input === null) return empty;
++  const manifest = input as Record<string, unknown>;
++  if (manifest.manifestVersion !== 1 || !Array.isArray(manifest.artifacts)) return empty;
++
++  const rejected: { index: number; reasons: readonly string[] }[] = [];
++  const parsed: ArtifactManifestEntry[] = [];
++  manifest.artifacts.slice(0, MAX_ENTRIES).forEach((raw, index) => {
++    const result = parseEntry(raw);
++    if (Array.isArray(result)) rejected.push({ index, reasons: result });
++    else parsed.push(result);
++  });
++
++  // Same artifact id with two different content hashes is a conflict:
++  // neither copy is deliverable until the owner resolves the canonical one.
++  const hashesById = new Map<string, Set<string>>();
++  for (const entry of parsed) {
++    const set = hashesById.get(entry.id) ?? new Set<string>();
++    set.add(entry.sha256);
++    hashesById.set(entry.id, set);
++  }
++  const conflicts: { id: string; hashes: readonly string[] }[] = [];
++  const conflictedIds = new Set<string>();
++  for (const [id, hashes] of hashesById) {
++    if (hashes.size > 1) {
++      conflictedIds.add(id);
++      conflicts.push({ id, hashes: [...hashes].sort() });
++    }
++  }
++  conflicts.sort((a, b) => a.id.localeCompare(b.id));
++
++  const seenKeys = new Set<string>();
++  const entries: ArtifactManifestEntry[] = [];
++  for (const entry of parsed) {
++    const dedupeKey = `${entry.id}#${entry.sha256}`;
++    if (seenKeys.has(dedupeKey)) continue;
++    seenKeys.add(dedupeKey);
++    entries.push(entry);
++  }
++  entries.sort((a, b) => a.id.localeCompare(b.id));
++
++  const deliverables: ArtifactDeliverable[] = entries
++    .filter((entry) => !conflictedIds.has(entry.id))
++    .map((entry) => ({
++      id: entry.id,
++      name: entry.name,
++      kind: entry.kind,
++      mime: entry.mime,
++      sizeBytes: entry.sizeBytes,
++      sha256: entry.sha256,
++    }));
++
++  return { entries, rejected, conflicts, deliverables };
++}
+diff --git a/tests/contracts/artifact-manifest.test.ts b/tests/contracts/artifact-manifest.test.ts
+new file mode 100644
+index 0000000..325f337
+--- /dev/null
++++ b/tests/contracts/artifact-manifest.test.ts
+@@ -0,0 +1,126 @@
++import { describe, expect, it } from "vitest";
++import {
++  MAX_ARTIFACT_SIZE_BYTES,
++  projectArtifactManifest,
++} from "../../src/server/artifacts/manifest.js";
++
++// Phase 07 artifact manifest contract. Fixtures are fictional metadata only:
++// no artifact is generated, read, stored or delivered by this contract.
++const HASH_A = "c".repeat(64);
++const HASH_B = "d".repeat(64);
++
++function entry(overrides: Record<string, unknown> = {}): Record<string, unknown> {
++  return {
++    id: "fixture-report",
++    name: "fixture-report.pdf",
++    kind: "pdf",
++    mime: "application/pdf",
++    sizeBytes: 2048,
++    sha256: HASH_A,
++    taskRef: "task-fixture-1",
++    ...overrides,
++  };
++}
++
++describe("Phase 07 artifact manifest", () => {
++  it("accepts an empty manifest and rejects malformed envelopes", () => {
++    expect(projectArtifactManifest({ manifestVersion: 1, artifacts: [] })).toEqual({
++      entries: [],
++      rejected: [],
++      conflicts: [],
++      deliverables: [],
++    });
++    expect(projectArtifactManifest(undefined).entries).toEqual([]);
++    expect(projectArtifactManifest({ manifestVersion: 2, artifacts: [] }).entries).toEqual([]);
++    expect(projectArtifactManifest({ manifestVersion: 1 }).entries).toEqual([]);
++  });
++
++  it("projects a complete, consistent entry as deliverable", () => {
++    const result = projectArtifactManifest({ manifestVersion: 1, artifacts: [entry()] });
++    expect(result.deliverables).toEqual([
++      {
++        id: "fixture-report",
++        name: "fixture-report.pdf",
++        kind: "pdf",
++        mime: "application/pdf",
++        sizeBytes: 2048,
++        sha256: HASH_A,
++      },
++    ]);
++  });
++
++  it("rejects a declared MIME type that is not the real type for the kind", () => {
++    const result = projectArtifactManifest({
++      manifestVersion: 1,
++      artifacts: [
++        entry({ mime: "text/html" }),
++        entry({ id: "fixture-sheet", name: "sheet.xlsx", kind: "xlsx", mime: "application/pdf" }),
++      ],
++    });
++    expect(result.entries).toEqual([]);
++    expect(result.rejected.map((r) => r.reasons)).toEqual([["MIME_MISMATCH"], ["MIME_MISMATCH"]]);
++  });
++
++  it("rejects names that escape a directory or disagree with the kind extension", () => {
++    const result = projectArtifactManifest({
++      manifestVersion: 1,
++      artifacts: [
++        entry({ name: "../escape.pdf" }),
++        entry({ name: "nested/report.pdf" }),
++        entry({ name: "report.docx" }),
++        entry({ name: ".hidden.pdf" }),
++      ],
++    });
++    expect(result.entries).toEqual([]);
++    expect(result.rejected.map((r) => r.reasons)).toEqual([
++      ["NAME_EXTENSION_MISMATCH"],
++      ["NAME_EXTENSION_MISMATCH"],
++      ["NAME_EXTENSION_MISMATCH"],
++      ["NAME_EXTENSION_MISMATCH"],
++    ]);
++  });
++
++  it("rejects missing hashes and sizes outside the safety bound", () => {
++    const result = projectArtifactManifest({
++      manifestVersion: 1,
++      artifacts: [
++        entry({ sha256: "xyz" }),
++        entry({ sizeBytes: 0 }),
++        entry({ sizeBytes: MAX_ARTIFACT_SIZE_BYTES + 1 }),
++        entry({ sizeBytes: 1.5 }),
++      ],
++    });
++    expect(result.entries).toEqual([]);
++    expect(result.rejected.map((r) => r.reasons)).toEqual([
++      ["SHA256_INVALID"],
++      ["SIZE_INVALID"],
++      ["SIZE_INVALID"],
++      ["SIZE_INVALID"],
++    ]);
++  });
++
++  it("flags the same artifact id with different hashes as a conflict and withholds delivery", () => {
++    const result = projectArtifactManifest({
++      manifestVersion: 1,
++      artifacts: [
++        entry({ sha256: HASH_A }),
++        entry({ sha256: HASH_B }),
++        entry({ id: "fixture-data", name: "data.csv", kind: "csv", mime: "text/csv" }),
++      ],
++    });
++    expect(result.conflicts).toEqual([{ id: "fixture-report", hashes: [HASH_A, HASH_B] }]);
++    expect(result.deliverables.map((d) => d.id)).toEqual(["fixture-data"]);
++  });
++
++  it("collapses exact duplicates and orders deliverables deterministically by id", () => {
++    const result = projectArtifactManifest({
++      manifestVersion: 1,
++      artifacts: [
++        entry({ id: "zeta-artifact", name: "z.json", kind: "json", mime: "application/json" }),
++        entry({ id: "alpha-artifact", name: "a.json", kind: "json", mime: "application/json" }),
++        entry({ id: "zeta-artifact", name: "z.json", kind: "json", mime: "application/json" }),
++      ],
++    });
++    expect(result.deliverables.map((d) => d.id)).toEqual(["alpha-artifact", "zeta-artifact"]);
++  });
++});
+
+4) COMO VALIDAR
+---------------
+Comandos (na árvore com o diff aplicado):
+  npx vitest run tests/contracts/artifact-manifest.test.ts
+  npm run check        (lint + typecheck + testes + build)
+
+Resultado observado (teste LOCAL/simulado, 2026-12-13):
+- Ambiente: cópia local do pacote A.I.O.N (pacote Fase 00/01 de
+  ~/workspace/goals/aion-build/work/aion, já com os arquivos do BLOCO 001)
+  + os 2 arquivos novos deste bloco. Os 2 caminhos não existem na main
+  (conferido pela listagem do repo no SHA de base), então o diff entra como
+  adição pura.
+- npx vitest run tests/contracts/artifact-manifest.test.ts → 7/7 testes
+  PASSARAM (manifesto vazio ok; entrada completa vira entregável; MIME
+  declarado diferente do tipo real do formato é rejeitado; nome com
+  traversal/diretório/extensão errada/dotfile é rejeitado; hash ausente e
+  tamanho 0, fracionário ou acima do teto são rejeitados; mesmo id com dois
+  hashes vira conflito e sai da entrega; duplicata exata colapsa e a ordem
+  é determinística).
+- npm run check → suíte completa local 12 arquivos, 77/77 testes PASSARAM
+  (65 da fundação + 5 do BLOCO 001 + 7 deste bloco; nenhuma regressão);
+  lint, typecheck (tsconfig + tsconfig.server) e build (vite) VERDES.
+
+NÃO testado / prova hospedada:
+- NÃO rodou na árvore exata da main dbd308e5 (a main avançou além do pacote
+  local com as fases 02–04); rodar `npm run check` na main + este diff antes
+  de integrar.
+- NENHUMA prova hospedada: sem deploy, sem CI observado com este diff, sem
+  Blobs/Postgres/Netlify envolvidos (o módulo é puro, sem I/O).
+- O teto MAX_ARTIFACT_SIZE_BYTES (25 MiB) é PROPOSTA local marcada no código,
+  não valor homologado; nenhum artefato real foi gerado ou conferido.
+
+5) RISCOS E REVERSÃO
+--------------------
+- Risco: baixo. Bloco 100% aditivo, sem importadores, sem migração, sem
+  mudança de comportamento do app. Risco de desenho: o formato do manifesto
+  pode mudar quando a geração real (Bloco futuro) for desenhada; nesse caso
+  só este contrato muda.
+- Reversão: apagar os 2 arquivos novos (ou `git revert` do commit que os
+  aplicar). Nada mais depende deles.
+- Depende do Felipe:
+  * aprovar (ou não) este bloco e o teto de tamanho proposto (25 MiB);
+  * aprovar dependências novas (PDFKit, docx, ExcelJS, PptxGenJS, JSZip,
+    PDF.js/Mammoth) antes de qualquer bloco de geração/leitura real;
+  * homologação do slot de imagem e do Runner (Fase 00) continua pendente —
+    os blocos de imagem e de código da Fase 07 seguem bloqueados até lá.
+
+====================================================================
+FIM DO BLOCO 002
+====================================================================
