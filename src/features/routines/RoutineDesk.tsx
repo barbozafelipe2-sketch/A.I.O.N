@@ -19,7 +19,7 @@ function summary(r:Routine){
   return when+" · "+s.localTime+" · "+s.timezone;
 }
 
-function Editor({existing,onSave,onClose,busy}:{existing?:Routine;onSave:(form:FormData)=>void;onClose:()=>void;busy:boolean}){
+function Editor({existing,onSave,onClose,busy,coalescing}:{existing?:Routine;coalescing:boolean;onSave:(form:FormData)=>void;onClose:()=>void;busy:boolean}){
   const spec=existing?.spec,s=spec?.schedule;
   const [kind,setKind]=useState<string>(s?.kind??"DAILY"),[late,setLate]=useState(spec?.latePolicy??"SKIP");
   const civil=["DAILY","WEEKLY","MONTHLY"].includes(kind);
@@ -51,7 +51,8 @@ function Editor({existing,onSave,onClose,busy}:{existing?:Routine;onSave:(form:F
       </>}
       <label className="block">Tolerância de atraso em segundos<input className={field} name="lateness" type="number" min="0" max="2147483647" required defaultValue={spec?.maxLatenessSeconds??1800}/></label>
       <label className="block">Ao recuperar atrasos<select name="latePolicy" className={field} value={late} onChange={e=>setLate(e.target.value)}>
-        <option value="SKIP">Ignorar fora da tolerância</option><option value="CATCH_UP_BOUNDED">Limitar a recuperação</option></select></label>
+        <option value="SKIP">Ignorar fora da tolerância</option><option value="CATCH_UP_BOUNDED">Limitar a recuperação</option>
+        {coalescing&&<option value="COALESCE">Agrupar atrasos em uma execução</option>}</select></label>
       {late==="CATCH_UP_BOUNDED"&&<label className="block">Máximo por recuperação<input className={field} name="limit" type="number" min="1" max="256" defaultValue={spec?.maxCatchUp??1} required/></label>}
       <label className="block"><input type="checkbox" name="confirm" required/> Confirmo a leitura apenas do histórico desta rotina, sem gastos.</label>
       {existing&&<p>Salvar pausa a rotina e exige nova aprovação. Tarefas já criadas mantêm suas permissões até a revogação.</p>}
@@ -100,8 +101,8 @@ export function RoutineDesk({csrfToken}:{csrfToken:string}){
         <button className={primary} disabled={busy||!data} onClick={()=>{note("");renew(crypto.randomUUID());edit("new");}}>Nova rotina</button></>}</div>
     {data&&!data.workerEnabled&&<p className="text-amber-300">Execução automática desligada. Ativar uma rotina não liga o serviço.</p>}
     {notice&&<p role="status">{notice}</p>}
-    {editing?<Editor existing={existing} busy={busy} onClose={()=>{edit(null);note("");}} onSave={form=>{
-      try{void save(existing?"/"+existing.id:"",buildDraft(form,request,existing),"Rotina salva. Revise antes de aprovar.",existing?"PATCH":"POST");}
+    {editing?<Editor existing={existing} busy={busy} coalescing={data?.coalescingAuthoringAvailable===true} onClose={()=>{edit(null);note("");}} onSave={form=>{
+      try{void save(existing?"/"+existing.id:"",buildDraft(form,request,existing,data?.coalescingAuthoringAvailable===true?{allowCoalescing:true}:{}),"Rotina salva. Revise antes de aprovar.",existing?"PATCH":"POST");}
       catch(e){note((e as Error).message);}
     }}/>:data&&<>
       <div className="flex flex-wrap gap-2"><button className={button} aria-pressed={!pending} onClick={()=>filter(false)}>Todas</button>
@@ -109,12 +110,15 @@ export function RoutineDesk({csrfToken}:{csrfToken:string}){
       {!items.length&&(!pending||!conditionPending)&&<p>{pending?"Nenhuma aprovação pendente.":"Crie uma rotina para começar."}</p>}
       {items.map(r=>{
         const s=r.spec.schedule,valid=r.approvalStatus==="APPROVED"&&!r.expired;
+        const coalescing=r.spec.latePolicy==="COALESCE";
+        const canEnable=!coalescing||data.coalescingActivationAvailable===true;
         const control=(action:string,message:string)=>void save("/"+r.id+"/"+action,{expectedVersion:r.version},message);
         return <article key={r.id+r.version} className="space-y-2 break-words rounded-xl border border-slate-700 p-3">
           <h3 className="font-semibold text-sky-300">{r.name} · v{r.scheduleVersion}</h3>
           <p>{!r.nextDueAt?"Encerrada":r.expired?"Aprovação vencida":r.approvalStatus==="REVOKED"?"Revogada":r.enabled?"Ativa":valid?"Aprovada e pausada":"Pausada"} · {summary(r)}</p>
           {r.nextDueAt&&<p>Próximo horário · {date(r.nextDueAt)}</p>}
           {valid&&r.expiresAt&&<p>Autorizada até {date(r.expiresAt)}</p>}
+          {coalescing&&<p>Agrupa ocorrências ainda dentro da tolerância em uma execução. Não repete as vencidas.</p>}
           {review(r)&&<details><summary className="cursor-pointer font-semibold">Revisar autorização</summary>
             <p>Contar ocorrências anteriores, inclusive as ignoradas. Somente leitura desta rotina, sem gastos.</p>
             <p>Início · {date(s.startAt)}{s.endAt?" · Término "+date(s.endAt):" · Sem término"}</p>
@@ -137,11 +141,11 @@ export function RoutineDesk({csrfToken}:{csrfToken:string}){
           <div className="flex flex-wrap gap-2">
             {supported(r)&&<button className={button} disabled={busy} onClick={()=>{renew(crypto.randomUUID());note("");edit(r);}}>Editar</button>}
             {r.enabled?<button className={button} disabled={busy} onClick={()=>control("disable","Pausada. Tarefas já criadas continuam na fila.")}>Pausar</button>:
-              valid&&supported(r)&&r.nextDueAt&&<button className={button} disabled={busy} onClick={()=>control("enable","Agendamento ativado.")}>Ativar</button>}
+              valid&&supported(r)&&r.nextDueAt&&canEnable&&<button className={button} disabled={busy} onClick={()=>control("enable","Agendamento ativado.")}>Ativar</button>}
             {r.hasGrants&&<button className={button} disabled={busy} onClick={()=>{if(window.confirm("Pausar e revogar as aprovações de todas as versões? Para reativar, edite e aprove uma nova versão."))control("revoke","Autorizações revogadas.");}}>Revogar acesso</button>}
           </div>
           <OccurrenceHistory routine={r} csrfToken={csrfToken} workerEnabled={data.workerEnabled}
-            canRun={r.enabled&&valid&&supported(r)&&!!r.nextDueAt}/>
+            canRun={r.enabled&&valid&&supported(r)&&!!r.nextDueAt&&!coalescing}/>
         </article>;
       })}
       {data.conditionAuthoringAvailable===true&&<OccurrenceConditions

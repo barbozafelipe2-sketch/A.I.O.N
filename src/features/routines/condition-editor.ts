@@ -22,11 +22,15 @@ const list=z.object({
   workerEnabled:z.boolean(),
   conditionAuthoringAvailable:z.literal(true).optional(),
   conditionActivationAvailable:z.literal(true).optional(),
+  coalescingAuthoringAvailable:z.literal(true).optional(),
+  coalescingActivationAvailable:z.literal(true).optional(),
 });
 export function readRoutineDesk(input:unknown){
   const parsed=list.parse(input);
   if(parsed.conditionActivationAvailable===true&&parsed.conditionAuthoringAvailable!==true)
     throw Error("CONDITION_AUTHORING_UNAVAILABLE");
+  if(parsed.coalescingActivationAvailable===true&&parsed.coalescingAuthoringAvailable!==true)
+    throw Error("COALESCING_AUTHORING_UNAVAILABLE");
   const items: Array<z.infer<typeof routine>>=[];
   const conditions:ConditionRoutine[]=[];
   for(const record of parsed.items){
@@ -35,7 +39,11 @@ export function readRoutineDesk(input:unknown){
     if(r.kind==="CONDITION"){
       if(parsed.conditionAuthoringAvailable!==true)throw Error("CONDITION_AUTHORING_UNAVAILABLE");
       conditions.push(r.record);
-    }else items.push(r.record);
+    }else{
+      if(r.record.spec.latePolicy==="COALESCE"&&parsed.coalescingAuthoringAvailable!==true)
+        throw Error("COALESCING_AUTHORING_UNAVAILABLE");
+      items.push(r.record);
+    }
   }
   return {...parsed,items,conditions};
 }

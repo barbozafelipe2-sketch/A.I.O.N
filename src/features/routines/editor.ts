@@ -30,7 +30,7 @@ export function instant(value:string){
   if(!Number.isFinite(d.getTime()) || localValue(d)!==value) throw Error("Confira a data e o horário local.");
   return d.toISOString();
 }
-export function buildDraft(form:FormData,clientRequestId:string,existing?:Routine){
+export function buildDraft(form:FormData,clientRequestId:string,existing?:Routine,options:{allowCoalescing?:true}={}){
   const field=(name:string)=>String(form.get(name)??"").trim();
   const kind=field("kind"),civil=["DAILY","WEEKLY","MONTHLY"].includes(kind);
   const weekdays=form.getAll("weekday").map(Number);
@@ -47,6 +47,8 @@ export function buildDraft(form:FormData,clientRequestId:string,existing?:Routin
   if(endAt && endAt<=startAt) throw Error("O término deve ocorrer depois do início.");
   if(kind==="ONCE" && Date.parse(startAt)<=Date.now()) throw Error("Escolha uma data futura.");
   const latePolicy=field("latePolicy");
+  if(latePolicy!=="SKIP"&&latePolicy!=="CATCH_UP_BOUNDED"&&
+    (latePolicy!=="COALESCE"||options.allowCoalescing!==true))throw Error("Escolha uma política de atraso disponível.");
   return {clientRequestId,name,confirmScope:true,...(existing?{expectedVersion:existing.version}:{}),
     spec:{operation:historyOperation,objective:historyObjective,acceptanceCriteria:[historyCriterion],scope:{read:true},
       latePolicy,maxLatenessSeconds:Number(field("lateness")),...(latePolicy==="CATCH_UP_BOUNDED"?{maxCatchUp:Number(field("limit"))}:{}),

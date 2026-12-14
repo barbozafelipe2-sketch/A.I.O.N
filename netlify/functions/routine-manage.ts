@@ -4,7 +4,7 @@ import {hasRecentReauth,verifyCsrfToken} from "../../src/server/auth/session.js"
 import {fail,newRequestId,ok,requireSession,safeHandler} from "../../src/server/http/handler.js";
 import {manageRoutine,RoutineInputError} from "../../src/server/routines/manage.js";
 
-export const routineAuthoringHandler=(options:{localConditions?:true;localConditionActivation?:true}={})=>safeHandler("/api/v1/routines",async req=>{
+export const routineAuthoringHandler=(options:{localConditions?:true;localConditionActivation?:true;localCoalescing?:true;localCoalescingActivation?:true}={})=>safeHandler("/api/v1/routines",async req=>{
   const requestId=newRequestId();
   const deny=(status:number,code:string)=>fail(status,code,"Routine request rejected",status>=500,requestId);
   const match=/^\/api\/v1\/routines(?:\/([^/]+)(\/approve)?)?$/.exec(new URL(req.url).pathname);
@@ -32,10 +32,13 @@ export const routineAuthoringHandler=(options:{localConditions?:true;localCondit
       LEFT JOIN approvals a ON a.user_id=r.user_id AND a.id=v.approval_ref
       WHERE r.user_id=$1 AND ($2::uuid IS NULL OR r.id=$2) AND r.project_id IS NULL AND r.budget_microusd=0
         AND ($3 OR r.spec->>'kind' IS DISTINCT FROM 'CONDITION')
-      ORDER BY r.updated_at DESC,r.id LIMIT 100`,[principal.userId,id,options.localConditions===true]);
+        AND ($4 OR r.spec->>'latePolicy' IS DISTINCT FROM 'COALESCE')
+      ORDER BY r.updated_at DESC,r.id LIMIT 100`,[principal.userId,id,options.localConditions===true,options.localCoalescing===true]);
     if(id && !rows.length) return deny(404,"NOT_FOUND");
     return ok(id?rows[0]:{items:rows,...(options.localConditions===true?{conditionAuthoringAvailable:true,
-      ...(options.localConditionActivation===true?{conditionActivationAvailable:true}:{})}:{}),workerEnabled:process.env.AION_ROUTINE_SWEEP_ENABLED==="1" &&
+      ...(options.localConditionActivation===true?{conditionActivationAvailable:true}:{})}:{}),
+      ...(options.localCoalescing===true?{coalescingAuthoringAvailable:true,
+        ...(options.localCoalescingActivation===true?{coalescingActivationAvailable:true}:{})}:{}),workerEnabled:process.env.AION_ROUTINE_SWEEP_ENABLED==="1" &&
       process.env.AION_ROUTINE_WORKER_ENABLED==="1"},requestId);
   }
   if(!verifyCsrfToken(rt.config.sessionSecret,session.id,req.headers.get("x-csrf-token"))) return deny(403,"CSRF_INVALID");

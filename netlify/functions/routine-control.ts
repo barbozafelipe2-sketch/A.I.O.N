@@ -6,7 +6,7 @@ import {fail,newRequestId,ok,requireSession,safeHandler} from "../../src/server/
 import {setRoutineEnabled} from "../../src/server/routines/claim-due.js";
 
 const body=z.object({expectedVersion:z.number().int().positive().max(2147483647)}).strict();
-export const routineControlHandler=(options:{localConditions?:true}={})=>safeHandler("/api/v1/routines/control",async req=>{
+export const routineControlHandler=(options:{localConditions?:true;localCoalescing?:true}={})=>safeHandler("/api/v1/routines/control",async req=>{
   const requestId=newRequestId();
   const deny=(status:number,code:string)=>fail(status,code,"routine control unavailable",status>=500,requestId);
   if(req.method!=="POST") return deny(405,"METHOD_NOT_ALLOWED");
@@ -26,6 +26,6 @@ export const routineControlHandler=(options:{localConditions?:true}={})=>safeHan
   const result=match[2]==="revoke"?await revokeRoutine(rt.authPool,principal.userId,id.data.toLowerCase(),parsed.data.expectedVersion):await setRoutineEnabled(rt.authPool,principal.userId,id.data.toLowerCase(),parsed.data.expectedVersion,enabled,options);
   return result ? ok(result,requestId) : deny(409,"ROUTINE_UNAVAILABLE");
 });
-// No routed or hosted caller may opt into private condition activation.
+// No routed or hosted caller may opt into private condition or coalescing activation.
 export default routineControlHandler();
 export const config:Config={path:["/api/v1/routines/:id/enable","/api/v1/routines/:id/disable","/api/v1/routines/:id/revoke"]};

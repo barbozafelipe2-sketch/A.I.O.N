@@ -115,3 +115,21 @@ GET /api/v1/routines/:id/occurrences returns up to ten slots in descending
 scheduled_for and UUID order. Pass next as the before parameter for older rows.
 The server resolves cursor timestamps under the owner and routine filter.
 Only completed tasks with matching stored evidence expose the verified count.
+
+## Private COALESCE authoring and activation
+
+The existing authoring and control handlers can be instantiated internally with
+localCoalescing: true. Their mounted exports never opt in. The private list capability
+is coalescingAuthoringAvailable, with coalescingActivationAvailable only when the
+caller also explicitly exposes activation. The normal draft/edit body accepts
+latePolicy COALESCE only for the exact HISTORY_COUNT objective, criterion, read-only
+scope and zero-cost server-compiled spec. maxCatchUp and arbitrary cost/effect fields
+are rejected. Ordinary calendar options do not change.
+
+Approval checks the same owner, CSRF, recent reauthentication, expected version,
+immutable revision, canonical digest and expiry; an approval leaves the routine
+paused. Only the explicit local control variant can enable it, and a manual Run
+now cannot bypass this policy. The native tick and grouped worker require a separate
+internal opt-in. The PostgreSQL test reproduces an overdue cursor across three
+nominal slots and checks a single durable grouped result. No production capability
+or closed-app deployment is implied.

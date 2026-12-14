@@ -165,7 +165,7 @@ function project(row:Locked){
 }
 
 // Only changes the admission switch. The approved spec and cursor are immutable here.
-export async function setRoutineEnabled(pool:AuthPool,owner:string,id:string,expectedVersion:number,enabled:boolean,options:{localConditions?:true}={}){
+export async function setRoutineEnabled(pool:AuthPool,owner:string,id:string,expectedVersion:number,enabled:boolean,options:{localConditions?:true;localCoalescing?:true}={}){
   const db=await pool.connect();
   try {
     await db.query("BEGIN");
@@ -182,7 +182,11 @@ export async function setRoutineEnabled(pool:AuthPool,owner:string,id:string,exp
     }else if(enabled){
       const {rows:[row]}=await db.query<Locked>(authorizedRoutine+" FOR SHARE OF c,v,a",[owner,id]);
       if(!row) return await reject();
-      try { project(row); } catch { return await reject(); }
+      try {
+        const spec=intent.parse(row.spec);
+        if(spec.latePolicy==="COALESCE" && options.localCoalescing!==true) return await reject();
+        project(row);
+      } catch { return await reject(); }
       const live=await db.query("SELECT id FROM approvals WHERE id=$1 AND expires_at>clock_timestamp()",[row.approval_ref]);
       if(!live.rows.length) return await reject();
     }
@@ -228,7 +232,7 @@ export async function requestManual(pool:AuthPool,owner:string,routine:string,re
       " AND r.enabled FOR UPDATE OF r FOR SHARE OF u,c,v,a",[owner,routine]);
     if(!row) return await reject();
     const spec=intent.parse(row.spec);
-    if(spec.operation!==historyOperation || spec.budgetMicrousd!==0 || spec.objective!==historyObjective ||
+    if(spec.latePolicy==="COALESCE" || spec.operation!==historyOperation || spec.budgetMicrousd!==0 || spec.objective!==historyObjective ||
       spec.scope.read!==true || Object.keys(spec.scope).length!==1 || spec.acceptanceCriteria.length!==1 ||
       spec.acceptanceCriteria[0]!==historyCriterion) return await reject();
     const key=row.id+":MANUAL:"+requestId;

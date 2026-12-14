@@ -29,6 +29,30 @@ export const commands={
     expiresAt:z.string().datetime({precision:3})}).strict(),
 };
 type Action=keyof typeof commands;
+const coalescingDetails=z.object({
+  operation:z.literal(historyOperation),
+  objective:z.literal(historyObjective),
+  acceptanceCriteria:z.tuple([z.literal(historyCriterion)]),
+  scope:z.object({read:z.literal(true)}).strict(),
+  maxLatenessSeconds:z.number().int().min(0).max(2147483647),
+  latePolicy:z.literal("COALESCE"),
+}).strict();
+const coalescingDraft={
+  ...common,name:draft.name,confirmScope:z.literal(true),
+  spec:coalescingDetails.extend({schedule:z.union([utcRoutineProjection,civil])}).strict(),
+};
+const coalescingCommands={create:z.object(coalescingDraft).strict(),
+  edit:z.object({...coalescingDraft,expectedVersion:version}).strict()};
+
+function validStoredCoalescing(value:unknown){
+  if(typeof value!=="object" || value===null || Array.isArray(value)) return false;
+  const {enabled,budgetMicrousd,operation,objective,acceptanceCriteria,scope,maxLatenessSeconds,latePolicy,...schedule}
+    =value as Record<string,unknown>;
+  return enabled===true && budgetMicrousd===0 && coalescingDraft.spec.safeParse({
+    operation,objective,acceptanceCriteria,scope,maxLatenessSeconds,latePolicy,schedule,
+  }).success;
+}
+
 const conditionDraft={
   ...common,name:draft.name,confirmScope:z.literal(true),
   spec:z.object({kind:z.literal("CONDITION"),sourceRoutineId:z.string().uuid().toLowerCase(),
@@ -50,10 +74,13 @@ async function lockConditionSource(db:AuthClient,owner:string,routine:string,sou
 type Receipt={id:string;version:number;revisionId:string;specHash:string};
 export class RoutineInputError extends Error {}
 
-export async function manageRoutine(pool:AuthPool,owner:string,id:string|null,action:Action,input:unknown,options:{localConditions?:true}={}){
+export async function manageRoutine(pool:AuthPool,owner:string,id:string|null,action:Action,input:unknown,options:{localConditions?:true;localCoalescing?:true}={}){
   const standard=commands[action].safeParse(input);
-  const parsed=standard.success || action==="approve" || options.localConditions!==true
-    ? standard : conditionCommands[action].safeParse(input);
+  const localCondition=action!=="approve" && options.localConditions===true
+    ? conditionCommands[action].safeParse(input) : null;
+  const localCoalescing=action!=="approve" && options.localCoalescing===true
+    ? coalescingCommands[action].safeParse(input) : null;
+  const parsed=standard.success?standard:localCondition?.success?localCondition:localCoalescing??standard;
   if(!parsed.success || (action==="create")!==(id===null)) throw new RoutineInputError();
   const data=parsed.data;
   const db=await pool.connect();
@@ -86,9 +113,12 @@ export async function manageRoutine(pool:AuthPool,owner:string,id:string|null,ac
         AND r.project_id IS NULL AND r.budget_microusd=0 AND NOT r.enabled
         AND ((r.spec->>'kind' IS DISTINCT FROM 'CONDITION' AND r.next_due_at IS NOT NULL)
           OR ($7 AND r.spec->>'kind'='CONDITION' AND r.next_due_at IS NULL))
+        AND ($8 OR r.spec->>'latePolicy' IS DISTINCT FROM 'COALESCE')
         AND v.approval_ref IS NULL AND $6::timestamptz>clock_timestamp()
-        FOR UPDATE OF r,v`,[owner,routine,data.expectedVersion,data.revisionId,data.specHash,data.expiresAt,options.localConditions===true]);
+        FOR UPDATE OF r,v`,[owner,routine,data.expectedVersion,data.revisionId,data.specHash,data.expiresAt,options.localConditions===true,options.localCoalescing===true]);
       if(!current) return await conflict();
+      if(current.spec && typeof current.spec==="object" && "latePolicy" in current.spec
+        && current.spec.latePolicy==="COALESCE" && !validStoredCoalescing(current.spec)) return await conflict();
       if(current.is_condition){
         const spec=conditionIntent.safeParse(current.spec);
         if(!spec.success || !await lockConditionSource(db,owner,routine,spec.data.condition.routineId))
@@ -132,7 +162,9 @@ export async function manageRoutine(pool:AuthPool,owner:string,id:string|null,ac
           max_lateness_seconds=$8,scope=$9,enabled=false,schedule_version=schedule_version+1,
           version=version+1,updated_at=clock_timestamp() WHERE id=$1 AND user_id=$2 AND version=$10
           AND project_id IS NULL AND budget_microusd=0
-          AND (routines.spec->>'kind' IS NOT DISTINCT FROM 'CONDITION')=$11 RETURNING id`,[...values,data.expectedVersion,local])
+          AND (routines.spec->>'kind' IS NOT DISTINCT FROM 'CONDITION')=$11
+          AND ($12 OR routines.spec->>'latePolicy' IS DISTINCT FROM 'COALESCE')
+          RETURNING id`,[...values,data.expectedVersion,local,options.localCoalescing===true])
         : await db.query(`INSERT INTO routines(id,user_id,name,spec,timezone,next_due_at,late_policy,
           max_lateness_seconds,scope,budget_microusd,enabled) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,0,false) RETURNING id`,values);
       if(!saved.rows.length) return await conflict();
