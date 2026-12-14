@@ -23,3 +23,7 @@ Usar clientes distintos por serviço para evitar associação de concessões Goo
 ## Handoff
 
 O executor da frente 1 deve conectar executeGoogleRead/executeGitHubRead por uma ferramenta com política, contexto autorizado, recibo durável e orçamento aplicável; não encaminhar requisições de modelo para a rota de usuário ou ignorar revogação. As funções recebem transporte/credencial somente no backend. O endpoint serve solicitação explícita da sessão, não execução autônoma. Escritas externas genéricas (Gmail, Calendar, Docs/Sheets, GitHub), geração de artefato no Drive, síntese cognitiva de pesquisa e reconciliação com comprovante independente de cobrança ainda exigem ligação aos gates existentes. Nenhuma mudança de flags, segredo, infraestrutura ou deploy nesta entrega.
+
+## Busca e reconciliação
+
+A resposta cognitiva da busca já autorizada pode ser persistida e recuperada com as fontes, sem uma segunda chamada paga. Cada parte deve conter referências sanitizadas no conjunto de fontes. A interface exibe texto como dado externo, não instruções. Isso não é verificação semântica de fatos. A recuperação financeira aceita recibo tardio íntegro do diário independente, liquida pela reserva original e verifica o objeto privado antes de concluir a tarefa. Sem recibo confirmado mantém a incerteza; não reenvia a busca. A integração da busca como ferramenta do chat universal e a obtenção de novos comprovantes do fornecedor permanecem pendentes.

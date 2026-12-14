@@ -1,6 +1,7 @@
 // Phase 5A: boundary adapter for OpenAI Responses web_search returned by the
 // approved Gateway. Takes an already received result: no transport or retries.
-import {projectPublicSearch,type PublicSearchEvidence} from "./public-evidence";
+import {projectPublicSearch,type PublicSearchEvidence} from "./public-evidence.js";
+import {buildCitedSynthesis,type CitedSynthesis} from "./synthesis.js";
 
 function record(value:unknown):Record<string,unknown>|null{
   return value!==null&&typeof value==="object"&&!Array.isArray(value)
@@ -50,4 +51,42 @@ export function projectGatewaySearchResponse(
     }
   }
   return projectPublicSearch({status:"COMPLETED",searchedAt:observedAt,sources});
+}
+
+
+/** The already-paid search answer is returned only when every output-text
+ * part carries citations belonging to the sanitized evidence. This validates
+ * link membership, not the truth of individual factual claims. */
+export function projectGatewaySynthesis(body:unknown,evidence:PublicSearchEvidence):CitedSynthesis{
+  const unavailable={status:"UNCITED",unknownUrls:[]} as const;
+  if(evidence.status!=="SOURCES_AVAILABLE")return {status:"NO_SOURCES"};
+  const result=record(body);
+  if(result?.status!=="completed"||!Array.isArray(result.output)||result.output.length>64)return {...unavailable,unknownUrls:[]};
+  const parts:string[]=[],citations:{url:string}[]=[];
+  let size=0;
+  for(const raw of result.output){
+    const item=record(raw);
+    if(item?.type!=="message"||item.role!=="assistant")continue;
+    if(item.status!=="completed"||!Array.isArray(item.content)||item.content.length>16)return {...unavailable,unknownUrls:[]};
+    for(const partRaw of item.content){
+      const part=record(partRaw);
+      if(part?.type!=="output_text"||typeof part.text!=="string"||!part.text.trim()||!Array.isArray(part.annotations)||part.annotations.length>32)
+        return {...unavailable,unknownUrls:[]};
+      const partCitations:{url:string}[]=[];
+      for(const rawAnnotation of part.annotations){
+        const annotation=record(rawAnnotation);
+        if(annotation?.type!=="url_citation"||typeof annotation.url!=="string")continue;
+        const normalized=projectPublicSearch({status:"COMPLETED",searchedAt:evidence.searchedAt,sources:[{url:annotation.url,title:annotation.title}]});
+        if(normalized.status!=="SOURCES_AVAILABLE")return {...unavailable,unknownUrls:[]};
+        partCitations.push({url:normalized.sources[0]!.url});
+      }
+      if(!partCitations.length||citations.length+partCitations.length>64)return {...unavailable,unknownUrls:[]};
+      size+=part.text.length+1;
+      if(size>16384)return {...unavailable,unknownUrls:[]};
+      parts.push(part.text);citations.push(...partCitations);
+    }
+  }
+  if(!parts.length)return {...unavailable,unknownUrls:[]};
+  const synthesis=buildCitedSynthesis(evidence,{text:parts.join("\n"),citations});
+  return synthesis.status==="CITED"?synthesis:{status:"UNCITED",unknownUrls:[]};
 }

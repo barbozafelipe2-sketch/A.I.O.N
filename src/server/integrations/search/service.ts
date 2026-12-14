@@ -8,6 +8,8 @@ import {netlifyPrivateObjects} from "../../storage/private-object-store.js";
 import {planSearch,recordSearchCost,reserveSearch} from "./accounting.js";
 import {requestSources,type SearchConfig} from "./transport.js";
 import {projectPublicSearch} from "./public-evidence.js";
+import {buildCitedSynthesis} from "./synthesis.js";
+import {validLateReceipt} from "../../journal/journal.js";
 
 type Context={pool:AuthPool;user:string;session:string;secret:string;gateway:SearchConfig;limits:BudgetLimits};
 type Approval={id:string;expires:number;signature:string};
@@ -81,8 +83,9 @@ export async function execute(ctx:Context,query:string,consent:Approval){
   let ref:string|null=null;
   try{
     if(result.evidence.status==="SOURCES_AVAILABLE"){
-      const saved=await netlifyPrivateObjects(65536).put({userId:user,objectId:id,partNo:1},
-        Buffer.from(JSON.stringify(result.evidence)));
+      const candidate=Buffer.from(JSON.stringify({...result.evidence,synthesis:result.synthesis}));
+      const payload=candidate.byteLength<=65536?candidate:Buffer.from(JSON.stringify({...result.evidence,synthesis:{status:"UNCITED",unknownUrls:[]}}));
+      const saved=await netlifyPrivateObjects(65536).put({userId:user,objectId:id,partNo:1},payload);
       ref=saved.sha256;
       await pool.query(`UPDATE tasks SET result_ref=$3 WHERE user_id=$1 AND id=$2
         AND kind='PUBLIC_SEARCH' AND status='RUNNING' AND lease_owner=$4`,[user,id,ref,worker]);
@@ -99,9 +102,9 @@ async function finish(pool:AuthPool,user:string,id:string,status:string,ref:stri
       [user,id,status==="BLOCKED"?["PREPARED","NOT_EXECUTED"]:["CONFIRMED"]]);
     if(!op.rows.length)return;
     await db.query(`UPDATE steps SET status=$3,lease_owner=NULL,lease_until=NULL,version=version+1
-      WHERE user_id=$1 AND id=$2 AND status='RUNNING'`,[user,id,status]);
+      WHERE user_id=$1 AND id=$2 AND status IN ('RUNNING','RECONCILING')`,[user,id,status]);
     await db.query(`UPDATE tasks SET status=$3,result_ref=$4,lease_owner=NULL,lease_until=NULL,version=version+1,updated_at=now()
-      WHERE user_id=$1 AND id=$2 AND status='RUNNING'`,[user,id,status,ref]);
+      WHERE user_id=$1 AND id=$2 AND status IN ('RUNNING','RECONCILING')`,[user,id,status,ref]);
   });
 }
 // Retry settlement only after the independent journal confirms the amount.
@@ -112,16 +115,30 @@ export async function recoverSearch(pool:AuthPool,user:string,id:string){
     JOIN operations o ON o.user_id=t.user_id AND o.task_id=t.id AND o.id=t.id
     JOIN budget_reservations r ON r.operation_id=o.id AND r.user_id=t.user_id AND r.attempt_no=1
     WHERE t.user_id=$1 AND t.id=$2 AND t.kind='PUBLIC_SEARCH' AND t.project_id IS NULL
-      AND t.status='RUNNING' AND t.lease_until<=clock_timestamp()
-      AND o.tool_id='gateway.web_search' AND o.status IN ('DISPATCHING','CONFIRMED')`,[user,id]);
+      AND (t.status='RECONCILING' OR (t.status='RUNNING' AND t.lease_until<=clock_timestamp()))
+      AND o.tool_id='gateway.web_search' AND o.status IN ('DISPATCHING','UNCERTAIN','CONFIRMED')`,[user,id]);
   if(!row)return false;
   const journal=netlifyIndependentJournal();
   const receipt=await journal.getReceipt(id,1);
-  if(receipt?.state!=="CONFIRMED"||receipt.metadata.paramsHash!==row.params_hash)return false;
+  if(!receipt||receipt.metadata.paramsHash!==row.params_hash)return false;
+  if(receipt.state==="UNCERTAIN"){
+    const [intent,late]=await Promise.all([journal.getIntent(id,1),journal.getLateReceipt(id,1)]);
+    if(!intent||!late||!validLateReceipt(late,receipt,intent)||intent.metadata.paramsHash!==row.params_hash)return false;
+  }else if(receipt.state!=="CONFIRMED")return false;
   await new DurableDispatch(pool,journal,row.params_hash).settle({
     userId:user,operationId:id,attemptNo:1,reservationId:row.reservation_id,
   });
-  await finish(pool,user,id,row.result_ref?"COMPLETED":"FAILED",row.result_ref);
+  // Cost settlement is independent of the usability of the stored answer.
+  // Verify the original private object before claiming a recovered result.
+  const recovered=row.result_ref?await netlifyPrivateObjects(65536).read({userId:user,objectId:id,partNo:1},row.result_ref).catch(()=>null):null;
+  let usable=false;
+  if(recovered){
+    try{
+      const data=JSON.parse(Buffer.from(recovered).toString("utf8"));
+      usable=projectPublicSearch({status:"COMPLETED",searchedAt:data.searchedAt,sources:data.sources}).status==="SOURCES_AVAILABLE";
+    }catch{usable=false;}
+  }
+  await finish(pool,user,id,usable?"COMPLETED":"FAILED",usable?row.result_ref:null);
   return true;
 }
 export async function recent(pool:AuthPool,user:string){
@@ -140,5 +157,13 @@ export async function sources(pool:AuthPool,user:string,id:string){
   if(!bytes)return null;
   const data=JSON.parse(Buffer.from(bytes).toString("utf8"));
   const evidence=projectPublicSearch({status:"COMPLETED",searchedAt:data.searchedAt,sources:data.sources});
-  return evidence.status==="SOURCES_AVAILABLE"?evidence:null;
+  if(evidence.status!=="SOURCES_AVAILABLE")return null;
+  // Old evidence has no synthesis; only revalidated, cited text can be shown.
+  if(data.synthesis?.status==="CITED"){
+    try{
+      const synthesis=buildCitedSynthesis(evidence,{text:data.synthesis.text,citations:data.synthesis.sources.map((s:{url:string})=>({url:s.url}))});
+      if(synthesis.status==="CITED")return {...evidence,synthesis};
+    }catch{/* leave the verified sources available */}
+  }
+  return evidence;
 }

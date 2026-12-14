@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { GatewaySearchTariff } from "./gateway-search-quote.js";
-import { projectGatewaySearchResponse } from "./gateway-response.js";
+import { projectGatewaySearchResponse,projectGatewaySynthesis } from "./gateway-response.js";
 import type { reserveSearch } from "./accounting.js";
 
 const positive=z.number().int().safe().positive();
@@ -63,7 +63,6 @@ export async function requestSources(cfg:SearchConfig,permit:Awaited<ReturnType<
     }
   }finally{await reader.cancel();}
   const body:unknown=JSON.parse(new TextDecoder("utf8",{fatal:true}).decode(Buffer.concat(chunks)));
-  return {cost:estimate(body,cfg.tariff),evidence:projectGatewaySearchResponse({
-    httpStatus:200,body,observedAt:new Date().toISOString(),
-  })};
+  const evidence=projectGatewaySearchResponse({httpStatus:200,body,observedAt:new Date().toISOString()});
+  return {cost:estimate(body,cfg.tariff),evidence,synthesis:projectGatewaySynthesis(body,evidence)};
 }

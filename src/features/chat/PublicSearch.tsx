@@ -3,7 +3,7 @@ import {useState} from "react";
 
 type Proposal={id:string;query:string;expires:number;signature:string;maxMicros:number;model:string};
 type Row={id:string;created:string;amount:string|null;status:string};
-type Evidence={searchedAt:string;sources:{url:string;title:string}[]};
+type Evidence={searchedAt:string;sources:{url:string;title:string}[];synthesis?:{status:"CITED";text:string;sources:{url:string;title:string}[]}};
 const endpoint="/api/v1/public-search";
 const usd=(n:number)=>new Intl.NumberFormat("pt-BR",{style:"currency",currency:"USD",maximumFractionDigits:6}).format(n/1000000);
 const messages:Record<string,string>={
@@ -88,6 +88,11 @@ export function PublicSearch({csrfToken,files}:{csrfToken:string;files:boolean})
         {row.status==="COMPLETED"&&<button type="button" className="ml-2 text-sky-300" onClick={()=>void run(()=>show(row.id))}>Abrir fontes</button>}
       </div>)}
       {result&&<div className="grid gap-2">
+        {result.value.synthesis?.status==="CITED"&&<section className="rounded border border-slate-600 p-3">
+          <h3 className="font-semibold">Síntese da pesquisa</h3>
+          <p className="whitespace-pre-wrap break-words">{result.value.synthesis.text}</p>
+          <small>Citações conferidas contra as fontes retornadas; conteúdo externo não validado como fato.</small>
+        </section>}
         {result.value.sources.map(s=><a key={s.url} className="break-words underline" href={s.url} target="_blank" rel="noopener noreferrer">{s.title} · {new URL(s.url).hostname}</a>)}
         {files&&<><button type="button" onClick={()=>void run(()=>save("docx"))}>Gerar Word das fontes</button>
           <button type="button" onClick={()=>void run(()=>save("pdf"))}>Gerar PDF das fontes</button>
