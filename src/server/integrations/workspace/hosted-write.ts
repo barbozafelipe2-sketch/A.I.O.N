@@ -112,14 +112,22 @@ export async function executeWorkspaceWrite(pool:AuthPool,scope:WriteScope,appro
   if(claimed==="EXISTING")return writeStatus(pool,scope.userId,operationId);
   if(claimed!=="CLAIMED")throw new IntegrationReadError(claimed==="LIMIT"?"RATE_LIMIT":"DENIED");
   let dispatched=false;
+  const assertDispatchAllowed=async()=>{
+      const {rows:[allowed]}=await pool.query("SELECT 1 FROM system_controls c JOIN users u ON u.id=c.user_id AND u.status='ACTIVE' WHERE c.user_id=$1 AND c.dispatch_enabled AND clock_timestamp()<to_timestamp($2::float8/1000)",[scope.userId,approval.expires]);
+      if(!allowed)throw new IntegrationReadError("DENIED");
+  };
+  const authorizeProviderWrite=async()=>{
+    if(beforeEffect&&!await beforeEffect())throw new IntegrationReadError("DENIED");
+    await assertDispatchAllowed();
+    dispatched=true;
+  };
   try{
     if(input.action==="gmail.send"||input.action==="calendar.create"||input.action==="github.createIssue"){
       // The extended routes are mission-only and retain the outer consumed
       // approval/lease fence immediately before the single provider effect.
       const guard=async()=>{
         if(!missionWriteEnabled(input,env)||!beforeEffect||!await beforeEffect())throw new IntegrationReadError("DENIED");
-        const {rows:[allowed]}=await pool.query("SELECT 1 FROM system_controls c JOIN users u ON u.id=c.user_id AND u.status='ACTIVE' WHERE c.user_id=$1 AND c.dispatch_enabled AND clock_timestamp()<to_timestamp($2::float8/1000)",[scope.userId,approval.expires]);
-        if(!allowed)throw new IntegrationReadError("DENIED");
+        await assertDispatchAllowed();
         dispatched=true;
       };
       let result:WriteReceipt;
@@ -157,10 +165,8 @@ export async function executeWorkspaceWrite(pool:AuthPool,scope:WriteScope,appro
     const wanted=input.action==="drive.createText"?fileType.folder:input.action==="docs.appendText"?fileType.docs:fileType.sheets;
     if(meta.id!==target||meta.trashed||!meta.ownedByMe||meta.shared||meta.mimeType!==wanted||
       (input.action==="drive.createText"?!meta.capabilities.canAddChildren:!meta.capabilities.canEdit))throw new IntegrationReadError("DENIED");
-    // Recheck revocation and the kill switch immediately before the write.
+    // Refresh access before preparing the provider write.
     const refreshed=z.string().min(1).max(8192).parse(await access());
-    const {rows:[allowed]}=await pool.query("SELECT 1 FROM system_controls c JOIN users u ON u.id=c.user_id AND u.status='ACTIVE' WHERE c.user_id=$1 AND c.dispatch_enabled AND clock_timestamp()<to_timestamp($2::float8/1000)",[scope.userId,approval.expires]);
-    if(!allowed)throw new IntegrationReadError("DENIED");
     const auth={authorization:"Bearer "+refreshed,accept:"application/json"};
     let result:WriteReceipt;
     if(input.action==="drive.createText"){
@@ -168,24 +174,21 @@ export async function executeWorkspaceWrite(pool:AuthPool,scope:WriteScope,appro
       const info={name:input.name,mimeType:"text/plain",parents:[target],appProperties:{aionOperation:operationId}};
       const body="--"+boundary+"\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n"+JSON.stringify(info)+
         "\r\n--"+boundary+"\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n"+input.text+"\r\n--"+boundary+"--\r\n";
-      if(beforeEffect&&!await beforeEffect())throw new IntegrationReadError("DENIED");
-      dispatched=true;
+      await authorizeProviderWrite();
       const data=z.object({id,mimeType:z.literal("text/plain")}).parse(checked(await requestJson(buildUrl(drive,"upload/drive/v3/files",{uploadType:"multipart",fields:"id,mimeType"}),{
         method:"POST",headers:{...auth,"content-type":"multipart/related; boundary="+boundary},body})));
       result=receipt(data.id,data.id,data);
     }else if(input.action==="docs.appendText"){
       const current=z.object({documentId:id,revisionId:z.string().min(1).max(512)}).parse(await get(docs,"v1/documents/"+target,{fields:"documentId,revisionId"}));
       if(current.documentId!==target)throw new IntegrationReadError("DENIED");
-      if(beforeEffect&&!await beforeEffect())throw new IntegrationReadError("DENIED");
-      dispatched=true;
+      await authorizeProviderWrite();
       const data=z.object({documentId:id,replies:z.array(z.unknown()).length(1),writeControl:z.object({requiredRevisionId:z.string().optional()}).optional()})
         .parse(checked(await requestJson(buildUrl(docs,"v1/documents/"+target+":batchUpdate"),{method:"POST",
           headers:{...auth,"content-type":"application/json"},body:JSON.stringify({writeControl:{requiredRevisionId:current.revisionId},requests:[{insertText:{endOfSegmentLocation:{},text:input.text}}]})})));
       if(data.documentId!==target)throw new IntegrationReadError("INVALID_RESPONSE");
       result=receipt(target,data.writeControl?.requiredRevisionId??target,data);
     }else{
-      if(beforeEffect&&!await beforeEffect())throw new IntegrationReadError("DENIED");
-      dispatched=true;
+      await authorizeProviderWrite();
       const data=z.object({spreadsheetId:id,updates:z.object({updatedRange:z.string().min(1).max(512),updatedRows:z.number().int().nonnegative(),updatedCells:z.number().int().nonnegative()})})
         .parse(checked(await requestJson(buildUrl(sheets,"v4/spreadsheets/"+target+"/values/"+encodeURIComponent(input.range)+":append",{valueInputOption:"RAW",insertDataOption:"INSERT_ROWS"}),{
           method:"POST",headers:{...auth,"content-type":"application/json"},body:JSON.stringify({majorDimension:"ROWS",values:input.values})})));
