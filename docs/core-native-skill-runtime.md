@@ -64,6 +64,7 @@ utilidade e custo zero. O endpoint do dono é
 `AION_NATIVE_SKILLS_ENABLED` e as mesmas proteções do endpoint do Task
 Management (sessão, origem, CSRF, reautenticação recente); o `POST` admite
 `APPROVE`, `REVOKE` e `EXECUTE` explícito do dono, sem chamada ao modelo.
+Para `APPROVE`, enviar o `sourceRef` retornado pelo `GET` junto com `sourceSha256`, `handlerVersion`, `expectedVersion` e `reviewed: true`. Se a revisão do catálogo mudar, consultar e revisar novamente, mesmo quando o conteúdo mantiver o mesmo hash. Aprovações já registradas para a referência vigente continuam válidas.
 
 **A homologação continua sendo ato do dono.** Nenhum contrato deste lote
 foi aprovado por código: sem a linha APPROVED do próprio dono, no pin

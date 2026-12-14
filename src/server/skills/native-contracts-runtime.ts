@@ -67,7 +67,7 @@ export async function describeContract(db: AuthSql, userId: string, contract: Na
       ORDER BY occurred_at DESC,id DESC LIMIT 50) events
   `, [userId, contract.skillId]);
   return { skillId: contract.skillId, handlerVersion: contract.handlerVersion, tool: contract.tool,
-    sourceSha256: identity?.sourceSha256 ?? null,
+    sourceSha256: identity?.sourceSha256 ?? null, sourceRef: identity?.sourceRef ?? null,
     permissions: contract.permissions, version: row?.version ?? 0,
     approved: current?.version === (row?.version ?? 0),
     recentUse: { limit: 50, runs: sample?.runs ?? 0, withResult: sample?.withResult ?? 0,
@@ -81,11 +81,11 @@ export async function describeAllContracts(db: AuthSql, userId: string) {
 }
 
 export async function changeContract(pool: AuthPool, userId: string, contract: NativeContract, input: {
-  action: "APPROVE" | "REVOKE"; expectedVersion: number; sourceSha256?: string; handlerVersion?: string; reviewed?: boolean;
+  action: "APPROVE" | "REVOKE"; expectedVersion: number; sourceSha256?: string; sourceRef?: string; handlerVersion?: string; reviewed?: boolean;
 }) {
   const identity = contractIdentity(contract);
   if (!identity || input.action === "APPROVE" && (!input.reviewed || input.sourceSha256 !== identity.sourceSha256 ||
-    input.handlerVersion !== contract.handlerVersion)) return null;
+    input.handlerVersion !== contract.handlerVersion || input.sourceRef !== identity.sourceRef)) return null;
   const db = await pool.connect();
   try {
     await db.query("BEGIN");

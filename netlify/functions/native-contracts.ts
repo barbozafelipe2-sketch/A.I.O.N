@@ -11,7 +11,7 @@ const version = z.number().int().nonnegative().max(2147483646);
 const skillId = z.enum(nativeContractIds as [string, ...string[]]);
 const command = z.discriminatedUnion("action", [
   z.object({ action: z.literal("APPROVE"), skillId, expectedVersion: version, reviewed: z.literal(true),
-    sourceSha256: z.string().regex(/^[a-f0-9]{64}$/), handlerVersion: z.string().min(1).max(64) }).strict(),
+    sourceSha256: z.string().regex(/^[a-f0-9]{64}$/), sourceRef: z.string().min(1).max(512), handlerVersion: z.string().min(1).max(64) }).strict(),
   z.object({ action: z.literal("REVOKE"), skillId, expectedVersion: version }).strict(),
   z.object({ action: z.literal("EXECUTE"), skillId, expectedVersion: version.min(1),
     requestId: z.string().uuid(), input: z.unknown() }).strict(),

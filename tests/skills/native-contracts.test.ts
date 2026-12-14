@@ -338,9 +338,19 @@ describe("owner runtime: approval is the owner's act and the gate stays closed w
     const { pool, versions } = fakePool();
     const changed = await changeContract(pool, USER, contract, {
       action: "APPROVE", expectedVersion: 0, reviewed: true,
-      sourceSha256: "0".repeat(64), handlerVersion: contract.handlerVersion,
+      sourceSha256: "0".repeat(64), handlerVersion: contract.handlerVersion, sourceRef: identity.sourceRef,
     });
     expect(changed).toBeNull();
+    expect(versions).toEqual([]);
+  });
+
+  it("refuses a stale catalog revision even when the content hash and handler match", async () => {
+    const { pool, versions } = fakePool();
+    await expect(changeContract(pool, USER, contract, {
+      action: "APPROVE", expectedVersion: 0, reviewed: true,
+      sourceSha256: identity.sourceSha256, handlerVersion: identity.handlerVersion,
+      sourceRef: identity.handlerVersion + ":fixture-old-revision:" + identity.sourceSha256,
+    })).resolves.toBeNull();
     expect(versions).toEqual([]);
   });
 
@@ -348,11 +358,12 @@ describe("owner runtime: approval is the owner's act and the gate stays closed w
     const { pool, events } = fakePool();
     const changed = await changeContract(pool, USER, contract, {
       action: "APPROVE", expectedVersion: 0, reviewed: true,
-      sourceSha256: identity.sourceSha256, handlerVersion: contract.handlerVersion,
+      sourceSha256: identity.sourceSha256, handlerVersion: contract.handlerVersion, sourceRef: identity.sourceRef,
     });
     expect(changed).toEqual({ skillId: contract.skillId, version: 1, approved: true });
     const described = await describeContract(pool, USER, contract);
     expect(described.approved).toBe(true);
+    expect(described.sourceRef).toBe(identity.sourceRef);
     expect(described.permissions).toEqual(["context:read"]);
 
     const executed = await executeContract(pool, USER, SESSION, contract, {
