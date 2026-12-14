@@ -1,3 +1,4 @@
+import {readProjectHistoryText} from "./history-download.js";
 import {PersistentChat} from "../chat/PersistentChat.js";
 import {useEffect,useRef,useState,type FormEvent} from "react";
 import {z} from "zod";
@@ -6,7 +7,8 @@ const projectModes=["BUSINESS","CREATIVE","CODE","PERSONAL"] as const;
 type ProjectMode=typeof projectModes[number];
 const modeLabels:Record<ProjectMode,string>={BUSINESS:"Business",CREATIVE:"Creative",CODE:"Code",PERSONAL:"Personal"};
 const projectSchema=z.object({id:z.string().uuid(),name:z.string(),description:z.string().nullable(),status:z.literal("ACTIVE"),mode:z.enum(projectModes).optional(),version:z.number().int().min(1).max(2147483647).optional()});
-const messageSchema=z.object({id:z.string().uuid(),seq:z.number().int(),role:z.enum(["USER","ASSISTANT"]),text:z.string()});
+const messageSchema=z.object({id:z.string().uuid(),seq:z.number().int(),role:z.enum(["USER","ASSISTANT"]),text:z.string().nullable(),version:z.number().int().positive().optional(),
+  bodyKind:z.enum(["INLINE","PRIVATE_TEXT","SEGMENTS"]).optional(),generationId:z.string().uuid().nullable().optional()});
 const projectsSchema=z.object({data:z.object({items:z.array(projectSchema),nextCursor:z.string().nullable()})});
 const historySchema=z.object({data:z.object({projectId:z.string().uuid(),items:z.array(messageSchema),nextCursor:z.string().nullable()})});
 type Project=z.infer<typeof projectSchema>;
@@ -133,10 +135,32 @@ function ProjectMemories({projectId,csrfToken}:{projectId:string;csrfToken:strin
 
 function ProjectHistory({project}:{project:Project}){
   const [parse]=useState(()=>readHistory(project.id));
-  const {state,load}=usePage("/api/v1/projects/"+project.id+"/chat/history?limit=25",parse,true);
+  const {state,load}=usePage("/api/v1/projects/"+project.id+"/chat/history?limit=25&references=1",parse,true);
+  const [open,setOpen]=useState<{id:string;text:string}>(),[busy,setBusy]=useState<string|null>(null),[notice,setNotice]=useState("");
+  const flight=useRef<AbortController|null>(null);
+  useEffect(()=>()=>flight.current?.abort(),[]);
+  async function access(message:z.infer<typeof messageSchema>,download:boolean){
+    if(flight.current||!message.bodyKind||!message.version)return;
+    const controller=new AbortController();flight.current=controller;setBusy(message.id);setNotice("");setOpen(undefined);
+    try{
+      const text=await readProjectHistoryText(project.id,{id:message.id,version:message.version,bodyKind:message.bodyKind,generationId:message.generationId??null},controller.signal);
+      if(controller.signal.aborted)return;
+      if(download){
+        const url=URL.createObjectURL(new Blob([text],{type:"text/plain;charset=utf-8"}));
+        const link=document.createElement("a");link.href=url;link.download="aion-projeto-"+project.id.slice(0,8)+"-"+message.id.slice(0,8)+".txt";
+        document.body.append(link);link.click();link.remove();window.setTimeout(()=>URL.revokeObjectURL(url),1000);
+      }else if(text.length>256000)setNotice("A mensagem completa é grande demais para abrir na tela. Use Baixar texto.");
+      else setOpen({id:message.id,text});
+    }catch(error){
+      if(!controller.signal.aborted)setNotice(error instanceof Error&&error.message==="HISTORY_EXPORT_LIMIT"?
+        "A mensagem excede o limite de 16 MiB da exportação local. Nenhum arquivo parcial foi salvo.":
+        "Não foi possível confirmar o texto completo nesta versão. Atualize o histórico; nenhum arquivo parcial foi salvo.");
+    }finally{if(flight.current===controller){flight.current=null;if(!controller.signal.aborted)setBusy(null);}}
+  }
   return <section aria-labelledby="project-history-heading" className="mt-5 border-t border-slate-600 pt-4">
     <h3 id="project-history-heading" className="font-semibold">Histórico de {project.name}</h3>
-    <p className="text-sm text-slate-300">Somente leitura.</p>
+    <p className="text-sm text-slate-300">Somente leitura. O download local inclui apenas a mensagem escolhida.</p>
+    {notice&&<p role="status" className="text-amber-300">{notice}</p>}
     {state.status==="loading"&&<p role="status">Carregando histórico…</p>}
     {state.status==="disabled"&&<p role="status">Histórico indisponível para este projeto.</p>}
     {state.status==="unavailable"&&<><p role="status">{state.retryCursor?"Não consegui carregar mensagens anteriores.":"Não consegui consultar o histórico."}</p>
@@ -144,7 +168,17 @@ function ProjectHistory({project}:{project:Project}){
     {state.status==="ready"&&!state.items.length&&<p role="status">Nenhuma mensagem disponível neste projeto.</p>}
     {state.nextCursor&&<button type="button" className={secondary} onClick={()=>load(state.nextCursor)}>Carregar mensagens anteriores</button>}
     {!!state.items.length&&<ol className="mt-3 space-y-3">{state.items.map(m=>
-      <li key={m.id} className="break-words rounded-lg bg-slate-800 p-3"><span className="font-medium">{m.role==="USER"?"Você":"A.I.O.N."}: </span><span className="whitespace-pre-wrap">{m.text}</span></li>)}</ol>}
+      <li key={m.id} className="break-words rounded-lg bg-slate-800 p-3"><span className="font-medium">{m.role==="USER"?"Você":"A.I.O.N."}: </span><span className="whitespace-pre-wrap">{m.text??"Conteúdo privado. Abra para ler."}</span>
+      {m.bodyKind&&m.version&&<div className="mt-2 flex flex-wrap gap-2">
+        {m.text===null&&<button type="button" className={secondary} disabled={busy!==null} onClick={()=>void access(m,false)}>Abrir texto</button>}
+        <button type="button" className={secondary} disabled={busy!==null} onClick={()=>void access(m,true)}>Baixar texto</button>
+        {busy===m.id&&<span role="status">Verificando…</span>}
+      </div>}
+      {open?.id===m.id&&<div className="mt-2 rounded-lg bg-slate-950 p-3">
+        <button type="button" className={secondary} onClick={()=>setOpen(undefined)}>Fechar texto</button>
+        <pre className="mt-2 whitespace-pre-wrap break-words">{open.text}</pre>
+      </div>}
+      </li>)}</ol>}
   </section>;
 }
 
