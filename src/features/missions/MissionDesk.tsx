@@ -8,7 +8,7 @@ const states={QUEUED:"Na fila",RUNNING:"Em execução",PAUSED:"Pausada",BLOCKED:
 const row=z.object({id:z.string().uuid(),status:z.nativeEnum({QUEUED:"QUEUED",RUNNING:"RUNNING",PAUSED:"PAUSED",BLOCKED:"BLOCKED",COMPLETED:"COMPLETED",CANCELLED:"CANCELLED"} as const),version:z.number(),objective:z.enum(goals)});
 const list=z.object({items:z.array(row.extend({routineId:z.string()})),workerEnabled:z.boolean()});
 const detail=row.extend({planVersion:z.number(),steps:z.array(z.object({key:z.string(),status:z.string()})),
-  result:z.object({total:z.string(),groups:z.record(z.string())}).nullable()});
+  result:z.object({total:z.string(),groups:z.record(z.string(),z.string())}).nullable()});
 const routines=z.object({items:z.array(z.object({id:z.string().uuid(),name:z.string()}))});
 const base="/api/v1/missions";
 const style="rounded-lg border border-slate-600 bg-slate-900 px-3 py-2 text-sm text-white disabled:opacity-50";

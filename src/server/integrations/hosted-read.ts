@@ -172,7 +172,7 @@ export async function executeGitHubRead(input:IntegrationReadInput,config:GitHub
   const raw=checked(await requestJson(buildUrl(githubOrigin,"app/installations/"+config.installation+"/access_tokens"),{
     method:"POST",headers:{...ghHeaders,authorization:"Bearer "+appJwt(config),"content-type":"application/json"},
     body:JSON.stringify({repository_ids:selected.map(r=>r.id),permissions:requested})}));
-  const issued=z.object({token:tokenString,permissions:z.record(z.string()),repositories:z.array(z.object({id:z.number().int(),full_name:z.string()})).max(50)}).parse(raw);
+  const issued=z.object({token:tokenString,permissions:z.record(z.string(),z.string()),repositories:z.array(z.object({id:z.number().int(),full_name:z.string()})).max(50)}).parse(raw);
   const allowed=new Map(selected.map(r=>[r.id,r.name.toLowerCase()]));
   if(issued.repositories.length!==selected.length||issued.repositories.some(r=>allowed.get(r.id)!==r.full_name.toLowerCase())||
      Object.entries(issued.permissions).some(([key,value])=>value!=="read"||!Object.hasOwn(requested,key))||
@@ -211,7 +211,7 @@ export async function executeGitHubIssueWrite(repoName:string,issue:unknown,befo
   const raw=checked(await requestJson(buildUrl(githubOrigin,"app/installations/"+config.installation+"/access_tokens"),{
     method:"POST",headers:{...ghHeaders,authorization:"Bearer "+appJwt(config),"content-type":"application/json"},
     body:JSON.stringify({repository_ids:[repo.id],permissions:requested})}));
-  const issued=z.object({token:tokenString,permissions:z.record(z.string()),repositories:z.array(z.object({id:z.number().int(),full_name:z.string()})).length(1)}).parse(raw);
+  const issued=z.object({token:tokenString,permissions:z.record(z.string(),z.string()),repositories:z.array(z.object({id:z.number().int(),full_name:z.string()})).length(1)}).parse(raw);
   if(issued.repositories[0]!.id!==repo.id||issued.repositories[0]!.full_name.toLowerCase()!==repo.name.toLowerCase()||
     issued.permissions.issues!=="write"||issued.permissions.metadata!=="read"||Object.keys(issued.permissions).some(k=>!Object.hasOwn(requested,k)))throw new IntegrationReadError("DENIED");
   const transport:GitHubTransport={async request(req){

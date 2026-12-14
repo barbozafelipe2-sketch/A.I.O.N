@@ -15,7 +15,7 @@
     "react-dom": "^19.2.3",
     "saxes": "6.0.0",
     "yauzl": "3.4.0",
-    "zod": "^3.25.76"
+    "zod": "4.6.6"
   },
   "description": "A.I.O.N. — agente individual contínuo (Blueprint 1.0). Fase 01: fundação segura.",
   "devDependencies": {

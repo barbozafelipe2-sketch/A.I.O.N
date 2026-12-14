@@ -81,7 +81,7 @@ export class NetlifyGatewayBrain implements BrainAdapter {
         const registered=call&&input.tools.find(t=>t.toolId===call.function.name);
         let value:unknown;
         try{value=call?JSON.parse(call.function.arguments):null;}catch{value=null;}
-        const args=z.record(z.unknown()).safeParse(value);
+        const args=z.record(z.string(),z.unknown()).safeParse(value);
         if(first.finish_reason!=="tool_calls"||first.message.tool_calls?.length!==1||!registered||!args.success||first.message.content?.trim())
           return parseBrainStepResult(input.operationId,{...common,status:"PARTIAL",finishReason:"TOOL_PROPOSAL"});
         return parseBrainStepResult(input.operationId,{...common,status:"COMPLETE",finishReason:"TOOL_PROPOSAL",

@@ -10,7 +10,7 @@ export const CognitiveOutput = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('RESPONSE'), text: details, complete: z.boolean() }).strict(),
   z.object({ kind: z.literal('PROPOSE_PLAN'), objective: shortText, criteria, nextSteps: criteria }).strict(),
   z.object({ kind: z.literal('REQUEST_TOOL'), toolId: identifier, schemaVersion: identifier,
-    args: z.record(z.unknown()), purpose: shortText, expectedEvidence: shortText }).strict(),
+    args: z.record(z.string(),z.unknown()), purpose: shortText, expectedEvidence: shortText }).strict(),
   z.object({ kind: z.literal('WAIT_USER'), question: shortText, reason: shortText }).strict(),
   z.object({ kind: z.literal('REPLAN'), reason: shortText, alternative: shortText }).strict(),
   z.object({ kind: z.literal('REPORT_PARTIAL'), deliverable: shortText, gaps: criteria }).strict(),
@@ -29,7 +29,7 @@ export const BrainStepResult = z.object({
   proposals: z.array(CognitiveOutput).max(32),
   contentSegments: z.array(z.object({ text: details }).strict()).max(32),
   toolCalls: z.array(z.object({
-    toolId: identifier, schemaVersion: identifier, args: z.record(z.unknown()),
+    toolId: identifier, schemaVersion: identifier, args: z.record(z.string(),z.unknown()),
   }).strict()).max(16),
   finishReason: z.enum(['STOP', 'LENGTH', 'TOOL_PROPOSAL', 'ERROR', 'CANCELLED', 'UNKNOWN']).optional(),
   usage: BrainUsage.optional(),

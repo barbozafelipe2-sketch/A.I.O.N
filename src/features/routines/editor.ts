@@ -14,7 +14,7 @@ export const routine=z.object({
   specHash:z.string(),enabled:z.boolean(),nextDueAt:z.string().nullable(),approvalStatus:z.string().nullable(),
   expiresAt:z.string().nullable(),expired:z.boolean().nullable(),hasGrants:z.boolean(),
   spec:z.object({schedule,operation:z.string().optional(),objective:z.string(),acceptanceCriteria:z.array(z.string()),
-    scope:z.record(z.unknown()),latePolicy:z.string(),maxLatenessSeconds:z.number(),maxCatchUp:z.number().optional()})
+    scope:z.record(z.string(),z.unknown()),latePolicy:z.string(),maxLatenessSeconds:z.number(),maxCatchUp:z.number().optional()})
 });
 export type Routine=z.infer<typeof routine>;
 export function supported(r:Routine){

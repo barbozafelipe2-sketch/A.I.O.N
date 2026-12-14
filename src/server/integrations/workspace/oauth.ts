@@ -40,7 +40,7 @@ export function settings(service:OAuthService,origin:string,raw?:string){
   const version=env.OAUTH_ACTIVE_VERSION;
   if(env[prefix+"_ENABLED"]!=="true"||!client_id||!client_secret||!version||!raw||
     !origin.startsWith("https://"))return null;
-  const keys=z.record(z.string().regex(/^[A-Za-z0-9+/]{43}=$/)).parse(JSON.parse(raw));
+  const keys=z.record(z.string(),z.string().regex(/^[A-Za-z0-9+/]{43}=$/)).parse(JSON.parse(raw));
   function key(v:string){
     const encoded=keys[v];
     if(!Object.hasOwn(keys,v)||!encoded)throw Error("KEY_UNAVAILABLE");

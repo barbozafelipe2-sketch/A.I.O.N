@@ -8,7 +8,7 @@ type Driver={
   set(key:string,value:string,options:{onlyIfNew:true}):Promise<{modified:boolean}>;
   list():Promise<{blobs:{key:string}[]}>;
 };
-const metadata=z.record(z.union([z.string().max(256),z.number().finite(),z.boolean()]));
+const metadata=z.record(z.string(),z.union([z.string().max(256),z.number().finite(),z.boolean()]));
 const schema=z.object({eventKey:z.string(),kind:z.enum(["INTENT","RECEIPT","LATE_RECEIPT"]),operationId:z.string().uuid(),
   attemptNo:z.number().int().min(1).max(4),hash:z.string().regex(/^[a-f0-9]{64}$/),
   maxCostMicrousd:z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),

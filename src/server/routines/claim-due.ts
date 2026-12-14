@@ -10,7 +10,7 @@ import { classifyLateOccurrenceWindow, planCoalescedOccurrence, MAX_LATE_POLICY_
 const intent = z.object({
   enabled: z.literal(true), objective: z.string().trim().min(1),
   acceptanceCriteria: z.array(z.string().trim().min(1)).min(1),
-  scope: z.record(z.unknown()), latePolicy: z.enum(["SKIP","CATCH_UP_BOUNDED","COALESCE"]),
+  scope: z.record(z.string(),z.unknown()), latePolicy: z.enum(["SKIP","CATCH_UP_BOUNDED","COALESCE"]),
   maxLatenessSeconds: z.number().int().nonnegative(), maxCatchUp: z.number().optional(),
   budgetMicrousd: z.literal(0).optional(),
 }).passthrough();
