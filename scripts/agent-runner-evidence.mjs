@@ -66,7 +66,7 @@ export function verifyOperatorResult({plan,task,taskId,directory,git=args=>gitIn
   for(const line of chain){
     const [commit,previous,...extra]=line.split(" ");
     if(!oid.test(commit)||previous!==parent||extra.length)throw Error("RUNNER_HISTORY_NOT_LINEAR");
-    const output=git(["diff","--name-only","--no-renames","-z",parent,commit,"--"]);
+    const output=git(["diff","--no-ext-diff","--no-textconv","--no-renames","--no-relative","--ignore-submodules=none","--name-only","-z",parent,commit,"--"]);
     if(output&&!output.endsWith("\0"))throw Error("GIT_PATH_EVIDENCE_INVALID");
     for(const path of output.split("\0").slice(0,-1)){
       if(!allowed.has(path))throw Error("RUNNER_FILE_OUT_OF_SCOPE");
@@ -75,7 +75,7 @@ export function verifyOperatorResult({plan,task,taskId,directory,git=args=>gitIn
     parent=commit;
   }
   if(parent!==sha||!changed.size)throw Error("RUNNER_NO_VERIFIABLE_CHANGES");
-  const patch=git(["diff","--no-ext-diff","--no-textconv","--no-renames","--binary",baseSha,sha,"--"]);
+  const patch=git(["diff","--no-ext-diff","--no-textconv","--no-renames","--no-relative","--ignore-submodules=none","--binary",baseSha,sha,"--"]);
   if(!(Buffer.isBuffer(patch)?patch.length:patch.trim().length))throw Error("RUNNER_NO_VERIFIABLE_CHANGES");
   if(remoteRef(repo,resultBranch,git)!==sha)throw Error("RUNNER_HEAD_MOVED");
   const evidence={status:"GIT_SCOPE_VERIFIED",source:"NETLIFY_CLI_AND_GITHUB_REF",taskId,project:plan.project,
