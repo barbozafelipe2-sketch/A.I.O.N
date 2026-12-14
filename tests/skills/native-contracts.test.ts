@@ -72,7 +72,8 @@ describe("pure contract handlers", () => {
   });
 
   it("counts secret patterns by category and never returns the material", () => {
-    const secret = ["gh", "p_"].join("") + "1234567890abcdefXYZ";
+    // Generate an intentionally invalid, short token-shaped fixture in memory.
+    const secret = String.fromCharCode(103, 104, 112, 95) + "0".repeat(12);
     const password = "sup3r-secret-value";
     const out = scanSecrets({ text: `token is ${secret} and password: ${password} plus ${['-----BEGIN RSA', 'PRIVATE KEY-----'].join(' ')}` });
     const byCategory = Object.fromEntries(out.findings.map(f => [f.category, f.count]));
