@@ -136,6 +136,7 @@ export interface StoreReconciliation {
 }
 
 export type ReconciliationDivergence =
+  | { type: "DUPLICATE_OBSERVATION"; store: BackupStore; ref: string }
   | { type: "MISSING_ENTRY"; store: BackupStore; ref: string }
   | { type: "UNEXPECTED_ENTRY"; store: BackupStore; ref: string }
   | { type: "DIGEST_MISMATCH"; store: BackupStore; ref: string }
@@ -177,7 +178,14 @@ export function reconcileRestored(
   for (const store of storeNames) {
     const exp = expected.filter((e) => e.store === store);
     const obs = observed.filter((o) => o.store === store);
-    const obsByRef = new Map(obs.map((o) => [o.ref, o]));
+    const obsByRef = new Map<string, (typeof obs)[number]>();
+    for (const entry of obs) {
+      if (obsByRef.has(entry.ref)) {
+        divergences.push({ type: "DUPLICATE_OBSERVATION", store, ref: entry.ref });
+      } else {
+        obsByRef.set(entry.ref, entry);
+      }
+    }
     const expRefs = new Set(exp.map((e) => e.ref));
     for (const e of exp) {
       const o = obsByRef.get(e.ref);

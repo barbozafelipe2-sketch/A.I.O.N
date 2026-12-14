@@ -4,6 +4,7 @@ import {
   buildBackupManifest,
   manifestHash,
   planRestore,
+  reconcileRestored,
   validateManifest,
   type BackupEntry,
 } from "../../src/server/operations/backup-manifest.js";
@@ -96,5 +97,20 @@ describe("audit regressions (2026-12-13)", () => {
     expect(plan.ready).toBe(false);
     expect(plan.problems).toContainEqual({ type: "MANIFEST_HASH_MISMATCH" });
     expect(plan.steps).toEqual(["VERIFY_MANIFEST"]);
+  });
+});
+
+describe("restore reconciliation", () => {
+  it("never marks a duplicate observation clean, even with identical content", () => {
+    const expected = entries();
+    const pg = expected[0]!;
+    expect(reconcileRestored(expected, expected).clean).toBe(true);
+    const result = reconcileRestored(expected, [...expected, { ...pg }]);
+    expect(result.clean).toBe(false);
+    expect(result.divergences).toContainEqual({
+      type: "DUPLICATE_OBSERVATION", store: pg.store, ref: pg.ref,
+    });
+    expect(result.stores.find((store) => store.store === "POSTGRES")?.verified).toBe(false);
+    expect(result.stores.find((store) => store.store === "BLOBS")?.verified).toBe(true);
   });
 });
