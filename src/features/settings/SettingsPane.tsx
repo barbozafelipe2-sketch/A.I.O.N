@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import {NativeSkillControl} from "./NativeSkillControl.js";
 import {
   loadSettings,
   saveSettings,
@@ -132,6 +133,7 @@ export function SettingsPane({ csrfToken }: { csrfToken: string }) {
           </button>
         </form>
       )}
+      <NativeSkillControl csrfToken={csrfToken}/>
     </section>
   );
 }

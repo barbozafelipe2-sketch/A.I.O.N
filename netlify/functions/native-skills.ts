@@ -16,12 +16,12 @@ const command=z.discriminatedUnion("action",[
 export default safeHandler(path,async req=>{
   const id=newRequestId(),url=new URL(req.url);
   const deny=(status:number,code:string)=>fail(status,code,"Native skill unavailable",status>=500,id);
-  if(process.env.AION_NATIVE_SKILLS_ENABLED!=="1")return deny(404,"NOT_FOUND");
+  if(url.pathname!==path||process.env.AION_NATIVE_SKILLS_ENABLED!=="1")return deny(404,"NOT_FOUND");
   const auth=await requireSession(req,id);if("response" in auth)return auth.response;
   const {rt,principal,session}=auth.authed;
   if(!rt.authPool||!rt.config.sessionSecret)return deny(503,"SKILL_STORAGE_UNAVAILABLE");
   if(url.search)return deny(400,"INVALID_QUERY");
-  if(req.method==="GET")return ok(await describeTaskSkill(rt.authPool,principal.userId),id);
+  if(req.method==="GET")return ok(await describeTaskSkill(rt.authPool,principal.userId),id,{"cache-control":"private, no-store"});
   if(req.method!=="POST")return deny(405,"METHOD_NOT_ALLOWED");
   if(req.headers.get("origin")!==rt.config.appOrigin||!verifyCsrfToken(rt.config.sessionSecret,session.id,req.headers.get("x-csrf-token")))return deny(403,"CSRF_INVALID");
   if(!hasRecentReauth(session,Date.now()))return deny(403,"REAUTH_REQUIRED");
@@ -36,6 +36,6 @@ export default safeHandler(path,async req=>{
     return deny(result.kind==="NOT_FOUND"?404:result.kind==="RATE_LIMIT"?429:result.kind==="UNAVAILABLE"?503:409,result.kind);
   }
   const changed=await changeTaskSkill(rt.authPool,principal.userId,input.data);
-  return changed?ok(changed,id):deny(409,"SKILL_REVIEW_CHANGED");
+  return changed?ok(changed,id,{"cache-control":"private, no-store"}):deny(409,"SKILL_REVIEW_CHANGED");
 });
 export const config:Config={path:"/api/v1/skills/task-management"};
