@@ -45,6 +45,16 @@ describe("production queue (Fase 07)", () => {
     expect(seen).toEqual([]);
   });
 
+  it("applies the outbox cap to serialized UTF-8 bytes, including multibyte text", async () => {
+    const { pool, seen } = fakePool(true);
+    const unicode = { ...submission, value: ["漢".repeat(340_000)] };
+    const serialized = JSON.stringify({ submission: unicode });
+    expect(serialized.length).toBeLessThan(1_000_000);
+    expect(Buffer.byteLength(serialized, "utf8")).toBeGreaterThan(1_000_000);
+    await expect(enqueueProduction(pool, user, unicode)).rejects.toThrow("PRODUCE_PAYLOAD_TOO_LARGE");
+    expect(seen).toEqual([]);
+  });
+
   it("does nothing while the queue flags are off", async () => {
     const { pool, seen } = fakePool(true);
     await expect(consumeProduction(pool, "owner-sub")).resolves.toBeUndefined();

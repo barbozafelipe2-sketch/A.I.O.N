@@ -37,7 +37,7 @@ export function productionEventKey(user: string, input: Submission): string {
 export async function enqueueProduction(pool: AuthPool, user: string, raw: unknown): Promise<boolean> {
   const input = submission.parse(raw);
   const payload = JSON.stringify({ submission: input });
-  if (payload.length > PRODUCE_PAYLOAD_MAX) throw Error("PRODUCE_PAYLOAD_TOO_LARGE");
+  if (Buffer.byteLength(payload, "utf8") > PRODUCE_PAYLOAD_MAX) throw Error("PRODUCE_PAYLOAD_TOO_LARGE");
   const { rows } = await pool.query<{ id: string }>(
     `INSERT INTO outbox(user_id,event_type,aggregate_id,event_key,payload)
      SELECT $1,'ARTIFACT_PRODUCE',$2,$3,$4::jsonb FROM system_controls WHERE user_id=$1 AND dispatch_enabled
