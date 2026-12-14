@@ -36,3 +36,25 @@ export function nextUtcRoutineOccurrence(input:unknown,after:unknown){
     intendedLocalTime:scheduledFor.slice(0,-1),offsetMinutes:0};
 }
 
+
+/** Summarize a *provably expired* UTC interval prefix without walking through
+ * every instant. The caller must persist the span and advance its cursor in
+ * the same transaction. This never identifies any slot as eligible to run. */
+export function projectExpiredUtcPrefix(input:unknown,dueIso:string,nowIso:string,maxLatenessSeconds:number){
+  const spec=utcRoutineProjection.parse(input);
+  const due=ms(instant.parse(dueIso)),now=ms(instant.parse(nowIso));
+  if(!Number.isSafeInteger(maxLatenessSeconds)||maxLatenessSeconds<0||now<due)
+    throw Error("ROUTINE_WINDOW_INVALID");
+  if(spec.kind!=="INTERVAL")return null;
+  const step=BigInt(spec.intervalMinutes)*60_000n,start=ms(spec.startAt);
+  const end=spec.endAt===undefined?maximum+1n:ms(spec.endAt);
+  if(due<start||due>=end||(due-start)%step!==0n)throw Error("OFF_SCHEDULE_CURSOR");
+  const expiredThrough=now-BigInt(maxLatenessSeconds)*1000n-1n;
+  const upper=expiredThrough<end?expiredThrough:end-1n;
+  if(upper<due)return null;
+  const skipped=(upper-due)/step+1n;
+  const count=Number(skipped);
+  if(!Number.isSafeInteger(count))throw Error("ROUTINE_WINDOW_INVALID");
+  const lastScheduledFor=new Date(Number(due+(skipped-1n)*step)).toISOString();
+  return {firstScheduledFor:dueIso,lastScheduledFor,count};
+}

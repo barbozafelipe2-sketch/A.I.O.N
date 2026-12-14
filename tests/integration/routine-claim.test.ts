@@ -24,11 +24,11 @@ if(enabled && url!=="postgres://postgres:ci-password@localhost:5432/aion_ci")
   throw Error("DISPOSABLE_DB_REQUIRED");
 const {Pool}=createRequire(import.meta.url)("pg") as {Pool:new(o:{connectionString?:string})=>AuthPool & {end():Promise<void>}};
 const db=new Pool({connectionString:url});
-async function fixture(interval=false,civil=false,history=false){
+async function fixture(interval=false,civil=false,history=false,outage=false){
   const owner=randomUUID(),id=randomUUID();
   const {rows:[clock]}=await db.query<{t:Date}>("SELECT clock_timestamp() AS t");
   const startAt=new Date(civil ? Math.floor(clock!.t.getTime()/60000)*60000 :
-    clock!.t.getTime()-(interval?150000:1000)).toISOString();
+    clock!.t.getTime()-(outage?30*86_400_000:interval?150000:1000)).toISOString();
   const timezone=civil?"Asia/Kolkata":"UTC";
   const localTime=new Date(Date.parse(startAt)+330*60000).toISOString().slice(11,16);
   const spec={schemaVersion:1,kind:civil?"DAILY":interval?"INTERVAL":"ONCE",timezone,startAt,
@@ -88,6 +88,22 @@ describe.runIf(enabled&&Boolean(processRole)&&process.platform==="linux")("routi
 
 describe.runIf(enabled&&!processRole)("Transactional routine admission",()=>{
   afterAll(()=>db.end());
+  it("recovers a month-long UTC outage without replaying expired slots or duplicating coverage",async()=>{
+    const {owner,id,startAt}=await fixture(true,false,true,true);
+    const reads=await Promise.all(Array.from({length:10},()=>claimDue(db,owner,id)));
+    expect(reads.flat()).toHaveLength(1);
+    expect(await claimDue(db,owner,id)).toEqual([]);
+    const {rows}=await db.query<{safe_metadata:{count:number;firstScheduledFor:string;reason:string}}>(
+      "SELECT safe_metadata FROM audit_events WHERE user_id=$1 AND event_type='ROUTINE_EXPIRED_PREFIX'",[owner]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.safe_metadata).toMatchObject({firstScheduledFor:startAt,reason:"SKIPPED_LATE"});
+    expect(rows[0]!.safe_metadata.count).toBeGreaterThan(40_000);
+    const {rows:occ}=await db.query<{status:string}>(
+      "SELECT status FROM occurrences WHERE user_id=$1 AND routine_id=$2",[owner,id]);
+    expect(occ.filter(row=>row.status==="QUEUED")).toHaveLength(1);
+    expect(occ.length).toBeLessThanOrEqual(11);
+    expect((await db.query("SELECT id FROM outbox WHERE user_id=$1",[owner])).rows).toHaveLength(1);
+  });
   it("admits 20 concurrent manual retries once without shifting the calendar",async()=>{
     const {owner,id}=await fixture(true,false,true);
     const key=randomUUID();

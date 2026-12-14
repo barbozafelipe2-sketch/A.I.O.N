@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import {historyOperation,historyObjective,historyCriterion} from "./history-contract.js";
 import type { AuthClient,AuthPool } from "../auth/identity.js";
-import { nextUtcRoutineOccurrence } from "./schedule-calculator.js";
+import { nextUtcRoutineOccurrence, projectExpiredUtcPrefix } from "./schedule-calculator.js";
 import { classifyLateOccurrenceWindow, MAX_LATE_POLICY_WINDOW_SIZE } from "./late-occurrence-policy.js";
 
 const intent = z.object({
@@ -31,8 +31,15 @@ export async function claimDue(pool:AuthPool, owner:string, routine:string) {
       await db.query("COMMIT");
       return [];
     }
-    const {objective,acceptanceCriteria,scope,window,decisions,slot}=project(row);
+    const {objective,acceptanceCriteria,scope,window,decisions,slot,expiredPrefix}=project(row);
     const tasks:string[] = [];
+    // The long, strictly expired span has no executable slots. Keep its
+    // exact inclusive nominal boundaries and count in the same transaction
+    // as the cursor advance. Short windows still use per-slot history.
+    if(expiredPrefix) await db.query(`INSERT INTO audit_events
+      (user_id,actor_type,event_type,resource_type,resource_id,safe_metadata,occurred_at)
+      VALUES($1,'SYSTEM','ROUTINE_EXPIRED_PREFIX','ROUTINE',$2,$3::jsonb,clock_timestamp())`,
+    [owner,row.id,JSON.stringify({reason:"SKIPPED_LATE",...expiredPrefix,routineVersionId:row.revision})]);
     for (const {scheduledFor,timeIdentity,disposition} of decisions) {
       const key = row.id+":SCHEDULED:"+timeIdentity;
       const task = disposition==="ELIGIBLE" ? randomUUID() : null;
@@ -62,9 +69,10 @@ export async function claimDue(pool:AuthPool, owner:string, routine:string) {
   } finally { db.release(); }
 }
 
-function utcWindow(calendar:unknown,after:string,due:Date,now:string){
+function utcWindow(calendar:unknown,after:string,due:Date,now:string,expiredThrough?:string){
   let slot = nextUtcRoutineOccurrence(calendar,after);
   if (slot?.scheduledFor!==due.toISOString()) throw Error("OFF_SCHEDULE_CURSOR");
+  if(expiredThrough)slot=nextUtcRoutineOccurrence(calendar,expiredThrough);
   const window = [];
   while (slot && slot.scheduledFor<=now) {
     if (window.length>=MAX_LATE_POLICY_WINDOW_SIZE) throw Error("RECOVERY_WINDOW_TOO_LARGE");
@@ -103,12 +111,15 @@ function project(row:Locked){
     if (latePolicy==="SKIP" && maxCatchUp!==undefined) throw Error("UNEXPECTED_CATCH_UP");
     const after = new Date(row.due.getTime()-1).toISOString();
     const now = new Date(Math.max(row.observed.getTime(),row.due.getTime())).toISOString();
+    const prefix=calendar.kind==="INTERVAL"
+      ? projectExpiredUtcPrefix(calendar,row.due.toISOString(),now,maxLatenessSeconds) : null;
+    const expiredPrefix=prefix&&prefix.count>=MAX_LATE_POLICY_WINDOW_SIZE?prefix:null;
     const {window,slot} = calendar.kind==="ONCE" || calendar.kind==="INTERVAL"
-      ? utcWindow(calendar,after,row.due,now) : civilWindow(calendar,row.due,now);
+      ? utcWindow(calendar,after,row.due,now,expiredPrefix?.lastScheduledFor) : civilWindow(calendar,row.due,now);
     const decisions = classifyLateOccurrenceWindow({after,now,occurrences:window,
       policy:latePolicy==="SKIP" ? {kind:latePolicy,maxLatenessSeconds}
         : {kind:latePolicy,maxLatenessSeconds,maxCatchUp:maxCatchUp ?? 0}});
-    return {objective,acceptanceCriteria,scope,window,decisions,slot};
+    return {objective,acceptanceCriteria,scope,window,decisions,slot,expiredPrefix};
 }
 
 // Only changes the admission switch. The approved spec and cursor are immutable here.
