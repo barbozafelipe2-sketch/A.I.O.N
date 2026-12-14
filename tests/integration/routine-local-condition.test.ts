@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import { afterAll, describe, expect, it } from "vitest";
 import type { AuthClient, AuthPool } from "../../src/server/auth/identity.js";
+import {claimConditionResult,finishConditionResult,runVigia} from "../../src/server/routines/vigia.js";
 import { claimLocalCondition } from "../../src/server/routines/claim-local-condition.js";
 
 const enabled=process.env.AION_AUTH_DB_TEST==="1";
@@ -79,5 +80,49 @@ describe.runIf(enabled)("durable local condition admission",()=>{
     expect(await claim()).toBeNull();
     expect((await db.query("SELECT sample_count,transition_seq FROM routine_condition_states WHERE routine_id=$1",[f.routine])).rows)
       .toEqual([{sample_count:1,transition_seq:1}]);
+  });
+  it("commits one scoped threshold proof after a lost and recovered worker lease",async()=>{
+    const f=await setup();
+    await claimLocalCondition(db,f.owner,f.routine);
+    await f.addCompletion(true);
+    const queued=(await claimLocalCondition(db,f.owner,f.routine))?.admitted;
+    expect(queued).toBeDefined();
+    await runVigia(db,f.owner);
+    expect(await claimConditionResult(db,f.other)).toBeNull();
+    const first=await claimConditionResult(db,f.owner);
+    expect(first).toMatchObject({task:queued!.taskId,next:"RUNNING",fence:1});
+    await db.query("UPDATE tasks SET lease_until=clock_timestamp()-interval '1 second' WHERE id=$1",[queued!.taskId]);
+    const recovered=await claimConditionResult(db,f.owner);
+    expect(recovered).toMatchObject({task:queued!.taskId,next:"RUNNING",fence:2});
+    expect(await finishConditionResult(db,f.owner,first!)).toBeNull();
+    expect(await finishConditionResult(db,f.other,recovered!)).toBeNull();
+    const outcomes=await Promise.all(Array.from({length:6},()=>finishConditionResult(db,f.owner,recovered!)));
+    expect(outcomes.filter(x=>x?.next==="COMPLETED")).toHaveLength(1);
+    expect(await claimConditionResult(db,f.owner)).toBeNull();
+    const {rows}=await db.query(`SELECT t.status,s.step_key,s.status AS step_status,s.attempt_count,
+      e.event_type,e.safe_metadata,b.delivery_count,o.status AS occurrence_status,
+      (b.published_at IS NOT NULL) AS outbox_done
+      FROM tasks t JOIN steps s ON s.task_id=t.id AND s.user_id=t.user_id AND s.output_ref=t.result_ref
+      JOIN audit_events e ON e.id::text=t.result_ref AND e.user_id=t.user_id AND e.resource_id=t.id::text
+      JOIN occurrences o ON o.task_id=t.id AND o.user_id=t.user_id
+      JOIN outbox b ON b.aggregate_id=t.id AND b.user_id=t.user_id AND b.event_key=o.occurrence_key
+      WHERE t.id=$1`,[queued!.taskId]);
+    expect(rows).toEqual([{status:"COMPLETED",step_key:"CONDITION",step_status:"COMPLETED",attempt_count:2,
+      event_type:"ROUTINE_CONDITION_RESULT",safe_metadata:{transition:1},delivery_count:1,
+      occurrence_status:"COMPLETED",outbox_done:true}]);
+    expect((await db.query("SELECT id FROM audit_events WHERE resource_id=$1",[queued!.taskId])).rows).toHaveLength(1);
+  });
+  it("does not authorize a changed or invalid condition state after the input checkpoint",async()=>{
+    const f=await setup();
+    await claimLocalCondition(db,f.owner,f.routine);
+    await f.addCompletion(true);
+    const queued=(await claimLocalCondition(db,f.owner,f.routine))?.admitted;
+    const claim=await claimConditionResult(db,f.owner);
+    expect(claim).toMatchObject({task:queued!.taskId,next:"RUNNING"});
+    await db.query("UPDATE routine_condition_states SET matched=false WHERE routine_id=$1",[f.routine]);
+    expect(await finishConditionResult(db,f.owner,claim!)).toMatchObject({next:"BLOCKED"});
+    expect((await db.query("SELECT status,reason_code,result_ref FROM tasks WHERE id=$1",[queued!.taskId])).rows)
+      .toEqual([{status:"BLOCKED",reason_code:"CONDITION_EVIDENCE_INVALID",result_ref:null}]);
+    expect((await db.query("SELECT id FROM audit_events WHERE resource_id=$1",[queued!.taskId])).rows).toHaveLength(0);
   });
 });

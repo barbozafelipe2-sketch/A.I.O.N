@@ -4,12 +4,12 @@ import { z } from "zod";
 import {historyOperation,historyObjective,historyCriterion} from "./history-contract.js";
 import type { AuthClient,AuthPool } from "../auth/identity.js";
 import { nextUtcRoutineOccurrence, projectExpiredUtcPrefix } from "./schedule-calculator.js";
-import { classifyLateOccurrenceWindow, MAX_LATE_POLICY_WINDOW_SIZE } from "./late-occurrence-policy.js";
+import { classifyLateOccurrenceWindow, planCoalescedOccurrence, MAX_LATE_POLICY_WINDOW_SIZE } from "./late-occurrence-policy.js";
 
 const intent = z.object({
   enabled: z.literal(true), objective: z.string().trim().min(1),
   acceptanceCriteria: z.array(z.string().trim().min(1)).min(1),
-  scope: z.record(z.unknown()), latePolicy: z.enum(["SKIP","CATCH_UP_BOUNDED"]),
+  scope: z.record(z.unknown()), latePolicy: z.enum(["SKIP","CATCH_UP_BOUNDED","COALESCE"]),
   maxLatenessSeconds: z.number().int().nonnegative(), maxCatchUp: z.number().optional(),
   budgetMicrousd: z.literal(0).optional(),
 }).passthrough();
@@ -19,7 +19,8 @@ type Locked = { version:number; id:string; name:string; spec:unknown; revision:s
 
 /** Internal admission only. No provider, worker dispatch or external effects.
  * A caller supplies an authenticated owner and candidate ID, never a clock or spec. */
-export async function claimDue(pool:AuthPool, owner:string, routine:string) {
+export async function claimDue(pool:AuthPool, owner:string, routine:string,
+  options:Readonly<{allowCoalescing?: true}> = {}) {
   const db = await pool.connect();
   try {
     await db.query("BEGIN");
@@ -31,7 +32,14 @@ export async function claimDue(pool:AuthPool, owner:string, routine:string) {
       await db.query("COMMIT");
       return [];
     }
+    const coalescing=intent.parse(row.spec).latePolicy==="COALESCE";
+    // No caller in production opts in until the compatible worker is wired.
+    if(coalescing&&options.allowCoalescing!==true){
+      await db.query("ROLLBACK");
+      return [];
+    }
     const {objective,acceptanceCriteria,scope,window,decisions,slot,expiredPrefix}=project(row);
+    const covered:Array<{scheduledFor:string;timeIdentity:string}>=[];
     const tasks:string[] = [];
     // The long, strictly expired span has no executable slots. Keep its
     // exact inclusive nominal boundaries and count in the same transaction
@@ -42,7 +50,8 @@ export async function claimDue(pool:AuthPool, owner:string, routine:string) {
     [owner,row.id,JSON.stringify({reason:"SKIPPED_LATE",...expiredPrefix,routineVersionId:row.revision})]);
     for (const {scheduledFor,timeIdentity,disposition} of decisions) {
       const key = row.id+":SCHEDULED:"+timeIdentity;
-      const task = disposition==="ELIGIBLE" ? randomUUID() : null;
+      const task = disposition==="ELIGIBLE"&&!coalescing ? randomUUID() : null;
+      const nominalStatus=task?"QUEUED":disposition==="ELIGIBLE"?"COVERED":disposition;
       const {rows:[occ]} = await db.query<{id:string}>(`
         INSERT INTO occurrences(user_id,routine_id,routine_version_id,schedule_version,
           scheduled_for,time_identity,occurrence_kind,occurrence_key,status)
@@ -51,10 +60,39 @@ export async function claimDue(pool:AuthPool, owner:string, routine:string) {
             AND (occurrence_kind IS NULL OR occurrence_kind IN ('SCHEDULED','COALESCED')))
         ON CONFLICT (routine_id,time_identity) WHERE occurrence_kind='SCHEDULED'
         DO NOTHING RETURNING id`,[owner,row.id,row.revision,row.schedule_version,
-          scheduledFor,timeIdentity,key,task ? "QUEUED" : disposition]);
+          scheduledFor,timeIdentity,key,nominalStatus]);
+      if(occ&&coalescing&&disposition==="ELIGIBLE"){
+        const nominal=window.find(item=>item.timeIdentity===timeIdentity);
+        if(!nominal)throw Error("COALESCED_NOMINAL_MISSING");
+        covered.push(nominal);
+      }
       if (!occ || !task) continue;
       await enqueue(db,owner,row,task,occ.id,key,{objective,acceptanceCriteria,scope},
         window.find(item=>item.timeIdentity===timeIdentity));
+      tasks.push(task);
+    }
+    if(coalescing&&covered.length){
+      const projection=planCoalescedOccurrence({
+        after:new Date(row.due.getTime()-1).toISOString(),
+        now:new Date(Math.max(row.observed.getTime(),row.due.getTime())).toISOString(),
+        occurrences:covered,
+        maxLatenessSeconds:intent.parse(row.spec).maxLatenessSeconds,
+        recoveryAuthorized:true,
+      }).occurrence;
+      if(!projection)throw Error("COALESCED_COVERAGE_MISSING");
+      const task=randomUUID(),key=row.id+":COALESCED:"+projection.timeIdentity;
+      const {rows:[occ]}=await db.query<{id:string}>(`
+        INSERT INTO occurrences(user_id,routine_id,routine_version_id,schedule_version,scheduled_for,
+          time_identity,occurrence_kind,occurrence_key,status)
+        VALUES($1,$2,$3,$4,$5,$6,'COALESCED',$7,'QUEUED')
+        ON CONFLICT(routine_id,occurrence_key) DO NOTHING RETURNING id`,
+      [owner,row.id,row.revision,row.schedule_version,projection.scheduledFor,projection.timeIdentity,key]);
+      // If an identical consolidated record exists, roll back any new coverage;
+      // an unexplained collision must not silently mark slots covered.
+      if(!occ)throw Error("COALESCED_DUPLICATE_COVERAGE");
+      await enqueue(db,owner,row,task,occ.id,key,{objective,acceptanceCriteria,scope},{
+        ...projection,coveredTimeIdentities:covered.map(item=>item.timeIdentity),
+      });
       tasks.push(task);
     }
     await db.query(`UPDATE routines SET next_due_at=$1,updated_at=clock_timestamp(),version=version+1
@@ -107,8 +145,11 @@ const authorizedRoutine=`
 
 function project(row:Locked){
     const {objective,acceptanceCriteria,scope,latePolicy,maxLatenessSeconds,maxCatchUp,
-      enabled:_enabled,budgetMicrousd:_budget,operation:_operation,...calendar} = intent.parse(row.spec);
-    if (latePolicy==="SKIP" && maxCatchUp!==undefined) throw Error("UNEXPECTED_CATCH_UP");
+      enabled:_enabled,budgetMicrousd:budget,operation,...calendar} = intent.parse(row.spec);
+    if (latePolicy!=="CATCH_UP_BOUNDED" && maxCatchUp!==undefined) throw Error("UNEXPECTED_CATCH_UP");
+    if(latePolicy==="COALESCE"&&(operation!==historyOperation||objective!==historyObjective||
+      acceptanceCriteria.length!==1||acceptanceCriteria[0]!==historyCriterion||
+      scope.read!==true||Object.keys(scope).length!==1||budget!==0))throw Error("COALESCED_OPERATION_NOT_SUPPORTED");
     const after = new Date(row.due.getTime()-1).toISOString();
     const now = new Date(Math.max(row.observed.getTime(),row.due.getTime())).toISOString();
     const prefix=calendar.kind==="INTERVAL"
@@ -117,7 +158,7 @@ function project(row:Locked){
     const {window,slot} = calendar.kind==="ONCE" || calendar.kind==="INTERVAL"
       ? utcWindow(calendar,after,row.due,now,expiredPrefix?.lastScheduledFor) : civilWindow(calendar,row.due,now);
     const decisions = classifyLateOccurrenceWindow({after,now,occurrences:window,
-      policy:latePolicy==="SKIP" ? {kind:latePolicy,maxLatenessSeconds}
+      policy:latePolicy!=="CATCH_UP_BOUNDED" ? {kind:"SKIP",maxLatenessSeconds}
         : {kind:latePolicy,maxLatenessSeconds,maxCatchUp:maxCatchUp ?? 0}});
     return {objective,acceptanceCriteria,scope,window,decisions,slot,expiredPrefix};
 }

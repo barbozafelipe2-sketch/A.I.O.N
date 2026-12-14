@@ -24,7 +24,7 @@ if(enabled && url!=="postgres://postgres:ci-password@localhost:5432/aion_ci")
   throw Error("DISPOSABLE_DB_REQUIRED");
 const {Pool}=createRequire(import.meta.url)("pg") as {Pool:new(o:{connectionString?:string})=>AuthPool & {end():Promise<void>}};
 const db=new Pool({connectionString:url});
-async function fixture(interval=false,civil=false,history=false,outage=false){
+async function fixture(interval=false,civil=false,history=false,outage=false,coalesce=false){
   const owner=randomUUID(),id=randomUUID();
   const {rows:[clock]}=await db.query<{t:Date}>("SELECT clock_timestamp() AS t");
   const startAt=new Date(civil ? Math.floor(clock!.t.getTime()/60000)*60000 :
@@ -35,12 +35,12 @@ async function fixture(interval=false,civil=false,history=false,outage=false){
     ...(civil?{localTime,dstFoldPolicy:"EARLIEST",dstGapPolicy:"SKIP"}:{}),
     enabled:true,scope:{read:true},objective:"Check",acceptanceCriteria:["Verified"],
     ...(history?{operation:historyOperation,objective:historyObjective,acceptanceCriteria:[historyCriterion],budgetMicrousd:0}:{}),
-    latePolicy:"CATCH_UP_BOUNDED",maxLatenessSeconds:600,maxCatchUp:1,
+    latePolicy:coalesce?"COALESCE":"CATCH_UP_BOUNDED",maxLatenessSeconds:600,...(coalesce?{}:{maxCatchUp:1}),
     ...(interval?{intervalMinutes:1}:{})};
   await db.query("INSERT INTO users(id,google_issuer,google_sub,display_name,status) VALUES($1,'https://accounts.google.com',$2,'Fixture','ACTIVE')",[owner,owner]);
   await db.query("INSERT INTO system_controls(user_id,dispatch_enabled,changed_by) VALUES($1,true,'fixture')",[owner]);
   await db.query(`INSERT INTO routines(id,user_id,name,spec,timezone,enabled,next_due_at,late_policy,max_lateness_seconds,scope,budget_microusd)
-    VALUES($1,$2,'Test',$3,$6,true,$4,'CATCH_UP_BOUNDED',600,$5,0)`,[id,owner,spec,startAt,spec.scope,timezone]);
+    VALUES($1,$2,'Test',$3,$6,true,$4,$7,600,$5,0)`,[id,owner,spec,startAt,spec.scope,timezone,spec.latePolicy]);
   const activationTask=randomUUID();
   await db.query("INSERT INTO tasks(id,user_id,kind,title,objective,acceptance,status) VALUES($1,$2,'TEST','Activation','Fixture','[]','COMPLETED')",[activationTask,owner]);
   const revision=async()=>{
@@ -102,6 +102,28 @@ describe.runIf(enabled&&!processRole)("Transactional routine admission",()=>{
       "SELECT status FROM occurrences WHERE user_id=$1 AND routine_id=$2",[owner,id]);
     expect(occ.filter(row=>row.status==="QUEUED")).toHaveLength(1);
     expect(occ.length).toBeLessThanOrEqual(11);
+    expect((await db.query("SELECT id FROM outbox WHERE user_id=$1",[owner])).rows).toHaveLength(1);
+  });
+  it("only with explicit local opt-in persists one coalesced task and its uniquely covered slots",async()=>{
+    const {owner,id,startAt}=await fixture(true,false,true,false,true);
+    expect(await claimDue(db,owner,id)).toEqual([]);
+    expect(await claimDue(db,randomUUID(),id,{allowCoalescing:true})).toEqual([]);
+    const force=()=>claimDue(db,owner,id,{allowCoalescing:true});
+    const jobs=(await Promise.all(Array.from({length:10},force))).flat();
+    expect(jobs).toHaveLength(1);
+    const {rows:[covered]}=await db.query<{payload:{projection:{coveredTimeIdentities:string[]}}}>(
+      "SELECT payload FROM outbox WHERE aggregate_id=$1",[jobs[0]]);
+    expect(covered!.payload.projection.coveredTimeIdentities).toHaveLength(3);
+    expect(covered!.payload.projection.coveredTimeIdentities[0]).toBe(startAt);
+    const {rows:grouped}=await db.query(
+      "SELECT occurrence_kind,status,count(*)::int AS count FROM occurrences WHERE routine_id=$1 GROUP BY 1,2 ORDER BY 1",[id]);
+    expect(grouped).toEqual([
+      {occurrence_kind:"COALESCED",status:"QUEUED",count:1},
+      {occurrence_kind:"SCHEDULED",status:"COVERED",count:3},
+    ]);
+    // Simulate re-reading an already covered cursor; no additional tasks or receipts.
+    await db.query("UPDATE routines SET next_due_at=$2 WHERE id=$1",[id,startAt]);
+    expect(await force()).toEqual([]);
     expect((await db.query("SELECT id FROM outbox WHERE user_id=$1",[owner])).rows).toHaveLength(1);
   });
   it("admits 20 concurrent manual retries once without shifting the calendar",async()=>{

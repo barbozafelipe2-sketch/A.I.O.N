@@ -3,12 +3,12 @@ import { z } from "zod";
 import type { AuthPool } from "../auth/identity.js";
 import { evaluateLocalCondition, type ConditionState } from "./local-condition-policy.js";
 
-const objective = "Record a local routine completion threshold";
-const acceptance = "Record one verified threshold transition";
-const conditionIntent = z.object({
+export const conditionObjective = "Record a local routine completion threshold";
+export const conditionCriterion = "Record one verified threshold transition";
+export const conditionIntent = z.object({
   kind: z.literal("CONDITION"), enabled: z.literal(true), budgetMicrousd: z.literal(0),
   scope: z.object({read:z.literal(true)}).strict(),
-  objective:z.literal(objective), acceptanceCriteria:z.tuple([z.literal(acceptance)]),
+  objective:z.literal(conditionObjective), acceptanceCriteria:z.tuple([z.literal(conditionCriterion)]),
   condition:z.object({
     source:z.literal("VERIFIED_SCHEDULED_COMPLETION_COUNT"),
     routineId:z.string().uuid(),

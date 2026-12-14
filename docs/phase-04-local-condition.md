@@ -1,8 +1,8 @@
 # Phase 04 T11 — local condition admission proof
 
 `claimLocalCondition` is an internal database entry point only. It is not mounted on an
-HTTP route or scheduled function. The existing VIGIA worker does not execute CONDITION
-rows. No condition writer, activation UI, scheduler loop, paid request, or external
+HTTP route or scheduled function. The hosted VIGIA entry point still only processes
+scheduled/manual rows. No condition writer, activation UI, scheduler loop, paid request, or external
 event source is enabled by this slice.
 
 The deliberately narrow condition is a rising `GTE` threshold of one source routine's
@@ -27,3 +27,16 @@ of another owner, no update for an incomplete result, rollback on forced outbox 
 single admission across ten competing invocations, and no replay after evidence regresses.
 Remaining T11 gates include an approved owner-facing authoring and activation flow, scheduler
 integration, bounded recovery/retention semantics, and the hosted end-to-end test.
+
+## Deterministic local worker
+
+The separate claimConditionResult / finishConditionResult entry points opt into one
+condition result, without changing runVigia. Claim verifies the immutable occurrence /
+revision / approval / outbox identity, current enabled revision and persisted matched
+state under locks. Completion rechecks them and the live fence, checkpoint and lease,
+then writes one ROUTINE_CONDITION_RESULT audit receipt and publishes the existing outbox
+in the same transaction. The receipt contains only transition 1, not the input count
+or source routine. An invalidated condition produces no successful receipt.
+
+The local integration test exercises another owner, abandoned lease recovery, stale
+fence refusal, competing completion attempts, and condition invalidation after claim.
