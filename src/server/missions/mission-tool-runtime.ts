@@ -404,8 +404,36 @@ export async function executeMissionTool(rt:Runtime,user:string,wake:MissionTool
         // in audit_events), the run itself, scope verification of the
         // resulting pull request and the review; its value carries the
         // distinct evidence (checks, review, diff hash) the receipt keeps.
+        if(!p.approval)throw Error("MISSION_TOOL_DENIED");
+        const binding=[user,task,c.step_id,p.operationId,paramsHash] as const;
+        const intent="runner:pending:"+p.operationId;
         const run=await prepareCodeReview({kind:"runner",owner:user,operation:p.operationId,
-          deadline:Date.now()+900_000,...p.spec.request},adapter,new AbortController().signal);
+          deadline:Math.min(p.approval.expiresAt,Date.now()+240_000),...p.spec.request},adapter,new AbortController().signal,{
+          beforeStart:async()=>{
+            if(!await live(pool,c,p,true))throw Error("MISSION_TOOL_DENIED");
+            const {rows:[claimed]}=await pool.query(`UPDATE operations o
+              SET provider_ref=$6,version=version+1,updated_at=clock_timestamp()
+              FROM tasks t, steps s
+              WHERE o.user_id=$1 AND o.task_id=$2 AND o.step_id=$3 AND o.id=$4 AND o.params_hash=$5
+              AND o.tool_id='mission.runner' AND o.status='DISPATCHING' AND o.provider_ref IS NULL
+              AND t.user_id=o.user_id AND t.id=o.task_id AND s.user_id=o.user_id AND s.task_id=t.id AND s.id=o.step_id
+              AND t.status='RUNNING' AND s.status='RUNNING' AND t.cancel_requested_at IS NULL AND t.pause_requested_at IS NULL
+              AND t.lease_owner=$7 AND s.lease_owner=$7 AND t.fence=$8 AND s.fence=$9
+              AND t.lease_until>clock_timestamp() AND s.lease_until>clock_timestamp()
+              RETURNING o.id`,[...binding,intent,c.worker,c.fence,c.step_fence]);
+            if(!claimed)throw Error("RUNNER_CREATE_NOT_CLAIMED");
+          },
+          onAccepted:async jobId=>{
+            // Capture provider evidence even if the lease expired in the
+            // network call; this write never advances the task or settles cost.
+            const {rows:[saved]}=await pool.query(`UPDATE operations
+              SET provider_ref=$7,version=version+1,updated_at=clock_timestamp()
+              WHERE user_id=$1 AND task_id=$2 AND step_id=$3 AND id=$4 AND params_hash=$5
+              AND tool_id='mission.runner' AND status IN ('DISPATCHING','UNCERTAIN')
+              AND provider_ref=$6 RETURNING id`,[...binding,intent,jobId]);
+            if(!saved)throw Error("RUNNER_JOB_ID_NOT_PERSISTED");
+          },
+        });
         const report=await transport.readRunCost(p.operationId,run.pr,AbortSignal.timeout(15_000));
         actualMicrousd=verifiedRunnerCost(report,p.operationId,run.pr,quote);
         value={...run,reportedCost:{operation:p.operationId,pullRequest:run.pr,actualMicrousd}};

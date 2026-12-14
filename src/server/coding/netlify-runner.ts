@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { AuthSql } from "../auth/postgres.js";
 import type { Gate, Job } from "../artifacts/capabilities.js";
 import { createPostgresCapabilityGate } from "../artifacts/capability-gate.js";
 import type { Runtime } from "../http/runtime.js";
@@ -64,7 +65,7 @@ export class TransportRunner implements Runner {
   }
 
   authorizeOnce(binding: Parameters<Gate["authorizeOnce"]>[0]) { return this.gate.authorizeOnce(binding); }
-  reconcile(operation: string, receiptHash: string | null, db?: unknown) {
+  reconcile(operation: string, receiptHash: string | null, db?: AuthSql) {
     return this.gate.reconcile(operation, receiptHash, db);
   }
 

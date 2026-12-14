@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import type { AuthPool, AuthClient } from "../auth/identity.js";
+import type { AuthPool } from "../auth/identity.js";
+import type { AuthSql } from "../auth/postgres.js";
 import type { Gate, Job } from "./capabilities.js";
 
 /**
@@ -61,7 +62,7 @@ export function createPostgresCapabilityGate(pool: AuthPool): Gate {
     async reconcile(
       operation: string,
       receiptHash: string | null,
-      db: AuthPool | AuthClient = pool,
+      db: AuthSql = pool,
     ): Promise<void> {
       if (!z.string().uuid().safeParse(operation).success) throw Error("CAPABILITY_OPERATION_INVALID");
       if (receiptHash !== null && !/^[a-f0-9]{64}$/.test(receiptHash)) throw Error("CAPABILITY_RECEIPT_INVALID");

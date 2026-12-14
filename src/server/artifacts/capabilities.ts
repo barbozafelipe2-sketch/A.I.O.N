@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import type { AuthSql } from "../auth/postgres.js";
 
 const hash=z.string().regex(/^[a-f0-9]{64}$/);
 const base=z.object({owner:z.string().uuid(),operation:z.string().uuid(),deadline:z.number().int().safe(),
@@ -22,7 +23,7 @@ export const digest=(data:Uint8Array|string)=>createHash("sha256").update(data).
 export interface Gate {
   authorizeOnce(binding:{owner:string;operation:string;kind:Job["kind"];paramsHash:string;ceiling:number;deadline:number}):Promise<boolean>;
   /** Optional db: when passed, writes on the caller's transaction. */
-  reconcile(operation:string,receiptHash:string|null,db?:unknown):Promise<void>;
+  reconcile(operation:string,receiptHash:string|null,db?:AuthSql):Promise<void>;
 }
 export async function runBound<T>(gate:Gate,request:Job,signal:AbortSignal,
   effect:(signal:AbortSignal)=>Promise<{value:T;receiptHash:string}>){

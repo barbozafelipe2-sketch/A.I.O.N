@@ -75,7 +75,7 @@ const reportedCost=1200;
 function fakeTransport(cost:unknown={operation:operationId,pullRequest:7,actualMicrousd:reportedCost}) {
   const calls: string[] = [];
   const transport: RunnerTransport = {
-    createRun: async () => { calls.push("create"); return { pullRequest: 7 }; },
+    createRun: async () => { calls.push("create"); return { jobId: "netlify-job-7", pullRequest: 7 }; },
     cancelRun: async () => { calls.push("cancel"); },
     inspectPullRequest: async () => ({
       repo: "dono/repo", branch: "aion/corrige-teste", baseSha, merged: false,
@@ -91,6 +91,7 @@ function fakeTransport(cost:unknown={operation:operationId,pullRequest:7,actualM
 function fakeDb() {
   const state = {
     worker: "",
+    providerRef: null as string | null,
     op: null as null | { id: string; task_id: string; step_id: string; tool_id: string; params_hash: string; risk: string; status: string; approval_id: string | null },
     reservation: { id: reservationId, amount_microusd: String(ceiling), pricing_version: "mission-tool-v1", status: "HELD", attempt_no: 1 },
     attempt: { id: attemptId, status: "RESERVED", dispatch_authorized_epoch: 1, dispatch_started_at: null as Date | null },
@@ -175,6 +176,16 @@ function fakeDb() {
     }
     if (sql.includes("SELECT id,status,dispatch_authorized_epoch,dispatch_started_at FROM operation_attempts")) {
       return { rows: [{ ...state.attempt }] };
+    }
+    if (sql.includes("SET provider_ref=$6")){
+      if(state.providerRef!==null)return {rows:[]};
+      state.providerRef=params[5] as string;
+      return {rows:[{id:operationId}]};
+    }
+    if (sql.includes("SET provider_ref=$7")){
+      if(state.providerRef!==params[5])return {rows:[]};
+      state.providerRef=params[6] as string;
+      return {rows:[{id:operationId}]};
     }
     // stage receipt
     if (sql.includes("SELECT o.id FROM tasks t")) return { rows: [{ id: operationId }] };

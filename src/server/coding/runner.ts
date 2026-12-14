@@ -15,7 +15,9 @@ const proof=z.object({repo:z.string(),branch:z.string(),baseSha:z.string(),merge
   sha:z.string().regex(/^[a-f0-9]{40}$/),files:z.array(z.string()).min(1).max(48),diff:z.string().min(1).max(250000),
   complete:z.literal(true),checks:z.enum(["PASSED","FAILED","NOT_RUN"])}).strict();
 
-export async function prepareCodeReview(input:unknown,adapter:Runner|null,signal:AbortSignal){
+export async function prepareCodeReview(input:unknown,adapter:Runner|null,signal:AbortSignal,
+  lifecycle?:{beforeStart:()=>Promise<void>; onAccepted:(jobId:string)=>Promise<void>}){
+
   const req=job.parse(input);
   if(req.kind!=="runner"||!adapter||req.repo!==adapter.repository||!adapter.isolated||
     !adapter.temporaryCredentials||!adapter.restrictedNetwork||adapter.productionSecrets!==false||
@@ -25,8 +27,11 @@ export async function prepareCodeReview(input:unknown,adapter:Runner|null,signal
     const cancel=()=>{cancellation=Promise.resolve().then(()=>adapter.cancel(req.operation)).then(()=>true,()=>false);};
     stop.addEventListener("abort",cancel,{once:true});
     const execute=async()=>{
+      if(lifecycle)await lifecycle.beforeStart();
+      stop.throwIfAborted();
       const started=await adapter.start(req,stop);
-      const jobId=z.string().min(1).parse(started.jobId);
+      const jobId=z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,199}$/).parse(started.jobId);
+      if(lifecycle)await lifecycle.onAccepted(jobId);
       // Accepted job without verified PR: do not return a receiptHash. Throw so
       // runBound reconciles CAPABILITY_RECONCILE_PENDING (null receipt), never
       // CAPABILITY_RECONCILED for a pending-only outcome. jobId is on the error
