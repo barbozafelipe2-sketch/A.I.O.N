@@ -6,388 +6,16 @@ Regras deste arquivo (instrução do Felipe, 2026-12-13):
 - O Felipe confere o diff, aplica só o bloco aprovado, adapta e testa antes de integrar.
 - Sem segredos, sem dados reais, sem deploy, sem merge na main a partir deste arquivo.
 
-====================================================================
-BLOCO 001 — Fase 06 (Skill Engine) — Registry de skills: contrato puro de metadados
-====================================================================
-
-1) FASE + TAREFA + O QUE FALTA HOJE
------------------------------------
-- Fase: 06 — Skill Engine (Blueprint, cap. 20.1, FASE 06).
-- Tarefa: criar o registry de skills com versão, hash, origem, gatilho,
-  permissões declaradas e evidência de homologação (docs/roadmap-phase-gaps.md,
-  linha da Fase 06: "Registry com versão, hash, evidência e escopo; reaproveitar
-  metadados sem instalação; validar as essenciais antes de liberar as demais").
-- Numeração: o cap. 20.1 não numera subtarefas da Fase 06 (o caderno 20.5+
-  numera só as fases 01–04); "BLOCO 001" é a numeração local deste arquivo.
-- O que falta hoje (verificado na main, SHA abaixo): não existe
-  src/server/skills/ nem skills/manifest.json; o catálogo Olympus é só
-  referência de origem, sem contrato de registro no AION. Este bloco cria o
-  contrato puro (só metadados): NÃO instala, NÃO carrega e NÃO executa skill
-  nenhuma — loader seletivo, cache e ativação das 7 essenciais são blocos
-  posteriores, depois da homologação individual.
-
-2) SHA DE BASE + ARQUIVOS AFETADOS + DEPENDÊNCIAS
--------------------------------------------------
-- SHA de base (main conferido antes de começar):
-  dbd308e50998fb6ab90bbebb461c8b3308dae6f7
-- Arquivos NOVOS (nenhum arquivo existente é alterado):
-  * src/server/skills/registry.ts        — contrato puro do registry (validação + projeção de ativação)
-  * skills/manifest.json                 — manifesto inicial vazio (manifestVersion 1, skills: [])
-  * tests/contracts/skill-registry.test.ts — testes do contrato com fixtures fictícias
-- Dependências de outras fases: nenhuma sobre arquivos. Usa apenas a fundação
-  da Fase 01 já presente na main (tsconfig.server, vitest, eslint). NÃO toca
-  nos arquivos do T11/T12 (rotinas/scheduler/queue da Fase 04) nem em
-  src/server/routines, src/server/queue ou src/server/missions.
-- Nenhum código existente importa este módulo ainda: efeito zero em runtime
-  até um bloco futuro ligar o registry a uma rota/loader, com gate próprio.
-
-3) CÓDIGO (git diff — aplicar só este bloco)
---------------------------------------------
-
-diff --git a/skills/manifest.json b/skills/manifest.json
-new file mode 100644
-index 0000000..84f0233
---- /dev/null
-+++ b/skills/manifest.json
-@@ -0,0 +1 @@
-+{"manifestVersion":1,"skills":[]}
-\ No newline at end of file
-diff --git a/src/server/skills/registry.ts b/src/server/skills/registry.ts
-new file mode 100644
-index 0000000..b6e9d7f
---- /dev/null
-+++ b/src/server/skills/registry.ts
-@@ -0,0 +1,172 @@
-+// Offline Phase 6 contract: skill registry metadata only.
-+// This module never installs, loads or executes skill code. It validates a
-+// manifest of metadata (id, version, origin, content hash, trigger, declared
-+// permissions and homologation evidence) and projects which entries would be
-+// eligible for activation. An entry is eligible only with HOMOLOGATED evidence
-+// that carries a reference; everything else stays disabled, per Blueprint
-+// ch. 20.1 Phase 06 ("skill nao homologada permanece desabilitada e registrada").
-+
-+export type SkillEvidenceStatus = "NONE" | "DOCUMENTED" | "TESTED" | "HOMOLOGATED";
-+
-+export type SkillManifestEntry = Readonly<{
-+  id: string;
-+  version: string;
-+  origin: string;
-+  sha256: string;
-+  trigger: string;
-+  permissions: readonly string[];
-+  evidence: Readonly<{ status: SkillEvidenceStatus; ref: string | null }>;
-+}>;
-+
-+export type SkillActivation =
-+  | Readonly<{ id: string; version: string; state: "ENABLED" }>
-+  | Readonly<{ id: string; version: string; state: "DISABLED"; reasons: readonly string[] }>;
-+
-+export type SkillManifestResult = Readonly<{
-+  entries: readonly SkillManifestEntry[];
-+  rejected: readonly Readonly<{ index: number; reasons: readonly string[] }>[];
-+  conflicts: readonly Readonly<{ id: string; version: string; hashes: readonly string[] }>[];
-+  activations: readonly SkillActivation[];
-+}>;
-+
-+const MAX_ENTRIES = 128;
-+const ID_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-+const VERSION_PATTERN = /^\d+\.\d+\.\d+$/;
-+const SHA256_PATTERN = /^[a-f0-9]{64}$/;
-+const PERMISSION_PATTERN = /^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$/;
-+const EVIDENCE_STATUSES: readonly string[] = ["NONE", "DOCUMENTED", "TESTED", "HOMOLOGATED"];
-+
-+function boundedText(value: unknown, max: number): string | null {
-+  if (typeof value !== "string") return null;
-+  const trimmed = value.trim();
-+  if (!trimmed || trimmed.length > max) return null;
-+  for (const ch of trimmed) {
-+    const code = ch.codePointAt(0) ?? 0;
-+    if (code < 0x20 || code === 0x7f) return null;
-+  }
-+  return trimmed;
-+}
-+
-+function parsePermissions(value: unknown, reasons: string[]): readonly string[] | null {
-+  if (!Array.isArray(value) || value.length > 16) {
-+    reasons.push("PERMISSIONS_INVALID");
-+    return null;
-+  }
-+  const seen = new Set<string>();
-+  const permissions: string[] = [];
-+  for (const raw of value) {
-+    if (typeof raw !== "string" || raw.length > 64 || !PERMISSION_PATTERN.test(raw)) {
-+      reasons.push("PERMISSIONS_INVALID");
-+      return null;
-+    }
-+    if (!seen.has(raw)) {
-+      seen.add(raw);
-+      permissions.push(raw);
-+    }
-+  }
-+  return permissions;
-+}
-+
-+function parseEntry(raw: unknown): SkillManifestEntry | string[] {
-+  if (typeof raw !== "object" || raw === null) return ["ENTRY_NOT_OBJECT"];
-+  const row = raw as Record<string, unknown>;
-+  const reasons: string[] = [];
-+
-+  const id = boundedText(row.id, 64);
-+  if (!id || !ID_PATTERN.test(id)) reasons.push("ID_INVALID");
-+  const version = boundedText(row.version, 32);
-+  if (!version || !VERSION_PATTERN.test(version)) reasons.push("VERSION_INVALID");
-+  const origin = boundedText(row.origin, 200);
-+  if (!origin) reasons.push("ORIGIN_INVALID");
-+  const sha256 = boundedText(row.sha256, 64);
-+  if (!sha256 || !SHA256_PATTERN.test(sha256)) reasons.push("SHA256_INVALID");
-+  const trigger = boundedText(row.trigger, 200);
-+  if (!trigger) reasons.push("TRIGGER_INVALID");
-+  const permissions = parsePermissions(row.permissions, reasons);
-+
-+  let evidence: SkillManifestEntry["evidence"] | null = null;
-+  const rawEvidence = row.evidence;
-+  if (typeof rawEvidence !== "object" || rawEvidence === null) {
-+    reasons.push("EVIDENCE_INVALID");
-+  } else {
-+    const ev = rawEvidence as Record<string, unknown>;
-+    const status = ev.status;
-+    const ref = ev.ref === null || ev.ref === undefined ? null : boundedText(ev.ref, 300);
-+    if (typeof status !== "string" || !EVIDENCE_STATUSES.includes(status)) {
-+      reasons.push("EVIDENCE_INVALID");
-+    } else if (ev.ref !== null && ev.ref !== undefined && ref === null) {
-+      reasons.push("EVIDENCE_INVALID");
-+    } else if (status === "HOMOLOGATED" && ref === null) {
-+      // Homologation without an evidence reference is not homologation.
-+      reasons.push("EVIDENCE_REF_REQUIRED");
-+    } else {
-+      evidence = { status: status as SkillEvidenceStatus, ref };
-+    }
-+  }
-+
-+  if (reasons.length || !id || !version || !origin || !sha256 || !trigger || !permissions || !evidence) {
-+    return reasons.length ? reasons : ["ENTRY_INVALID"];
-+  }
-+  return { id, version, origin, sha256, trigger, permissions, evidence };
-+}
-+
-+export function projectSkillManifest(input: unknown): SkillManifestResult {
-+  const empty: SkillManifestResult = { entries: [], rejected: [], conflicts: [], activations: [] };
-+  if (typeof input !== "object" || input === null) return empty;
-+  const manifest = input as Record<string, unknown>;
-+  if (manifest.manifestVersion !== 1 || !Array.isArray(manifest.skills)) return empty;
-+
-+  const rejected: { index: number; reasons: readonly string[] }[] = [];
-+  const parsed: SkillManifestEntry[] = [];
-+  manifest.skills.slice(0, MAX_ENTRIES).forEach((raw, index) => {
-+    const result = parseEntry(raw);
-+    if (Array.isArray(result)) rejected.push({ index, reasons: result });
-+    else parsed.push(result);
-+  });
-+
-+  // Same id+version with two different content hashes is a conflict:
-+  // neither copy may activate until the owner resolves which is canonical.
-+  const hashesByKey = new Map<string, Set<string>>();
-+  for (const entry of parsed) {
-+    const key = `${entry.id}@${entry.version}`;
-+    const set = hashesByKey.get(key) ?? new Set<string>();
-+    set.add(entry.sha256);
-+    hashesByKey.set(key, set);
-+  }
-+  const conflicts: { id: string; version: string; hashes: readonly string[] }[] = [];
-+  const conflictedKeys = new Set<string>();
-+  for (const [key, hashes] of hashesByKey) {
-+    if (hashes.size > 1) {
-+      conflictedKeys.add(key);
-+      const at = key.lastIndexOf("@");
-+      conflicts.push({
-+        id: key.slice(0, at),
-+        version: key.slice(at + 1),
-+        hashes: [...hashes].sort(),
-+      });
-+    }
-+  }
-+  conflicts.sort((a, b) => `${a.id}@${a.version}`.localeCompare(`${b.id}@${b.version}`));
-+
-+  // Exact duplicates (same id, version and hash) collapse to one entry.
-+  const seenKeys = new Set<string>();
-+  const entries: SkillManifestEntry[] = [];
-+  for (const entry of parsed) {
-+    const dedupeKey = `${entry.id}@${entry.version}#${entry.sha256}`;
-+    if (seenKeys.has(dedupeKey)) continue;
-+    seenKeys.add(dedupeKey);
-+    entries.push(entry);
-+  }
-+  entries.sort((a, b) => a.id.localeCompare(b.id) || a.version.localeCompare(b.version));
-+
-+  const activations: SkillActivation[] = entries.map((entry) => {
-+    const reasons: string[] = [];
-+    if (conflictedKeys.has(`${entry.id}@${entry.version}`)) reasons.push("CONFLICTING_HASH");
-+    if (entry.evidence.status !== "HOMOLOGATED") reasons.push("EVIDENCE_NOT_HOMOLOGATED");
-+    return reasons.length
-+      ? { id: entry.id, version: entry.version, state: "DISABLED" as const, reasons }
-+      : { id: entry.id, version: entry.version, state: "ENABLED" as const };
-+  });
-+
-+  return { entries, rejected, conflicts, activations };
-+}
-diff --git a/tests/contracts/skill-registry.test.ts b/tests/contracts/skill-registry.test.ts
-new file mode 100644
-index 0000000..eb22af1
---- /dev/null
-+++ b/tests/contracts/skill-registry.test.ts
-@@ -0,0 +1,99 @@
-+import { describe, expect, it } from "vitest";
-+import { projectSkillManifest } from "../../src/server/skills/registry.js";
-+
-+// Phase 06 skill registry contract. Fixtures are fictional metadata only:
-+// no skill is installed, loaded or executed by this contract.
-+const HASH_A = "a".repeat(64);
-+const HASH_B = "b".repeat(64);
-+
-+function entry(overrides: Record<string, unknown> = {}): Record<string, unknown> {
-+  return {
-+    id: "fixture-skill",
-+    version: "1.0.0",
-+    origin: "olympus-library",
-+    sha256: HASH_A,
-+    trigger: "fixture trigger",
-+    permissions: ["memory.read"],
-+    evidence: { status: "DOCUMENTED", ref: "docs/fixture-evidence.md" },
-+    ...overrides,
-+  };
-+}
-+
-+describe("Phase 06 skill registry", () => {
-+  it("accepts an empty manifest and rejects malformed envelopes", () => {
-+    expect(projectSkillManifest({ manifestVersion: 1, skills: [] })).toEqual({
-+      entries: [],
-+      rejected: [],
-+      conflicts: [],
-+      activations: [],
-+    });
-+    expect(projectSkillManifest(undefined).entries).toEqual([]);
-+    expect(projectSkillManifest({ manifestVersion: 2, skills: [] }).entries).toEqual([]);
-+    expect(projectSkillManifest({ manifestVersion: 1 }).entries).toEqual([]);
-+  });
-+
-+  it("keeps a documented or tested skill disabled until homologated with an evidence ref", () => {
-+    const documented = projectSkillManifest({ manifestVersion: 1, skills: [entry()] });
-+    expect(documented.activations).toEqual([
-+      { id: "fixture-skill", version: "1.0.0", state: "DISABLED", reasons: ["EVIDENCE_NOT_HOMOLOGATED"] },
-+    ]);
-+    const homologated = projectSkillManifest({
-+      manifestVersion: 1,
-+      skills: [entry({ evidence: { status: "HOMOLOGATED", ref: "docs/homologation.md#fixture" } })],
-+    });
-+    expect(homologated.activations).toEqual([
-+      { id: "fixture-skill", version: "1.0.0", state: "ENABLED" },
-+    ]);
-+    const noRef = projectSkillManifest({
-+      manifestVersion: 1,
-+      skills: [entry({ evidence: { status: "HOMOLOGATED", ref: null } })],
-+    });
-+    expect(noRef.entries).toEqual([]);
-+    expect(noRef.rejected).toEqual([{ index: 0, reasons: ["EVIDENCE_REF_REQUIRED"] }]);
-+  });
-+
-+  it("rejects entries without a valid content hash or id instead of guessing", () => {
-+    const result = projectSkillManifest({
-+      manifestVersion: 1,
-+      skills: [entry({ sha256: "not-a-hash" }), entry({ id: "Bad Id!" }), entry({ permissions: ["ok.read", "BAD PERM"] })],
-+    });
-+    expect(result.entries).toEqual([]);
-+    expect(result.rejected.map((r) => r.reasons)).toEqual([
-+      ["SHA256_INVALID"],
-+      ["ID_INVALID"],
-+      ["PERMISSIONS_INVALID"],
-+    ]);
-+  });
-+
-+  it("flags the same id and version with different hashes as a conflict and disables both", () => {
-+    const result = projectSkillManifest({
-+      manifestVersion: 1,
-+      skills: [
-+        entry({ sha256: HASH_A, evidence: { status: "HOMOLOGATED", ref: "docs/a.md" } }),
-+        entry({ sha256: HASH_B, evidence: { status: "HOMOLOGATED", ref: "docs/b.md" } }),
-+        entry({ id: "other-skill", evidence: { status: "HOMOLOGATED", ref: "docs/c.md" } }),
-+      ],
-+    });
-+    expect(result.conflicts).toEqual([
-+      { id: "fixture-skill", version: "1.0.0", hashes: [HASH_A, HASH_B] },
-+    ]);
-+    expect(result.activations).toEqual([
-+      { id: "fixture-skill", version: "1.0.0", state: "DISABLED", reasons: ["CONFLICTING_HASH"] },
-+      { id: "fixture-skill", version: "1.0.0", state: "DISABLED", reasons: ["CONFLICTING_HASH"] },
-+      { id: "other-skill", version: "1.0.0", state: "ENABLED" },
-+    ]);
-+  });
-+
-+  it("collapses exact duplicates and orders activations deterministically by id", () => {
-+    const result = projectSkillManifest({
-+      manifestVersion: 1,
-+      skills: [
-+        entry({ id: "zeta-skill", evidence: { status: "HOMOLOGATED", ref: "docs/z.md" } }),
-+        entry({ id: "alpha-skill", evidence: { status: "HOMOLOGATED", ref: "docs/a.md" } }),
-+        entry({ id: "zeta-skill", evidence: { status: "HOMOLOGATED", ref: "docs/z.md" } }),
-+      ],
-+    });
-+    expect(result.entries.map((e) => e.id)).toEqual(["alpha-skill", "zeta-skill"]);
-+    expect(result.activations.map((a) => a.id)).toEqual(["alpha-skill", "zeta-skill"]);
-+  });
-+});
-
-4) COMO VALIDAR
----------------
-Comandos (na árvore com o diff aplicado):
-  npx vitest run tests/contracts/skill-registry.test.ts
-  npm run check        (lint + typecheck + testes + build)
-
-Resultado observado (teste LOCAL/simulado, 2026-12-13):
-- Ambiente: cópia local do pacote A.I.O.N (pacote Fase 00/01 de
-  ~/workspace/goals/aion-build/work/aion) + os 3 arquivos novos; node_modules
-  do próprio pacote. Os 3 caminhos não existem na main (conferido pela
-  listagem do repo no SHA de base), então o diff entra como adição pura.
-- npx vitest run tests/contracts/skill-registry.test.ts → 5/5 testes PASSARAM
-  (manifesto vazio ok; DOCUMENTED/TESTED ficam DISABLED; HOMOLOGATED sem ref
-  de evidência é rejeitado; hash/id/permissão inválidos rejeitados; conflito
-  de hash no mesmo id+versão desabilita as duas cópias; duplicata exata
-  colapsa e a ordem é determinística).
-- npm run test (suíte completa local) → 11 arquivos, 70/70 testes PASSARAM
-  (65 anteriores + 5 novos; nenhuma regressão).
-- npm run check → lint, typecheck (tsconfig + tsconfig.server) e build
-  (vite) VERDES.
-
-NÃO testado / prova hospedada:
-- NÃO rodou na árvore exata da main dbd308e5 (a main avançou além do pacote
-  local com as fases 02–04); typecheck/teste foram na cópia local da fundação.
-  Antes de integrar, rodar `npm run check` na main + este diff.
-- NENHUMA prova hospedada: sem deploy, sem CI observado com este diff, sem
-  ambiente Netlify/Postgres envolvido (o módulo é puro, sem I/O).
-- O manifesto nasce vazio de propósito: nenhuma skill real foi registrada,
-  então nenhuma ativação real foi exercitada.
-
-5) RISCOS E REVERSÃO
---------------------
-- Risco: baixo. Bloco 100% aditivo, sem importadores, sem migração, sem
-  mudança de comportamento do app. O risco real é de desenho: se o Felipe
-  preferir outro formato de manifesto, só este contrato muda.
-- Reversão: apagar os 3 arquivos novos (ou `git revert` do commit que os
-  aplicar). Nada mais depende deles.
-- Depende do Felipe:
-  * aprovar (ou não) este bloco e o formato do manifesto;
-  * decidir a fonte canônica dos metadados das skills (importar metadados do
-    catálogo Olympus é um bloco futuro — este bloco não copia nada);
-  * homologação individual das 7 skills essenciais do cap. 14 continua sendo
-    decisão/evidência dele; sem evidência HOMOLOGATED com referência, o
-    registry mantém qualquer skill DISABLED por construção.
+NOTA DE ESCOPO (correção final do Felipe, 2026-12-13 19:54 EST):
+- O escopo deste arquivo é SOMENTE a Fase 07 (Artefatos, programação e
+  multimodalidade). As fases 05 e 06 são frente de outro programador.
+- O primeiro commit desta branch (5b762ebb) continha um bloco da Fase 06,
+  produzido sob uma instrução de prioridade que o Felipe substituiu em
+  seguida. Esse bloco está RETIRADO por esta versão do arquivo e não deve
+  ser aplicado. O histórico git da branch preserva o commit original.
 
 ====================================================================
-FIM DO BLOCO 001
-====================================================================
-
-
-====================================================================
-BLOCO 002 — Fase 07 (Artefatos, programação e multimodalidade) — Manifesto de artefatos: contrato puro de integridade
+BLOCO 001 — Fase 07 (Artefatos, programação e multimodalidade) — Manifesto de artefatos: contrato puro de integridade
 ====================================================================
 
 1) FASE + TAREFA + O QUE FALTA HOJE
@@ -400,7 +28,7 @@ BLOCO 002 — Fase 07 (Artefatos, programação e multimodalidade) — Manifesto
   segurança, acesso autenticado, Blobs e manifesto"; docs/roadmap-phase-gaps.md,
   linha da Fase 07: "ligar manifesto, Blobs privado, validação de MIME,
   autorização e entrega integrada").
-- Numeração: o cap. 20.1 não numera subtarefas da Fase 07; "BLOCO 002" é a
+- Numeração: o cap. 20.1 não numera subtarefas da Fase 07; "BLOCO 001" é a
   numeração local deste arquivo.
 - O que falta hoje (verificado na main, SHA abaixo): não existe
   src/server/artifacts/ nem qualquer contrato de manifesto; o único lastro da
@@ -428,8 +56,8 @@ BLOCO 002 — Fase 07 (Artefatos, programação e multimodalidade) — Manifesto
     bloco separado. Este bloco usa só a fundação já presente (vitest,
     tsconfig.server, eslint).
   * NÃO toca nos arquivos do T11/T12 (Fase 04: rotinas/scheduler/queue) nem
-    em arquivos da Fase 05 (src/server/integrations/**), frente do outro
-    programador.
+    em arquivos das fases 05 (src/server/integrations/**) ou 06 — frentes do
+    outro programador.
   * Blobs privado, acesso autenticado e verificação byte a byte do hash são
     dependências FUTURAS deste contrato (blocos seguintes da Fase 07), não
     parte deste diff.
@@ -782,8 +410,8 @@ Comandos (na árvore com o diff aplicado):
 
 Resultado observado (teste LOCAL/simulado, 2026-12-13):
 - Ambiente: cópia local do pacote A.I.O.N (pacote Fase 00/01 de
-  ~/workspace/goals/aion-build/work/aion, já com os arquivos do BLOCO 001)
-  + os 2 arquivos novos deste bloco. Os 2 caminhos não existem na main
+  ~/workspace/goals/aion-build/work/aion) + os 2 arquivos novos deste bloco,
+  e NENHUM outro arquivo de proposta. Os 2 caminhos não existem na main
   (conferido pela listagem do repo no SHA de base), então o diff entra como
   adição pura.
 - npx vitest run tests/contracts/artifact-manifest.test.ts → 7/7 testes
@@ -793,9 +421,9 @@ Resultado observado (teste LOCAL/simulado, 2026-12-13):
   tamanho 0, fracionário ou acima do teto são rejeitados; mesmo id com dois
   hashes vira conflito e sai da entrega; duplicata exata colapsa e a ordem
   é determinística).
-- npm run check → suíte completa local 12 arquivos, 77/77 testes PASSARAM
-  (65 da fundação + 5 do BLOCO 001 + 7 deste bloco; nenhuma regressão);
-  lint, typecheck (tsconfig + tsconfig.server) e build (vite) VERDES.
+- npm run check → suíte completa local 11 arquivos, 72/72 testes PASSARAM
+  (65 da fundação + 7 deste bloco; nenhuma regressão); lint, typecheck
+  (tsconfig + tsconfig.server) e build (vite) VERDES.
 
 NÃO testado / prova hospedada:
 - NÃO rodou na árvore exata da main dbd308e5 (a main avançou além do pacote
@@ -810,7 +438,7 @@ NÃO testado / prova hospedada:
 --------------------
 - Risco: baixo. Bloco 100% aditivo, sem importadores, sem migração, sem
   mudança de comportamento do app. Risco de desenho: o formato do manifesto
-  pode mudar quando a geração real (Bloco futuro) for desenhada; nesse caso
+  pode mudar quando a geração real (bloco futuro) for desenhada; nesse caso
   só este contrato muda.
 - Reversão: apagar os 2 arquivos novos (ou `git revert` do commit que os
   aplicar). Nada mais depende deles.
@@ -822,5 +450,5 @@ NÃO testado / prova hospedada:
     os blocos de imagem e de código da Fase 07 seguem bloqueados até lá.
 
 ====================================================================
-FIM DO BLOCO 002
+FIM DO BLOCO 001
 ====================================================================
