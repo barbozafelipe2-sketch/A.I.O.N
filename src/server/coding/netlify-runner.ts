@@ -3,7 +3,7 @@ import type { Gate, Job } from "../artifacts/capabilities.js";
 import type { Runtime } from "../http/runtime.js";
 import type { Runner } from "./runner.js";
 
-/** Injectable runner boundary used only after supported platform integration. */
+/** Internal fixture transport. The application never composes this adapter. */
 export interface RunnerTransport {
   createRun(input: {
     repo: string; branch: string; baseSha: string; objective: string;
@@ -69,12 +69,13 @@ export const netlifyRunnerUnavailable="NETLIFY_AGENT_RUNNER_UNAVAILABLE";
  * status message or configured toggle. This status is safe to expose to owner UI. */
 export const netlifyRunnerCapability=Object.freeze({
   provider:"NETLIFY_AGENT_RUNNER" as const,agent:"CLAUDE_CODE" as const,
-  state:"BLOCKED" as const,reason:"RUNTIME_CONTRACT_NOT_VERIFIED" as const,
+  state:"BLOCKED" as const,reason:"AUTONOMOUS_DISPATCH_PROHIBITED" as const,
+  operatorLaunch:"EXPLICIT_PER_TASK" as const,automatedObservation:"READ_ONLY_KNOWN_AUTHORIZED_RUN" as const,
   supportedOperatorSurfaces:["NETLIFY_DASHBOARD","NETLIFY_CLI"] as const,
 });
 
-/** Netlify documents dashboard/CLI Agent Runner, not an application transport
- * with scoped isolation and durable cost/reconciliation guarantees. Fail closed. */
+/** Product policy prohibits in-app Runner startup, even if a provider API
+ * becomes available. Only a separately authorized operator may launch a run. */
 export function composeCodeRunner(_rt: Runtime, _env: Record<string,string|undefined> = process.env): Runner|null {
   return null;
 }

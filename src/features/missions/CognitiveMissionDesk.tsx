@@ -8,7 +8,8 @@ const field=control+" block w-full";
 const id=z.string().uuid(),digest=z.string().regex(/^[a-f0-9]{64}$/);
 const listSchema=z.object({canQueue:z.boolean(),recentReauth:z.boolean(),tools:z.object({artifact:z.boolean(),docs:z.boolean()}),
   runner:z.object({provider:z.literal("NETLIFY_AGENT_RUNNER"),agent:z.literal("CLAUDE_CODE"),state:z.literal("BLOCKED"),
-    reason:z.literal("RUNTIME_CONTRACT_NOT_VERIFIED"),supportedOperatorSurfaces:z.tuple([z.literal("NETLIFY_DASHBOARD"),z.literal("NETLIFY_CLI")])}).optional(),
+    reason:z.enum(["RUNTIME_CONTRACT_NOT_VERIFIED","AUTONOMOUS_DISPATCH_PROHIBITED"]),
+    operatorLaunch:z.literal("EXPLICIT_PER_TASK").optional(),automatedObservation:z.literal("READ_ONLY_KNOWN_AUTHORIZED_RUN").optional(),supportedOperatorSurfaces:z.tuple([z.literal("NETLIFY_DASHBOARD"),z.literal("NETLIFY_CLI")])}).optional(),
   items:z.array(z.object({id,title:z.string(),status:z.string()})).max(20)});
 const common=z.object({required:z.boolean(),input:z.unknown(),paramsHash:digest,id:id.optional(),nonce:digest.optional(),
   version:z.literal(1).optional(),expiresAt:z.number().optional(),maxCostMicrousd:z.number().nonnegative().optional()});
@@ -34,7 +35,7 @@ async function api(path:string,csrf:string,options:{body?:unknown;signal?:AbortS
 }
 function message(error:unknown){
   if(error instanceof MissionError){
-    if(error.code==="NETLIFY_AGENT_RUNNER_UNAVAILABLE")return "A execução de código pelo Agent Runner continua bloqueada no AION; não há nova tentativa automática.";
+    if(error.code==="NETLIFY_AGENT_RUNNER_UNAVAILABLE")return "O AION não inicia trabalhos no Agent Runner. A execução é manual, com autorização específica, sem nova tentativa automática.";
     if(error.code==="REAUTH_REQUIRED")return "Confirme sua conta com o Google e volte para atualizar a missão.";
     if(error.status===409||error.code==="INVALID_APPROVAL_NONCE")return "A missão ou a aprovação mudou. Atualize e confira os dados antes de tentar de novo.";
     if(error.status===401||error.status===403)return "Sua sessão não permite esta ação. Entre novamente para continuar.";
@@ -130,7 +131,7 @@ export function CognitiveMissionDesk({csrfToken}:{csrfToken:string}){
     <button className={control} type="button" disabled={busy} onClick={()=>{setNotice("");refresh(n=>n+1);}}>Atualizar missões por objetivo</button>
     {catalog&&!catalog.canQueue&&<p role="status" className="text-amber-300">Execução desativada neste ambiente. Apenas consulta e controles permitidos estão disponíveis.</p>}
     {catalog?.runner?.state==="BLOCKED"&&<div className="rounded-lg border border-blue-900 bg-slate-900 p-3 text-sm">
-      <p className="font-medium text-blue-100">Programação: Agent Runner bloqueado no AION</p>
+      <p className="font-medium text-blue-100">Programação: Agent Runner não inicia trabalhos pelo AION</p>
       <p className="text-slate-300">Claude Code está disponível nas ferramentas de operação da Netlify, mas o AION não inicia esses trabalhos. O vínculo de permissões, orçamento e recibos ainda não foi comprovado.</p>
       <a className="text-blue-300 underline" href="https://docs.netlify.com/build/build-with-ai/agent-runners/overview/" target="_blank" rel="noopener noreferrer">Consultar a documentação da Netlify</a>
     </div>}
