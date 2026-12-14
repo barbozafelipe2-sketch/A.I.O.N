@@ -13,7 +13,7 @@ export const cognitiveMissionScope={objectiveExecutor:"COGNITIVE_MISSION_V1",eff
 const scope=JSON.stringify(cognitiveMissionScope);
 const uuid=z.string().uuid();
 const text=z.string().trim().min(1).max(2000);
-export const freeMissionRequest=z.object({clientRequestId:uuid,title:z.string().trim().min(1).max(200),objective:text,
+export const freeMissionRequest=z.object({clientRequestId:uuid,projectId:uuid.optional(),title:z.string().trim().min(1).max(200),objective:text,
   criteria:z.array(z.string().trim().min(1).max(500)).min(1).max(16),approve:z.literal(true),
   maxRevisions:z.number().int().nonnegative().safe().optional(),deadlineAt:z.string().datetime().optional(),priority:z.number().int().min(1).max(5).default(3),tools:missionTools.optional()}).strict();
 const missionSettings=z.object({criteria:z.array(z.string()).min(1).max(16),maxRevisions:z.number().int().nonnegative().safe().optional(),metCriteria:z.array(z.number().int().nonnegative()).optional(),dynamicTools:z.literal(true).optional(),revision:z.number().int().nonnegative(),tools:missionTools.optional()}).strict();
@@ -21,7 +21,7 @@ const verification=z.object({pass:z.boolean(),criteria:z.array(z.object({index:z
   gaps:z.array(z.string().trim().min(1).max(500)).max(16)}).strict();
 const inputSchema=missionStepInput;
 type GraphStep=ObjectiveStep&{instruction:string;tool?:MissionTool;contextFragments?:ContextFragment[]};
-type Head={id:string;user_id:string;conversation_id:string;objective:string;acceptance:unknown;active_plan_version:number;version:number;fence:number;priority:number;status:string;deadline_at?:Date|null;cancel_requested_at:Date|null;pause_requested_at:Date|null};
+type Head={id:string;user_id:string;conversation_id:string;project_id:string|null;objective:string;acceptance:unknown;active_plan_version:number;version:number;fence:number;priority:number;status:string;deadline_at?:Date|null;cancel_requested_at:Date|null;pause_requested_at:Date|null};
 type Step={id:string;step_key:string;kind:string;status:string;input_ref:string;output_ref:string|null;checkpoint_ref:string|null};
 const hash=(s:string)=>createHash("sha256").update(s,"utf8").digest("hex");
 export const cognitiveMissionEnabled=(env:Record<string,string|undefined>=process.env)=>env.AION_COGNITIVE_MISSIONS_ENABLED==="1";
@@ -47,8 +47,8 @@ async function savePlan(db:AuthClient,h:Head,version:number,previous:string|null
 }
 export async function createCognitiveMission(pool:AuthPool,userId:string,raw:unknown){
   const data=freeMissionRequest.parse(raw),fingerprint=hash(JSON.stringify(data)),route="COGNITIVE_MISSION_V1";
-  const {clientRequestId,title,objective,criteria,approve,maxRevisions,deadlineAt,priority,tools}=data;
-  const legacyFingerprint=deadlineAt===undefined?hash(JSON.stringify({clientRequestId,title,objective,criteria,approve,maxRevisions:maxRevisions??1,priority,tools})):null;
+  const {clientRequestId,projectId,title,objective,criteria,approve,maxRevisions,deadlineAt,priority,tools}=data;
+  const legacyFingerprint=deadlineAt===undefined&&projectId===undefined?hash(JSON.stringify({clientRequestId,title,objective,criteria,approve,maxRevisions:maxRevisions??1,priority,tools})):null;
   return tx(pool,async db=>{
     const {rows:[owner]}=await db.query("SELECT u.id FROM users u JOIN system_controls c ON c.user_id=u.id AND c.dispatch_enabled WHERE u.id=$1 AND u.status='ACTIVE' FOR SHARE OF u,c",[userId]);
     if(!owner)return null;
@@ -57,9 +57,15 @@ export async function createCognitiveMission(pool:AuthPool,userId:string,raw:unk
     if(!c)throw Error("MISSION_CONVERSATION_MISSING");
     const {rows:[prior]}=await db.query<{payload_hash:string;response_ref:string}>("SELECT payload_hash,response_ref FROM api_idempotency WHERE user_id=$1 AND route_key=$2 AND request_id=$3",[userId,route,data.clientRequestId]);
     if(prior)return (prior.payload_hash===fingerprint||prior.payload_hash===legacyFingerprint)?prior.response_ref:null;
+    if(projectId){
+      // A project mission binds to one owned, ACTIVE project (same admission
+      // discipline as project chat). Anything else is refused, never widened.
+      const {rows:[project]}=await db.query("SELECT id FROM projects WHERE user_id=$1 AND id=$2 AND status='ACTIVE' FOR SHARE",[userId,projectId]);
+      if(!project)return null;
+    }
     const id=randomUUID(),settings={criteria:data.criteria,...(data.maxRevisions===undefined?{}:{maxRevisions:data.maxRevisions}),dynamicTools:true,revision:0,...(data.tools?{tools:data.tools}:{})};
-    await db.query("INSERT INTO tasks(id,user_id,conversation_id,kind,title,objective,acceptance,authorized_scope,status,priority,active_plan_version,eligible_wait_since,deadline_at) VALUES($1,$2,$3,'MISSION',$4,$5,$6::jsonb,$7::jsonb,'QUEUED',$8,1,clock_timestamp(),$9)",[id,userId,c.id,data.title,data.objective,JSON.stringify(settings),scope,data.priority,data.deadlineAt??null]);
-    const h:Head={id,user_id:userId,conversation_id:c.id,objective:data.objective,acceptance:settings,active_plan_version:1,version:1,fence:0,priority:data.priority,status:"QUEUED",cancel_requested_at:null,pause_requested_at:null};
+    await db.query("INSERT INTO tasks(id,user_id,conversation_id,kind,title,objective,acceptance,authorized_scope,status,priority,active_plan_version,eligible_wait_since,deadline_at,project_id) VALUES($1,$2,$3,'MISSION',$4,$5,$6::jsonb,$7::jsonb,'QUEUED',$8,1,clock_timestamp(),$9,$10)",[id,userId,c.id,data.title,data.objective,JSON.stringify(settings),scope,data.priority,data.deadlineAt??null,projectId??null]);
+    const h:Head={id,user_id:userId,conversation_id:c.id,project_id:projectId??null,objective:data.objective,acceptance:settings,active_plan_version:1,version:1,fence:0,priority:data.priority,status:"QUEUED",cancel_requested_at:null,pause_requested_at:null};
     await savePlan(db,h,1,null,[{key:"plan",kind:"COGNITIVE",dependsOn:[],instruction:"Return only JSON {\"steps\":[{\"key\":\"work_example\",\"instruction\":\"specific cognitive work\",\"dependsOn\":[]}]}. Plan the objective into a dependency DAG of feasible text/analysis steps. Use work_ keys, no external actions, no claims of execution. Do not include synthesis or verification; runtime adds those. Return a complete JSON page within one response. Set hasMore to true if another planning page is needed; otherwise false. "+plannerToolPrompt(data.tools??[])}],new Map(),"OWNER_APPROVED");
     await db.query("INSERT INTO api_idempotency(user_id,route_key,request_id,payload_hash,status,response_ref) VALUES($1,$2,$3,$4,'COMPLETE',$5)",[userId,route,data.clientRequestId,fingerprint,id]);
     await event(db,userId,id,null,"QUEUED","OWNER_APPROVED",null);
@@ -68,7 +74,7 @@ export async function createCognitiveMission(pool:AuthPool,userId:string,raw:unk
 }
 function key(version:number,s:Step){const prefix="v"+version+"_";if(!s.step_key.startsWith(prefix))throw Error("MISSION_STEP_SCOPE");return s.step_key.slice(prefix.length);}
 async function childText(db:AuthClient,h:Head,childId:string,messageId:string){
-  const {rows:[proof]}=await db.query("SELECT m.id FROM tasks t JOIN messages m ON m.user_id=t.user_id AND m.id::text=t.result_ref AND m.conversation_id=t.conversation_id AND m.reply_to_id=t.source_message_id WHERE t.user_id=$1 AND t.id=$2 AND t.root_task_id=$3 AND t.parent_task_id=$3 AND t.kind='CHAT' AND t.status='COMPLETED' AND m.id=$4 AND m.project_id IS NULL AND m.role='ASSISTANT' AND m.status='COMPLETE' AND NOT EXISTS(SELECT 1 FROM operations o WHERE o.user_id=t.user_id AND o.task_id=t.id AND o.status<>'CONFIRMED') AND EXISTS(SELECT 1 FROM inbox_receipts i WHERE i.user_id=t.user_id AND i.event_key='CHAT_RESULT:'||t.id::text AND i.result_ref=m.id::text)",[h.user_id,childId,h.id,messageId]);
+  const {rows:[proof]}=await db.query("SELECT m.id FROM tasks t JOIN messages m ON m.user_id=t.user_id AND m.id::text=t.result_ref AND m.conversation_id=t.conversation_id AND m.reply_to_id=t.source_message_id WHERE t.user_id=$1 AND t.id=$2 AND t.root_task_id=$3 AND t.parent_task_id=$3 AND t.kind='CHAT' AND t.status='COMPLETED' AND m.id=$4 AND m.project_id IS NOT DISTINCT FROM $5::uuid AND m.role='ASSISTANT' AND m.status='COMPLETE' AND NOT EXISTS(SELECT 1 FROM operations o WHERE o.user_id=t.user_id AND o.task_id=t.id AND o.status<>'CONFIRMED') AND EXISTS(SELECT 1 FROM inbox_receipts i WHERE i.user_id=t.user_id AND i.event_key='CHAT_RESULT:'||t.id::text AND i.result_ref=m.id::text)",[h.user_id,childId,h.id,messageId,h.project_id]);
   if(!proof)throw Error("MISSION_CHILD_PROOF_MISSING");
   const {rows}=await db.query<{segment_no:number;content_text:string|null;sha256:string}>("SELECT segment_no,content_text,sha256 FROM message_segments WHERE user_id=$1 AND message_id=$2 ORDER BY segment_no LIMIT 257",[h.user_id,messageId]);
   if(!rows.length||rows.length>256||rows.some((r,i)=>r.segment_no!==i+1||r.content_text===null||hash(r.content_text)!==r.sha256))throw Error("MISSION_CHILD_INTEGRITY");
@@ -90,10 +96,10 @@ function jsonOnly(s:string){return JSON.parse(s.trim()) as unknown;}
 async function enqueueChild(db:AuthClient,h:Head,s:Step,prompt:string){
   if(Buffer.byteLength(prompt,"utf8")>STEP_CONTEXT_BUDGET_BYTES)throw Error("MISSION_CONTEXT_LIMIT");
   const child=randomUUID(),clientMessageId=randomUUID(),fingerprint=hash(prompt);
-  const {rows:[m]}=await db.query<{id:string;seq:number}>("INSERT INTO messages(user_id,conversation_id,client_message_id,role,content_text,status,seq) SELECT $1,$2,$3,'USER',$4,'RECEIVED',COALESCE(MAX(seq),0)+1 FROM messages WHERE user_id=$1 AND conversation_id=$2 RETURNING id,seq",[h.user_id,h.conversation_id,clientMessageId,prompt]);
+  const {rows:[m]}=await db.query<{id:string;seq:number}>("INSERT INTO messages(user_id,conversation_id,client_message_id,role,content_text,project_id,status,seq) SELECT $1,$2,$3,'USER',$4,$5,'RECEIVED',COALESCE(MAX(seq),0)+1 FROM messages WHERE user_id=$1 AND conversation_id=$2 RETURNING id,seq",[h.user_id,h.conversation_id,clientMessageId,prompt,h.project_id]);
   if(!m)throw Error("MISSION_SOURCE_MISSING");
   const acceptance={schemaVersion:1,conversationId:h.conversation_id,throughSeq:m.seq,historyBeforeSeq:1,missionStepId:s.id};
-  await db.query("INSERT INTO tasks(id,user_id,conversation_id,parent_task_id,root_task_id,kind,title,objective,acceptance,authorized_scope,status,priority,source_message_id,request_hash) VALUES($1,$2,$3,$4,$4,'CHAT','Cognitive mission step','Answer approved mission step',$5::jsonb,$6::jsonb,'QUEUED',$7,$8,$9)",[child,h.user_id,h.conversation_id,h.id,JSON.stringify(acceptance),JSON.stringify({kind:"COGNITIVE_MISSION_STEP_V1",missionId:h.id,stepId:s.id}),h.priority,m.id,fingerprint]);
+  await db.query("INSERT INTO tasks(id,user_id,conversation_id,parent_task_id,root_task_id,kind,title,objective,acceptance,authorized_scope,status,priority,source_message_id,request_hash,project_id) VALUES($1,$2,$3,$4,$4,'CHAT','Cognitive mission step','Answer approved mission step',$5::jsonb,$6::jsonb,'QUEUED',$7,$8,$9,$10)",[child,h.user_id,h.conversation_id,h.id,JSON.stringify(acceptance),JSON.stringify({kind:"COGNITIVE_MISSION_STEP_V1",missionId:h.id,stepId:s.id}),h.priority,m.id,fingerprint,h.project_id]);
   await db.query("UPDATE steps SET status='RUNNING',input_ref=$3,version=version+1 WHERE user_id=$1 AND id=$2 AND status='READY'",[h.user_id,s.id,JSON.stringify({...inputSchema.parse(JSON.parse(s.input_ref)),childId:child})]);
   await db.query("INSERT INTO outbox(user_id,event_type,aggregate_id,event_key,payload) VALUES($1,'CHAT_ACCEPTED',$2,$3,$4::jsonb)",[h.user_id,child,"CHAT_ACCEPTED:"+child,JSON.stringify({taskId:child,messageId:m.id,conversationId:h.conversation_id,seq:m.seq,status:"QUEUED"})]);
   await appendConversationEvent(db,{userId:h.user_id,conversationId:h.conversation_id,eventType:"MESSAGE_RECEIVED",entityId:m.id,entityVersion:1});
@@ -105,7 +111,7 @@ export async function advanceCognitiveMission(pool:AuthPool,ownerSub:string,task
     if(!owner)return false;
     const {rows:[candidate]}=await db.query<{conversation_id:string}>("SELECT conversation_id FROM tasks WHERE user_id=$1 AND id=$2 AND kind='MISSION' AND authorized_scope=$3::jsonb AND status='QUEUED'",[owner.id,taskId,scope]);
     if(!candidate||!await lockConversation(db,owner.id,candidate.conversation_id))return false;
-    const {rows:[h]}=await db.query<Head>("SELECT id,user_id,conversation_id,objective,acceptance,active_plan_version,version,fence,priority,status,deadline_at,cancel_requested_at,pause_requested_at FROM tasks WHERE user_id=$1 AND id=$2 AND kind='MISSION' AND authorized_scope=$3::jsonb AND status='QUEUED' AND project_id IS NULL AND cancel_requested_at IS NULL AND pause_requested_at IS NULL FOR UPDATE",[owner.id,taskId,scope]);
+    const {rows:[h]}=await db.query<Head>("SELECT id,user_id,conversation_id,project_id,objective,acceptance,active_plan_version,version,fence,priority,status,deadline_at,cancel_requested_at,pause_requested_at FROM tasks WHERE user_id=$1 AND id=$2 AND kind='MISSION' AND authorized_scope=$3::jsonb AND status='QUEUED' AND cancel_requested_at IS NULL AND pause_requested_at IS NULL FOR UPDATE",[owner.id,taskId,scope]);
     if(!h)return false;
     const settings=missionSettings.parse(h.acceptance),version=h.active_plan_version;
     const {rows:[p]}=await db.query<{id:string;planned_steps:unknown}>("SELECT id,planned_steps FROM plan_versions WHERE user_id=$1 AND task_id=$2 AND version_no=$3",[h.user_id,h.id,version]);

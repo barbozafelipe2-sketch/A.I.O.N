@@ -37,7 +37,12 @@ export class ChatOutbox{
     AND ms.status='RUNNING' AND t.authorized_scope=jsonb_build_object('kind','COGNITIVE_MISSION_STEP_V1','missionId',parent.id::text,'stepId',ms.id::text)
     AND ms.input_ref::jsonb->>'childId'=t.id::text)))
             AND (t.project_id IS NULL OR ($2::boolean AND t.authorized_scope=jsonb_build_object('kind','AION_PROJECT_CHAT_V1','projectId',t.project_id::text)
-              AND EXISTS(SELECT 1 FROM projects p WHERE p.user_id=t.user_id AND p.id=t.project_id AND p.status='ACTIVE')))
+              AND EXISTS(SELECT 1 FROM projects p WHERE p.user_id=t.user_id AND p.id=t.project_id AND p.status='ACTIVE'))
+              OR ($2::boolean AND $3::boolean AND t.root_task_id IS NOT NULL AND EXISTS(
+  SELECT 1 FROM tasks parent WHERE parent.user_id=t.user_id AND parent.id=t.root_task_id AND parent.kind='MISSION'
+    AND parent.project_id IS NOT DISTINCT FROM t.project_id
+    AND parent.authorized_scope='{"objectiveExecutor":"COGNITIVE_MISSION_V1","effect":"NONE"}'::jsonb
+    AND EXISTS(SELECT 1 FROM projects p WHERE p.user_id=t.user_id AND p.id=t.project_id AND p.status='ACTIVE'))))
             AND t.version=CASE WHEN o.event_type='CHAT_ACCEPTED' THEN 1 ELSE (o.payload->>'expectedVersion')::int END
             AND t.cancel_requested_at IS NULL AND t.pause_requested_at IS NULL
             ${selectedTaskId===undefined?"":"AND t.id=$4"}

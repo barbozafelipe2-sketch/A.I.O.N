@@ -84,7 +84,11 @@ export class ChatExecutor{
     AND ms.status='RUNNING' AND t.authorized_scope=jsonb_build_object('kind','COGNITIVE_MISSION_STEP_V1','missionId',parent.id::text,'stepId',ms.id::text)
     AND ms.input_ref::jsonb->>'childId'=t.id::text)))
           AND (t.project_id IS NULL OR (t.authorized_scope=jsonb_build_object('kind','AION_PROJECT_CHAT_V1','projectId',t.project_id::text)
-            AND EXISTS(SELECT 1 FROM projects p WHERE p.user_id=t.user_id AND p.id=t.project_id AND p.status='ACTIVE'))) AND u.status='ACTIVE' AND m.role='USER' AND (m.content_text IS NOT NULL OR m.content_ref IS NOT NULL)
+            AND EXISTS(SELECT 1 FROM projects p WHERE p.user_id=t.user_id AND p.id=t.project_id AND p.status='ACTIVE'))
+            OR (t.root_task_id IS NOT NULL AND EXISTS(SELECT 1 FROM tasks parent WHERE parent.user_id=t.user_id AND parent.id=t.root_task_id
+              AND parent.kind='MISSION' AND parent.project_id IS NOT DISTINCT FROM t.project_id
+              AND parent.authorized_scope='{"objectiveExecutor":"COGNITIVE_MISSION_V1","effect":"NONE"}'::jsonb
+              AND EXISTS(SELECT 1 FROM projects p WHERE p.user_id=t.user_id AND p.id=t.project_id AND p.status='ACTIVE')))) AND u.status='ACTIVE' AND m.role='USER' AND (m.content_text IS NOT NULL OR m.content_ref IS NOT NULL)
           AND t.available_at<=clock_timestamp() AND o.available_at<=clock_timestamp()
           AND t.pause_requested_at IS NULL AND t.cancel_requested_at IS NULL
           AND o.event_type IN ('CHAT_ACCEPTED','CHAT_WAKE')

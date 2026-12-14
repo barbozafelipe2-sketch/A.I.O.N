@@ -102,11 +102,11 @@ async function claim(pool:AuthPool,user:string,wake:MissionToolWake){
   return tx(pool,async db=>{
     const {rows:[control]}=await db.query<{control_epoch:number}>("SELECT c.control_epoch FROM system_controls c JOIN users u ON u.id=c.user_id AND u.status='ACTIVE' WHERE c.user_id=$1 AND c.dispatch_enabled FOR UPDATE OF c",[user]);
     if(!control)return null;
-    const {rows:[row]}=await db.query<{id:string;step_id:string;plan_id:string;input_ref:string}>(`
-      SELECT t.id,s.id AS step_id,p.id AS plan_id,s.input_ref FROM tasks t
+    const {rows:[row]}=await db.query<{id:string;project_id:string|null;step_id:string;plan_id:string;input_ref:string}>(`
+      SELECT t.id,t.project_id,s.id AS step_id,p.id AS plan_id,s.input_ref FROM tasks t
       JOIN plan_versions p ON p.user_id=t.user_id AND p.task_id=t.id AND p.version_no=t.active_plan_version
       JOIN steps s ON s.user_id=t.user_id AND s.task_id=t.id AND s.plan_version_id=p.id
-      WHERE t.user_id=$1 AND t.id=$2 AND t.kind='MISSION' AND t.project_id IS NULL AND t.authorized_scope=$3::jsonb
+      WHERE t.user_id=$1 AND t.id=$2 AND t.kind='MISSION' AND (t.project_id IS NULL OR EXISTS(SELECT 1 FROM projects p WHERE p.user_id=t.user_id AND p.id=t.project_id AND p.status='ACTIVE')) AND t.authorized_scope=$3::jsonb
         AND t.status='QUEUED' AND t.lease_owner IS NULL AND t.cancel_requested_at IS NULL AND t.pause_requested_at IS NULL
         AND s.kind='TOOL' AND s.status='WAITING' AND s.id=$4 AND s.input_ref::jsonb->'prepared'->>'operationId'=$5
         AND NOT EXISTS(SELECT 1 FROM step_dependencies d JOIN steps dep ON dep.user_id=d.user_id AND dep.id=d.depends_on_step_id WHERE d.user_id=t.user_id AND d.step_id=s.id AND dep.status<>'DONE')
@@ -114,6 +114,15 @@ async function claim(pool:AuthPool,user:string,wake:MissionToolWake){
     `,[user,task,scope,wake.stepId,wake.operationId]);
     if(!row)return null;
     const p=prepared(row.input_ref);
+    if(row.project_id&&p.spec.kind==="artifact"){
+      // The F07 artifact pipeline is main-scope only today (its task gate and
+      // artifact lookup pin project_id IS NULL, and produced artifacts carry
+      // no project). Fail closed with an explicit reason instead of stalling
+      // the mission or producing an artifact outside the project.
+      await db.query("UPDATE tasks SET status='BLOCKED',reason_code='MISSION_PROJECT_ARTIFACT_UNSUPPORTED',version=version+1 WHERE user_id=$1 AND id=$2",[user,task]);
+      await event(db,user,task,"QUEUED","BLOCKED","MISSION_PROJECT_ARTIFACT_UNSUPPORTED",p.operationId);
+      return null;
+    }
     if(p.spec.kind==="runner"){
       await db.query("UPDATE tasks SET status='BLOCKED',reason_code=$3,version=version+1 WHERE user_id=$1 AND id=$2",[user,task,netlifyRunnerUnavailable]);
       await event(db,user,task,"QUEUED","BLOCKED",netlifyRunnerUnavailable,p.operationId);

@@ -43,8 +43,8 @@ it("checks the persisted mission-tool approval before journaling, reserving or r
   const query = vi.fn(async (sql: string, params?: unknown[]) => {
     if (["BEGIN", "COMMIT", "ROLLBACK"].includes(sql)) return { rows: [] };
     if (sql.includes("SELECT c.control_epoch")) return { rows: [{ control_epoch: 1 }] };
-    if (sql.includes("SELECT t.id,s.id AS step_id")) return { rows: [{
-      id: wake.taskId, step_id: wake.stepId,
+    if (sql.includes("SELECT t.id,t.project_id,s.id AS step_id")) return { rows: [{
+      id: wake.taskId, project_id: null, step_id: wake.stepId,
       input_ref: JSON.stringify({ instruction: "Save fixture", tool: spec, prepared: { ...prepared, approval } }),
     }] };
     if (sql.includes("SELECT a.id FROM approvals")) {

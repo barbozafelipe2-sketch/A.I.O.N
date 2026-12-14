@@ -19,6 +19,7 @@ const canonicalInstant=z.string().refine(value=>{
 },"Expected a canonical UTC instant");
 const createRequest=z.object({
   clientRequestId:z.string().uuid(),
+  projectId:z.string().uuid().optional(),
   title:z.string().trim().min(1).max(200),
   objective:z.string().trim().min(1).max(2000),
   acceptance:z.array(z.string().trim().min(1).max(500)).min(1).max(32),
@@ -111,13 +112,19 @@ export async function createObjectiveMission(pool:AuthPool,user:string,raw:unkno
         [execution.conversationId,user]);
       if(!conversation)return null;
     }
+    if(data.projectId){
+      const {rows:[project]}=await db.query(
+        "SELECT id FROM projects WHERE user_id=$1 AND id=$2 AND status='ACTIVE' FOR SHARE",
+        [user,data.projectId]);
+      if(!project)return null;
+    }
     const task=randomUUID();
     if(!await admit(db,user,"MISSION_OBJECTIVE_V1",data.clientRequestId,identity,task))
       return priorRef(db,user,"MISSION_OBJECTIVE_V1",data.clientRequestId,identity);
-    await db.query(`INSERT INTO tasks(id,user_id,kind,title,objective,acceptance,authorized_scope,status,priority,deadline_at,active_plan_version,eligible_wait_since,conversation_id)
-      VALUES($1,$2,'MISSION',$3,$4,$5,$8::jsonb,'QUEUED',$6,$7,1,now(),$9)`,
+    await db.query(`INSERT INTO tasks(id,user_id,kind,title,objective,acceptance,authorized_scope,status,priority,deadline_at,active_plan_version,eligible_wait_since,conversation_id,project_id)
+      VALUES($1,$2,'MISSION',$3,$4,$5,$8::jsonb,'QUEUED',$6,$7,1,now(),$9,$10)`,
       [task,user,data.title,data.objective,JSON.stringify(data.acceptance),data.priority??3,data.deadlineAt??null,
-        JSON.stringify(registration?.scope??{}),execution?.conversationId??null]);
+        JSON.stringify(registration?.scope??{}),execution?.conversationId??null,data.projectId??null]);
     await insertPlan(db,user,task,1,null,plan,
       {objective:data.objective,criteria:data.acceptance,strategy:"OBJECTIVE_PLAN",reason:"OWNER_REQUEST"},
       {keys:new Set(),refs:new Map()});
