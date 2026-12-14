@@ -25,7 +25,7 @@ vi.mock("../../src/server/http/handler.js",async original=>{
       principal:{userId:user==="owner"?fixture.owner:fixture.other},session:{id:fixture.session}}};
   }};
 });
-vi.mock("../../src/server/queue/platform-executor.js",()=>({paidExecutionEnabled:()=>true,platformExecutorConfigIssue:()=>fixture.runtimeReady?null:"ASYNC_QUEUE"}));
+vi.mock("../../src/server/queue/platform-executor.js",()=>({paidExecutionEnabled:()=>true,ownerChatPilotEnabled:()=>false,platformExecutorConfigIssue:()=>fixture.runtimeReady?null:"ASYNC_QUEUE"}));
 vi.mock("../../src/server/queue/hosted-queue.js",()=>({publishHostedQueue:async()=>{fixture.wakes++;}}));
 
 function input(user:string|null,method:string,path:string,body?:object,withCsrf=true){
