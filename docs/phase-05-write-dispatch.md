@@ -26,9 +26,8 @@ credenciais reais nesta rodada).
 - **Escopos OAuth** (`integrations/workspace/oauth.ts`): os grants de
   gmail/calendar passam a pedir também `gmail.send` e `calendar.events`
   (leitura + escrita no mesmo consentimento). A checagem de escopo no
-  refresh virou conjunto exato por escopo. Grant antigo (só leitura) falha
-  fechado com `WRONG_SCOPE` — o dono reconecta e consente o conjunto novo;
-  não há upgrade silencioso de escopo.
+  refresh virou conjunto exato por escopo. Grant antigo (só leitura) continua válido para leitura e falha fechado
+  com `WRONG_SCOPE` se requisitado para escrita. Não há upgrade silencioso.
 - Drive/Docs/Sheets já tinham recibo verificável (hosted-write, rodada
   anterior) — nada mudou ali.
 
@@ -52,8 +51,7 @@ credenciais reais nesta rodada).
 
 ## Pendências (dono / hospedado)
 
-1. Reconectar os grants de Gmail/Calendar para consentir os escopos de
-   escrita novos (grants antigos param de renovar: `WRONG_SCOPE`).
+1. Reconectar os grants de Gmail/Calendar somente para consentir a escrita; os grants antigos ainda atendem leituras.
 2. Definir `AION_GITHUB_WRITE_ALLOWLIST` no ambiente hospedado.
 3. Homologação hospedada dos adaptadores segue pendente (flags
    `AION_IMAGE_HOMOLOGATED`, `AION_DRIVE_DELIVERY_HOMOLOGATED` etc.) —

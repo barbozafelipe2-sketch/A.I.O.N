@@ -3,7 +3,7 @@ import {describe,expect,it} from "vitest";
 import {buildSendMessageRequest,sendGmailMessage} from "../../src/server/integrations/workspace/gmail.js";
 import {createCalendarEvent} from "../../src/server/integrations/workspace/calendar.js";
 import {createGitHubIssue,parseGitHubWriteAllowlist,githubWriteAllowed,GitHubIntegrationError} from "../../src/server/integrations/github/github.js";
-import {scopes} from "../../src/server/integrations/workspace/oauth.js";
+import {exactWorkspaceScopes,scopes,workspaceRefreshScope} from "../../src/server/integrations/workspace/oauth.js";
 import {verifyImageBytes} from "../../src/server/artifacts/delivery.js";
 import type {ArtifactManifestEntry} from "../../src/server/artifacts/manifest.js";
 
@@ -73,6 +73,21 @@ describe("OAuth write scopes (AION-004)",()=>{
     expect(scopes.calendar).toContain("https://www.googleapis.com/auth/calendar.events");
     expect(scopes.calendar).toContain("https://www.googleapis.com/auth/calendar.readonly");
     expect(scopes.drive).toBe("https://www.googleapis.com/auth/drive.file");
+  });
+});
+
+describe("Workspace token refresh and legacy consent",()=>{
+  it.each(["gmail","calendar"] as const)("preserves a %s read-only grant without authorizing a write",service=>{
+    const full=scopes[service],legacy=full.split(" ")[0]!;
+    expect(workspaceRefreshScope(service,["openid",legacy],"read")).toBe(legacy);
+    expect(()=>workspaceRefreshScope(service,["openid",legacy],"write")).toThrow("WRONG_SCOPE");
+    expect(workspaceRefreshScope(service,full.split(" "),"write")).toBe(full);
+    expect(exactWorkspaceScopes(legacy,"openid "+full)).toBe(false);
+  });
+  it("rejects an unknown scope or malformed stored approval",()=>{
+    expect(()=>workspaceRefreshScope("drive",[scopes.drive,"unapproved"],"read")).toThrow("WRONG_SCOPE");
+    expect(()=>workspaceRefreshScope("gmail",scopes.gmail,"read")).toThrow("WRONG_SCOPE");
+    expect(exactWorkspaceScopes(scopes.drive,"openid "+scopes.drive)).toBe(true);
   });
 });
 

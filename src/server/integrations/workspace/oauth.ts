@@ -9,12 +9,8 @@ export const services=z.enum(["drive","docs","sheets"]);
 export type Service=z.infer<typeof services>;
 export const oauthServices=z.enum(["drive","docs","sheets","gmail","calendar","contacts"]);
 export type OAuthService=z.infer<typeof oauthServices>;
-// AION-004: gmail/calendar grants carry the write scopes alongside the read
-// scopes (gmail.send, calendar.events) so the send/create dispatch layer can
-// run on the same credential foundation. A grant issued before this change
-// holds only the read scope and fails the exact-set check in token() below
-// (WRONG_SCOPE) — the owner reconnects and consents to the wider set; there
-// is no silent scope upgrade.
+// Combined scopes require explicit consent. Previously authorized read-only
+// Gmail and Calendar grants remain usable for reads, not writes.
 export const scopes:Record<OAuthService,string>={
   drive:"https://www.googleapis.com/auth/drive.file",
   docs:"https://www.googleapis.com/auth/drive.file",
@@ -23,6 +19,20 @@ export const scopes:Record<OAuthService,string>={
   calendar:"https://www.googleapis.com/auth/calendar.readonly https://www.googleapis.com/auth/calendar.events",
   contacts:"https://www.googleapis.com/auth/contacts.readonly",
 };
+export function exactWorkspaceScopes(required:string,granted:string){
+  const expected=new Set(required.split(/\s+/).filter(Boolean)),actual=new Set(granted.split(/\s+/).filter(Boolean));
+  actual.delete("openid");
+  return expected.size===actual.size&&[...expected].every(scope=>actual.has(scope));
+}
+export function workspaceRefreshScope(service:OAuthService,stored:unknown,usage:"read"|"write"){
+  const parsed=z.array(z.string().min(1)).safeParse(stored);
+  if(!parsed.success||parsed.data.some(s=>/\s/.test(s)))throw Error("WRONG_SCOPE");
+  const granted=parsed.data.join(" "),full=scopes[service];
+  if(exactWorkspaceScopes(full,granted))return full;
+  const legacy=service==="gmail"||service==="calendar"?full.split(" ")[0]:undefined;
+  if(usage==="read"&&legacy&&exactWorkspaceScopes(legacy,granted))return legacy;
+  throw Error("WRONG_SCOPE");
+}
 export const path="/api/v1/workspace";
 export function settings(service:OAuthService,origin:string,raw?:string){
   const env=process.env,prefix="AION_"+service.toUpperCase();
@@ -56,17 +66,13 @@ export function grant(pool:AuthPool,user:string,sub:string,session:string,secret
       scope:"openid "+scope,response_type:"code",access_type:"offline",prompt:"consent",
       code_challenge:pair.challenge,code_challenge_method:"S256"});
   }
-  async function token(fields:Record<string,string>){
+  async function token(fields:Record<string,string>,expected=scope){
     const res=await fetch("https://oauth2.googleapis.com/token",{method:"POST",redirect:"error",
       signal:AbortSignal.timeout(9000),body:new URLSearchParams({client_id,client_secret,...fields})});
     if(!res.ok)throw Error("RECONNECT");
     const t=z.object({access_token:z.string().min(1),refresh_token:z.string().min(1).optional(),
       id_token:z.string().optional(),scope:z.string().optional()}).parse(await res.json());
-    if(t.scope){
-      const required=scope.split(" "),granted=t.scope.split(" ");
-      if(required.some(s=>!granted.includes(s))||granted.some(s=>s!=="openid"&&!required.includes(s)))
-        throw Error("WRONG_SCOPE");
-    }
+    if(t.scope!==undefined&&!exactWorkspaceScopes(expected,t.scope))throw Error("WRONG_SCOPE");
     return t;
   }
   async function finish(state:string,code:string){
@@ -85,18 +91,19 @@ export function grant(pool:AuthPool,user:string,sub:string,session:string,secret
       revoked_at=NULL,expires_at=NULL,updated_at=now()`,[...params,JSON.stringify(["openid",...scope.split(" ")]),data.toString("base64"),version]);
   }
   async function credential(){
-    const {rows:[row]}=await pool.query<{ciphertext:string;key_version:string}>(
-      "SELECT ciphertext,key_version FROM oauth_credentials WHERE "+where,params);
+    const {rows:[row]}=await pool.query<{ciphertext:string;key_version:string;scope_set:unknown}>(
+      "SELECT ciphertext,key_version,scope_set FROM oauth_credentials WHERE "+where,params);
     if(!row)throw Error("RECONNECT");
     const data=Buffer.from(row.ciphertext,"base64");
     const cipher=createDecipheriv("aes-256-gcm",c.key(row.key_version),data.subarray(0,12));
     cipher.setAAD(Buffer.from(binding));
     cipher.setAuthTag(data.subarray(-16));
-    return {raw:Buffer.concat([cipher.update(data.subarray(12,-16)),cipher.final()]).toString(),stored:row.ciphertext};
+    return {raw:Buffer.concat([cipher.update(data.subarray(12,-16)),cipher.final()]).toString(),stored:row.ciphertext,scopeSet:row.scope_set};
   }
-  async function access(){
-    const {raw,stored}=await credential();
-    const result=await token({grant_type:"refresh_token",refresh_token:raw});
+  async function access(usage:"read"|"write"="read"){
+    const {raw,stored,scopeSet}=await credential();
+    const expected=workspaceRefreshScope(service,scopeSet,usage);
+    const result=await token({grant_type:"refresh_token",refresh_token:raw},expected);
     // A refresh started before a disconnect must not authorize a new read.
     const {rows}=await pool.query("SELECT 1 FROM oauth_credentials WHERE "+where+" AND ciphertext=$4",[...params,stored]);
     if(!rows.length)throw Error("RECONNECT");
