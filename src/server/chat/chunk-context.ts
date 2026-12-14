@@ -64,7 +64,7 @@ export async function prepareExecutionContext(pool:AuthPool,p:Params):Promise<Re
   }
   if(!plan){
     const direct=await buildChatContext(pool,{...p,continuationMessageId:p.resultRef});
-    if(direct.kind==="READY")return {kind:"READY",messages:direct.messages,inputRef:{...direct.manifest,historyIds:direct.historyIds,memorySources:direct.memorySources,summaryProofs:direct.summaryProofs,omitted:direct.omitted,lastSegmentNo:direct.lastSegmentNo,contextHash:direct.contextHash},contextHash:direct.contextHash,outputBudget:p.outputBudget};
+    if(direct.kind==="READY")return {kind:"READY",messages:direct.messages,inputRef:{...direct.manifest,historyIds:direct.historyIds,memorySources:direct.memorySources,summaryProofs:direct.summaryProofs,omitted:direct.omitted,lastSegmentNo:direct.lastSegmentNo,continuationSlice:direct.continuationSlice,contextHash:direct.contextHash},contextHash:direct.contextHash,outputBudget:p.outputBudget};
     if(!p.autoChunk||p.resultRef)return {kind:"BLOCKED",reason:"CONTEXT_REQUIRES_CHUNKING",inputRef:direct.manifest};
     plan=verifyManifest(direct.manifest,p.sourceId,p.contentRef);
   }
@@ -74,7 +74,7 @@ export async function prepareExecutionContext(pool:AuthPool,p:Params):Promise<Re
   if(!node||(!p.resultRef&&p.planVersion>schedule.length)||(p.resultRef&&node.kind!=="ANSWER"))throw Error("CHUNK_PLAN_VERSION_INVALID");
   const summaryLimit=Math.floor((p.maxBytes-2048)/3);
   if(summaryLimit<128)throw Error("CHUNK_BUDGET_INVALID");
-  const inputRef:{sourceHash:string;chunkNode:Node&{summaryLimit:number};chunkPlan?:Manifest;memorySources?:unknown;summaryProofs?:unknown}={...(p.planVersion===1?{chunkPlan:plan}:{}),sourceHash:plan.sha256,chunkNode:{...node,summaryLimit}};
+  const inputRef:{sourceHash:string;chunkNode:Node&{summaryLimit:number};chunkPlan?:Manifest;memorySources?:unknown;summaryProofs?:unknown;continuationSlice?:unknown}={...(p.planVersion===1?{chunkPlan:plan}:{}),sourceHash:plan.sha256,chunkNode:{...node,summaryLimit}};
   let messages:readonly Msg[],outputBudget=p.outputBudget;
   if(node.kind==="MAP"){
     const part=plan.chunks[node.first-1]!;
@@ -99,6 +99,7 @@ export async function prepareExecutionContext(pool:AuthPool,p:Params):Promise<Re
     if(answer.kind!=="READY")return {kind:"BLOCKED",reason:"CHUNK_CONSOLIDATION_CONTEXT_LIMIT",inputRef};
     if(answer.memorySources.length)inputRef.memorySources=answer.memorySources;
     if(answer.summaryProofs.length)inputRef.summaryProofs=answer.summaryProofs;
+    if(answer.continuationSlice)inputRef.continuationSlice=answer.continuationSlice;
     messages=[{role:"SYSTEM",text:"AION ANSWER. The current user message is a derived digest of all verified original chunks, not the verbatim request. Answer the extracted objective, retain uncertainty and explain gaps rather than claiming perfect recall. Original source remains available."},...answer.messages];
   }
   if(node.kind!=="ANSWER")outputBudget=Math.min(p.outputBudget,Math.max(1,Math.floor(summaryLimit/6)));

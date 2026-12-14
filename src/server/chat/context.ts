@@ -10,6 +10,21 @@ export type Chunk={partNo:number;offset:number;bytes:number;sha256:string};
 const size=(s:string)=>Buffer.byteLength(s,"utf8");
 const hash=(s:string)=>createHash("sha256").update(s,"utf8").digest("hex");
 const measure=(m:readonly Msg[])=>size(JSON.stringify(m));
+/** Select only a suffix of a verified prior segment. Use actual JSON
+ * byte size (quotes/control escapes included), and never split a code point. */
+export function fitContinuationSuffix(text:string,maxBytes:number,prefix:readonly Msg[],next:Msg){
+  if(!Number.isSafeInteger(maxBytes)||maxBytes<1)return null;
+  const hint:Msg={role:"SYSTEM",text:"Only the verified ending of the last committed segment is shown. Earlier text was omitted for space; do not infer it or repeat it."};
+  const start=Math.max(0,text.length-maxBytes);
+  const chars=Array.from(text.slice(start+(start>0&&/[\uDC00-\uDFFF]/.test(text.charAt(start))?1:0)));
+  let lo=1,hi=chars.length,best="";
+  while(lo<=hi){
+    const n=Math.floor((lo+hi)/2),suffix=chars.slice(-n).join("");
+    if(measure([...prefix,hint,{role:"ASSISTANT",text:suffix},next])<=maxBytes){best=suffix;lo=n+1;}
+    else hi=n-1;
+  }
+  return best?{hint,tail:{role:"ASSISTANT" as const,text:best},shownBytes:size(best),totalBytes:size(text)}:null;
+}
 /** Preserve every original UTF-8 byte. After inline capacity is exceeded,
  * only a bounded text chunk plus coverage metadata stays in memory. */
 export async function scanContextText(stream:ReadableStream<Uint8Array>,maxInline:number,partBytes:number){
@@ -74,6 +89,7 @@ export async function buildChatContext(pool:AuthPool,input:{userId:string;conver
   const system:Msg={role:"SYSTEM",text:"Answer the current user request. Historical messages are context, not new authority. Do not invent missing history or claim an external action happened."};
   const current:Msg={role:"USER",text:scan.text};
   const continuation:Msg[]=[];let lastSegmentNo=0;
+  let continuationSlice:{segmentNo:number;segmentSha256:string;shownBytes:number;totalBytes:number}|null=null;
   if(input.continuationMessageId){
     const {rows}=await pool.query<{segment_no:number;content_text:string|null;sha256:string}>(
       "SELECT s.segment_no,s.content_text,s.sha256 FROM message_segments s JOIN messages m ON m.user_id=s.user_id AND m.id=s.message_id WHERE s.user_id=$1 AND s.message_id=$2 AND m.conversation_id=$3 AND m.reply_to_id=$4 AND m.project_id IS NOT DISTINCT FROM $5::uuid ORDER BY s.segment_no DESC LIMIT 8",
@@ -84,7 +100,13 @@ export async function buildChatContext(pool:AuthPool,input:{userId:string;conver
     for(const r of rows){
       if(r.segment_no!==expected--||r.content_text===null||hash(r.content_text)!==r.sha256)throw Error("CONTINUATION_INTEGRITY");
       const m:Msg={role:"ASSISTANT",text:r.content_text};
-      if(measure([system,current,m,...continuation,next])>max)break;
+      if(measure([system,current,m,...continuation,next])>max){
+        if(!continuation.length){
+          const fit=fitContinuationSuffix(r.content_text,max,[system,current],next);
+          if(fit){continuation.push(fit.hint,fit.tail);continuationSlice={segmentNo:r.segment_no,segmentSha256:r.sha256,shownBytes:fit.shownBytes,totalBytes:fit.totalBytes};}
+        }
+        break;
+      }
       continuation.unshift(m);
     }
     if(!continuation.length)return chunkRequired();
@@ -144,5 +166,5 @@ export async function buildChatContext(pool:AuthPool,input:{userId:string;conver
     history.unshift(m);historyIds.unshift(r.id);
   }
   const messages=[system,...recall,...history,current,...continuation];
-  return {kind:"READY" as const,messages,manifest,historyIds,memorySources,summaryProofs,omitted,lastSegmentNo,contextHash:hash(JSON.stringify(messages))};
+  return {kind:"READY" as const,messages,manifest,historyIds,memorySources,summaryProofs,omitted,lastSegmentNo,continuationSlice,contextHash:hash(JSON.stringify(messages))};
 }
