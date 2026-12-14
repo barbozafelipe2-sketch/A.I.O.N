@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { AuthPool, AuthClient } from "../auth/identity.js";
 import { netlifyPrivateObjects, privateObjectKey } from "../storage/private-object-store.js";
 import { codec, fileLimit } from "../files/codec.js";
+import { sniffMime } from "../files/mime-sniff.js";
 import { ARTIFACT_MIME, verifyArtifactBytes, projectArtifactManifest, type ArtifactManifestEntry } from "./manifest.js";
 import { generateCsvArtifact, generateJsonArtifact } from "./text-generation.js";
 import { planProduction, type ProductionReceipt, type ProductionStep } from "./production-plan.js";
@@ -39,7 +40,21 @@ async function render(input:Input){
   return result.bytes;
 }
 
+/** Image verification (Bloco 4/7, AION-006): the document codec has no
+ * image kinds, so png/jpeg entries verify by magic-byte family plus the
+ * manifest size/hash binding. The sniffed family must equal the declared
+ * kind — a renamed file of another family never verifies. Returns no text
+ * projection; images have none. */
+export function verifyImageBytes(entry:ArtifactManifestEntry,bytes:Uint8Array){
+  if(entry.kind!=="png"&&entry.kind!=="jpeg")throw Error("INTEGRITY");
+  const sniffed=sniffMime(bytes);
+  if(sniffed.kind!==entry.kind||sniffed.mime!==ARTIFACT_MIME[entry.kind])throw Error("INTEGRITY");
+  if(!verifyArtifactBytes(entry,bytes,ARTIFACT_MIME[entry.kind]).verified)throw Error("INTEGRITY");
+  return "";
+}
+
 async function verify(entry:ArtifactManifestEntry,bytes:Uint8Array){
+  if(entry.kind==="png"||entry.kind==="jpeg")return verifyImageBytes(entry,bytes);
   const kind=formats.parse(entry.kind);
   const observation=await codec(kind,{bytes});
   if(!verifyArtifactBytes(entry,bytes,ARTIFACT_MIME[observation.kind]).verified)throw Error("INTEGRITY");

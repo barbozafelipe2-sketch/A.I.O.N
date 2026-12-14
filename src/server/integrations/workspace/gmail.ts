@@ -1,5 +1,6 @@
+import {createHash} from "node:crypto";
 import {z} from "zod";
-import {callGoogle,boundedText,rfc3339ToCanonical,type GoogleApiRequest,type GoogleApiTransport} from "./google-api.js";
+import {callGoogle,mapGoogleStatus,boundedText,rfc3339ToCanonical,type GoogleApiRequest,type GoogleApiTransport} from "./google-api.js";
 
 // Gmail (Fase 05). Read-shaped builders + projections only: message bodies
 // are never projected (headers + snippet only), labels are allowlisted, and
@@ -54,6 +55,47 @@ export function projectGmailMessage(body:unknown):GmailMessageSummary{
 export function projectGmailList(body:unknown):{messages:{id:string;threadId:string}[];nextPageToken:string|null}{
   const list=listSchema.parse(body);
   return {messages:list.messages??[],nextPageToken:list.nextPageToken??null};
+}
+
+// --- Send (AION-004) -------------------------------------------------------
+// Sending is the first Gmail write. The builder is pure: header fields are
+// control-stripped by schema (any CR/LF or NUL in an address or the subject
+// is rejected, never sanitized into a different header), the body is bounded
+// plain text, and the RFC 822 message is base64url-encoded exactly as the
+// API expects. Dispatch stays an effect behind the caller's journal/approval
+// flow; the returned receipt carries the provider message id plus a SHA-256
+// of the exact provider response, so a caller can verify the write later
+// without trusting this layer's projection.
+const headerValue=z.string().trim().min(1).max(998).refine(s=>!/[\u0000-\u001f\u007f]/.test(s));
+const address=z.string().email().max(320);
+const sendMessage=z.object({
+  to:z.union([address,z.array(address).min(1).max(50)]),
+  cc:z.array(address).max(50).optional(),
+  subject:headerValue,
+  text:z.string().min(1).max(100000).refine(s=>!s.includes(String.fromCharCode(0))),
+}).strict();
+export type GmailSendInput=z.infer<typeof sendMessage>;
+const encodeSubject=(subject:string)=>/^[\x20-\x7e]*$/.test(subject)?subject:
+  "=?UTF-8?B?"+Buffer.from(subject,"utf8").toString("base64")+"?=";
+export function buildSendMessageRequest(raw:unknown):GoogleApiRequest{
+  const data=sendMessage.parse(raw);
+  const to=Array.isArray(data.to)?data.to.join(", "):data.to;
+  const lines=["To: "+to];
+  if(data.cc?.length)lines.push("Cc: "+data.cc.join(", "));
+  lines.push("Subject: "+encodeSubject(data.subject),"MIME-Version: 1.0",
+    "Content-Type: text/plain; charset=UTF-8","",""+data.text.replace(/\r\n|\r|\n/g,"\r\n"));
+  const rawEncoded=Buffer.from(lines.join("\r\n"),"utf8").toString("base64url");
+  return {service:"gmail",method:"POST",path:"gmail/v1/users/me/messages/send",body:{raw:rawEncoded}};
+}
+export type GmailSendReceipt=GmailMessageSummary&{responseHash:string};
+export async function sendGmailMessage(transport:GoogleApiTransport,raw:unknown):Promise<GmailSendReceipt>{
+  const request=buildSendMessageRequest(raw);
+  const response=await transport.request(request);
+  if(response.status<200||response.status>=300)mapGoogleStatus(request.service,response.status);
+  let summary:GmailMessageSummary;
+  try{summary=projectGmailMessage(response.body);}
+  catch{mapGoogleStatus(request.service,response.status);}
+  return {...summary!,responseHash:createHash("sha256").update(JSON.stringify(response.body),"utf8").digest("hex")};
 }
 
 export async function listGmailMessages(transport:GoogleApiTransport,input:{query?:string;maxResults?:number;pageToken?:string}={}){

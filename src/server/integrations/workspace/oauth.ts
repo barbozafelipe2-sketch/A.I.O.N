@@ -9,12 +9,18 @@ export const services=z.enum(["drive","docs","sheets"]);
 export type Service=z.infer<typeof services>;
 export const oauthServices=z.enum(["drive","docs","sheets","gmail","calendar","contacts"]);
 export type OAuthService=z.infer<typeof oauthServices>;
-const scopes:Record<OAuthService,string>={
+// AION-004: gmail/calendar grants carry the write scopes alongside the read
+// scopes (gmail.send, calendar.events) so the send/create dispatch layer can
+// run on the same credential foundation. A grant issued before this change
+// holds only the read scope and fails the exact-set check in token() below
+// (WRONG_SCOPE) — the owner reconnects and consents to the wider set; there
+// is no silent scope upgrade.
+export const scopes:Record<OAuthService,string>={
   drive:"https://www.googleapis.com/auth/drive.file",
   docs:"https://www.googleapis.com/auth/drive.file",
   sheets:"https://www.googleapis.com/auth/drive.file",
-  gmail:"https://www.googleapis.com/auth/gmail.readonly",
-  calendar:"https://www.googleapis.com/auth/calendar.readonly",
+  gmail:"https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.send",
+  calendar:"https://www.googleapis.com/auth/calendar.readonly https://www.googleapis.com/auth/calendar.events",
   contacts:"https://www.googleapis.com/auth/contacts.readonly",
 };
 export const path="/api/v1/workspace";
@@ -56,8 +62,11 @@ export function grant(pool:AuthPool,user:string,sub:string,session:string,secret
     if(!res.ok)throw Error("RECONNECT");
     const t=z.object({access_token:z.string().min(1),refresh_token:z.string().min(1).optional(),
       id_token:z.string().optional(),scope:z.string().optional()}).parse(await res.json());
-    if(t.scope&&(!t.scope.split(" ").includes(scope)||t.scope.split(" ").some(s=>s!==scope&&s!=="openid")))
-      throw Error("WRONG_SCOPE");
+    if(t.scope){
+      const required=scope.split(" "),granted=t.scope.split(" ");
+      if(required.some(s=>!granted.includes(s))||granted.some(s=>s!=="openid"&&!required.includes(s)))
+        throw Error("WRONG_SCOPE");
+    }
     return t;
   }
   async function finish(state:string,code:string){
@@ -73,7 +82,7 @@ export function grant(pool:AuthPool,user:string,sub:string,session:string,secret
     await pool.query(`INSERT INTO oauth_credentials(user_id,provider,service,subject,scope_set,ciphertext,key_version)
       VALUES($1,'google',$2,$3,$4,$5,$6) ON CONFLICT(user_id,provider,service,subject) DO UPDATE SET
       scope_set=excluded.scope_set,ciphertext=excluded.ciphertext,key_version=excluded.key_version,
-      revoked_at=NULL,expires_at=NULL,updated_at=now()`,[...params,JSON.stringify(["openid",scope]),data.toString("base64"),version]);
+      revoked_at=NULL,expires_at=NULL,updated_at=now()`,[...params,JSON.stringify(["openid",...scope.split(" ")]),data.toString("base64"),version]);
   }
   async function credential(){
     const {rows:[row]}=await pool.query<{ciphertext:string;key_version:string}>(

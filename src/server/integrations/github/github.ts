@@ -1,3 +1,4 @@
+import {createHash} from "node:crypto";
 import {z} from "zod";
 
 // GitHub integration (Fase 05). Same shape as the Google services: pure
@@ -71,6 +72,44 @@ export function projectPull(body:unknown):GitHubPullSummary{
   const p=pullSchema.parse(body);
   return {number:p.number,title:p.title,state:p.state,merged:p.merged??false,
     headRef:p.head.ref,baseRef:p.base.ref,createdAt:canonical(p.created_at)};
+}
+
+// --- Delimited write: issue creation behind an allowlist (AION-004) --------
+// GitHub writes are delimited twice: the only write operation is issue
+// creation (no pushes, no merges, no comments), and it only reaches the
+// transport when the target repository is on the operator allowlist
+// (AION_GITHUB_WRITE_ALLOWLIST, comma-separated "owner/repo" entries).
+// Repository names compare case-insensitively, as GitHub treats them.
+// A denied repo is refused before any network call, and the receipt carries
+// the provider issue number plus a SHA-256 of the exact provider response.
+export function parseGitHubWriteAllowlist(value:string|undefined):string[]{
+  if(!value)return [];
+  const entries=value.split(",").map(s=>s.trim()).filter(Boolean);
+  return [...new Set(entries.map(e=>ownerRepo.parse(e).toLowerCase()))];
+}
+export function githubWriteAllowlistFromEnv(env:Record<string,string|undefined>=process.env):string[]{
+  return parseGitHubWriteAllowlist(env.AION_GITHUB_WRITE_ALLOWLIST);
+}
+export function githubWriteAllowed(allowlist:readonly string[],repo:string):boolean{
+  return allowlist.includes(ownerRepo.parse(repo).toLowerCase());
+}
+export type GitHubIssueReceipt=GitHubIssueSummary&{responseHash:string};
+export async function createGitHubIssue(transport:GitHubTransport,repo:string,raw:unknown,
+    allowlist:readonly string[]):Promise<GitHubIssueReceipt>{
+  if(!githubWriteAllowed(allowlist,repo))throw new GitHubIntegrationError("PERMISSION_DENIED");
+  const request=buildCreateIssueRequest(repo,raw);
+  const response=await transport.request(request);
+  if(response.status<200||response.status>=300){
+    if(response.status===401||response.status===403)throw new GitHubIntegrationError("PERMISSION_DENIED");
+    if(response.status===404)throw new GitHubIntegrationError("NOT_FOUND");
+    if(response.status===429)throw new GitHubIntegrationError("RATE_LIMIT");
+    if(response.status>=500)throw new GitHubIntegrationError("UNAVAILABLE");
+    throw new GitHubIntegrationError("INVALID_RESPONSE");
+  }
+  let summary:GitHubIssueSummary;
+  try{summary=projectIssue(response.body);}
+  catch{throw new GitHubIntegrationError("INVALID_RESPONSE");}
+  return {...summary!,responseHash:createHash("sha256").update(JSON.stringify(response.body),"utf8").digest("hex")};
 }
 
 export async function listGitHubRepos(transport:GitHubTransport,input:{page?:number;perPage?:number}={}){

@@ -9,6 +9,7 @@ import {netlifyPrivateObjects} from "../storage/private-object-store.js";
 import {fileLimit} from "../files/codec.js";
 import {digest,job} from "./capabilities.js";
 import {dispatchCapabilityJob} from "./capability-dispatch.js";
+import {persistImageArtifact} from "./image-artifact.js";
 async function transaction<T>(pool:AuthPool,fn:(db:AuthClient)=>Promise<T>){
   const db=await pool.connect();
   try{
@@ -131,6 +132,13 @@ export async function approvedJob(rt:Runtime,user:string,session:string,raw:unkn
   try{
     const result=await dispatchCapabilityJob({rt,userId:user,sessionId:session},req,signal);
     const bytes=result.kind==="image"?result.bytes:Buffer.from(JSON.stringify(result.value));
+    // Bloco 4/7 (AION-006): a generated image becomes a first-class READY
+    // artifact (library, readPrivate, Drive delivery) before the result is
+    // journaled as confirmed. A persistence failure keeps the outcome
+    // unconfirmed below — the reservation is never settled on an image
+    // that exists only as raw capability bytes.
+    if(result.kind==="image")await persistImageArtifact(pool,user,
+      {id,taskRef:id,nameStem:"aion-image-"+id.slice(0,8),bytes:result.bytes});
     const saved=await objects.put({userId:user,objectId:id,partNo:1},bytes);
     await pool.query("UPDATE tasks SET result_ref=$3 WHERE user_id=$1 AND id=$2 AND kind='CAPABILITY'",[user,id,saved.sha256]);
     await journal.appendReceipt({operationId:id,attemptNo:1,state:"CONFIRMED",recordedAt:Date.now(),

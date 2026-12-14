@@ -1,5 +1,6 @@
+import {createHash} from "node:crypto";
 import {z} from "zod";
-import {callGoogle,boundedText,canonicalInstant,rfc3339ToCanonical,type GoogleApiRequest,type GoogleApiTransport} from "./google-api.js";
+import {callGoogle,mapGoogleStatus,boundedText,canonicalInstant,rfc3339ToCanonical,type GoogleApiRequest,type GoogleApiTransport} from "./google-api.js";
 
 // Google Calendar (Fase 05). Builders + projections: event text is bounded,
 // attendees are reduced to a count (no address book leakage into chat), and
@@ -60,6 +61,22 @@ export function buildCreateEventRequest(raw:unknown):GoogleApiRequest{
     body:{summary:data.summary,...(data.description?{description:data.description}:{}),
       start:{dateTime:data.start},end:{dateTime:data.end},
       ...(data.attendees?{attendees:data.attendees.map(email=>({email}))}:{})}};
+}
+
+// --- Create dispatch (AION-004) --------------------------------------------
+// buildCreateEventRequest above was builder-only. This is the dispatching
+// half: same transport contract as the reads, and the receipt carries the
+// provider event id plus a SHA-256 of the exact provider response so the
+// caller's journal can verify the write without trusting the projection.
+export type CalendarCreateReceipt=CalendarEventSummary&{responseHash:string};
+export async function createCalendarEvent(transport:GoogleApiTransport,raw:unknown):Promise<CalendarCreateReceipt>{
+  const request=buildCreateEventRequest(raw);
+  const response=await transport.request(request);
+  if(response.status<200||response.status>=300)mapGoogleStatus(request.service,response.status);
+  let summary:CalendarEventSummary;
+  try{summary=projectCalendarEvent(response.body);}
+  catch{mapGoogleStatus(request.service,response.status);}
+  return {...summary!,responseHash:createHash("sha256").update(JSON.stringify(response.body),"utf8").digest("hex")};
 }
 
 export async function listCalendarEvents(transport:GoogleApiTransport,input:{calendarId?:string;timeMin:string;timeMax:string;maxResults?:number;pageToken?:string}){
