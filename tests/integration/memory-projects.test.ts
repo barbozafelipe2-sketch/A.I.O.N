@@ -88,7 +88,7 @@ describe.runIf(enabled)("history retrieval respects corrections (Fase 03)",()=>{
       await seedMessage(db,owner,conversation,3,"segredo do projeto alpha",a.id);
       const hits=await searchConversationHistory(db,owner,{query:"orçamento"});
       expect(hits.map(h=>h.snippet)).toEqual(["o orçamento era de dois mil reais"]);
-      expect(await searchConversationHistory(db,owner,{query:"mil reais"})).toEqual([]);
+      expect(await searchConversationHistory(db,owner,{query:"de mil reais"})).toEqual([]);
       // Project text is invisible from Main scope and visible in its own.
       expect(await searchConversationHistory(db,owner,{query:"segredo"})).toEqual([]);
       expect((await searchConversationHistory(db,owner,{query:"segredo",projectId:a.id})).length).toBe(1);
@@ -113,6 +113,7 @@ describe.runIf(enabled)("consolidation is auditable and invalidated by correctio
       const {rows:audit}=await db.query<{n:number}>("SELECT count(*)::int AS n FROM audit_events WHERE user_id=$1 AND event_type='MEMORY_CONSOLIDATED'",[owner]);
       expect(audit[0]?.n).toBe(1);
       // Correcting a covered message invalidates the summary atomically.
+      await db.query("INSERT INTO tasks(user_id,conversation_id,source_message_id,kind,title,objective,acceptance,status) VALUES($1,$2,$3,'CHAT','Fixture','Fixture','{}','COMPLETED')",[owner,conversation,first]);
       const revise=makeChatRevision({pool:db,authenticate:async()=>({userId:owner,csrfValid:true})});
       const res=await revise(new Request("https://aion.test/api/v1/chat/revisions",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({clientMessageId:randomUUID(),expectedVersion:1,text:"primeira nota corrigida"})}),first,"EDIT");
       expect(res.status).toBe(202);

@@ -231,8 +231,8 @@ export async function cognitiveMissionView(pool:AuthPool,userId:string,id:string
   const {rows:[h]}=await pool.query<{id:string;title:string;status:string;reason_code:string|null;active_plan_version:number;result_ref:string|null}>("SELECT id,title,status,reason_code,active_plan_version,result_ref FROM tasks WHERE user_id=$1 AND id=$2 AND kind='MISSION' AND authorized_scope=$3::jsonb",[userId,id,scope]);if(!h)return null;
   const {rows:steps}=await pool.query<{id:string;step_key:string;kind:string;status:string;output_ref:string|null;input_ref:string}>("SELECT s.id,s.step_key,s.kind,s.status,s.output_ref,s.input_ref FROM steps s JOIN plan_versions p ON p.user_id=s.user_id AND p.id=s.plan_version_id AND p.task_id=s.task_id WHERE s.user_id=$1 AND s.task_id=$2 AND p.version_no=$3 ORDER BY s.created_at,s.step_key",[userId,id,h.active_plan_version]);
   return {...h,steps:steps.map(({input_ref,...step})=>{
-    if(step.kind!=="TOOL"||step.status!=="WAITING")return step;
+    if(step.kind!=="TOOL"||step.status!=="WAITING")return {...step,approval:undefined};
     const p=inputSchema.parse(JSON.parse(input_ref)).prepared;
-    return p?{...step,approval:{required:needsApproval(p.spec),operationId:p.operationId,paramsHash:missionApprovalHash(p),input:p.spec}}:step;
+    return p?{...step,approval:{required:needsApproval(p.spec),operationId:p.operationId,paramsHash:missionApprovalHash(p),input:p.spec}}:{...step,approval:undefined};
   })};
 }

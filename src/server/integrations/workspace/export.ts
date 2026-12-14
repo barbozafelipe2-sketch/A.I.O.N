@@ -20,8 +20,8 @@ export async function exportSources(pool:AuthPool,user:string,task:string,servic
     if(!r.ok)throw Error("CHECK_EXPORT");
     return r;
   }
-  const target=await (await request(drive+"/"+folder+
-    "?fields=mimeType,trashed,ownedByMe,shared,capabilities(canAddChildren)")).json();
+  const target=z.object({mimeType:z.string(),trashed:z.boolean(),ownedByMe:z.boolean(),shared:z.boolean(),capabilities:z.object({canAddChildren:z.boolean()})}).parse(await (await request(drive+"/"+folder+
+    "?fields=mimeType,trashed,ownedByMe,shared,capabilities(canAddChildren)")).json());
   if(target.mimeType!=="application/vnd.google-apps.folder"||target.trashed!==false||
     target.ownedByMe!==true||target.shared!==false||target.capabilities?.canAddChildren!==true)
     throw Error("FOLDER_DENIED");
@@ -53,7 +53,7 @@ export async function exportSources(pool:AuthPool,user:string,task:string,servic
     const created=service==="sheets"?await request(drive,"POST",JSON.stringify(meta)):
       await request("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart","POST",upload,
         "multipart/related; boundary="+boundary);
-    id=fileId.parse((await created.json()).id);
+    id=z.object({id:fileId}).parse(await created.json()).id;
     await event("CREATED",id);
     if(service==="sheets"){
       await request("https://sheets.googleapis.com/v4/spreadsheets/"+id+"/values/A1?valueInputOption=RAW",
@@ -64,13 +64,13 @@ export async function exportSources(pool:AuthPool,user:string,task:string,servic
   if(service==="drive")valid=await (await request(drive+"/"+id+"?alt=media")).text()===json;
   if(service==="sheets"){
     const sheet=await request("https://sheets.googleapis.com/v4/spreadsheets/"+id+"/values/A1:B"+values.length+"?valueRenderOption=FORMULA");
-    valid=JSON.stringify((await sheet.json()).values)===JSON.stringify(values);
+    valid=JSON.stringify(z.object({values:z.array(z.array(z.string()))}).parse(await sheet.json()).values)===JSON.stringify(values);
   }
   if(service==="docs"){
     const doc=await request("https://docs.googleapis.com/v1/documents/"+id);
     const run=z.object({textRun:z.object({content:z.string()}).optional()});
     const block=z.object({paragraph:z.object({elements:z.array(run)}).optional()});
-    const content=z.array(block).parse((await doc.json()).body.content);
+    const content=z.object({body:z.object({content:z.array(block)})}).parse(await doc.json()).body.content;
     const actual=content.flatMap(b=>b.paragraph?.elements??[]).map(e=>e.textRun?.content??"").join("");
     valid=actual.replace(/\n$/,"")===text;
   }
@@ -101,7 +101,7 @@ export async function privateFolder(pool:AuthPool,user:string,service:Service,to
     const res=await fetch(drive,{method:"POST",headers,signal,redirect:"error",body:JSON.stringify({
       name:"AION - Fontes - "+service,mimeType:"application/vnd.google-apps.folder",appProperties:{aionFolder:key}})});
     if(!res.ok)throw Error("CHECK_FOLDER");
-    folder=fileId.parse((await res.json()).id);
+    folder=z.object({id:fileId}).parse(await res.json()).id;
   }
   await pool.query(`INSERT INTO audit_events(id,user_id,actor_type,event_type,resource_type,resource_id,safe_metadata,occurred_at)
     VALUES($1,$2,'USER','WORKSPACE_FOLDER','WORKSPACE',$3,$4,now()) ON CONFLICT(id) DO NOTHING`,

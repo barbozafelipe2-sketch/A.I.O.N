@@ -20,7 +20,7 @@ const route="POST /api/v1/integrations/write";
 const digest=(s:string)=>createHash("sha256").update(s,"utf8").digest("hex");
 const fingerprint=(input:WorkspaceWriteInput)=>digest(JSON.stringify(input));
 export const driveReconcileInput=workspaceWriteInput.options[0];
-export function prepareWorkspaceWrite(scope:WriteScope,input:WorkspaceWriteInput,now=Date.now(),operationId=randomUUID()){
+export function prepareWorkspaceWrite(scope:WriteScope,input:WorkspaceWriteInput,now=Date.now(),operationId:string=randomUUID()){
   const expires=now+120000;
   const signature=sign(scope,operationId,expires,input);
   return {operationId,expires,signature,input};

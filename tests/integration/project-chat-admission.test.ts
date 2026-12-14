@@ -82,7 +82,10 @@ describe.runIf(enabled)("project chat admission (Fase 03)",()=>{
       // Revisions inherit the target's scope: editing the project message
       // produces a project-scoped revision and task.
       const revise=makeChatRevision({pool:db,allowStoredText:true,authenticate:async()=>({userId:owner,csrfValid:true})});
-      const editRes=await revise(new Request("https://aion.test/api/v1/chat/revisions",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({clientMessageId:randomUUID(),expectedVersion:1,text:"Alpha corrected"})}),receipt.messageId,"EDIT");
+      const edit=()=>revise(new Request("https://aion.test/api/v1/chat/revisions",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({clientMessageId:randomUUID(),expectedVersion:1,text:"Alpha corrected"})}),receipt.messageId,"EDIT");
+      expect((await edit()).status).toBe(409);
+      await db.query("UPDATE tasks SET status='COMPLETED' WHERE user_id=$1 AND id=$2",[owner,receipt.taskId]);
+      const editRes=await edit();
       expect(editRes.status).toBe(202);
       const editReceipt=await editRes.json() as {messageId:string;taskId:string};
       const {rows:[editMsg]}=await db.query<{project_id:string|null;revision_of_id:string|null}>("SELECT project_id,revision_of_id FROM messages WHERE user_id=$1 AND id=$2",[owner,editReceipt.messageId]);

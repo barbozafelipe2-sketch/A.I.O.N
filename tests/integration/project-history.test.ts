@@ -44,7 +44,7 @@ describe.runIf(enabled)("private project history HTTP",()=>{
       expect((await api(send(alpha.id,"",owner,"POST"))).status).toBe(405);
       expect((await api(send(alpha.id,"?limit=1&limit=2"))).status).toBe(400);
       const first=await api(send(alpha.id,"?limit=2"));
-      expect(first.status).toBe(200);expect(first.headers.get("cache-control")).toBe("no-store");
+      expect(first.status).toBe(200);expect(first.headers.get("cache-control")).toBe("private, no-store");
       const {data:firstPage}=await first.json() as {data:{items:{text:string}[];nextCursor:string}};
       expect(firstPage.items.map(m=>m.text)).toEqual(["middle alpha","new alpha"]);
       expect(firstPage.nextCursor).toMatch(/^[A-Za-z0-9_-]{48}$/);

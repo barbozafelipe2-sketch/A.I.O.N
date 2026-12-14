@@ -99,7 +99,7 @@ export function projectExpiredCivilPrefix(input:unknown,dueIso:string,nowIso:str
   const windowStart=addDays(civilDateOf(spec.timezone,effectiveBoundary),-3);
   const project=(date:string)=>projectLocalWallTime({...spec,intendedLocalTime:date+"T"+spec.localTime});
   // The due cursor must be a real slot of this spec.
-  let cursor=previousDay(spec.timezone,new Date(dueMs));
+  const cursor=previousDay(spec.timezone,new Date(dueMs));
   const dueDate=nextCivilDate(spec,cursor);
   if(!dueDate)throw Error("CIVIL_RANGE_EXHAUSTED");
   const dueSlot=project(dueDate);

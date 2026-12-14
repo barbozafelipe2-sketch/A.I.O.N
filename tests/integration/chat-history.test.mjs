@@ -51,7 +51,7 @@ test("history restores genuine pending admissions in stable owner-scoped pages",
     ]);
     assert.equal(top.messages[1].contentText, null);
     assert.equal(top.messages[1].contentDeferred, true);
-    assert.equal(top.messages[1].preview.length, 240);
+    assert.equal(top.messages[1].preview, null);
     assert.equal(Object.hasOwn(top, "eventCursor"), false);
     const page = "?cursor=" + top.nextCursor;
     const fourth = await post("fourth");

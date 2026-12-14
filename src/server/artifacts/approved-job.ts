@@ -88,8 +88,8 @@ export async function approvedJob(rt:Runtime,user:string,session:string,raw:unkn
     await db.query(`INSERT INTO operations(id,user_id,task_id,step_id,tool_id,tool_version,params_hash,risk,status,correlation_key)
       VALUES($1,$2,$1,$1,$5,1,$3,'MEDIUM','PREPARED',$4)`,[id,user,p.paramsHash,tool+":"+id,tool]);
 
-    await db.query(`INSERT INTO approvals(id,user_id,operation_id,task_id,action,resource,params_hash,max_cost_microusd,nonce_hash,status,expires_at,approved_at,decided_by)
-      VALUES($1,$2,$1,$1,$3,$4,$5,$6,$7,'APPROVED',to_timestamp($8::float8/1000),now(),$9)`,
+    await db.query(`INSERT INTO approvals(id,user_id,operation_id,task_id,action,resource,params_hash,max_cost_microusd,consumed_cost_microusd,nonce_hash,status,expires_at,approved_at,decided_by)
+      VALUES($1,$2,$1,$1,$3,$4,$5,$6,0,$7,'APPROVED',to_timestamp($8::float8/1000),now(),$9)`,
       [id,user,tool,resource,paramsHash,p.maxMicros,digest(signature),expires,user]);
     await db.query("UPDATE operations SET approval_id=id WHERE user_id=$1 AND id=$2",[user,id]);
     return control.control_epoch;
@@ -99,7 +99,7 @@ export async function approvedJob(rt:Runtime,user:string,session:string,raw:unkn
   const journal=netlifyIndependentJournal(),controls=new PostgresControls(pool,rt.config.budget);
   const dispatch=new DurableDispatch(pool,journal,undefined,{id:tool,paramsHash});
   const quote=p.maxMicros;
-  async function finish(status:string){
+  const finish=async(status:string)=>{
     await transaction(pool,async db=>{
       for(const table of ["steps","tasks"])await db.query("UPDATE "+table+" SET status=$3,lease_owner=NULL,lease_until=NULL,version=version+1 WHERE user_id=$1 AND id=$2 AND lease_owner=$4 AND status='RUNNING'",[user,id,status,worker]);
     });

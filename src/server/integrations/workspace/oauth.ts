@@ -97,7 +97,7 @@ export function grant(pool:AuthPool,user:string,sub:string,session:string,secret
     const {raw,stored}=await credential();
     const res=await fetch("https://oauth2.googleapis.com/revoke",{method:"POST",redirect:"error",
       signal:AbortSignal.timeout(9000),body:new URLSearchParams({token:raw})});
-    if(!res.ok&&!(res.status===400&&(await res.json()).error==="invalid_token"))throw Error("REVOKE_FAILED");
+    if(!res.ok&&!(res.status===400&&z.object({error:z.literal("invalid_token")}).safeParse(await res.json()).success))throw Error("REVOKE_FAILED");
     await pool.query("UPDATE oauth_credentials SET revoked_at=now(),ciphertext='',updated_at=now() WHERE "+where+
       " AND ciphertext=$4",[...params,stored]);
   }

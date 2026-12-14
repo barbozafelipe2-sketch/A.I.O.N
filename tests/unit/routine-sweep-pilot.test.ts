@@ -11,6 +11,7 @@ const site="00000000-0000-4000-8000-000000000011";
 const db="aion_f04_pilot_case01";
 const owner="synthetic-owner";
 const pilotConfig={
+  APP_ENV:"staging",AION_AUTH_DB_ENABLED:"1",
   SITE_ID:site,SITE_NAME:"aion-f04-pilot",AION_F04_PRIVATE_PILOT_ENABLED:"1",
   AION_F04_PILOT_SITE_ID:site,AION_F04_PILOT_DATABASE_NAME:db,
 };

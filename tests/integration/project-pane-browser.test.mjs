@@ -14,7 +14,7 @@ const message=(id,text,seq)=>({id,role:"USER",text,seq});
 const json=data=>({status:200,json:{data}});
 
 test("Project history stays read-only; authenticated project changes require explicit recovery and archive confirmation",async()=>{
-  const bundle=await build({entryPoints:["src/main.tsx"],bundle:true,write:false,jsx:"automatic",loader:{".css":"empty"}});
+  const bundle=await build({entryPoints:["src/main.tsx"],bundle:true,write:false,jsx:"automatic",define:{"import.meta.env.PROD":"false"},loader:{".css":"empty"}});
   const server=createServer((req,res)=>{
     if(req.url==="/bundle.js")return res.writeHead(200,{"content-type":"text/javascript"}).end(bundle.outputFiles[0].contents);
     return res.writeHead(200,{"content-type":"text/html"}).end('<!doctype html><html lang="pt-BR"><div id="root"></div><script src="/bundle.js"></script></html>');
@@ -171,7 +171,7 @@ test("Project history stays read-only; authenticated project changes require exp
     await identifier.fill("organizacao-2");
     await page.getByRole("button",{name:"Criar projeto"}).click();
     await page.getByRole("heading",{name:"Histórico de Organização"}).waitFor();
-    assert.deepEqual(writes[0],{token:"fixture-csrf",origin,body:{name:"Organização",slug:"organizacao",description:"Dados sintéticos"}});
+    assert.deepEqual(writes[0],{token:"fixture-csrf",origin,body:{name:"Organização",slug:"organizacao",description:"Dados sintéticos",mode:"PERSONAL"}});
     assert.equal(writes[2].body.slug,"organizacao-2");
     const startArchive=page.getByRole("button",{name:"Arquivar projeto selecionado"});
     await startArchive.click();
@@ -196,9 +196,11 @@ test("Project history stays read-only; authenticated project changes require exp
       {token:"fixture-csrf",origin,body:{expectedVersion:2,fields:{status:"ARCHIVED"}}},
     ]);
     assert.ok(!methods.includes("DELETE"));
-    assert.equal(await page.getByRole("button",{name:"Prova de missão"}).count(),0);
+    await page.getByRole("button",{name:"Missões",exact:true}).click();
+    assert.equal(await page.getByRole("heading",{name:"Prova de missão"}).count(),0);
     missionProofEnabled=true;await page.reload();
-    await page.getByRole("button",{name:"Prova de missão"}).click();
+    await page.getByRole("button",{name:"Missões",exact:true}).click();
+    await page.getByRole("heading",{name:"Prova de missão"}).waitFor();
     const recent=page.getByRole("button",{name:/Prova 24a1925b/});
     await recent.waitFor();
     const marker=methods.length;

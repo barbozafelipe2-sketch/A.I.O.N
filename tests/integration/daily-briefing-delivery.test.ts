@@ -45,10 +45,10 @@ describe.runIf(enabled)("daily briefing, disposable PostgreSQL",()=>{
       const history=async(userId:string)=>makeChatHistory({
         db:reopened,authenticate:async()=>({userId}),cursorKey:key,
       })(new Request("https://fixture.invalid/api/v1/chat/history"));
-      expect((await (await history(owner)).json()).messages).toMatchObject([
+      expect((await (await history(owner)).json() as {messages:unknown[]}).messages).toMatchObject([
         {id:messageId,role:"SYSTEM_EVENT",status:"COMPLETE",contentText:expect.stringContaining("Briefing diário")},
       ]);
-      expect((await (await history(other)).json()).messages).toEqual([]);
+      expect((await (await history(other)).json() as {messages:unknown[]}).messages).toEqual([]);
       await reopened.query("UPDATE system_controls SET dispatch_enabled=false WHERE user_id=$1",[owner]);
       expect(await deliverDailyBriefing(reopened,owner,nextDay)).toEqual({status:"NOT_ELIGIBLE"});
       await reopened.query("UPDATE system_controls SET dispatch_enabled=true WHERE user_id=$1",[owner]);

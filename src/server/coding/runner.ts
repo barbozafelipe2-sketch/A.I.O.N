@@ -23,7 +23,7 @@ export async function prepareCodeReview(input:unknown,adapter:Runner|null,signal
     let cancellation:Promise<boolean>|undefined;
     const cancel=()=>{cancellation=Promise.resolve().then(()=>adapter.cancel(req.operation)).then(()=>true,()=>false);};
     stop.addEventListener("abort",cancel,{once:true});
-    try{
+    const execute=async()=>{
       const pr=z.number().int().positive().safe().parse(await adapter.start(req,stop));
       stop.throwIfAborted();
       const result=proof.parse(await adapter.inspectPullRequest(req.repo,pr,stop));
@@ -33,6 +33,11 @@ export async function prepareCodeReview(input:unknown,adapter:Runner|null,signal
       const review=await adapter.review(result.diff,result.sha,stop);
       const value={pr,sha:result.sha,checks:result.checks,review,diffHash:digest(result.diff)};
       return {value,receiptHash:digest(JSON.stringify(value))};
-    }finally{stop.removeEventListener("abort",cancel);if(cancellation && !await cancellation)throw Error("CANCEL_UNCONFIRMED");}
+    };
+    const outcome=await execute().then(value=>({ok:true as const,value}),error=>({ok:false as const,error}));
+    stop.removeEventListener("abort",cancel);
+    if(cancellation && !await cancellation)throw Error("CANCEL_UNCONFIRMED");
+    if(!outcome.ok)throw outcome.error;
+    return outcome.value;
   });
 }

@@ -271,7 +271,7 @@ async function verifyArtifactReceipt(pool:AuthPool,user:string,task:string,p:Pre
   if(!bound)return null;
   const found=await readPrivate(pool,user,p.operationId);
   return found?.entry.id===p.operationId&&found.entry.taskRef===task&&found.entry.kind===p.spec.format&&
-    found.entry.name===p.spec.name&&hash(found.bytes)===found.entry.sha256?found.entry:null;
+    found.entry.name===p.spec.name&&createHash("sha256").update(found.bytes).digest("hex")===found.entry.sha256?found.entry:null;
 }
 /** A wake is only a hint. All payloads, approval, owner and budget come from SQL. */
 export async function executeMissionTool(rt:Runtime,user:string,wake:MissionToolWake,env:Record<string,string|undefined>=process.env){
@@ -327,7 +327,7 @@ export async function executeMissionTool(rt:Runtime,user:string,wake:MissionTool
     await journal.appendReceipt({operationId:p.operationId,attemptNo:1,state:"CONFIRMED",recordedAt:Date.now(),metadata:{reservationId,pricingVersion,actualMicrousd,accuracy:p.spec.kind==="runner"?"REPORTED":"VERIFIED",resultHash:hash(JSON.stringify(receipt))}});
     await dispatch.settle(ref);
     return project(pool,user,task,c.step_id,record);
-  }catch{
+  }catch(error){
     // If a checkpoint may have committed, recovery checks SQL and the journal.
     // A provider call is never repeated on a lost response.
     if(stored)return false;
@@ -338,6 +338,9 @@ export async function executeMissionTool(rt:Runtime,user:string,wake:MissionTool
     }else{
       const {rows}=await pool.query("SELECT id FROM budget_reservations WHERE user_id=$1 AND operation_id=$2",[user,p.operationId]);
       if(rows.length)return false;
+      if(error instanceof Error&&error.message==="INSUFFICIENT_BUDGET"&&quoteAmount!==undefined){
+        await parkMissionBudget(pool,c,p,quoteAmount);return false;
+      }
     }
     await block(pool,c,p.spec.kind==="runner"?netlifyRunnerUnavailable:"MISSION_TOOL_REVIEW_REQUIRED");return false;
   }
