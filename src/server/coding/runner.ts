@@ -5,7 +5,8 @@ type RunnerJob=Extract<Job,{kind:"runner"}>;
 export interface Runner extends Gate {
   repository:string; allowedFiles:ReadonlySet<string>; isolated:boolean;
   temporaryCredentials:boolean; restrictedNetwork:boolean; productionSecrets:false;
-  start(request:RunnerJob,signal:AbortSignal):Promise<unknown>;
+  /** Start the run. Must return { jobId, pullRequest? }. PR may arrive later. */
+  start(request:RunnerJob,signal:AbortSignal):Promise<{ jobId:string; pullRequest?:number }>;
   cancel(operation:string):Promise<void>;
   inspectPullRequest(repo:string,pr:number,signal:AbortSignal):Promise<unknown>;
   review(diff:string,sha:string,signal:AbortSignal):Promise<"APPROVED"|"CHANGES_REQUESTED">;
@@ -24,14 +25,21 @@ export async function prepareCodeReview(input:unknown,adapter:Runner|null,signal
     const cancel=()=>{cancellation=Promise.resolve().then(()=>adapter.cancel(req.operation)).then(()=>true,()=>false);};
     stop.addEventListener("abort",cancel,{once:true});
     const execute=async()=>{
-      const pr=z.number().int().positive().safe().parse(await adapter.start(req,stop));
+      const started=await adapter.start(req,stop);
+      const jobId=z.string().min(1).parse(started.jobId);
+      // Without jobId the caller must RECONCILE — never a second create.
+      if(started.pullRequest===undefined){
+        return { value:{ jobId, pr:null as number|null, pending:true as const },
+          receiptHash:digest(JSON.stringify({ jobId, pending:true })) };
+      }
+      const pr=z.number().int().positive().safe().parse(started.pullRequest);
       stop.throwIfAborted();
       const result=proof.parse(await adapter.inspectPullRequest(req.repo,pr,stop));
       if(result.repo!==req.repo||result.baseSha!==req.baseSha||result.branch!==req.branch||
         result.files.some(p=>!req.files.includes(p)))throw Error("RUNNER_SCOPE");
       stop.throwIfAborted();
       const review=await adapter.review(result.diff,result.sha,stop);
-      const value={pr,sha:result.sha,checks:result.checks,review,diffHash:digest(result.diff)};
+      const value={jobId,pr,sha:result.sha,checks:result.checks,review,diffHash:digest(result.diff)};
       return {value,receiptHash:digest(JSON.stringify(value))};
     };
     const outcome=await execute().then(value=>({ok:true as const,value}),error=>({ok:false as const,error}));

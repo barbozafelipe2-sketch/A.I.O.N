@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import type { AuthPool } from "../auth/identity.js";
+import type { AuthPool, AuthClient } from "../auth/identity.js";
 import type { Gate, Job } from "./capabilities.js";
 
 /**
@@ -20,6 +20,7 @@ import type { Gate, Job } from "./capabilities.js";
  *   recorded as CAPABILITY_RECONCILE_PENDING: visible for a later
  *   reconciliation pass, never silently dropped and never resubmitted
  *   (runBound owns that rule; this gate only persists it).
+ *   Optional db shares the caller's transaction for atomic return paths.
  *
  * Authorization here is not homologation: adapters stay uncomposed until
  * the hosted layer supplies one behind its own homologation flags.
@@ -57,14 +58,18 @@ export function createPostgresCapabilityGate(pool: AuthPool): Gate {
       );
       return rows.length === 1;
     },
-    async reconcile(operation: string, receiptHash: string | null): Promise<void> {
+    async reconcile(
+      operation: string,
+      receiptHash: string | null,
+      db: AuthPool | AuthClient = pool,
+    ): Promise<void> {
       if (!z.string().uuid().safeParse(operation).success) throw Error("CAPABILITY_OPERATION_INVALID");
       if (receiptHash !== null && !/^[a-f0-9]{64}$/.test(receiptHash)) throw Error("CAPABILITY_RECEIPT_INVALID");
-      const { rows: [auth] } = await pool.query<{ user_id: string | null }>(
+      const { rows: [auth] } = await db.query<{ user_id: string | null }>(
         "SELECT user_id FROM audit_events WHERE id = $1 AND event_type = 'CAPABILITY_AUTHORIZED'",
         [capabilityAuthorizationId(operation)],
       );
-      await pool.query(
+      await db.query(
         `INSERT INTO audit_events
            (user_id, actor_type, actor_id, event_type, resource_type, resource_id, safe_metadata, occurred_at)
          VALUES ($1, 'SYSTEM', 'capability-gate', $2, 'CAPABILITY', $3, $4::jsonb, clock_timestamp())`,

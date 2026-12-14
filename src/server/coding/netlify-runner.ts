@@ -13,7 +13,7 @@ export interface RunnerTransport {
   createRun(input: {
     repo: string; branch: string; baseSha: string; objective: string;
     files: readonly string[]; operation: string; signal: AbortSignal;
-  }): Promise<{ pullRequest: number }>;
+  }): Promise<{ jobId: string; pullRequest?: number }>;
   /** Read provider-reported cost in micro-USD at a verified billing rate.
    * An absent or mismatched report cannot settle a mission reservation. */
   readRunCost?(operation: string, pullRequest: number, signal: AbortSignal): Promise<unknown>;
@@ -64,14 +64,19 @@ export class TransportRunner implements Runner {
   }
 
   authorizeOnce(binding: Parameters<Gate["authorizeOnce"]>[0]) { return this.gate.authorizeOnce(binding); }
-  reconcile(operation: string, receiptHash: string | null) { return this.gate.reconcile(operation, receiptHash); }
+  reconcile(operation: string, receiptHash: string | null, db?: unknown) {
+    return this.gate.reconcile(operation, receiptHash, db);
+  }
 
   async start(request: RunnerJob, signal: AbortSignal) {
     const created = await this.transport.createRun({
       repo: request.repo, branch: request.branch, baseSha: request.baseSha,
       objective: request.objective, files: request.files, operation: request.operation, signal,
     });
-    return z.number().int().positive().safe().parse(created.pullRequest);
+    const jobId = z.string().min(1).max(200).parse(created.jobId);
+    const pullRequest = created.pullRequest !== undefined
+      ? z.number().int().positive().safe().parse(created.pullRequest) : undefined;
+    return { jobId, pullRequest };
   }
   async cancel(operation: string) { await this.transport.cancelRun(operation, new AbortController().signal); }
   async inspectPullRequest(repo: string, pr: number, signal: AbortSignal) {

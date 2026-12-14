@@ -21,7 +21,8 @@ export const digest=(data:Uint8Array|string)=>createHash("sha256").update(data).
 // request-supplied approval. The adapter owns durable settlement and recovery.
 export interface Gate {
   authorizeOnce(binding:{owner:string;operation:string;kind:Job["kind"];paramsHash:string;ceiling:number;deadline:number}):Promise<boolean>;
-  reconcile(operation:string,receiptHash:string|null):Promise<void>;
+  /** Optional db: when passed, writes on the caller's transaction. */
+  reconcile(operation:string,receiptHash:string|null,db?:unknown):Promise<void>;
 }
 export async function runBound<T>(gate:Gate,request:Job,signal:AbortSignal,
   effect:(signal:AbortSignal)=>Promise<{value:T;receiptHash:string}>){
