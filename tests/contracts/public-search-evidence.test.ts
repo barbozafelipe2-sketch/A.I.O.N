@@ -27,3 +27,14 @@ describe("Phase 5A public source evidence",()=>{
     expect(projectPublicSearch({status:"COMPLETED",searchedAt:"unknown",sources})).toMatchObject({status:"NO_USABLE_SOURCES"});
   });
 });
+
+it("never converts a partial provider envelope or private signed reference into public evidence",()=>{
+  expect(projectPublicSearch(undefined)).toEqual({status:"UNAVAILABLE",sources:[]});
+  expect(projectPublicSearch({status:"MISFORMED"})).toEqual({status:"UNAVAILABLE",sources:[]});
+  expect(projectPublicSearch({status:"COMPLETED",searchedAt:now})).toEqual({status:"NO_USABLE_SOURCES",sources:[]});
+  const result=projectPublicSearch({status:"COMPLETED",searchedAt:now,sources:[
+    {url:"https://www.example.com/private-download?signature=fixture",title:"Temporary download"},
+    {url:"https://www.example.com/news?id=44",title:"Public news"},
+  ]});
+  expect(result.sources.map(source=>source.url)).toEqual(["https://www.example.com/news?id=44"]);
+});

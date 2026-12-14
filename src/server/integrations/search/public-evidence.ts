@@ -21,16 +21,25 @@ function publicLink(input:unknown):string|null{
       !/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i.test(u.hostname)||
       /(?:^|\.)(localhost|local|internal|test|invalid|onion)$/i.test(u.hostname)||
       /^\d+(?:\.\d+){3}$/.test(u.hostname))return null;
+    // Never expose signed or credential-bearing URLs as public citations.
+    for(const key of u.searchParams.keys()){
+      const tag=key.toLowerCase().replace(/[^a-z0-9]/g,"");
+      if(["token","key","apikey","auth","authorization","accesstoken","idtoken","signature","sig"].includes(tag)||
+        tag.startsWith("xamz")||tag.startsWith("xgoog"))return null;
+    }
     u.hash="";
-    return u.href;
+    return u.href.length<=2048?u.href:null;
   }catch{return null;}
 }
-export function projectPublicSearch(attempt:SearchAttempt):PublicSearchEvidence{
-  if(attempt.status!=="COMPLETED")return {status:attempt.status,sources:[]};
-  const searchedAt=canonicalDate(attempt.searchedAt);
-  if(!searchedAt)return {status:"NO_USABLE_SOURCES",sources:[]};
+export function projectPublicSearch(attempt:unknown):PublicSearchEvidence{
+  if(typeof attempt!=="object"||attempt===null)return {status:"UNAVAILABLE",sources:[]};
+  const response=attempt as Record<string,unknown>;
+  const status=response.status;
+  if(status!=="COMPLETED")return {status:status==="PERMISSION_DENIED"||status==="RATE_LIMIT"||status==="TIMEOUT"?status:"UNAVAILABLE",sources:[]};
+  const searchedAt=canonicalDate(response.searchedAt);
+  if(!searchedAt||!Array.isArray(response.sources))return {status:"NO_USABLE_SOURCES",sources:[]};
   const seen=new Set<string>(),sources:PublicSource[]=[];
-  for(const raw of attempt.sources.slice(0,32)){
+  for(const raw of response.sources.slice(0,32)){
     if(typeof raw!=="object"||raw===null)continue;
     const row=raw as Record<string,unknown>,url=publicLink(row.url);
     if(!url||seen.has(url))continue;

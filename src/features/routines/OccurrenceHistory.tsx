@@ -1,7 +1,7 @@
 import {useEffect,useRef,useState} from "react";
 import {z} from "zod";
 import type {Routine} from "./editor.js";
-import {readManualRequest,rememberManualRequest,type ManualRequest} from "./manual-request.js";
+import {inspectManualRequest,readManualRequest,rememberManualRequest,type ManualRequest,type ManualRequestRead} from "./manual-request.js";
 
 const page=z.object({
   items:z.array(z.object({id:z.string().uuid(),kind:z.string().nullable(),scheduledFor:z.string().datetime(),
@@ -47,9 +47,17 @@ export function OccurrenceHistory({routine,csrfToken,canRun,workerEnabled}:{
   }
   async function enqueue(){
     if(inFlight.current || !workerEnabled || !canRun)return;
-    let saved:ManualRequest|null;
-    try {saved=readManualRequest(routine.id,window.sessionStorage);}catch{saved=null;}
-    request.current=saved??request.current;
+    let saved:ManualRequestRead;
+    try {saved=inspectManualRequest(routine.id,window.sessionStorage);}catch{saved={status:"UNAVAILABLE"};}
+    if(saved.status==="UNAVAILABLE"){
+      note("Não foi possível consultar a tentativa anterior neste navegador. Nenhum pedido foi enviado.");return;
+    }
+    if(saved.status==="CORRUPT"){
+      request.current=null;setPending(true);setConflict(true);
+      note("O registro da tentativa anterior está incompleto. Confira o histórico antes de descartá-lo.");
+      show(true);await load();return;
+    }
+    request.current=saved.status==="PENDING"?saved.request:null;
     if(!request.current){
       if(!window.confirm("Enfileirar uma contagem extra sem mudar a agenda? O processamento ocorrerá na próxima verificação disponível."))return;
       if(!saveRequest({clientRequestId:crypto.randomUUID(),expectedVersion:routine.version})){
