@@ -24,7 +24,7 @@ const workspaceMaxCost=1;
 export const missionToolsEnabled=(env:Record<string,string|undefined>=process.env)=>env.AION_MISSION_TOOLS_ENABLED==="1";
 const pricingVersion="mission-tool-v1";
 const workerPrefix="aion-mission-tool-";
-type Row={id:string;user_id:string;step_id:string;plan_id:string;input_ref:string;fence:number;step_fence:number;worker:string;epoch:number};
+type Row={id:string;project_id?:string|null;user_id:string;step_id:string;plan_id:string;input_ref:string;fence:number;step_fence:number;worker:string;epoch:number};
 type Stored={receipt:MissionToolReceipt;reservationId:string};
 const staged=z.object({receipt:missionToolReceipt,reservationId:z.string().uuid()}).strict();
 async function tx<T>(pool:AuthPool,fn:(db:AuthClient)=>Promise<T>){
@@ -114,15 +114,6 @@ async function claim(pool:AuthPool,user:string,wake:MissionToolWake){
     `,[user,task,scope,wake.stepId,wake.operationId]);
     if(!row)return null;
     const p=prepared(row.input_ref);
-    if(row.project_id&&p.spec.kind==="artifact"){
-      // The F07 artifact pipeline is main-scope only today (its task gate and
-      // artifact lookup pin project_id IS NULL, and produced artifacts carry
-      // no project). Fail closed with an explicit reason instead of stalling
-      // the mission or producing an artifact outside the project.
-      await db.query("UPDATE tasks SET status='BLOCKED',reason_code='MISSION_PROJECT_ARTIFACT_UNSUPPORTED',version=version+1 WHERE user_id=$1 AND id=$2",[user,task]);
-      await event(db,user,task,"QUEUED","BLOCKED","MISSION_PROJECT_ARTIFACT_UNSUPPORTED",p.operationId);
-      return null;
-    }
     if(p.spec.kind==="runner"){
       await db.query("UPDATE tasks SET status='BLOCKED',reason_code=$3,version=version+1 WHERE user_id=$1 AND id=$2",[user,task,netlifyRunnerUnavailable]);
       await event(db,user,task,"QUEUED","BLOCKED",netlifyRunnerUnavailable,p.operationId);
@@ -275,10 +266,10 @@ async function verifyWorkspaceReceipt(pool:AuthPool,user:string,p:PreparedTool){
 async function verifyArtifactReceipt(pool:AuthPool,user:string,task:string,p:PreparedTool){
   if(p.spec.kind!=="artifact")return null;
   const input=submission.parse({id:p.operationId,taskRef:task,name:p.spec.name,kind:p.spec.format,source:"generate",value:p.value});
-  const {rows:[bound]}=await pool.query("SELECT id FROM artifacts WHERE user_id=$1 AND id=$2 AND task_id=$3 AND kind=$4 AND status='READY'",
+  const {rows:[bound]}=await pool.query<{project_id:string|null}>("SELECT a.project_id FROM artifacts a JOIN tasks t ON t.user_id=a.user_id AND t.id=a.task_id AND t.project_id IS NOT DISTINCT FROM a.project_id WHERE a.user_id=$1 AND a.id=$2 AND a.task_id=$3 AND a.kind=$4 AND a.status='READY'",
     [user,p.operationId,task,"F07:"+p.spec.format+":"+hash(JSON.stringify(input))]);
   if(!bound)return null;
-  const found=await readPrivate(pool,user,p.operationId);
+  const found=await readPrivate(pool,user,p.operationId,bound.project_id);
   return found?.entry.id===p.operationId&&found.entry.taskRef===task&&found.entry.kind===p.spec.format&&
     found.entry.name===p.spec.name&&createHash("sha256").update(found.bytes).digest("hex")===found.entry.sha256?found.entry:null;
 }
@@ -306,7 +297,7 @@ export async function executeMissionTool(rt:Runtime,user:string,wake:MissionTool
     "mission.artifact":async()=>{
         if(p.spec.kind!=="artifact")throw Error("MISSION_TOOL_SCOPE");
         if(!await authorize())throw Error("MISSION_TOOL_DENIED");
-        const entry=await produce(pool,user,submission.parse({id:p.operationId,taskRef:task,name:p.spec.name,kind:p.spec.format,source:"generate",value:p.value}));
+        const entry=await produce(pool,user,submission.parse({id:p.operationId,taskRef:task,name:p.spec.name,kind:p.spec.format,source:"generate",value:p.value}),c.project_id??null);
         const verified=await verifyArtifactReceipt(pool,user,task,p);
         if(!verified||verified.sha256!==entry.sha256)throw Error("ARTIFACT_PROOF");
         value=verified;proofKind="PRIVATE_ARTIFACT_DIGEST";

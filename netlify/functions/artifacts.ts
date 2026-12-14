@@ -4,7 +4,7 @@ import type { Config } from "@netlify/functions";
 import { z } from "zod";
 import { fail, newRequestId, ok, requireSession, safeHandler } from "../../src/server/http/handler.js";
 import { verifyCsrfToken,hasRecentReauth } from "../../src/server/auth/session.js";
-import { produce, readPrivate, submission } from "../../src/server/artifacts/delivery.js";
+import { produce, readOwnedPrivate, submission } from "../../src/server/artifacts/delivery.js";
 import { approvedJob } from "../../src/server/artifacts/approved-job.js";
 import { listArtifacts, previewArtifact } from "../../src/server/artifacts/library.js";
 import { uploadService } from "../../src/server/storage/upload-http.js";
@@ -136,7 +136,7 @@ export default safeHandler("/api/v1/artifacts",async req=>{
       uploads?{textReader:{readRange:(userId,artifactId,offset,length,sourceHash)=>uploads.readTextRange(userId,artifactId,offset,length,sourceHash)}}:{});
     return preview?ok(preview,requestId,headers):deny(404,"NOT_FOUND");
   }
-  const file=await readPrivate(rt.authPool,principal.userId,id.data);
+  const file=await readOwnedPrivate(rt.authPool,principal.userId,id.data);
   if(!file)return deny(404,"NOT_FOUND");
   if(match?.[2]==="download"){
     return new Response(Uint8Array.from(file.bytes),{headers:{...headers,

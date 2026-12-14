@@ -58,8 +58,22 @@ export type ContextFragment = { key: string; offset: number; bytes: number };
 export type SegmentPass = { fragments: ContextFragment[]; payloadBytes: number };
 
 /** Serialized size of one {key,text} dependency entry in a step prompt. */
-function entryBytes(label: string, textBytes: number): number {
-  return utf8Bytes(JSON.stringify({ key: label, text: "" })) + textBytes;
+function entryBytes(label: string, text: string): number {
+  return utf8Bytes(JSON.stringify({ key: label, text }));
+}
+
+// Bound the serialized entry, not the raw UTF-8: quotes, backslashes and
+// control characters expand in JSON. Return source bytes for lossless tiling.
+function fitEntry(text: string, offset: number, label: string, room: number) {
+  const candidate = sliceUtf8(text, offset, Math.max(0, room));
+  let bytes = 0, serialized = entryBytes(label, "");
+  for (const ch of candidate.text) {
+    const cost = utf8Bytes(JSON.stringify(ch)) - 2;
+    if (serialized + cost > room) break;
+    serialized += cost;
+    bytes += utf8Bytes(ch);
+  }
+  return {bytes, serialized};
 }
 
 /** Pack dependency outputs into passes whose serialized {key,text} payload
@@ -68,9 +82,8 @@ function entryBytes(label: string, textBytes: number): number {
  * concatenating one dependency's fragments in order reproduces it (fragment
  * boundaries always fall on code-point boundaries, via sliceUtf8). A pass
  * always holds at least one fragment, so planning always progresses; in the
- * degenerate case where a single code point cannot fit the remaining room,
- * that one character is taken anyway (payload may exceed the pass budget by
- * at most 3 bytes, still far inside the per-call prompt budget). */
+ * degenerate case where a single code point cannot fit an empty pass,
+ * fail explicitly rather than exceeding the budget. */
 export function planContextSegments(
   deps: readonly { key: string; text: string }[],
   budgetBytes: number,
@@ -87,22 +100,15 @@ export function planContextSegments(
     let offset = 0;
     while (offset < total) {
       const label = fragmentLabel(dep.key, offset);
-      const room = budgetBytes - currentBytes - (current.length ? 1 : 0) - entryBytes(label, 0);
-      const slice = sliceUtf8(dep.text, offset, Math.max(room, 0));
+      if (current.length >= 64) flush();
+      const room = budgetBytes - currentBytes - (current.length ? 1 : 0);
+      const slice = fitEntry(dep.text, offset, label, room);
       if (slice.bytes < 1) {
         if (current.length) { flush(); continue; }
-        // Empty pass and still no room for one code point: take exactly one
-        // character so coverage always advances (see header note).
-        const one = sliceUtf8(dep.text, offset, 4);
-        if (one.bytes < 1) throw Error("CONTEXT_SEGMENT_STUCK");
-        current.push({ key: dep.key, offset, bytes: one.bytes });
-        currentBytes += entryBytes(label, one.bytes);
-        offset += one.bytes;
-        flush();
-        continue;
+        throw Error("CONTEXT_SEGMENT_BUDGET");
       }
       current.push({ key: dep.key, offset, bytes: slice.bytes });
-      currentBytes += (current.length > 1 ? 1 : 0) + entryBytes(label, slice.bytes);
+      currentBytes += (current.length > 1 ? 1 : 0) + slice.serialized;
       offset += slice.bytes;
       if (offset < total) flush();
     }

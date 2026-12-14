@@ -102,6 +102,25 @@ describe("planContextSegments", () => {
   });
 });
 
+describe("serialized context budgets", () => {
+  it("accounts for JSON escaping and preserves every source byte", () => {
+    const source = (String.fromCharCode(34, 92, 10, 0) + "é🪽").repeat(4000);
+    const passes = planContextSegments([{key:"escaped",text:source}], 8000);
+    const sources = new Map([["escaped", source]]);
+    for (const pass of passes) {
+      expect(payloadOf(pass,sources)).toBe(pass.payloadBytes);
+      expect(pass.payloadBytes).toBeLessThanOrEqual(8000);
+    }
+    expect(reassemble(passes,"escaped",source)).toBe(source);
+  });
+  it("caps fragments at the runtime schema limit", () => {
+    const deps = Array.from({length:100},(_,i)=>({key:"k"+i,text:"x"}));
+    const passes = planContextSegments(deps,8000);
+    expect(passes.every(pass=>pass.fragments.length<=64)).toBe(true);
+    expect(passes.flatMap(pass=>pass.fragments)).toHaveLength(100);
+  });
+});
+
 describe("digest helpers", () => {
   it("labels continuation fragments distinctly from the whole dependency", () => {
     expect(fragmentLabel("work_a", 0)).toBe("work_a");

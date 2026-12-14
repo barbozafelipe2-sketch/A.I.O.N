@@ -72,11 +72,12 @@ async function transaction<T>(pool:AuthPool,action:(db:AuthClient)=>Promise<T>){
   finally{db.release();}
 }
 
-async function allowed(db:AuthClient,user:string,task:string){
+async function allowed(db:AuthClient,user:string,task:string,projectId:string|null){
   const result=await db.query(`SELECT t.id FROM tasks t JOIN users u ON u.id=t.user_id
-    WHERE t.user_id=$1 AND t.id=$2 AND t.project_id IS NULL AND u.status='ACTIVE'
+    WHERE t.user_id=$1 AND t.id=$2 AND t.project_id IS NOT DISTINCT FROM $3::uuid AND u.status='ACTIVE'
+      AND (t.project_id IS NULL OR EXISTS(SELECT 1 FROM projects p WHERE p.user_id=t.user_id AND p.id=t.project_id AND p.status='ACTIVE'))
       AND t.cancel_requested_at IS NULL AND t.pause_requested_at IS NULL
-      AND t.status IN ('RUNNING','COMPLETED') FOR SHARE OF t,u`,[user,task]);
+      AND t.status IN ('RUNNING','COMPLETED') FOR SHARE OF t,u`,[user,task,projectId]);
   if(!result.rows.length)throw Error("TASK_UNAVAILABLE");
 }
 
@@ -84,16 +85,26 @@ const lookup=`SELECT a.status, a.kind AS fingerprint, jsonb_build_object('id',a.
  'name',a.display_name,'kind',split_part(a.kind,':',2),'mime',v.mime_type,'sizeBytes',v.byte_size,
  'sha256',v.sha256) AS entry FROM artifacts a
  LEFT JOIN artifact_versions v ON v.artifact_id=a.id AND v.id=a.current_version_id AND v.user_id=a.user_id
- WHERE a.user_id=$1 AND a.id=$2 AND a.project_id IS NULL AND a.kind LIKE 'F07:%'`;
+ WHERE a.user_id=$1 AND a.id=$2 AND a.kind LIKE 'F07:%'
+ AND (a.project_id IS NULL OR EXISTS(SELECT 1 FROM projects p WHERE p.user_id=a.user_id AND p.id=a.project_id AND p.status='ACTIVE'))`;
 
-export async function readPrivate(pool:AuthPool,user:string,id:string){
-  const {rows:[row]}=await pool.query<Row>(lookup+" AND a.status='READY' AND v.status='READY'",[user,id]);
+const scopedLookup=lookup+" AND a.project_id IS NOT DISTINCT FROM $3::uuid";
+
+export async function readPrivate(pool:AuthPool,user:string,id:string,projectId:string|null=null){
+  const {rows:[row]}=await pool.query<Row>(scopedLookup+" AND a.status='READY' AND v.status='READY'",[user,id,projectId]);
   if(!row)return null;
   const bytes=await netlifyPrivateObjects(fileLimit).read({userId:user,objectId:id,partNo:1},row.entry.sha256);
   if(!bytes)throw Error("MISSING_OBJECT");
   const text=await verify(row.entry,bytes);
-  const current=await pool.query(lookup+" AND a.status='READY' AND v.status='READY' AND v.sha256=$3",[user,id,row.entry.sha256]);
+  const current=await pool.query(scopedLookup+" AND a.status='READY' AND v.status='READY' AND v.sha256=$4",[user,id,projectId,row.entry.sha256]);
   return current.rows.length?{entry:row.entry,bytes,text}:null;
+}
+
+// An authenticated owner may resolve a produced artifact by its id. The
+// actual read remains pinned to the project selected by the database.
+export async function readOwnedPrivate(pool:AuthPool,user:string,id:string){
+  const {rows:[row]}=await pool.query<{project_id:string|null}>("SELECT project_id FROM artifacts WHERE user_id=$1 AND id=$2 AND status='READY'",[user,id]);
+  return row?readPrivate(pool,user,id,row.project_id):null;
 }
 
 export type ProductionAdvance=Readonly<{status:"DONE";entry:ArtifactManifestEntry}|{status:"PENDING"}>;
@@ -104,7 +115,7 @@ export type ProductionAdvance=Readonly<{status:"DONE";entry:ArtifactManifestEntr
 // bounded caller (the production queue) executes a few steps, returns PENDING
 // and lets a later invocation resume from the persisted receipts — the plan
 // and checkpoints were always durable; only the driver loop was unbounded.
-async function runProduction(pool:AuthPool,user:string,input:Input,stepBudget:number):Promise<ProductionAdvance>{
+async function runProduction(pool:AuthPool,user:string,input:Input,stepBudget:number,projectId:string|null):Promise<ProductionAdvance>{
   const {id,taskRef,name,kind}=input;
   if(input.value===undefined)throw Error("INVALID_OUTPUT");
   const inputHash=hash(JSON.stringify(input));
@@ -127,7 +138,7 @@ async function runProduction(pool:AuthPool,user:string,input:Input,stepBudget:nu
   const scope={userId:user,objectId:id,partNo:1};
   const store=netlifyPrivateObjects(fileLimit);
   const progress=async(db:AuthClient)=>{
-    const {rows:[row]}=await db.query<Row>(lookup+" FOR UPDATE OF a",[user,id]);
+    const {rows:[row]}=await db.query<Row>(scopedLookup+" FOR UPDATE OF a",[user,id,projectId]);
     if(!row||row.entry.taskRef!==taskRef||row.entry.name!==name||row.fingerprint!==fingerprint||!["STAGING","READY"].includes(row.status))throw Error("CONFLICT");
     const {rows}=await db.query<{receipt:ProductionReceipt}>(`SELECT safe_metadata AS receipt FROM audit_events
       WHERE user_id=$1 AND resource_type='ARTIFACT' AND resource_id=$2 AND event_type='ARTIFACT_CHECKPOINT'
@@ -137,16 +148,16 @@ async function runProduction(pool:AuthPool,user:string,input:Input,stepBudget:nu
     return decision;
   };
   await transaction(pool,async db=>{
-    await allowed(db,user,taskRef);
-    await db.query(`INSERT INTO artifacts(id,user_id,task_id,kind,display_name,status)
-      VALUES($1,$2,$3,$4,$5,'STAGING') ON CONFLICT(id) DO NOTHING`,[id,user,taskRef,fingerprint,name]);
+    await allowed(db,user,taskRef,projectId);
+    await db.query(`INSERT INTO artifacts(id,user_id,task_id,kind,display_name,status,project_id)
+      VALUES($1,$2,$3,$4,$5,'STAGING',$6) ON CONFLICT(id) DO NOTHING`,[id,user,taskRef,fingerprint,name,projectId]);
     await progress(db);
   });
   let executed=0;
   for(let guard=0;guard<=plan.length+1;guard++){
-    const decision=await transaction(pool,async db=>{await allowed(db,user,taskRef);return progress(db);});
+    const decision=await transaction(pool,async db=>{await allowed(db,user,taskRef,projectId);return progress(db);});
     if(decision.status==="DONE"){
-      const {rows:[final]}=await pool.query<Row>(lookup+" AND a.status='READY' AND v.status='READY'",[user,id]);
+      const {rows:[final]}=await pool.query<Row>(scopedLookup+" AND a.status='READY' AND v.status='READY'",[user,id,projectId]);
       if(!final||final.entry.sha256!==decision.completed.at(-1)?.outputHash)throw Error("INTEGRITY");
       return {status:"DONE",entry:final.entry};
     }
@@ -181,7 +192,7 @@ async function runProduction(pool:AuthPool,user:string,input:Input,stepBudget:nu
       if(step.stage==="REVIEW")await verify(entry,bytes);
     }
     await transaction(pool,async db=>{
-      await allowed(db,user,taskRef);
+      await allowed(db,user,taskRef,projectId);
       const latest=await progress(db);
       if(latest.status==="DONE"||latest.next.step.stepKey!==step.stepKey)return;
       if(latest.next.previousOutputHash!==previousOutputHash)throw Error("CONFLICT");
@@ -201,8 +212,8 @@ async function runProduction(pool:AuthPool,user:string,input:Input,stepBudget:nu
 
 /** Synchronous production: drive the plan to completion in this invocation.
  * Behaviour is unchanged from the original single-loop implementation. */
-export async function produce(pool:AuthPool,user:string,input:Input){
-  const result=await runProduction(pool,user,input,Number.POSITIVE_INFINITY);
+export async function produce(pool:AuthPool,user:string,input:Input,projectId:string|null=null){
+  const result=await runProduction(pool,user,input,Number.POSITIVE_INFINITY,projectId);
   if(result.status!=="DONE")throw Error("CONFLICT");
   return result.entry;
 }
@@ -212,5 +223,5 @@ export async function produce(pool:AuthPool,user:string,input:Input){
  * later invocation (queue claim, retry) resumes exactly where this stopped. */
 export async function advanceProduction(pool:AuthPool,user:string,input:Input,maxSteps:number){
   if(!Number.isSafeInteger(maxSteps)||maxSteps<1||maxSteps>64)throw Error("PRODUCTION_BUDGET_INVALID");
-  return runProduction(pool,user,input,maxSteps);
+  return runProduction(pool,user,input,maxSteps,null);
 }

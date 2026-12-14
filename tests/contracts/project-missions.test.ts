@@ -60,9 +60,12 @@ describe("project mission executor wiring", () => {
   });
 
   const toolRuntime = read("../../src/server/missions/mission-tool-runtime.ts");
-  it("tool runtime claims project missions but fails closed for project artifacts", () => {
+  it("tool runtime claims project missions and binds artifact production and proof to the project", () => {
     expect(toolRuntime).not.toContain("t.kind='MISSION' AND t.project_id IS NULL");
-    expect(toolRuntime).toContain("MISSION_PROJECT_ARTIFACT_UNSUPPORTED");
+    expect(toolRuntime).not.toContain("MISSION_PROJECT_ARTIFACT_UNSUPPORTED");
+    expect(toolRuntime).toContain("c.project_id??null");
+    expect(toolRuntime).toContain("t.project_id IS NOT DISTINCT FROM a.project_id");
+    expect(toolRuntime).toContain("readPrivate(pool,user,p.operationId,bound.project_id)");
   });
 
   const objective = read("../../src/server/missions/objective-missions.ts");

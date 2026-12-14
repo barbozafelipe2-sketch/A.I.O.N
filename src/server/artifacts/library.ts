@@ -126,7 +126,7 @@ export async function previewArtifact(
   if (!row) return null;
   const entry = projectEntry(row);
   if (entry.source === "produced") {
-    const file = await readPrivate(pool, userId, artifactId);
+    const file = await readPrivate(pool, userId, artifactId, row.project_id);
     if (!file) return null;
     return Object.freeze({
       entry,
