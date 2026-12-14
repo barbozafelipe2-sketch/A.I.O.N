@@ -20,7 +20,7 @@ export function needsApproval(spec:MissionTool){return resolveRegisteredTool({to
 export function toolParams(p:PreparedTool){return {spec:p.spec,operationId:p.operationId,...(p.value===undefined?{}:{value:p.value})};}
 
 /** Cost is part of the owner-supplied immutable spec, hence also the approval hash. */
-export function missionApprovalCeiling(spec:MissionTool){return spec.kind==="image"?spec.ceiling:1;}
+export function missionApprovalCeiling(spec:MissionTool){return spec.kind==="image"?spec.ceiling:spec.kind==="runner"?Math.max(1,spec.request.ceiling):1;}
 export function missionImageQuote(env:Record<string,string|undefined>,slot:string|undefined){
   const cost=Number(env.AION_FIXED_IMAGE_MICROUSD);
   return env.AION_MISSION_IMAGE_ENABLED==="1"&&env.AION_IMAGE_HOMOLOGATED==="1"&&env.AION_F07_ARTIFACTS_ENABLED==="1"&&

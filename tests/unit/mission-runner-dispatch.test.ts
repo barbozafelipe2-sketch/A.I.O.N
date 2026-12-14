@@ -71,7 +71,8 @@ const homologatedEnv: Record<string, string> = {
   AION_RUNNER_RESTRICTED_NETWORK: "1",
 };
 
-function fakeTransport() {
+const reportedCost=1200;
+function fakeTransport(cost:unknown={operation:operationId,pullRequest:7,actualMicrousd:reportedCost}) {
   const calls: string[] = [];
   const transport: RunnerTransport = {
     createRun: async () => { calls.push("create"); return { pullRequest: 7 }; },
@@ -81,6 +82,7 @@ function fakeTransport() {
       sha, files: ["src/a.ts"], diff: "diff --git a/src/a.ts", complete: true, checks: "PASSED",
     }),
     reviewCommit: async () => "APPROVED" as const,
+    readRunCost: async () => cost,
   };
   return { transport, calls };
 }
@@ -233,9 +235,21 @@ describe("mission runner dispatch (audit bloco 3/5)", () => {
     expect(state.costLedger[0]?.[5]).toBe("REPORTED");
     const receipt = await effects.journal.getReceipt(operationId, 1);
     expect(receipt?.state).toBe("CONFIRMED");
-    expect(receipt?.metadata).toMatchObject({ accuracy: "REPORTED" });
+    expect(receipt?.metadata).toMatchObject({ accuracy: "REPORTED", actualMicrousd: reportedCost });
     expect(state.stepDone).toBe(true);
     expect(state.taskConfirmed).toBe(true);
+  });
+
+  it.each([null, {operation:taskId,pullRequest:7,actualMicrousd:1200}, {operation:operationId,pullRequest:7,actualMicrousd:ceiling+1}])("leaves cost unsettled when the charge is unconfirmed (%j)", async (report) => {
+    effects.journal = new TestJournal();
+    effects.reserve.mockResolvedValue({ id: reservationId });
+    const { pool, state } = fakeDb();
+    const { transport, calls } = fakeTransport(report);
+    const rt = { authPool: pool, config: {} } as unknown as Parameters<typeof executeMissionTool>[0];
+    expect(await executeMissionTool(rt,user,wake,homologatedEnv,{runnerTransport:transport})).toBe(false);
+    expect(calls).toEqual(["create"]);
+    expect(state.costLedger).toEqual([]);
+    expect(state.stepDone).toBe(false);
   });
 
   it("flag off: keeps the historical fail-closed block and never touches the transport", async () => {

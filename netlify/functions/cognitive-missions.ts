@@ -52,7 +52,9 @@ export default safeHandler(base,async req=>{
     const expiresAt=session.reauthenticatedAt===null?0:session.reauthenticatedAt+REAUTH_WINDOW_MS;
     const secret=rt.config.sessionSecret;
     const steps=view.steps.map(step=>{
-      if(!step.approval?.required||(step.approval.input.kind!=="workspace_write"&&step.approval.input.kind!=="image")||expiresAt<=Date.now())return step;
+      if(!step.approval?.required||expiresAt<=Date.now())return step;
+      const kind=step.approval.input.kind;
+      if(kind!=="workspace_write"&&kind!=="image"&&!(kind==="runner"&&process.env.AION_RUNNER_HOMOLOGATED==="1"))return step;
       const nonce=approvalNonce(secret,user,session.id,target.data,step.id,step.approval.paramsHash,expiresAt);
       return {...step,approval:{...step.approval,id:approvalId(nonce),version:1,maxCostMicrousd:missionApprovalCeiling(step.approval.input),expiresAt,nonce}};
     });

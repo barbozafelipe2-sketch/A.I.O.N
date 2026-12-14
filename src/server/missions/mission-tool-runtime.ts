@@ -14,7 +14,7 @@ import {grant,oauthServices,settings} from "../integrations/workspace/oauth.js";
 import {composeImageSlot} from "../media/gateway-image.js";
 import {renderImage} from "../media/image.js";
 import {persistImageArtifact} from "../artifacts/image-artifact.js";
-import {composeCodeRunner,netlifyRunnerUnavailable,type RunnerTransport} from "../coding/netlify-runner.js";
+import {composeCodeRunner,netlifyRunnerUnavailable,verifiedRunnerCost,type RunnerTransport} from "../coding/netlify-runner.js";
 import {prepareCodeReview} from "../coding/runner.js";
 import {missionStepInput,missionToolReceipt,needsApproval,effectKind,toolParams,missionApprovalCeiling,missionImageQuote,type PreparedTool,type MissionToolReceipt} from "./mission-tool-contract.js";
 
@@ -29,7 +29,7 @@ const approvalResource=(step:string,session:string)=>JSON.stringify({stepId:step
  * (missionApprovalCeiling, one microdollar hold otherwise); a Runner job
  * is approved up to the exact ceiling the owner authorized in the
  * prepared request. */
-const approvalMaxCost=(p:PreparedTool)=>p.spec.kind==="runner"?Math.max(1,p.spec.request.ceiling):missionApprovalCeiling(p.spec);
+const approvalMaxCost=(p:PreparedTool)=>missionApprovalCeiling(p.spec);
 export const missionToolsEnabled=(env:Record<string,string|undefined>=process.env)=>env.AION_MISSION_TOOLS_ENABLED==="1";
 const pricingVersion="mission-tool-v1";
 const workerPrefix="aion-mission-tool-";
@@ -328,7 +328,7 @@ export async function executeMissionTool(rt:Runtime,user:string,wake:MissionTool
       if(!missionToolsEnabled(env))return false;
       authorized=await dispatch.authorize(ref,lease,quote,pricingVersion,db=>live(db,c,p),(db,approvalId)=>consumeMissionApproval(db,c,p,approvalId,ref.attemptNo,quote));return authorized;
     };
-    let value:unknown;const actualMicrousd=p.spec.kind==="image"?p.spec.ceiling:0;
+    let value:unknown;let actualMicrousd=p.spec.kind==="image"?p.spec.ceiling:0;
     let proofKind:"PRIVATE_ARTIFACT_DIGEST"|"AUTHENTICATED_WORKSPACE_RECEIPT"|undefined;
     await dispatchRegisteredTool({toolId:tool.id,schemaVersion:toolSchemaVersion,args:p.spec},{userId:user,taskId:task,channel:"MISSION_STEP"},{
     "mission.artifact":async()=>{
@@ -377,7 +377,8 @@ export async function executeMissionTool(rt:Runtime,user:string,wake:MissionTool
         // no homologated transport bound) refuses before the one-shot
         // approval is consumed, with the historical unavailable code.
         const adapter=composeCodeRunner(rt,env,deps.runnerTransport);
-        if(!adapter)throw Error(netlifyRunnerUnavailable);
+        const transport=deps.runnerTransport;
+        if(!adapter||!transport?.readRunCost)throw Error(netlifyRunnerUnavailable);
         if(!await authorize())throw Error("MISSION_TOOL_DENIED");
         // The capability job is rebuilt from the prepared, owner-approved
         // request — never from model output. prepareCodeReview owns the
@@ -385,8 +386,11 @@ export async function executeMissionTool(rt:Runtime,user:string,wake:MissionTool
         // in audit_events), the run itself, scope verification of the
         // resulting pull request and the review; its value carries the
         // distinct evidence (checks, review, diff hash) the receipt keeps.
-        value=await prepareCodeReview({kind:"runner",owner:user,operation:p.operationId,
+        const run=await prepareCodeReview({kind:"runner",owner:user,operation:p.operationId,
           deadline:Date.now()+900_000,...p.spec.request},adapter,new AbortController().signal);
+        const report=await transport.readRunCost(p.operationId,run.pr,AbortSignal.timeout(15_000));
+        actualMicrousd=verifiedRunnerCost(report,p.operationId,run.pr,quote);
+        value={...run,reportedCost:{operation:p.operationId,pullRequest:run.pr,actualMicrousd}};
     }});
     const receipt=missionToolReceipt.parse({operationId:p.operationId,kind:p.spec.kind,paramsHash,actualMicrousd,value,proofKind});
     const record=staged.parse({receipt,reservationId});
@@ -473,6 +477,11 @@ export async function recoverMissionTool(rt:Runtime,user:string,task:string){
   if(manifest&&row.reservation_id){
     const record=staged.parse(JSON.parse(manifest)),receipt=record.receipt;
     if(receipt.kind!==p.spec.kind||row.operation_id!==p.operationId||record.reservationId!==row.reservation_id||receipt.paramsHash!==paramsHash||receipt.operationId!==p.operationId)throw Error("MISSION_TOOL_RECOVERY_SCOPE");
+    if(p.spec.kind==="runner"){
+      const v=z.object({pr:z.number().int().positive().safe(),reportedCost:z.unknown()}).safeParse(receipt.value);
+      if(!v.success||verifiedRunnerCost(v.data.reportedCost,p.operationId,v.data.pr,missionApprovalCeiling(p.spec))!==receipt.actualMicrousd)
+        throw Error("RUNNER_COST_UNCONFIRMED");
+    }
     const metadata={reservationId:record.reservationId,pricingVersion,actualMicrousd:receipt.actualMicrousd,accuracy:costAccuracy(p),resultHash:hash(JSON.stringify(receipt))};
     const prior=await journal.getReceipt(p.operationId,1);
     if(prior?.state==="UNCERTAIN")await journal.appendLateReceipt({operationId:p.operationId,attemptNo:1,recordedAt:Date.now(),...metadata});

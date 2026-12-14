@@ -14,9 +14,24 @@ export interface RunnerTransport {
     repo: string; branch: string; baseSha: string; objective: string;
     files: readonly string[]; operation: string; signal: AbortSignal;
   }): Promise<{ pullRequest: number }>;
+  /** Read provider-reported cost in micro-USD at a verified billing rate.
+   * An absent or mismatched report cannot settle a mission reservation. */
+  readRunCost?(operation: string, pullRequest: number, signal: AbortSignal): Promise<unknown>;
   cancelRun(operation: string, signal: AbortSignal): Promise<void>;
   inspectPullRequest(repo: string, pr: number, signal: AbortSignal): Promise<unknown>;
   reviewCommit(input: { diff: string; sha: string; signal: AbortSignal }): Promise<"APPROVED" | "CHANGES_REQUESTED">;
+}
+
+const runnerCostReport = z.strictObject({
+  operation: z.string().uuid(),
+  pullRequest: z.number().int().positive().safe(),
+  actualMicrousd: z.number().int().nonnegative().safe(),
+});
+export function verifiedRunnerCost(raw:unknown, operation:string, pullRequest:number, ceiling:number){
+  const report=runnerCostReport.safeParse(raw);
+  if(!report.success||report.data.operation!==operation||report.data.pullRequest!==pullRequest||
+    report.data.actualMicrousd>ceiling)throw Error("RUNNER_COST_UNCONFIRMED");
+  return report.data.actualMicrousd;
 }
 
 type RunnerJob = Extract<Job, { kind: "runner" }>;
