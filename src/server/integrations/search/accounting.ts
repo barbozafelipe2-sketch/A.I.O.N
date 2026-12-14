@@ -44,7 +44,7 @@ export async function reserveSearch(pool:AuthPool,journal:BlobJournal,controls:P
 }
 
 // Trusted provider accounting only. Unknown charge keeps the reservation held.
-export async function recordSearchCost(pool:AuthPool,journal:BlobJournal,ref:Ref,reportedMicrousd:number|null,lateResultHash?:string){
+export async function recordSearchCost(pool:AuthPool,journal:BlobJournal,ref:Ref,reportedMicrousd:number|null,lateResultHash?:string,accuracy:"REPORTED"|"ESTIMATED"="REPORTED"){
   const intent=await journal.getIntent(ref.operationId,ref.attemptNo);
   const hash=intent?.metadata.paramsHash,price=intent?.metadata.pricingVersion;
   if(typeof hash!=="string"||typeof price!=="string"||intent?.metadata.reservationId!==ref.reservationId)
@@ -65,8 +65,8 @@ export async function recordSearchCost(pool:AuthPool,journal:BlobJournal,ref:Ref
   if(prior?.state==="UNCERTAIN"){
     if(!lateResultHash)throw Error("LATE_SEARCH_EVIDENCE_REQUIRED");
     await journal.appendLateReceipt({...receipt,reservationId:ref.reservationId,pricingVersion:price,
-      actualMicrousd:reportedMicrousd,accuracy:"REPORTED",resultHash:lateResultHash});
+      actualMicrousd:reportedMicrousd,accuracy,resultHash:lateResultHash});
   }else await journal.appendReceipt({...receipt,state:"CONFIRMED",
-    metadata:{...metadata,accuracy:"REPORTED",actualMicrousd:reportedMicrousd}});
+    metadata:{...metadata,accuracy,actualMicrousd:reportedMicrousd}});
   return {status:"SETTLED" as const,...await dispatch.settle(ref)};
 }

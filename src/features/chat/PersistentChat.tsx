@@ -1,3 +1,4 @@
+import {PublicSearch} from "./PublicSearch.js";
 import {ChatExport} from "./ChatExport.js";
 import { useCallback,useEffect,useRef,useState,type FormEvent } from "react";
 import {PrivateUploads} from "./PrivateUploads.js";
@@ -11,7 +12,7 @@ async function api<T>(path:string,init?:RequestInit):Promise<T>{
   if(!res.ok||body.data===undefined)throw Error(body.error?.code??"REQUEST_UNAVAILABLE");
   return body.data;
 }
-export function PersistentChat({userId,csrfToken,exportEnabled}:{userId:string;csrfToken:string;exportEnabled?:boolean}){
+export function PersistentChat({userId,csrfToken,searchEnabled,exportEnabled}:{userId:string;csrfToken:string;searchEnabled?:boolean;exportEnabled?:boolean}){
   const storageKey="aion.pending."+userId;
   const [pending,setPending]=useState<Pending|null>(()=>{try{const s=sessionStorage.getItem(storageKey);return s?JSON.parse(s) as Pending:null;}catch{return null;}});
   const [draft,setDraft]=useState(pending?.text??"");
@@ -149,6 +150,7 @@ export function PersistentChat({userId,csrfToken,exportEnabled}:{userId:string;c
       <button type="button" disabled={busy||!edit.text.trim()} onClick={()=>void revise(edit,"revisions",edit.text)}>Salvar revisão e gerar resposta</button>
       <button type="button" disabled={busy} onClick={()=>setEdit(null)}>Cancelar edição</button>
     </div>}
+    {searchEnabled&&<PublicSearch key={userId} csrfToken={csrfToken} files={!!exportEnabled}/>}
     <DailyBriefingPreference key={userId} csrfToken={csrfToken}/>
     <PrivateUploads userId={userId} csrfToken={csrfToken} onSend={enabled&&storedEnabled&&!busy?sendStored:undefined}/>
     <form onSubmit={e=>void submit(e)} className="grid gap-2">
