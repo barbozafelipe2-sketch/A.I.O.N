@@ -58,20 +58,23 @@ export function exportValue(kind:Format,messageId:string,text:string):unknown{
 }
 type Message={id:string;generation_id:string;version:number;task_id:string};
 const origin=`SELECT m.id,m.generation_id,m.version,t.id AS task_id FROM messages m
-  JOIN tasks t ON t.user_id=m.user_id AND t.result_ref=m.id::text AND t.kind='CHAT'
+  JOIN tasks t ON t.user_id=m.user_id AND t.conversation_id=m.conversation_id AND t.result_ref=m.id::text AND t.kind='CHAT'
   JOIN users u ON u.id=m.user_id AND u.status='ACTIVE'
-  WHERE m.user_id=$1 AND m.id=$2 AND m.project_id IS NULL AND t.project_id IS NULL
+  WHERE m.user_id=$1 AND m.id=$2 AND m.project_id IS NOT DISTINCT FROM $3::uuid
+  AND t.project_id IS NOT DISTINCT FROM $3::uuid
+  AND (m.project_id IS NULL OR EXISTS (SELECT 1 FROM projects p
+    WHERE p.id=m.project_id AND p.user_id=m.user_id AND p.status='ACTIVE'))
   AND m.role='ASSISTANT' AND m.status='COMPLETE' AND m.generation_id IS NOT NULL
   AND t.status='COMPLETED' AND t.cancel_requested_at IS NULL AND t.pause_requested_at IS NULL
   AND NOT EXISTS (SELECT 1 FROM messages newer WHERE newer.user_id=m.user_id
     AND newer.conversation_id=m.conversation_id AND newer.revision_of_id IN (m.id,m.reply_to_id))`;
 
-export async function chatExport(pool:AuthPool,user:string,message:string,kind:Format,enqueue:boolean){
-  const {rows:[m]}=await pool.query<Message>(origin,[user,message]);
+export async function chatExport(pool:AuthPool,user:string,message:string,kind:Format,enqueue:boolean,projectId:string|null=null){
+  const {rows:[m]}=await pool.query<Message>(origin,[user,message,projectId]);
   if(!m)return null;
-  const key=["F07",user,message,m.version,kind].join(":");
+  const key=["F07",user,...(projectId?[projectId]:[]),message,m.version,kind].join(":");
   if(enqueue){
-    const payload={message,kind,version:m.version,generation:m.generation_id};
+    const payload={message,kind,version:m.version,generation:m.generation_id,...(projectId?{projectId}:{})};
     await pool.query(`INSERT INTO outbox(user_id,event_type,aggregate_id,event_key,payload)
       SELECT $1,'ARTIFACT_EXPORT',$2,$3,$4::jsonb FROM system_controls WHERE user_id=$1 AND dispatch_enabled
       ON CONFLICT(event_key) DO NOTHING`,[user,randomUUID(),key,JSON.stringify(payload)]);
@@ -80,13 +83,13 @@ export async function chatExport(pool:AuthPool,user:string,message:string,kind:F
     CASE WHEN a.status='READY' AND a.task_id=$3 THEN 'READY'
       WHEN o.published_at IS NOT NULL OR (o.delivery_count>=4 AND COALESCE(o.claimed_until<=now(),true)) THEN 'FAILED'
       ELSE 'QUEUED' END AS state
-    FROM outbox o LEFT JOIN artifacts a ON a.id=o.aggregate_id AND a.user_id=o.user_id AND a.project_id IS NULL
-    WHERE o.user_id=$1 AND o.event_type='ARTIFACT_EXPORT' AND o.event_key=$2`,[user,key,m.task_id]);
+    FROM outbox o LEFT JOIN artifacts a ON a.id=o.aggregate_id AND a.user_id=o.user_id AND a.project_id IS NOT DISTINCT FROM $4::uuid
+    WHERE o.user_id=$1 AND o.event_type='ARTIFACT_EXPORT' AND o.event_key=$2`,[user,key,m.task_id,projectId]);
   return row??{state:enqueue?"DISABLED":"NEW"};
 }
 
 type Claim={id:string;user_id:string;aggregate_id:string;delivery_count:number;
-  payload:{message:string;kind:Format;generation:string;version:number}};
+  payload:{message:string;kind:Format;generation:string;version:number;projectId?:string}};
 
 // One export per native sweep. Only a reference is queued, never the answer.
 // Reacquire the current message and verify the sequence on every retry.
@@ -106,11 +109,12 @@ export async function consumeChatExport(pool:AuthPool,ownerSub:string){
   const {user_id:user,aggregate_id:id,payload,delivery_count:attempt}=claim;
   try{
     const kind=exportKind.parse(payload.kind);
-    const {rows:[m]}=await pool.query<Message>(origin,[user,payload.message]);
+    const projectId=payload.projectId===undefined?null:z.string().uuid().parse(payload.projectId);
+    const {rows:[m]}=await pool.query<Message>(origin,[user,payload.message,projectId]);
     if(!m||m.version!==payload.version||m.generation_id!==payload.generation)throw Error("STALE");
     let text="",after=0;
     for(;;){
-      const page=await readChatSegments(pool,{userId:user,messageId:m.id,generationId:m.generation_id,after,limit:16});
+      const page=await readChatSegments(pool,{userId:user,messageId:m.id,generationId:m.generation_id,after,limit:16,projectId});
       if(page.kind!=="PAGE"||page.status!=="COMPLETE"||page.after<=after)throw Error("INCOMPLETE");
       text+=page.segments.map(s=>s.text).join("");
       if(text.length>450000)throw Error("EXPORT_LIMIT");
@@ -118,11 +122,11 @@ export async function consumeChatExport(pool:AuthPool,ownerSub:string){
       after=page.after;
     }
     const value=exportValue(kind,m.id,text);
-    const current=await pool.query(origin+` AND m.version=$3 AND m.generation_id=$4 AND EXISTS
+    const current=await pool.query(origin+` AND m.version=$4 AND m.generation_id=$5 AND EXISTS
       (SELECT 1 FROM system_controls c WHERE c.user_id=m.user_id AND c.dispatch_enabled)`,
-      [user,m.id,m.version,m.generation_id]);
+      [user,m.id,projectId,m.version,m.generation_id]);
     if(!current.rows.length)throw Error("STALE");
-    await produce(pool,user,{id,taskRef:m.task_id,name:"AION-"+m.id+"."+kind,kind,source:"generate",value});
+    await produce(pool,user,{id,taskRef:m.task_id,name:"AION-"+m.id+"."+kind,kind,source:"generate",value},projectId);
     await pool.query(`UPDATE outbox SET claimed_until=NULL,published_at=now(),last_error=NULL
       WHERE id=$1 AND user_id=$2 AND delivery_count=$3`,[claim.id,user,attempt]);
   }catch{

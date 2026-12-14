@@ -62,7 +62,10 @@ export default safeHandler("/api/v1/artifacts",async req=>{
     if(req.method==="POST"&&(!rt.config.sessionSecret||
       !verifyCsrfToken(rt.config.sessionSecret,session.id,req.headers.get("x-csrf-token"))))
       return deny(403,"CSRF_INVALID");
-    const state=await chatExport(rt.authPool,principal.userId,message.data,format.data,req.method==="POST");
+    const scope=new URL(req.url).searchParams.getAll("projectId");
+    const project=z.string().uuid().toLowerCase().safeParse(scope[0]);
+    if(scope.length>1||(scope.length===1&&!project.success))return deny(400,"INVALID_PROJECT");
+    const state=await chatExport(rt.authPool,principal.userId,message.data,format.data,req.method==="POST",project.data??null);
     return state?ok(state,requestId,headers):deny(404,"NOT_FOUND");
   }
   if(req.method==="GET"&&path==="/api/v1/artifacts"){
