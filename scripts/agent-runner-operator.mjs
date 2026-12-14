@@ -6,6 +6,7 @@ import {homedir} from "node:os";
 import {join} from "node:path";
 import {setTimeout as wait} from "node:timers/promises";
 import {z} from "zod";
+import {operatorTaskState,verifyOperatorBase,verifyOperatorResult} from "./agent-runner-evidence.mjs";
 
 const [mode,file,arg]=process.argv.slice(2);
 const id=z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/);
@@ -14,7 +15,10 @@ const plan=z.object({
   branch:z.string().regex(/^aion-pilot\/[a-zA-Z0-9_-]{1,80}$/),
   model:z.string().regex(/^claude-[a-z0-9.-]*sonnet[a-z0-9.-]*$/),
   prompt:z.string().trim().min(1).max(12000),
-  referenceCredits:z.number().finite().positive()
+  referenceCredits:z.number().finite().positive(),
+  evidence:z.object({repo:z.string(),baseSha:z.string().regex(/^[a-f0-9]{40}$/),
+    files:z.array(z.string().regex(/^[a-zA-Z0-9_.-]+(?:\/[a-zA-Z0-9_.-]+)*$/)
+      .refine(path=>path.split("/").every(part=>part!=="."&&part!==".."&&part.toLowerCase()!==".git"))).min(1).max(48)}).strict().optional()
 }).strict().parse(JSON.parse(readFileSync(file,"utf8")));
 const digest=v=>createHash("sha256").update(JSON.stringify(v)).digest("hex");
 const hash=digest(plan);
@@ -34,20 +38,24 @@ function cli(action,args){
 }
 function bind(task){
   const taskId=id.parse(task.id);
+  operatorTaskState(task,taskId,plan);
   if(existsSync(join(dir,"task.json"))){
-    if(read("task.json").taskId!==taskId)throw Error("TASK_CONFLICT");
+    const existing=read("task.json");
+    if(existing.hash!==hash||existing.taskId!==taskId)throw Error("TASK_CONFLICT");
   }else save("task.json",{hash,taskId},true);
   return taskId;
 }
 async function run(){
   if(mode==="plan"){
     console.log({hash,project:plan.project,branch:plan.branch,model:plan.model,referenceCredits:plan.referenceCredits,
-      warning:"Paid operator pilot. Reference credits are NOT a spending cap. Review the complete prompt before approval."});
+      evidence:plan.evidence??null,
+      warning:"Paid operator pilot. Reference credits are NOT a spending cap. Verify the project/repository link and review the complete prompt before approval."});
     return;
   }
   const prompt="Operator pilot "+plan.operation+". No merge or production publish. "+plan.prompt;
   if(mode==="start"){
     if(arg!=="approve-paid-preview-"+hash)throw Error("EXPLICIT_OPERATOR_APPROVAL_REQUIRED");
+    verifyOperatorBase(plan);
     // Never retry creation after a timeout, malformed response or lost local write.
     save("intent.json",{hash,at:new Date().toISOString()},true);
     const task=cli("create",["--agent","claude","--model",plan.model,"--branch",plan.branch,
@@ -80,14 +88,21 @@ async function run(){
   const link=read("task.json");
   if(link.hash!==hash)throw Error("PLAN_CHANGED");
   const taskId=id.parse(link.taskId);
-  if(mode==="stop"){cli("stop",[taskId]);return}
+  if(mode==="stop"){operatorTaskState(cli("show",[taskId]),taskId,plan);cli("stop",[taskId]);return}
+  if(mode==="verify"){
+    if(!arg)throw Error("REVIEW_CHECKOUT_REQUIRED");
+    const receipt=verifyOperatorResult({plan,task:cli("show",[taskId]),taskId,directory:arg});
+    const name="verification-"+receipt.evidenceSha256+".json";
+    if(!existsSync(join(dir,name)))save(name,{hash,operation:plan.operation,...receipt},true);
+    console.log(receipt);
+    return;
+  }
   if(!["start","watch","cost"].includes(mode))throw Error("INVALID_COMMAND");
   for(let n=0;n<20;n++){
     const task=cli("show",[taskId]);
-    if(task.id!==taskId)throw Error("TASK_CONFLICT");
-    const status=z.string().regex(/^[a-zA-Z_-]{1,50}$/).parse(task.status);
+    const status=operatorTaskState(task,taskId,plan);
     console.log({taskId,status});
-    if(["done","error","cancelled"].includes(status)){
+    if(["done","error","cancelled","archived"].includes(status)){
       save("result.json",{hash,taskId,status,task});
       if(mode==="cost"){
         const evidence=z.object({taskId:id,credits:z.number().finite().nonnegative(),
