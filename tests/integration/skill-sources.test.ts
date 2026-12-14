@@ -1,3 +1,4 @@
+import { measureSelection } from "../../src/server/skills/selection";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it } from "vitest";
@@ -22,4 +23,22 @@ it.runIf(root).each(records)("checks $id cold, warm and modified", async record 
   const changed = Buffer.from(bytes);
   changed[0] = changed[0]! ^ 1;
   await expect(createSourceReview(async () => changed)([record.id])).rejects.toThrow("SKILL_INTEGRITY_FAILED");
+});
+
+it.runIf(root)("measures relevance and cold/warm bytes for selected workflows", async () => {
+  const review = createSourceReview(pin => readFile(join(root!, pin.path)));
+  const workflows = [
+    ["resume", ["ancora", "vigia", "herdeiro-silencioso"]],
+    ["estimate", ["protecao-de-orcamento-e-quotas"]],
+    ["untrusted", ["prompt-injection-defense","guardiao-de-segredo"]],
+    ["automate", ["automatizador-seguro", "contrato-anti-vagueza"]],
+    ["verify", ["prova-de-execucao","auditoria-de-entregavel","revisor-implacavel"]],
+  ] as const;
+  for (const [trigger, expected] of workflows) {
+    const relevant = new Set(expected);
+    const cold = await measureSelection(trigger, review, relevant);
+    expect(cold).toMatchObject({ hits: expected.length, misses: 0, irrelevant: 0, reads: expected.length, modelCalls: 0 });
+    expect(cold.bytesRead).toBeGreaterThan(0);
+    expect(await measureSelection(trigger, review, relevant)).toEqual({ ...cold, reads: 0, bytesRead: 0 });
+  }
 });

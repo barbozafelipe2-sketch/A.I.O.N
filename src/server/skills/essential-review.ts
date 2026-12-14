@@ -19,7 +19,7 @@ export function essentialReviewQueue(revision: string, evidence: ReadonlyMap<str
     const scenarios = acceptance[record.id as keyof typeof acceptance];
     const checks = scenarios.map(scenario => ({
       scenario,
-      review: inspectSkillReview(record, evidence.get(record.id + "/" + scenario), revision),
+      review: inspectSkillReview(record, evidence.get(record.id + "/" + scenario), revision, scenario),
     }));
     return {
       id: record.id, checks,

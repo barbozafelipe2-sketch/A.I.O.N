@@ -32,3 +32,21 @@ export function selectForReview(trigger: keyof typeof triggers, explicit: readon
   }
   return pickSkillMetadata(ids);
 }
+
+// Collect anonymous review metrics without retaining task details or source
+// content. A later caller must make a separate decision about any activation.
+export async function measureSelection(
+  trigger: keyof typeof triggers,
+  review: ReturnType<typeof import("./source-review").createSourceReview>,
+  relevant: ReadonlySet<string>,
+) {
+  const { records } = selectForReview(trigger);
+  const ids = records.map(r => r.id);
+  const result = await review(ids);
+  const hits = ids.filter(id => relevant.has(id)).length;
+  return Object.freeze({
+    selected: ids.length, hits, misses: relevant.size - hits,
+    irrelevant: ids.length - hits, reads: result.reads, bytesRead: result.bytesRead,
+    modelCalls: 0, executionEnabled: false,
+  });
+}

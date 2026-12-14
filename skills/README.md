@@ -20,4 +20,22 @@ O módulo essential-review lista três cenários por essencial. Cada chave é fo
 
 VIGIA deve usar a fila nativa. ÂNCORA exige isolamento por projeto. Automatizador Seguro só pode auditar. Orçamento deve usar o ledger AION em lugar das tabelas Zeus. A defesa contra injeção deve tratar o conteúdo como dados. Guardião de Segredo exige varredura local. Prova de Execução só pode verificar evidências.
 
-Faltam os relatórios funcionais individuais, pareceres de licença, adaptação das outras 23 centrais, medição de utilidade e custo em uso real e homologação antes da ativação. O leitor privado ainda não foi validado em produção.
+### Ensaio de 13/12/2026
+
+Cada laudo de essencial deve declarar `test.scenario` correspondente à chave avaliada. Um relatório apresentado para outro cenário não satisfaz esse requisito. A verificação de campos não autentica a pessoa que emitiu o laudo.
+
+| Essencial | Evidência local | Limite |
+| --- | --- | --- |
+| VIGIA | routine-claim, vigia-interruptions, vigia-offline | Fila nativa e retomada em PostgreSQL local. Piloto hospedado pendente. |
+| Âncora | anchor | Confere proprietário, projeto e versão de referências já consultadas. Requer consulta autorizada pelo servidor. |
+| Automatizador Seguro | auditAutomation | Classifica a ferramenta usando a política nativa. Não modifica rotinas. |
+| Orçamento e quotas | durable-dispatch e search-accounting | Exercita limites, concorrência e conciliação com cobranças simuladas. |
+| Defesa contra injeção | quarantine | Isola conteúdo como hash e tamanho. Não encaminha instruções ao modelo. |
+| Guardião de Segredo | scanLocal | Reconhece padrões locais e retém o conteúdo. Ausência de padrão não autoriza exportação. |
+| Prova de Execução | verifyArtifact | Compara o arquivo relido com um SHA-256 independente. Não certifica o efeito externo. |
+
+Para as outras 23 centrais, `core-review.ts` especifica três evidências por skill e valida a releitura contra os hashes de referência do revisor. BYTES_VERIFIED comprova correspondência de bytes. Conteúdo, utilidade e correção exigem avaliação independente. Os 23 testes usam dados sintéticos.
+
+Em cinco fluxos predefinidos (retomada, estimativa, conteúdo externo, automação e verificação), as 11 referências esperadas consumiram 97.875 bytes com cache vazio e zero na segunda leitura. A seleção não chamou modelos. Esta amostra não estima custos nem pertinência em tarefas reais.
+
+O catálogo Olympus identifica cinco essenciais como local:custom-skills e duas como zip:conhecimento (orçamento e defesa contra injeção). Essas classificações não demonstram licença. O código nativo permanece separado dos documentos do Olympus. Antes de liberar conteúdo externo, validar direitos por origem, registrar testes independentes na revisão em análise, conferir o leitor privado no ambiente autorizado e avaliar custo e utilidade em uso real. Nenhuma destas verificações locais permite ativação.

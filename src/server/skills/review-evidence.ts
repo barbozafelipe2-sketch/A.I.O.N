@@ -16,6 +16,7 @@ const evidenceSchema = z.object({
     decision: z.enum(["COMPATIBLE_READ_ONLY", "NOT_COMPATIBLE"]),
   }).strict().optional(),
   test: z.object({
+    scenario: idSchema.optional(),
     aionRevision: revisionSchema,
     reportSha256: sha256Schema,
     result: z.enum(["PASS", "FAIL"]),
@@ -30,6 +31,7 @@ type Gap =
   | "LICENSE_REVIEW_MISSING"
   | "LICENSE_INCOMPATIBLE"
   | "AION_TEST_MISSING"
+  | "SCENARIO_MISMATCH"
   | "AION_TEST_STALE"
   | "AION_TEST_FAILED";
 
@@ -48,6 +50,7 @@ export function inspectSkillReview(
   record: SkillRecord,
   input: unknown,
   aionRevision: string,
+  scenario?: string,
 ): SkillEvidenceReview {
   const pending = (...gaps: Gap[]): SkillEvidenceReview => Object.freeze({
     status: "PENDING",
@@ -71,6 +74,7 @@ export function inspectSkillReview(
   else if (packet.license.decision === "NOT_COMPATIBLE") gaps.push("LICENSE_INCOMPATIBLE");
 
   if (!packet.test) gaps.push("AION_TEST_MISSING");
+  else if (scenario && packet.test.scenario !== scenario) gaps.push("SCENARIO_MISMATCH");
   else if (packet.test.aionRevision !== aionRevision) gaps.push("AION_TEST_STALE");
   else if (packet.test.result === "FAIL") gaps.push("AION_TEST_FAILED");
 
