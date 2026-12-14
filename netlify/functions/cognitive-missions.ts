@@ -1,5 +1,5 @@
 import {createHmac,timingSafeEqual} from "node:crypto";
-import {netlifyRunnerUnavailable} from "../../src/server/coding/netlify-runner.js";
+import {netlifyRunnerCapability,netlifyRunnerUnavailable} from "../../src/server/coding/netlify-runner.js";
 import {approveMissionTool,missionToolsEnabled} from "../../src/server/missions/mission-tool-runtime.js";
 import type {Config} from "@netlify/functions";
 import {z} from "zod";
@@ -34,7 +34,7 @@ export default safeHandler(base,async req=>{
     const canQueue=paidExecutionEnabled()&&sharedCoreDispatchEnabled(rt.config.appEnv,process.env)&&
       process.env.AION_HOSTED_CHAT_RECOVERY_ENABLED==="1"&&process.env.AION_ROUTINE_SWEEP_ENABLED==="1";
     const toolGate=canQueue&&missionToolsEnabled();
-    return ok({items,canQueue,recentReauth:hasRecentReauth(session,Date.now()),
+    return ok({items,canQueue,runner:netlifyRunnerCapability,recentReauth:hasRecentReauth(session,Date.now()),
       tools:{artifact:toolGate&&process.env.AION_F07_ARTIFACTS_ENABLED==="1"&&Number(process.versions.node.split(".")[0])>=24,
         docs:toolGate&&process.env.AION_INTEGRATION_WRITES_ENABLED==="1"&&process.env.AION_MISSION_WORKSPACE_ZERO_COST_HOMOLOGATED==="1"}},rid,{"cache-control":"private, no-store"});
   }
@@ -117,7 +117,7 @@ export default safeHandler(base,async req=>{
   if(!hasRecentReauth(session,Date.now()))return deny(403,"REAUTH_REQUIRED");
   let raw:unknown;try{raw=await readProjectJson(req,100000);}catch{return deny(400,"INVALID_MISSION");}
   const data=freeMissionRequest.safeParse(raw);if(!data.success)return deny(400,"INVALID_MISSION");
-  if(data.data.tools?.some(tool=>tool.kind==="runner"))return deny(503,netlifyRunnerUnavailable);
+  if(data.data.tools?.some(tool=>tool.kind==="runner"))return fail(503,netlifyRunnerUnavailable,"Netlify Agent Runner is not enabled for in-app dispatch",false,rid);
   if(data.data.tools?.length&&!missionToolsEnabled())return deny(503,"MISSION_TOOLS_DISABLED");
   const id=await createCognitiveMission(pool,user,raw);if(!id)return deny(409,"MISSION_CONFLICT");
   await publishHostedQueue(rt,user).catch(()=>undefined);

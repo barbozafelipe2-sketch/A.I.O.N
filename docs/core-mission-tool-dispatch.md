@@ -29,3 +29,10 @@ Requires existing production paid executor, shared scheduler, AWL, recovery, AIO
 ## Wait, pause and resume
 
 An insufficient reservation leaves no attempt or hold. The exact prepared operation waits with its quote and cleared fences. Existing scheduled recovery checks DAILY, MONTHLY and MISSION balances; a later reserve rechecks them atomically. Expired consent returns to WAITING_APPROVAL before another claim. Child cognitive budget waits also surface on the parent. Owner /pause and /resume retain the preceding dependency and refuse to override an active or uncertain effect. Cancellation can close a paused or budget-waiting mission; in-flight receipts still follow reconciliation. Never infer nonexecution from an unknown outcome.
+
+
+### Handoff para homologação, sem ativação pelo aplicativo
+
+A tela de missões mostra o bloqueio real e encaminha apenas à documentação oficial. Pedidos de Runner no app retornam indisponibilidade não retomável automaticamente; nenhum job é criado nesse caminho. A documentação da Netlify descreve operações no projeto pelo dashboard/CLI, com créditos da conta e possíveis branches/deploy previews. Essas ações do operador não se tornam recibos ou trabalho AION.
+
+Antes de conectar uma execução no app, verificar separadamente: projeto/repositório e commit-base autorizados; modelo Claude Code/Sonnet identificado sem fallback; permissões limitadas a branch/arquivos revisados, sem segredos de produção ou publicação; teto e consumo da operação verificáveis; submissão idempotente com recuperação de recibo e resultado sem repetir efeitos incertos; identidade e SHA efetivo conferidos independentemente no GitHub. Uma execução manual só deve ser iniciada com autorização própria para custo e efeitos. O app não compõe comandos nem transporta credenciais.

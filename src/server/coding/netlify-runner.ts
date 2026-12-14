@@ -65,6 +65,14 @@ export class TransportRunner implements Runner {
 
 export const netlifyRunnerUnavailable="NETLIFY_AGENT_RUNNER_UNAVAILABLE";
 
+/** Availability is a server contract, never inferred from a URL, credential,
+ * status message or configured toggle. This status is safe to expose to owner UI. */
+export const netlifyRunnerCapability=Object.freeze({
+  provider:"NETLIFY_AGENT_RUNNER" as const,agent:"CLAUDE_CODE" as const,
+  state:"BLOCKED" as const,reason:"RUNTIME_CONTRACT_NOT_VERIFIED" as const,
+  supportedOperatorSurfaces:["NETLIFY_DASHBOARD","NETLIFY_CLI"] as const,
+});
+
 /** Netlify documents dashboard/CLI Agent Runner, not an application transport
  * with scoped isolation and durable cost/reconciliation guarantees. Fail closed. */
 export function composeCodeRunner(_rt: Runtime, _env: Record<string,string|undefined> = process.env): Runner|null {
