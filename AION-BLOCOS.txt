@@ -1,0 +1,71 @@
+AION — BLOCOS DA FASE 06 (Skill Engine)
+Branch: blocos-fase-06
+SHA de base (main no momento da criacao da branch): 12aeebc1d854343f0335376aad5e4a69caed8495
+Fontes normativas: Blueprint Core 1.0 cap. 14 (catalogo de skills, doc Google
+10cX74komZwznyKc2EQlDMCnwbUymMzvAv-N8TSDjpfY), skills/README.md e
+docs/roadmap-phase-gaps.md (linha 06 — Skills) do repo A.I.O.N na base acima.
+Repositorio de origem das skills: barbozafelipe2-sketch/skill, revisao 476233bafba23c575e2043508d53ce64a9d2eaf0
+(= HEAD atual da main daquele repo, a mesma revisao dos pins das 7 essenciais).
+
+Estado atual da fase (base): skills/manifest.json traz 30 entradas CORE
+(7 essenciais com source fixado; 23 com source: null) e 48 SUPPLEMENT.
+src/server/skills/registry.ts valida o manifesto e mantem TODAS as entradas
+com homologation=PENDING, executionEnabled=false e grantedPermissions=[].
+src/server/skills/review-evidence.ts (inspectSkillReview) devolve os gaps
+SOURCE_NOT_PINNED, LICENSE_REVIEW_MISSING e AION_TEST_MISSING; pacote completo
+vira apenas READY_FOR_HUMAN_REVIEW — homologacao e decisao humana (Felipe).
+Nao ha testes automatizados de skills em tests/ na base. Nenhum bloco desta
+branch concede permissao, ativa loader ou altera producao.
+
+Convencao de status: PRONTO = diff real e verificado, para aplicacao seletiva
+pelo Felipe; BLOQUEADO = sem diff aplicavel, com o destrave exato registrado.
+Validacao "executada" abaixo foi feita por esta frente via API GitHub +
+hashlib local (equivalente a matchesSkillSourceHash de registry.ts).
+npm run check / typecheck / test no repo A.I.O.N: NAO TESTADO nesta frente
+(ambiente sem clone local do repo); prova hospedada: nao executada.
+
+========================================================================
+BLOCO F06-001 — FASE 06 · skill essencial: VIGIA (id: vigia)
+Status: BLOQUEADO (parcialmente avancado: proveniencia verificada; homologacao pendente)
+
+1. TAREFA (Blueprint) E O QUE FALTA HOJE
+   Tarefa: revisao e homologacao individual da skill essencial "VIGIA"
+   no AION (skills/README.md: "revisar e homologar cada essencial
+   individualmente no AION"; roadmap F06: "homologar cada skill antes de
+   conceder escopos"). O manifesto ja traz o pin de origem; o registro segue
+   UNVERIFIED e a homologacao PENDING. Faltam: (a) parecer de licenca
+   aplicavel a leitura (gap LICENSE_REVIEW_MISSING), (b) teste AION na
+   revisao exata do AION com relatorio (gap AION_TEST_MISSING) e
+   (c) revisao humana do Felipe — inspectSkillReview nunca homologa sozinho.
+
+2. SHA DE BASE E ARQUIVOS
+   Base: 12aeebc1d854343f0335376aad5e4a69caed8495
+   Arquivos afetados por este bloco: NENHUM (sem diff; verificacao externa).
+   Arquivos de referencia: skills/manifest.json (pin existente),
+   src/server/skills/registry.ts, src/server/skills/review-evidence.ts.
+   Dependencias de outras fases: nenhuma para a proveniencia; o teste AION
+   (item b) depende do ambiente de homologacao da Fase 00 estar disponivel.
+
+3. CODIGO (git diff)
+   Nenhum — bloco de status/verificacao, sem alteracao de codigo proposta.
+
+4. VALIDACAO
+   Executado nesta frente (local, via API GitHub + hashlib):
+     fetch de skills/olympus-e-projetos/infraestrutura-de-skills/vigia/SKILL.md
+     em barbozafelipe2-sketch/skill@476233ba e calculo de
+     git blob SHA-1 e SHA-256 sobre os bytes recebidos.
+   Resultado observado: bytes=10831; blobSha confere com o manifesto
+   (c4cc496a99415aa6c3839b38963307e4cefd97df); sha256 confere (43117980b2aea084...). Equivalente ao
+   que matchesSkillSourceHash verificaria localmente.
+   NAO TESTADO: npm run check no repo A.I.O.N; teste AION da skill;
+   prova hospedada (nenhuma).
+
+5. RISCOS E REVERSAO
+   Risco: nenhum de codigo (sem diff). Registrar a proveniencia como
+   verificada NAO concede permissao nem execucao — o registry mantem
+   executionEnabled=false por construcao.
+   Reversao: nada a reverter.
+   Depende do Felipe: designar quem emite o parecer de licenca, rodar/
+   aprovar o teste AION na revisao exata e fazer a revisao humana final.
+
+========================================================================
