@@ -40,3 +40,12 @@ or source routine. An invalidated condition produces no successful receipt.
 
 The local integration test exercises another owner, abandoned lease recovery, stale
 fence refusal, competing completion attempts, and condition invalidation after claim.
+
+## Opt-in internal tick
+
+runLocalTick accepts a server-only localConditions: true option. The existing Netlify
+caller never passes it. The opt-in evaluates up to eight rotated, already approved
+owner candidates and processes up to four existing local condition worker claims.
+It does not register or enable a routine, add a public endpoint or allow externally
+supplied evidence. A genuine authoring and approval flow for CONDITION, deployed
+closed-app acceptance and retention/reconciliation policy remain separate.

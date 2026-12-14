@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import { afterAll, describe, expect, it } from "vitest";
 import type { AuthClient, AuthPool } from "../../src/server/auth/identity.js";
 import {claimConditionResult,finishConditionResult,runVigia} from "../../src/server/routines/vigia.js";
+import {runLocalTick} from "../../src/server/routines/tick.js";
 import { claimLocalCondition } from "../../src/server/routines/claim-local-condition.js";
 
 const enabled=process.env.AION_AUTH_DB_TEST==="1";
@@ -124,5 +125,34 @@ describe.runIf(enabled)("durable local condition admission",()=>{
     expect((await db.query("SELECT status,reason_code,result_ref FROM tasks WHERE id=$1",[queued!.taskId])).rows)
       .toEqual([{status:"BLOCKED",reason_code:"CONDITION_EVIDENCE_INVALID",result_ref:null}]);
     expect((await db.query("SELECT id FROM audit_events WHERE resource_id=$1",[queued!.taskId])).rows).toHaveLength(0);
+  });
+  it("runs the private tick end to end only with explicit opt-in and within one owner",async()=>{
+    const f=await setup(),other=await setup();
+    const off={routines:false,missions:false};
+    const on={...off,localConditions:true} as const;
+    const state=async(routine:string)=>(await db.query(
+      "SELECT sample_count,transition_seq FROM routine_condition_states WHERE routine_id=$1",[routine])).rows;
+    expect(await runLocalTick(db,f.owner,off)).not.toHaveProperty("conditions");
+    expect(await state(f.routine)).toHaveLength(0);
+    const otherBaseline=await runLocalTick(db,other.owner,on);
+    expect(otherBaseline).toMatchObject({conditions:{checked:1,queued:0,completed:0}});
+    await other.addCompletion(true);
+    expect(await runLocalTick(db,f.owner,on)).toMatchObject({conditions:{checked:1,queued:0,completed:0}});
+    expect(await state(other.routine)).toEqual([{sample_count:0,transition_seq:0}]);
+    await f.addCompletion(true);
+    expect(await runLocalTick(db,f.owner,off)).not.toHaveProperty("conditions");
+    expect(await state(f.routine)).toEqual([{sample_count:0,transition_seq:0}]);
+    const ticks=await Promise.all(Array.from({length:4},()=>runLocalTick(db,f.owner,on)));
+    expect(ticks.reduce((total,tick)=>total+("conditions" in tick?tick.conditions?.queued??0:0),0)).toBe(1);
+    expect(ticks.reduce((total,tick)=>total+("conditions" in tick?tick.conditions?.completed??0:0),0)).toBe(1);
+    expect(await runLocalTick(db,f.owner,on)).toMatchObject({conditions:{checked:1,queued:0,completed:0}});
+    expect(await state(other.routine)).toEqual([{sample_count:0,transition_seq:0}]);
+    const proofs=await db.query(`SELECT b.delivery_count,e.safe_metadata FROM occurrences o
+      JOIN tasks t ON t.id=o.task_id AND t.user_id=o.user_id
+      JOIN outbox b ON b.aggregate_id=t.id AND b.user_id=t.user_id AND b.event_key=o.occurrence_key
+      JOIN audit_events e ON e.id::text=t.result_ref AND e.user_id=t.user_id
+      WHERE o.routine_id=$1 AND o.user_id=$2 AND o.occurrence_kind='CONDITION'
+        AND b.published_at IS NOT NULL AND e.event_type='ROUTINE_CONDITION_RESULT'`,[f.routine,f.owner]);
+    expect(proofs.rows).toEqual([{delivery_count:1,safe_metadata:{transition:1}}]);
   });
 });

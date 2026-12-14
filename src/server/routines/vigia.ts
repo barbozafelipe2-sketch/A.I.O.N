@@ -1,17 +1,18 @@
+import {z} from "zod";
 import {randomUUID} from "node:crypto";
-import type {AuthPool} from "../auth/identity.js";
+import type {AuthPool, AuthClient} from "../auth/identity.js";
 import {GOOGLE_ISSUER} from "../auth/oidc.js";
 import {historyOperation,historyObjective,historyCriterion} from "./history-contract.js";
 
 import {conditionCriterion,conditionIntent,conditionObjective} from "./claim-local-condition.js";
 
 type Item={owner:string;task:string;occ:string;routine:string;event:string;status:string;fence:number;
-  approval:string;revision:string;epoch:number;authorized:boolean;spec:unknown};
+  approval:string;revision:string;epoch:number;authorized:boolean;spec:unknown;projection:unknown;projection_hash:string|null;scheduled_for:Date;time_identity:string};
 export type Claim={task:string;fence:number;token:string};
 
 // One durable transition per transaction. A claim stores its immutable input
 // checkpoint before yielding. Only a live fence may commit a local result.
-async function advance(pool:AuthPool,sub:string,claim?:Claim,condition=false){
+async function advance(pool:AuthPool,sub:string,claim?:Claim,condition=false,coalesced=false){
   if(!sub.trim()) throw Error("OWNER_REQUIRED");
   const db=await pool.connect();
   const stepKey=condition?"CONDITION":"COUNT";
@@ -21,13 +22,14 @@ async function advance(pool:AuthPool,sub:string,claim?:Claim,condition=false){
     await db.query("BEGIN");
     const {rows:[item]}=await db.query<Item>(`
       SELECT t.user_id AS owner,t.id AS task,o.id AS occ,o.routine_id AS routine,
-        b.id AS event,t.status,t.fence,a.id AS approval,v.id AS revision,c.control_epoch AS epoch,v.spec,
+        b.id AS event,t.status,t.fence,a.id AS approval,v.id AS revision,c.control_epoch AS epoch,v.spec,o.scheduled_for,o.time_identity,b.payload->'projection' AS projection,
+        encode(sha256(convert_to((b.payload->'projection')::text,'UTF8')),'hex') AS projection_hash,
         (a.status='APPROVED' AND a.approved_at<=clock_timestamp() AND a.expires_at>clock_timestamp()
           AND a.consumed_at IS NULL AND a.consumed_dispatches<a.max_dispatches
           AND a.max_cost_microusd=0 AND a.consumed_cost_microusd=0) AS authorized
       FROM tasks t JOIN users u ON u.id=t.user_id
       JOIN system_controls c ON c.user_id=u.id AND c.dispatch_enabled
-      JOIN occurrences o ON o.task_id=t.id AND o.user_id=u.id AND ${condition ? "o.occurrence_kind='CONDITION'" : "o.occurrence_kind IN ('SCHEDULED','MANUAL')"}
+      JOIN occurrences o ON o.task_id=t.id AND o.user_id=u.id AND ${condition ? "o.occurrence_kind='CONDITION'" : coalesced ? "o.occurrence_kind='COALESCED'" : "o.occurrence_kind IN ('SCHEDULED','MANUAL')"}
       JOIN routine_versions v ON v.id=o.routine_version_id AND v.user_id=u.id AND v.routine_id=o.routine_id
         AND v.version_no=o.schedule_version AND v.spec_hash=encode(sha256(convert_to(v.spec::text,'UTF8')),'hex')
       JOIN approvals a ON a.id=v.approval_ref AND a.user_id=u.id AND a.resource=v.id::text
@@ -44,6 +46,7 @@ async function advance(pool:AuthPool,sub:string,claim?:Claim,condition=false){
         AND ${condition ? `v.spec->>'kind'=$3
           AND o.time_identity=v.id::text||':1' AND o.occurrence_key=o.routine_id::text||':CONDITION:'||o.time_identity
           AND b.payload->'projection'='{"transition":1}'::jsonb` : "v.spec->>'operation'=$3"}
+        AND ${coalesced ? "v.spec->>'latePolicy'='COALESCE'" : "TRUE"}
         AND v.spec->>'objective'=$4 AND t.objective=$4
         AND t.acceptance=$5::jsonb AND v.spec->'acceptanceCriteria'=t.acceptance
         AND v.spec->'scope'=v.scope_snapshot AND v.scope_snapshot=t.authorized_scope
@@ -77,7 +80,11 @@ async function advance(pool:AuthPool,sub:string,claim?:Claim,condition=false){
       }
       if(!conditionProven) reason="CONDITION_EVIDENCE_INVALID";
     }
-    if(item.authorized && conditionProven && !claim){
+    const coverageProven=!coalesced || (item.authorized && await exactCoalescedCoverage(db,item));
+    if(coalesced && item.authorized && !coverageProven)reason="COALESCED_COVERAGE_INVALID";
+    const checkpointRef=[occ,item.revision,item.approval,item.epoch,
+      ...(coalesced?[item.projection_hash]:[])].join(":");
+    if(item.authorized && conditionProven && coverageProven && !claim){
       const {rows:[plan]}=await db.query<{id:string}>(`INSERT INTO plan_versions(user_id,task_id,version_no,
         objective,expected_result,criteria,dependencies,constraints,hypotheses,strategy,alternatives,
         estimated_cost_microusd,review_condition,reason)
@@ -92,17 +99,17 @@ async function advance(pool:AuthPool,sub:string,claim?:Claim,condition=false){
           version=steps.version+1,updated_at=now() WHERE steps.status='RUNNING' AND steps.input_ref=excluded.input_ref
         RETURNING id,plan_version_id`,[task,occ,fence,stepKey]);
       if(!step) throw Error("CHECKPOINT_MISSING");
-      const ref=[occ,item.revision,item.approval,item.epoch].join(":");
+      const ref=checkpointRef;
       await db.query(`INSERT INTO checkpoints(user_id,task_id,step_id,plan_version_id,fence,checkpoint_no,manifest_ref)
         VALUES($1,$2,$3,$4,$5,$5,$6)`,[owner,task,step.id,step.plan_version_id,fence,ref]);
       await db.query("UPDATE steps SET checkpoint_ref=$2 WHERE id=$1",[step.id,ref]);
       next="RUNNING";reason=status==="RUNNING"?"LEASE_RECOVERED":"INPUT_CHECKPOINT";
-    }else if(item.authorized && conditionProven && claim){
+    }else if(item.authorized && conditionProven && coverageProven && claim){
       const {rows:[verified]}=await db.query(`SELECT s.id FROM steps s JOIN checkpoints p ON p.step_id=s.id
         AND p.plan_version_id=s.plan_version_id AND p.task_id=s.task_id AND p.user_id=s.user_id
         WHERE s.task_id=$1 AND s.step_key=$4 AND p.fence=$2 AND s.fence=p.fence AND p.manifest_ref=$3
         AND s.checkpoint_ref=p.manifest_ref AND s.status='RUNNING' FOR UPDATE OF s`,
-        [task,fence,[occ,item.revision,item.approval,item.epoch].join(":"),stepKey]);
+        [task,fence,checkpointRef,stepKey]);
       if(!verified) throw Error("CHECKPOINT_CHANGED");
       const {rows:[proof]}=condition
         ? await db.query<{id:string}>(`INSERT INTO audit_events
@@ -139,6 +146,42 @@ async function advance(pool:AuthPool,sub:string,claim?:Claim,condition=false){
   }catch(error){await db.query("ROLLBACK").catch(()=>undefined);throw error;}
   finally{db.release();}
 }
+
+function isUtc(value:string){
+  const epoch=Date.parse(value);
+  return Number.isFinite(epoch)&&new Date(epoch).toISOString()===value;
+}
+const coalescedEvidence=z.object({
+  kind:z.literal("COALESCED"),scheduledFor:z.string().refine(isUtc),timeIdentity:z.string(),
+  coveredWindow:z.object({
+    firstScheduledFor:z.string().refine(isUtc),lastScheduledFor:z.string().refine(isUtc),
+    count:z.number().int().min(1).max(256),
+  }).strict(),
+  coveredTimeIdentities:z.array(z.string().min(1).max(160)).min(1).max(256),
+}).strict();
+
+async function exactCoalescedCoverage(db:AuthClient,item:Item){
+  const parsed=coalescedEvidence.safeParse(item.projection);
+  if(!parsed.success || !item.projection_hash)return false;
+  const {coveredWindow,coveredTimeIdentities,scheduledFor,timeIdentity}=parsed.data;
+  const {firstScheduledFor:first,lastScheduledFor:last,count}=coveredWindow;
+  if(first>last || scheduledFor!==last || scheduledFor!==item.scheduled_for.toISOString()
+    || timeIdentity!==item.time_identity || timeIdentity!==`window:${first}:${last}`
+    || count!==coveredTimeIdentities.length || new Set(coveredTimeIdentities).size!==count)return false;
+  const {rows}=await db.query<{time_identity:string;scheduled_for:Date}>(`
+    SELECT time_identity,scheduled_for FROM occurrences
+    WHERE user_id=$1 AND routine_id=$2 AND routine_version_id=$3 AND time_identity=ANY($4::text[])
+      AND occurrence_kind='SCHEDULED' AND status='COVERED' AND task_id IS NULL
+    ORDER BY scheduled_for,id FOR SHARE`,[item.owner,item.routine,item.revision,coveredTimeIdentities]);
+  return rows.length===count&&rows[0]?.scheduled_for.toISOString()===first
+    && rows.at(-1)?.scheduled_for.toISOString()===last
+    && rows.every((slot,i)=>slot.time_identity===coveredTimeIdentities[i]);
+}
+
+// Only explicit internal callers may run grouped work. The hosted worker
+// continues to select ordinary history tasks until a separate rollout.
+export const claimCoalescedHistory=(pool:AuthPool,sub:string)=>advance(pool,sub,undefined,false,true);
+export const finishCoalescedHistory=(pool:AuthPool,sub:string,claim:Claim)=>advance(pool,sub,claim,false,true);
 
 export const claimHistory=(pool:AuthPool,sub:string)=>advance(pool,sub);
 export const finishHistory=(pool:AuthPool,sub:string,claim:Claim)=>advance(pool,sub,claim);

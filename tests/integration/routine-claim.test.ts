@@ -8,9 +8,10 @@ import {occurrencePage} from "../../src/server/routines/occurrences.js";
 import {revokeRoutine} from "../../src/server/routines/manage.js";
 import {controlHistoryMission,listHistoryMissions} from "../../src/server/missions/history.js";
 import {createHistoryMission,readHistoryMission,advanceHistoryMission,InvalidMission} from "../../src/server/missions/history.js";
-import {claimHistory,finishHistory,runVigia,readHistoryResults} from "../../src/server/routines/vigia.js";
+import {claimHistory,finishHistory,runVigia,readHistoryResults,claimCoalescedHistory,finishCoalescedHistory} from "../../src/server/routines/vigia.js";
 import {historyOperation,historyObjective,historyCriterion} from "../../src/server/routines/history-contract.js";
 import {manageRoutine,RoutineInputError} from "../../src/server/routines/manage.js";
+import {runLocalTick} from "../../src/server/routines/tick.js";
 import {sweepDue} from "../../src/server/routines/scheduler.js";
 import {randomUUID} from "node:crypto";
 import {createRequire} from "node:module";
@@ -125,6 +126,42 @@ describe.runIf(enabled&&!processRole)("Transactional routine admission",()=>{
     await db.query("UPDATE routines SET next_due_at=$2 WHERE id=$1",[id,startAt]);
     expect(await force()).toEqual([]);
     expect((await db.query("SELECT id FROM outbox WHERE user_id=$1",[owner])).rows).toHaveLength(1);
+  });
+  it("completes an exact coalesced receipt only once using the explicit local worker",async()=>{
+    const {owner,id}=await fixture(true,false,true,false,true);
+    const [task]=await claimDue(db,owner,id,{allowCoalescing:true});
+    expect(await claimHistory(db,owner)).toBeNull();
+    expect(await claimCoalescedHistory(db,randomUUID())).toBeNull();
+    const claim=await claimCoalescedHistory(db,owner);
+    expect(claim).toMatchObject({task,next:"RUNNING"});
+    if(!claim)throw Error("COALESCED_CLAIM_EXPECTED");
+    const finishes=await Promise.all(Array.from({length:6},()=>finishCoalescedHistory(db,owner,claim)));
+    expect(finishes.filter(item=>item?.next==="COMPLETED")).toHaveLength(1);
+    const result=await occurrencePage(db,owner,id,null);
+    expect(result.items.find(item=>"kind" in item && item.kind==="COALESCED")).toMatchObject({status:"COMPLETED",count:"2"});
+    expect((await db.query("SELECT id FROM audit_events WHERE user_id=$1 AND event_type='ROUTINE_COUNT_RESULT'",[owner])).rows).toHaveLength(1);
+    expect(await claimCoalescedHistory(db,owner)).toBeNull();
+  });
+  it("blocks grouped completion when a nominal slot no longer proves coverage",async()=>{
+    const {owner,id}=await fixture(true,false,true,false,true);
+    await claimDue(db,owner,id,{allowCoalescing:true});
+    const claim=await claimCoalescedHistory(db,owner);
+    if(!claim)throw Error("COALESCED_CLAIM_EXPECTED");
+    await db.query("UPDATE occurrences SET status='SKIPPED_LATE' WHERE user_id=$1 AND status='COVERED'",[owner]);
+    expect(await finishCoalescedHistory(db,owner,claim)).toMatchObject({next:"BLOCKED"});
+    expect((await db.query("SELECT id FROM audit_events WHERE user_id=$1 AND event_type='ROUTINE_COUNT_RESULT'",[owner])).rows).toHaveLength(0);
+  });
+  it("explicit local tick completes grouped history without a browser and leaves the default off",async()=>{
+    const {owner,id}=await fixture(true,false,true,false,true);
+    expect((await runLocalTick(db,owner,{routines:true,missions:false})).queued).toBe(0);
+    const before=await occurrencePage(db,owner,id,null);
+    expect(before.items).toHaveLength(0);
+    const opts={routines:true,missions:false,localCoalescing:true as const};
+    await runLocalTick(db,owner,opts);
+    await runLocalTick(db,owner,opts);
+    const result=await occurrencePage(db,owner,id,null);
+    expect(result.items.filter(item=>"kind" in item && item.kind==="COALESCED"))
+      .toMatchObject([{status:"COMPLETED",count:"2"}]);
   });
   it("admits 20 concurrent manual retries once without shifting the calendar",async()=>{
     const {owner,id}=await fixture(true,false,true);
