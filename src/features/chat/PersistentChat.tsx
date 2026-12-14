@@ -6,7 +6,16 @@ import {buildGreeting,markGreetingShown,shouldShowGreeting} from "./greeting.js"
 import {createSpeechPlayer,isSpeechSynthesisSupported} from "../voice/speech-synthesis.js";
 import {appendTranscript,createSpeechSession,isSpeechRecognitionSupported,type SpeechSession} from "../voice/speech-recognition.js";
 type Message={id:string;seq:number;version:number;role:string;status:string;preview:string|null;contentText:string|null;contentDeferred:boolean;generationId?:string|null;taskStatus?:string|null;taskReason?:string|null;revisionOfId?:string|null;superseded?:boolean;replyToId?:string|null};
-type History={conversationId:string|null;messages:Message[];nextCursor:string|null;admissionEnabled:boolean;admissionState?:string;canActivateDispatch?:boolean;storedTextEnabled?:boolean};
+type History={conversationId:string|null;messages:Message[];nextCursor:string|null;admissionEnabled:boolean;admissionState?:string;admissionDiagnostic?:string;canActivateDispatch?:boolean;storedTextEnabled?:boolean};
+const runtimeIssueText:ReadonlyMap<string,string>=new Map([
+  ["ENVIRONMENT","Este ambiente não está configurado para enviar mensagens."],
+  ["GATEWAY_CREDENTIAL","O servidor não recebeu a credencial do AI Gateway."],
+  ["GATEWAY_ROUTE","O endereço do AI Gateway não passou na verificação."],
+  ["ASYNC_QUEUE","O servidor não recebeu a conexão com a fila da Netlify."],
+  ["MODEL_SELECTION","O modelo de conversa não está configurado neste ambiente."],
+  ["PRICE_CONFIGURATION","A configuração de preços ou limites do modelo está incompleta."],
+  ["ACCOUNT_CONTROL_READ","O servidor não conseguiu consultar o estado de execução da conta."],
+]);
 type Pending={clientMessageId:string;text:string};
 async function api<T>(path:string,init?:RequestInit):Promise<T>{
   const res=await fetch(path,{credentials:"same-origin",cache:"no-store",...init});
@@ -24,7 +33,7 @@ export function PersistentChat({userId,csrfToken,preferredName,searchEnabled,exp
   const reading=useRef(new Set<string>());
   const [cursor,setCursor]=useState<string|null>(null);
   const [enabled,setEnabled]=useState(false),[storedEnabled,setStoredEnabled]=useState(false);
-  const [admission,setAdmission]=useState<{state?:string;canActivate?:boolean}>({});
+  const [admission,setAdmission]=useState<{state?:string;diagnostic?:string;canActivate?:boolean}>({});
   const activationId=useRef<string|null>(null);
   const [busy,setBusy]=useState(false);
   const [edit,setEdit]=useState<{id:string;version:number;text:string}|null>(null);
@@ -57,7 +66,7 @@ export function PersistentChat({userId,csrfToken,preferredName,searchEnabled,exp
         return [...byId.values()].sort((a,b)=>a.seq-b.seq);
       });
       if(older||messages.length===0)setCursor(data.nextCursor);
-      if(sequence!==null){setEnabled(data.admissionEnabled);setAdmission({state:data.admissionState,canActivate:data.canActivateDispatch});setStoredEnabled(Boolean(data.storedTextEnabled));setHistoryStatus("ready");}
+      if(sequence!==null){setEnabled(data.admissionEnabled);setAdmission({state:data.admissionState,diagnostic:data.admissionDiagnostic,canActivate:data.canActivateDispatch});setStoredEnabled(Boolean(data.storedTextEnabled));setHistoryStatus("ready");}
       setError("");
     }catch(e){
       if(!mounted.current||(sequence!==null&&sequence!==latestHistory.current))return;
@@ -176,7 +185,7 @@ export function PersistentChat({userId,csrfToken,preferredName,searchEnabled,exp
     {historyStatus==="unavailable"&&<p role="status" className="text-amber-300">Não foi possível confirmar o acesso ao histórico agora. O envio está pausado.</p>}
     {historyStatus==="ready"&&!enabled&&<div className="text-amber-300"><p role="status">{
       admission.state==="DISPATCH_PAUSED"?"A execução está pausada pelo controle da sua conta.":
-      admission.state==="CHAT_RUNTIME_PENDING"?"O modelo ou a fila ainda não está configurado para receber mensagens.":
+      admission.state==="CHAT_RUNTIME_PENDING"?(runtimeIssueText.get(admission.diagnostic??"")??"O modelo ou a fila ainda não está configurado para receber mensagens."):
       admission.state==="CHAT_NOT_HOMOLOGATED"?"O servidor ainda não liberou o envio neste ambiente.":
       admission.state==="PROJECT_CHAT_NOT_ENABLED"?"O envio ainda não está disponível neste projeto.":
       "Histórico disponível em modo somente leitura. O envio ainda não está habilitado."

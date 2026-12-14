@@ -25,7 +25,7 @@ vi.mock("../../src/server/http/handler.js",async original=>{
       principal:{userId:user==="owner"?fixture.owner:fixture.other},session:{id:fixture.session}}};
   }};
 });
-vi.mock("../../src/server/queue/platform-executor.js",()=>({paidExecutionEnabled:()=>true,readPlatformExecutorConfig:()=>fixture.runtimeReady?{}:null}));
+vi.mock("../../src/server/queue/platform-executor.js",()=>({paidExecutionEnabled:()=>true,platformExecutorConfigIssue:()=>fixture.runtimeReady?null:"ASYNC_QUEUE"}));
 vi.mock("../../src/server/queue/hosted-queue.js",()=>({publishHostedQueue:async()=>{fixture.wakes++;}}));
 
 function input(user:string|null,method:string,path:string,body?:object,withCsrf=true){
@@ -57,6 +57,7 @@ describe.runIf(enabled)("Phase 02 HTTP admission through recovered durable recei
       const blocked=await http(input("owner","POST",path,body));
       expect(blocked.status).toBe(503);
       expect(await blocked.json()).toMatchObject({error:{code:"CHAT_RUNTIME_PENDING"}});
+      expect(await (await http(input("owner","GET",path))).json()).toMatchObject({data:{admissionEnabled:false,admissionDiagnostic:"ASYNC_QUEUE"}});
     }finally{fixture.runtimeReady=true;}
     const resp=await Promise.all([http(input("owner","POST",path,body)),http(input("owner","POST",path,body))]);
     expect(resp.map(r=>r.status)).toEqual([202,202]);
