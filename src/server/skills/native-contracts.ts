@@ -114,13 +114,13 @@ type RoutineRow = {
   next_due_at: Date | string | null; schedule_version: number;
 };
 
-export async function readRoutineStatus(db: AuthSql, userId: string) {
+export async function readRoutineStatus(db: AuthSql, userId: string, accountOnly = false) {
   const { rows } = await db.query<RoutineRow>(`
     SELECT id, name, enabled, next_due_at, schedule_version FROM routines
-    WHERE user_id = $1
+    WHERE user_id = $1 AND (NOT $2::boolean OR project_id IS NULL)
     ORDER BY next_due_at ASC NULLS LAST, created_at ASC, id ASC
     LIMIT 20
-  `, [userId]);
+  `, [userId, accountOnly]);
   return routineOutput.parse({ routines: rows.map(r => ({
     id: r.id, name: r.name, enabled: r.enabled,
     nextDueAt: r.next_due_at === null ? null : asIso(r.next_due_at),
@@ -152,14 +152,15 @@ type AnchorRow = {
   created_at: Date | string;
 };
 
-export async function readContextAnchor(db: AuthSql, userId: string) {
+export async function readContextAnchor(db: AuthSql, userId: string, conversationId?: string) {
   const { rows: [row] } = await db.query<AnchorRow>(`
     SELECT id, conversation_id, project_id, source_seq_start, source_seq_end, content, created_at
     FROM context_summaries
     WHERE user_id = $1 AND valid
+      AND ($2::uuid IS NULL OR (conversation_id = $2 AND project_id IS NULL))
     ORDER BY created_at DESC, id DESC
     LIMIT 1
-  `, [userId]);
+  `, [userId, conversationId ?? null]);
   if (!row) return anchorOutput.parse({ anchor: null });
   const bytes = Buffer.from(row.content, "utf8");
   return anchorOutput.parse({ anchor: {

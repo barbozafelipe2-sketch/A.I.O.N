@@ -154,6 +154,15 @@ export async function runApprovedContract<T>(db: AuthClient, input: {
   return result;
 }
 
+/** Usage from explicit owner and settled chat calls shares one serialized quota. */
+export async function nativeContractQuota(db: AuthClient,userId:string,skillId:string) {
+  await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",["aion.native.skill:"+skillId]);
+  const {rows:[rate]}=await db.query<{count:number}>(`SELECT count(*)::int AS count FROM (
+    SELECT id FROM audit_events WHERE user_id=$1 AND event_type='SKILL_USED' AND actor_id='aion-native-skills'
+      AND resource_id=$2 AND occurred_at>clock_timestamp()-interval '1 minute' LIMIT 12) recent`,[userId,skillId]);
+  return !!rate&&rate.count<12;
+}
+
 const adapter = "aion.native.contracts.v1";
 const opaqueId = z.string().uuid();
 const envelope = z.object({
@@ -194,6 +203,7 @@ export async function executeContract(pool: AuthPool, userId: string, sessionId:
       JOIN sessions s ON s.user_id=u.id AND s.id=$2 AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp()
       WHERE c.user_id=$1 AND c.dispatch_enabled FOR UPDATE OF c FOR SHARE OF s`, [userId, sessionId]);
     if (!owner) { await db.query("ROLLBACK"); return { kind: "UNAVAILABLE" as const }; }
+    await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",["aion.native.skill:"+contract.skillId]);
     const approved = await approvedContract(db, userId, contract, true);
     if (!approved || approved.version !== parsed.data.expectedVersion) {
       await db.query("ROLLBACK"); return { kind: "APPROVAL_CHANGED" as const };
@@ -212,11 +222,7 @@ export async function executeContract(pool: AuthPool, userId: string, sessionId:
         throw Error("SKILL_RECEIPT_INTEGRITY");
       await db.query("COMMIT"); return { kind: "OK" as const, receipt: saved, replayed: true };
     }
-    const { rows: [rate] } = await db.query<{ count: number }>(`SELECT count(*)::int AS count FROM (
-      SELECT id FROM audit_events WHERE user_id=$1 AND event_type='NATIVE_SKILL_CONTRACT_RECEIPT'
-        AND resource_id=$2 AND occurred_at>clock_timestamp()-interval '1 minute' LIMIT 12) recent`,
-      [userId, contract.skillId]);
-    if (!rate || rate.count >= 12) { await db.query("ROLLBACK"); return { kind: "RATE_LIMIT" as const }; }
+    if (!await nativeContractQuota(db,userId,contract.skillId)) { await db.query("ROLLBACK"); return { kind: "RATE_LIMIT" as const }; }
     const raw = await runApprovedContract(db, { userId, taskId: parsed.data.requestId,
       approvalRef: approved.approvalRef, version: approved.version, contract },
       () => contract.run(db, userId, input.data));

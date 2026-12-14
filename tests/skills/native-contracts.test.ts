@@ -304,8 +304,8 @@ function fakePool() {
         resource_id: params[1] as string, metadata: JSON.parse(params[3] as string) });
       return { rows: [] };
     }
-    if (sql.includes("NATIVE_SKILL_CONTRACT_RECEIPT")) {
-      const count = events.filter(e => e.event_type === "NATIVE_SKILL_CONTRACT_RECEIPT" && e.resource_id === params[1]).length;
+    if (sql.includes("AS count FROM (") && sql.includes("event_type=\'SKILL_USED\'")) {
+      const count = events.filter(e => e.event_type === "SKILL_USED" && e.resource_id === params[1]).length;
       return { rows: [{ count }] };
     }
     if (sql.includes("INSERT INTO audit_events") && sql.includes("'SKILL_USED'")) {
