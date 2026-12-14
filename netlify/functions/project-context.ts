@@ -52,9 +52,7 @@ export function createProjectContextHttp({enabled=()=>process.env.AION_PROJECTS_
         const artifactParsed=uuid.safeParse(artifact[2]);
         if(!artifactParsed.success)return denied(404,"NOT_FOUND");
         if(artifact[3]){
-          const storage=uploadService(rt);
-          if(!storage)return denied(503,"PRIVATE_STORAGE_PENDING");
-          const content=await openProjectArtifactContent(pool,storage,userId,{projectId,artifactId:artifactParsed.data});
+          const content=await openProjectArtifactContent(pool,()=>uploadService(rt),userId,{projectId,artifactId:artifactParsed.data});
           return new Response(content.stream,{headers:{
             "content-type":content.mime,"content-disposition":'attachment; filename="aion-project-file'+content.extension+'"',
             "cache-control":"private, no-store","x-content-type-options":"nosniff",

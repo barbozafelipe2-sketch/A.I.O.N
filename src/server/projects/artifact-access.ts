@@ -1,4 +1,6 @@
 import {UploadError} from "../storage/uploads.js";
+import {readPrivate} from "../artifacts/delivery.js";
+import {libraryEnabled} from "../artifacts/flags.js";
 import type { AuthPool } from "../auth/identity.js";
 import { UploadService } from "../storage/uploads.js";
 
@@ -101,11 +103,22 @@ export async function openProjectArtifactText(
 }
 
 export async function openProjectArtifactContent(
-  pool:AuthPool,uploads:UploadService,userId:string,input:{projectId:string;artifactId:string},
+  pool:AuthPool,getUploads:()=>UploadService|null,userId:string,input:{projectId:string;artifactId:string},
 ){
   const link=await readProjectArtifactLink(pool,userId,input);
   if(link.status!=="READY"||!link.currentVersion)throw new ArtifactAccessError(404,"ARTIFACT_NOT_FOUND");
-  if(!link.uploadId)throw new ArtifactAccessError(409,"PROJECT_FILE_SOURCE_UNSUPPORTED");
+  if(!link.uploadId){
+    if(!link.kind.startsWith("F07:")||!libraryEnabled())
+      throw new ArtifactAccessError(409,"PROJECT_FILE_SOURCE_UNSUPPORTED");
+    const file=await readPrivate(pool,userId,input.artifactId,input.projectId);
+    if(!file||file.entry.sha256!==link.currentVersion.sha256)
+      throw new ArtifactAccessError(404,"ARTIFACT_NOT_FOUND");
+    const bytes=Uint8Array.from(file.bytes);
+    const stream=new ReadableStream<Uint8Array>({start(controller){controller.enqueue(bytes);controller.close();}});
+    return {stream,mime:file.entry.mime,extension:"."+file.entry.kind};
+  }
+  const uploads=getUploads();
+  if(!uploads)throw new ArtifactAccessError(503,"PRIVATE_STORAGE_PENDING");
   try{
     try{
       const file=await uploads.openAttachment(userId,input.artifactId,input.projectId);
