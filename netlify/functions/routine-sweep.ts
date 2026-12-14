@@ -30,5 +30,9 @@ export default async function routineSweep(){
   if(process.env.AION_DAILY_BRIEFING_ENABLED==="1"){
     await deliverDailyBriefing(authPool,config.ownerGoogleSub,Date.now());
   }
+  if(process.env.AION_F07_CHAT_EXPORT_ENABLED==="1"){
+    const {consumeChatExport}=await import("../../src/server/artifacts/chat-export.js");
+    await consumeChatExport(authPool,config.ownerGoogleSub);
+  }
 }
 export const config:Config={schedule:"*/15 * * * *"};

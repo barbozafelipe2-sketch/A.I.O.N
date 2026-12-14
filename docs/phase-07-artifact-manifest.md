@@ -43,10 +43,20 @@ A análise npm audit --omit=dev dos dois lockfiles apontou 13 alertas em cada co
 
 ## F07-008 — recibos e retomada
 
-A mesma requisição com o mesmo ID e conteúdo retoma o prefixo confirmado. Alterar o conteúdo exige novo ID. Entradas de documentos são divididas em grupos de 16 parágrafos e relidas por hash. O servidor consolida e reabre o arquivo antes de emitir a versão final. A gravação do manifesto final e do último recibo ocorre na mesma transação. Os dados de conteúdo ficam em Blobs privados. Os recibos de etapa ficam em audit_events. A retomada depende do reenvio do pedido. A renderização final ocorre em uma chamada. Ainda não existe consumidor autônomo da fila para regenerar um documento longo. Falhas entre a gravação do blob e o recibo podem deixar objetos sem referência. Definir retenção, coleta e quota por conta antes da produção.
+A mesma requisição com o mesmo ID e conteúdo retoma o prefixo confirmado. Alterar o conteúdo exige novo ID. Entradas de documentos são divididas em grupos de 16 parágrafos e relidas por hash. O servidor consolida e reabre o arquivo antes de emitir a versão final. A gravação do manifesto final e do último recibo ocorre na mesma transação. Os dados de conteúdo ficam em Blobs privados. Os recibos de etapa ficam em audit_events. A retomada depende do reenvio do pedido. A renderização final ocorre em uma chamada. O consumidor descrito abaixo cobre exportações do chat. Outros pedidos ainda exigem reenvio. Falhas entre a gravação do blob e o recibo podem deixar objetos sem referência. Definir retenção, coleta e quota por conta antes da produção.
 
 ## F07-009 — integrações condicionadas
 
 O código de imagem, Runner e entrega de PDF no Drive de teste aceita adaptadores internos. Sem adaptador homologado, a operação é recusada. A implementação do provedor deve reservar custo, vincular escopo e operação, controlar credenciais e reconciliar o recibo. Nenhuma rota recebe adaptadores ou autorizações do cliente. O Runner requer ambiente isolado, escopo de arquivos, cancelamento, PR aberto e revisão. Não há merge ou deploy automático. Python e OCR estão desligados.
 
-Não foram executados testes desta rodada. Faltam conexão real com os provedores aprovados, fluxo de pesquisa até o Drive, integração com o chat e a fila, validação de arquivos hostis, reabertura, retomada sob interrupção e prova hospedada de isolamento entre contas.
+Não foram executados testes desta rodada. Faltam conexão real com os provedores aprovados, fluxo de pesquisa até o Drive, validação da exportação do chat e da fila, validação de arquivos hostis, reabertura, retomada sob interrupção e prova hospedada de isolamento entre contas.
+
+## Exportação de respostas completas
+
+O chat exibe Exportar resposta para uma mensagem completa da IA, da versão atual, quando a sessão confirma o recurso. Formatos disponíveis nesse fluxo são Word, PDF e JSON. JSON mantém o texto integral. A geração de PDF recusa caracteres fora do subconjunto da fonte. A interface não promete sucesso antes de existir arquivo pronto.
+
+As três opções AION_F07_ARTIFACTS_ENABLED, AION_F07_CHAT_EXPORT_ENABLED e AION_ROUTINE_SWEEP_ENABLED devem valer 1 em Node 24, fora do piloto T13. Exige controle de despacho ativo, conta do proprietário e ambiente com armazenamento privado. Nenhuma opção foi ligada nesta entrega.
+
+GET e POST em /api/v1/artifacts/chat/{messageId}/{formato} consultam e solicitam a exportação. O POST exige CSRF. A chave da outbox inclui usuário, mensagem, versão e formato. O servidor reconstrói o texto a partir dos segmentos íntegros e ordenados da tarefa, sem usar o preview da tela. Esse fluxo admite até 450 mil caracteres em segmentos inline, sujeito aos limites do formato. Falta de conteúdo ou de acesso bloqueia a geração.
+
+O agendador de rotinas consome no máximo uma exportação por ciclo de 15 minutos, com reserva de três minutos e até quatro tentativas. Após retornar, reabrir Exportar resposta e escolher o mesmo formato. Uma exportação sem sucesso depois do limite exige revisão. Não há novo agendador. Publicação, credenciais, capacidade de execução no tempo máximo da função e provas do ciclo com o app fechado permanecem pendentes.

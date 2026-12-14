@@ -1,3 +1,4 @@
+import {ChatExport} from "./ChatExport.js";
 import { useCallback,useEffect,useRef,useState,type FormEvent } from "react";
 import {PrivateUploads} from "./PrivateUploads.js";
 import {DailyBriefingPreference} from "./DailyBriefingPreference.js";
@@ -10,7 +11,7 @@ async function api<T>(path:string,init?:RequestInit):Promise<T>{
   if(!res.ok||body.data===undefined)throw Error(body.error?.code??"REQUEST_UNAVAILABLE");
   return body.data;
 }
-export function PersistentChat({userId,csrfToken}:{userId:string;csrfToken:string}){
+export function PersistentChat({userId,csrfToken,exportEnabled}:{userId:string;csrfToken:string;exportEnabled?:boolean}){
   const storageKey="aion.pending."+userId;
   const [pending,setPending]=useState<Pending|null>(()=>{try{const s=sessionStorage.getItem(storageKey);return s?JSON.parse(s) as Pending:null;}catch{return null;}});
   const [draft,setDraft]=useState(pending?.text??"");
@@ -138,6 +139,8 @@ export function PersistentChat({userId,csrfToken}:{userId:string;csrfToken:strin
         {m.superseded?<small className="block text-slate-400">Versão anterior preservada</small>:m.revisionOfId?<small className="block text-sky-300">Versão revisada</small>:null}
         {enabled&&!busy&&!m.superseded&&m.role==="USER"&&["COMPLETED","PARTIAL","BLOCKED","FAILED","CANCELLED"].includes(m.taskStatus??"")&&<button type="button" className="block text-sky-300" onClick={()=>void beginEdit(m)}>Editar (criar nova versão)</button>}
         {enabled&&!busy&&!m.superseded&&m.role==="ASSISTANT"&&["COMPLETE","PARTIAL"].includes(m.status)&&<button type="button" className="block text-sky-300" onClick={()=>void revise(m,"regenerate")}>Regenerar (nova execução)</button>}
+        {exportEnabled&&!m.superseded&&m.role==="ASSISTANT"&&m.status==="COMPLETE"&&m.generationId&&
+          <ChatExport key={m.id+"-"+m.version} message={m.id} csrfToken={csrfToken}/>}
         <small className="block text-slate-400">{m.taskStatus??m.status}{m.taskReason==="CONTEXT_CHUNK_NEXT"?" — Processando trechos do texto original":m.taskReason==="CHUNK_OUTPUT_REQUIRES_REVIEW"?" — Texto preservado; consolidação incompleta":m.taskReason==="CONTEXT_REQUIRES_CHUNKING"?" — Entrada requer processamento em partes":m.taskReason==="RESPONSE_CONTINUATION"?" — Continuando resposta":""}</small></li>)}
     </ol>
     {edit&&<div className="grid gap-2 rounded-lg border border-slate-600 p-3">

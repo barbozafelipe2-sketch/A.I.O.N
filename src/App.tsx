@@ -7,7 +7,7 @@ import { PersistentChat } from "./features/chat/PersistentChat.js";
 
 import { readSession, type SessionState } from "./features/session-state.js";
 
-function Workspace({userId,csrfToken,missionProofEnabled}:{userId:string;csrfToken:string;missionProofEnabled?:boolean}){
+function Workspace({userId,csrfToken,exportEnabled,missionProofEnabled}:{userId:string;csrfToken:string;exportEnabled?:boolean;missionProofEnabled?:boolean}){
   const [focus,setFocus]=useState<"chat"|"projects"|"missions"|"routines">("chat");
   return <div className="w-full space-y-4">
     <nav aria-label="Área do A.I.O.N." className="flex flex-wrap justify-center gap-3">
@@ -17,7 +17,7 @@ function Workspace({userId,csrfToken,missionProofEnabled}:{userId:string;csrfTok
       <button type="button" aria-pressed={focus==="routines"} onClick={()=>setFocus("routines")}>Rotinas</button>
     </nav>
     {focus==="routines"&&<RoutineDesk csrfToken={csrfToken}/>}
-    <div hidden={focus!=="chat"}><PersistentChat userId={userId} csrfToken={csrfToken}/></div>
+    <div hidden={focus!=="chat"}><PersistentChat exportEnabled={exportEnabled} userId={userId} csrfToken={csrfToken}/></div>
     {focus==="projects"&&<ProjectsPane csrfToken={csrfToken}/>}
     {focus==="missions"&&<><MissionDesk csrfToken={csrfToken}/>{missionProofEnabled&&<MissionProofPane/>}</>}
   </div>;
@@ -68,7 +68,7 @@ export default function App() {
       )}
 
       {session.kind === "authenticated" && (
-        <Workspace key={session.userId} userId={session.userId} csrfToken={session.csrfToken} missionProofEnabled={session.missionProofEnabled} />
+        <Workspace exportEnabled={session.exportEnabled} key={session.userId} userId={session.userId} csrfToken={session.csrfToken} missionProofEnabled={session.missionProofEnabled} />
       )}
 
       {session.kind === "unavailable" && (

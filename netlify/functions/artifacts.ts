@@ -1,3 +1,5 @@
+import { exportEnabled } from "../../src/server/artifacts/flags.js";
+import { chatExport,exportKind } from "../../src/server/artifacts/chat-export.js";
 import type { Config } from "@netlify/functions";
 import { z } from "zod";
 import { fail, newRequestId, ok, requireSession, safeHandler } from "../../src/server/http/handler.js";
@@ -31,6 +33,19 @@ export default safeHandler("/api/v1/artifacts",async req=>{
   if(!rt.authPool)return deny(503,"STORAGE_UNAVAILABLE");
   const path=new URL(req.url).pathname;
   const headers={"cache-control":"private, no-store","x-content-type-options":"nosniff","content-security-policy":"default-src 'none'; sandbox"};
+  const chat=/^\/api\/v1\/artifacts\/chat\/([^/]+)\/([^/]+)$/.exec(path);
+  if(chat){
+    if(!exportEnabled())return deny(503,"EXPORT_DISABLED");
+    if(req.method!=="POST"&&req.method!=="GET")return deny(405,"METHOD_NOT_ALLOWED");
+    const message=z.string().uuid().toLowerCase().safeParse(chat[1]);
+    const format=exportKind.safeParse(chat[2]);
+    if(!message.success||!format.success)return deny(400,"INVALID_EXPORT");
+    if(req.method==="POST"&&(!rt.config.sessionSecret||
+      !verifyCsrfToken(rt.config.sessionSecret,session.id,req.headers.get("x-csrf-token"))))
+      return deny(403,"CSRF_INVALID");
+    const state=await chatExport(rt.authPool,principal.userId,message.data,format.data,req.method==="POST");
+    return state?ok(state,requestId,headers):deny(404,"NOT_FOUND");
+  }
   if(req.method==="POST"&&path==="/api/v1/artifacts"){
     if(!rt.config.sessionSecret||!verifyCsrfToken(rt.config.sessionSecret,session.id,req.headers.get("x-csrf-token")))
       return deny(403,"CSRF_INVALID");
@@ -60,4 +75,4 @@ export default safeHandler("/api/v1/artifacts",async req=>{
   }
   return ok(match?.[2]==="text"?{entry:file.entry,text:file.text}:file.entry,requestId,headers);
 });
-export const config:Config={path:["/api/v1/artifacts","/api/v1/artifacts/:id","/api/v1/artifacts/:id/download","/api/v1/artifacts/:id/text"]};
+export const config:Config={path:["/api/v1/artifacts/chat/:message/:format","/api/v1/artifacts","/api/v1/artifacts/:id","/api/v1/artifacts/:id/download","/api/v1/artifacts/:id/text"]};

@@ -1,3 +1,4 @@
+import { exportEnabled } from "../../src/server/artifacts/flags.js";
 import type { Config } from "@netlify/functions";
 import { safeHandler } from "../../src/server/http/handler.js";
 import { lookupSessionUser } from "../../src/server/http/runtime.js";
@@ -27,6 +28,7 @@ export default safeHandler("/api/session", async (req: Request): Promise<Respons
     {
       user: { id: session.userId, email: user?.email ?? null },
       ...(rt.authPool&&process.env.AION_MISSION_PROOF_STATUS_ENABLED==="1"?{missionProofEnabled:true}:{}),
+      ...(rt.authPool&&exportEnabled()?{exportEnabled:true}:{}),
       reauth: { recent: hasRecentReauth(session, now) },
       csrfToken: issueCsrfToken(rt.config.sessionSecret ?? "", session.id),
     },

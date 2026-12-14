@@ -1,0 +1,85 @@
+import { exportEnabled } from "./flags.js";
+import { randomUUID } from "node:crypto";
+import { z } from "zod";
+import type { AuthPool } from "../auth/identity.js";
+import { GOOGLE_ISSUER } from "../auth/oidc.js";
+import { readChatSegments } from "../chat/segments.js";
+import { produce } from "./delivery.js";
+
+export const exportKind=z.enum(["docx","pdf","json"]);
+type Format=z.infer<typeof exportKind>;
+type Message={id:string;generation_id:string;version:number;task_id:string};
+const origin=`SELECT m.id,m.generation_id,m.version,t.id AS task_id FROM messages m
+  JOIN tasks t ON t.user_id=m.user_id AND t.result_ref=m.id::text AND t.kind='CHAT'
+  JOIN users u ON u.id=m.user_id AND u.status='ACTIVE'
+  WHERE m.user_id=$1 AND m.id=$2 AND m.project_id IS NULL AND t.project_id IS NULL
+  AND m.role='ASSISTANT' AND m.status='COMPLETE' AND m.generation_id IS NOT NULL
+  AND t.status='COMPLETED' AND t.cancel_requested_at IS NULL AND t.pause_requested_at IS NULL
+  AND NOT EXISTS (SELECT 1 FROM messages newer WHERE newer.user_id=m.user_id
+    AND newer.conversation_id=m.conversation_id AND newer.revision_of_id IN (m.id,m.reply_to_id))`;
+
+export async function chatExport(pool:AuthPool,user:string,message:string,kind:Format,enqueue:boolean){
+  const {rows:[m]}=await pool.query<Message>(origin,[user,message]);
+  if(!m)return null;
+  const key=["F07",user,message,m.version,kind].join(":");
+  if(enqueue){
+    const payload={message,kind,version:m.version,generation:m.generation_id};
+    await pool.query(`INSERT INTO outbox(user_id,event_type,aggregate_id,event_key,payload)
+      SELECT $1,'ARTIFACT_EXPORT',$2,$3,$4::jsonb FROM system_controls WHERE user_id=$1 AND dispatch_enabled
+      ON CONFLICT(event_key) DO NOTHING`,[user,randomUUID(),key,JSON.stringify(payload)]);
+  }
+  const {rows:[row]}=await pool.query<{id:string;state:string}>(`SELECT o.aggregate_id AS id,
+    CASE WHEN a.status='READY' AND a.task_id=$3 THEN 'READY'
+      WHEN o.published_at IS NOT NULL OR (o.delivery_count>=4 AND COALESCE(o.claimed_until<=now(),true)) THEN 'FAILED'
+      ELSE 'QUEUED' END AS state
+    FROM outbox o LEFT JOIN artifacts a ON a.id=o.aggregate_id AND a.user_id=o.user_id AND a.project_id IS NULL
+    WHERE o.user_id=$1 AND o.event_type='ARTIFACT_EXPORT' AND o.event_key=$2`,[user,key,m.task_id]);
+  return row??{state:enqueue?"DISABLED":"NEW"};
+}
+
+type Claim={id:string;user_id:string;aggregate_id:string;delivery_count:number;
+  payload:{message:string;kind:Format;generation:string;version:number}};
+
+// One export per native sweep. Only a reference is queued, never the answer.
+// Reacquire the current message and verify the sequence on every retry.
+export async function consumeChatExport(pool:AuthPool,ownerSub:string){
+  if(!exportEnabled()||!ownerSub.trim())return;
+  const {rows:[claim]}=await pool.query<Claim>(`WITH candidate AS (
+    SELECT o.id FROM outbox o JOIN users u ON u.id=o.user_id AND u.status='ACTIVE'
+    JOIN system_controls c ON c.user_id=u.id AND c.dispatch_enabled
+    WHERE u.google_issuer=$1 AND u.google_sub=$2 AND o.event_type='ARTIFACT_EXPORT'
+      AND o.published_at IS NULL AND o.available_at<=now() AND o.delivery_count<4
+      AND (o.claimed_until IS NULL OR o.claimed_until<=now())
+    ORDER BY o.available_at,o.id LIMIT 1 FOR UPDATE OF o SKIP LOCKED)
+    UPDATE outbox o SET delivery_count=delivery_count+1,claimed_until=now()+interval '3 minutes'
+    FROM candidate WHERE o.id=candidate.id RETURNING o.id,o.user_id,o.aggregate_id,o.delivery_count,o.payload`,
+    [GOOGLE_ISSUER,ownerSub]);
+  if(!claim)return;
+  const {user_id:user,aggregate_id:id,payload,delivery_count:attempt}=claim;
+  try{
+    const kind=exportKind.parse(payload.kind);
+    const {rows:[m]}=await pool.query<Message>(origin,[user,payload.message]);
+    if(!m||m.version!==payload.version||m.generation_id!==payload.generation)throw Error("STALE");
+    let text="",after=0;
+    for(;;){
+      const page=await readChatSegments(pool,{userId:user,messageId:m.id,generationId:m.generation_id,after,limit:16});
+      if(page.kind!=="PAGE"||page.status!=="COMPLETE"||page.after<=after)throw Error("INCOMPLETE");
+      text+=page.segments.map(s=>s.text).join("");
+      if(text.length>450000)throw Error("EXPORT_LIMIT");
+      if(!page.hasMore)break;
+      after=page.after;
+    }
+    const value=kind==="json"?{messageId:m.id,text}:[text];
+    const current=await pool.query(origin+` AND m.version=$3 AND m.generation_id=$4 AND EXISTS
+      (SELECT 1 FROM system_controls c WHERE c.user_id=m.user_id AND c.dispatch_enabled)`,
+      [user,m.id,m.version,m.generation_id]);
+    if(!current.rows.length)throw Error("STALE");
+    await produce(pool,user,{id,taskRef:m.task_id,name:"AION-"+m.id+"."+kind,kind,source:"generate",value});
+    await pool.query(`UPDATE outbox SET claimed_until=NULL,published_at=now(),last_error=NULL
+      WHERE id=$1 AND user_id=$2 AND delivery_count=$3`,[claim.id,user,attempt]);
+  }catch{
+    await pool.query(`UPDATE outbox SET claimed_until=NULL,available_at=now()+interval '5 minutes',
+      last_error='ARTIFACT_EXPORT_INCOMPLETE' WHERE id=$1 AND user_id=$2 AND delivery_count=$3`,
+      [claim.id,user,attempt]);
+  }
+}
