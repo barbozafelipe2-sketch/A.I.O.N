@@ -1,0 +1,92 @@
+// Operator workstation only. Never imported by a Function or mission worker.
+import {execFileSync} from "node:child_process";
+import {createHash,randomUUID} from "node:crypto";
+import {mkdirSync,readFileSync,writeFileSync,renameSync,existsSync} from "node:fs";
+import {homedir} from "node:os";
+import {join} from "node:path";
+import {setTimeout as wait} from "node:timers/promises";
+import {z} from "zod";
+
+const [mode,file,arg]=process.argv.slice(2);
+const id=z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/);
+const plan=z.object({
+  operation:z.string().uuid().toLowerCase(),project:id,
+  branch:z.string().regex(/^aion-pilot\/[a-zA-Z0-9_-]{1,80}$/),
+  model:z.string().regex(/^claude-[a-z0-9.-]*sonnet[a-z0-9.-]*$/),
+  prompt:z.string().trim().min(1).max(12000),
+  referenceCredits:z.number().finite().positive()
+}).strict().parse(JSON.parse(readFileSync(file,"utf8")));
+const digest=v=>createHash("sha256").update(JSON.stringify(v)).digest("hex");
+const hash=digest(plan);
+const dir=join(homedir(),".aion","operator",plan.operation);
+mkdirSync(dir,{recursive:true,mode:0o700});
+const read=name=>JSON.parse(readFileSync(join(dir,name),"utf8"));
+function save(name,data,once=false){
+  const dest=join(dir,name),tmp=once?dest:dest+"."+randomUUID();
+  writeFileSync(tmp,JSON.stringify(data),{mode:0o600,flag:"wx",flush:true});
+  if(!once)renameSync(tmp,dest);
+}
+function cli(action,args){
+  const raw=execFileSync("netlify",["agents:"+action,...args,"--project",plan.project,"--json"],
+    {encoding:"utf8",timeout:90000,maxBuffer:4*1024*1024,stdio:["ignore","pipe","inherit"],shell:false});
+  save(action+".json",{hash,at:new Date().toISOString(),raw});
+  return JSON.parse(raw);
+}
+function bind(task){
+  const taskId=id.parse(task.id);
+  if(existsSync(join(dir,"task.json"))){
+    if(read("task.json").taskId!==taskId)throw Error("TASK_CONFLICT");
+  }else save("task.json",{hash,taskId},true);
+  return taskId;
+}
+async function run(){
+  if(mode==="plan"){
+    console.log({hash,project:plan.project,branch:plan.branch,model:plan.model,referenceCredits:plan.referenceCredits,
+      warning:"Paid operator pilot. Reference credits are NOT a spending cap. Review the complete prompt before approval."});
+    return;
+  }
+  if(mode==="start"){
+    if(arg!=="approve-paid-preview-"+hash)throw Error("EXPLICIT_OPERATOR_APPROVAL_REQUIRED");
+    // Never retry creation after a timeout, malformed response or lost local write.
+    save("intent.json",{hash,at:new Date().toISOString()},true);
+    const task=cli("create",["--agent","claude","--model",plan.model,"--branch",plan.branch,
+      "--prompt","Operator pilot "+plan.operation+". No merge or production publish. "+plan.prompt]);
+    console.log({taskId:bind(task)});
+  }
+  if(read("intent.json").hash!==hash)throw Error("PLAN_CHANGED");
+  if(mode==="recover"){
+    const task=JSON.parse(read("create.json").raw);
+    console.log({taskId:bind(task)});
+    return;
+  }
+  const link=read("task.json");
+  if(link.hash!==hash)throw Error("PLAN_CHANGED");
+  const taskId=id.parse(link.taskId);
+  if(mode==="stop"){cli("stop",[taskId]);return}
+  if(!["start","watch","cost"].includes(mode))throw Error("INVALID_COMMAND");
+  for(let n=0;n<20;n++){
+    const task=cli("show",[taskId]);
+    if(task.id!==taskId)throw Error("TASK_CONFLICT");
+    const status=z.string().regex(/^[a-zA-Z_-]{1,50}$/).parse(task.status);
+    console.log({taskId,status});
+    if(["done","error","cancelled"].includes(status)){
+      save("result.json",{hash,taskId,status,task});
+      if(mode==="cost"){
+        const evidence=z.object({taskId:id,credits:z.number().finite().nonnegative(),
+          billingReference:z.string().trim().min(1).max(200)}).strict().parse(JSON.parse(readFileSync(arg,"utf8")));
+        if(evidence.taskId!==taskId)throw Error("BILLING_SCOPE");
+        save("cost.json",{hash,...evidence,source:"OPERATOR_REPORTED",
+          difference:evidence.credits-plan.referenceCredits,settled:false},true);
+      }
+      return;
+    }
+    if(mode==="cost")throw Error("TASK_NOT_TERMINAL");
+    if(n<19)await wait(30000);
+  }
+  console.log("Polling paused. Resume with watch. Do not repeat start.");
+}
+try{await run()}catch(error){
+  // Node subprocess exceptions may include the full prompt. CLI stderr is inherited.
+  console.error(error?.cmd?"Netlify CLI failure. Check stderr and inspect the existing operation before proceeding.":error.message);
+  process.exitCode=1;
+}

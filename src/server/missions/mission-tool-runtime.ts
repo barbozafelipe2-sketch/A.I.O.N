@@ -396,7 +396,7 @@ export async function recoverMissionTool(rt:Runtime,user:string,task:string){
   }
   if(manifest&&row.reservation_id){
     const record=staged.parse(JSON.parse(manifest)),receipt=record.receipt;
-    if(record.reservationId!==row.reservation_id||receipt.paramsHash!==paramsHash||receipt.operationId!==p.operationId)throw Error("MISSION_TOOL_RECOVERY_SCOPE");
+    if(receipt.kind!==p.spec.kind||row.operation_id!==p.operationId||record.reservationId!==row.reservation_id||receipt.paramsHash!==paramsHash||receipt.operationId!==p.operationId)throw Error("MISSION_TOOL_RECOVERY_SCOPE");
     const metadata={reservationId:record.reservationId,pricingVersion,actualMicrousd:receipt.actualMicrousd,accuracy:(p.spec.kind==="runner"?"REPORTED":"VERIFIED") as "REPORTED"|"VERIFIED",resultHash:hash(JSON.stringify(receipt))};
     const prior=await journal.getReceipt(p.operationId,1);
     if(prior?.state==="UNCERTAIN")await journal.appendLateReceipt({operationId:p.operationId,attemptNo:1,recordedAt:Date.now(),...metadata});
