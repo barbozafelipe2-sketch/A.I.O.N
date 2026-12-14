@@ -13,7 +13,7 @@ import {parkBudget} from "./pre-effect-recovery.js";
 import type {OpenText} from "../chat/context.js";
 import {prepareExecutionContext,readInternalNode,validChunkSummary,type OpenRange} from "../chat/chunk-context.js";
 import {commitInlineSegment} from "../chat/segments.js";
-import {selectChatReadTool,chatReadCatalogVersion,chatReadTools,chatSkillTools,nativeSkillCatalogVersion,executeChatReadTool,readChatToolContexts} from "../chat/read-tools.js";
+import {selectChatReadTool,chatReadCatalogVersion,chatReadTools,chatSkillTools,nativeSkillCatalogVersion,executeChatReadTool,readChatToolContexts,approvedExternalTool,externalReadCatalogVersion,externalReadTool,externalRequestReceipt} from "../chat/read-tools.js";
 
 import {approvedTaskSkill,taskSkillTool} from "../skills/native-runtime.js";
 
@@ -25,9 +25,9 @@ export const wakeSchema=z.object({schemaVersion:z.literal(1),eventId:z.string().
 type Journal=DurableJournal&{getReceipt(operationId:string,attemptNo:number):Promise<JournalEntry|null>};
 type Price={version:string;inputPerMillionMicros:number;outputPerMillionMicros:number};
 type Permit=(request:{operationId:string;maxCostMicrousd:number;pricingVersion:string})=>Promise<boolean>;
-type Config={externalReads?:ExternalChatRuntime;environment:Wake["environment"];ownerId:string;slotVersion:string;outputBudget:number;timeoutMs:number;
+type Config={cognitiveMissions?:boolean;externalReads?:ExternalChatRuntime;environment:Wake["environment"];ownerId:string;slotVersion:string;outputBudget:number;timeoutMs:number;
   price:Price;limits:BudgetLimits;homologated:boolean;allowDispatch?:()=>boolean;contextBytes?:number;autoContinue?:boolean;autoChunk?:boolean;internalReadTools?:boolean;nativeSkills?:boolean;projectChat?:boolean;personalRecall?:boolean;linkedPersonalRecall?:boolean;summaryRecall?:boolean;openText?:OpenText;openRange?:OpenRange;openProjectText?:(userId:string,projectId:string,id:string)=>ReturnType<OpenText>;openProjectRange?:(userId:string,projectId:string,id:string,offset:number,length:number,hash:string)=>Promise<Uint8Array>};
-type Claim={userId:string;conversationId:string;projectId:string|null;taskId:string;sourceId:string;stepId:string;planId:string;
+type Claim={rootTaskId:string|null;userId:string;conversationId:string;projectId:string|null;taskId:string;sourceId:string;stepId:string;planId:string;
   operationId:string;taskFence:number;stepFence:number;worker:string;eventKey:string;text:string|null;contentRef:string|null;sourceSeq:number;historyBeforeSeq:number;planVersion:number;resultRef:string|null;hasToolReceipt:boolean;epoch:number};
 type Ref={userId:string;operationId:string;attemptNo:number;reservationId:string};
 const sha=(s:string)=>createHash("sha256").update(s,"utf8").digest("hex");
@@ -63,8 +63,8 @@ export class ChatExecutor{
       // Single-owner scheduling: do not create a doomed reservation while a previous chat is in flight.
       const {rows:[busy]}=await db.query<{busy:boolean}>("SELECT EXISTS(SELECT 1 FROM tasks WHERE user_id=$1 AND kind='CHAT' AND id<>$2 AND status IN ('RUNNING','RECONCILING')) AS busy",[userId,wake.taskId]);
       if(busy?.busy)return null;
-      const {rows:[scope]}=await db.query<{conversation_id:string;project_id:string|null}>(
-        "SELECT conversation_id,project_id FROM tasks WHERE user_id=$1 AND id=$2 AND kind='CHAT' AND (project_id IS NULL OR $3::boolean)",[userId,wake.taskId,this.cfg.projectChat===true]);
+      const {rows:[scope]}=await db.query<{conversation_id:string;project_id:string|null;root_task_id:string|null}>(
+        "SELECT conversation_id,project_id,root_task_id FROM tasks WHERE user_id=$1 AND id=$2 AND kind='CHAT' AND (project_id IS NULL OR $3::boolean) AND (root_task_id IS NULL OR $4::boolean)",[userId,wake.taskId,this.cfg.projectChat===true,this.cfg.cognitiveMissions===true]);
       if(!scope?.conversation_id||!await lockConversation(db,userId,scope.conversation_id))return null;
       const {rows:[task]}=await db.query<{id:string;source_message_id:string;content_text:string|null;content_ref:string|null;seq:number;history_before:number;event_key:string;active_plan_version:number|null;result_ref:string|null;tool_result:boolean}>(`
         SELECT t.id,t.source_message_id,m.content_text,m.content_ref,m.seq,COALESCE((t.acceptance->>'historyBeforeSeq')::int,m.seq) AS history_before,o.event_key,t.active_plan_version,t.result_ref,
@@ -74,6 +74,14 @@ export class ChatExecutor{
         JOIN users u ON u.id=t.user_id
         WHERE t.user_id=$1 AND t.id=$2 AND o.id=$3 AND t.version=$4 AND t.status='QUEUED'
           AND t.kind='CHAT' AND t.project_id IS NOT DISTINCT FROM $5::uuid AND m.project_id IS NOT DISTINCT FROM t.project_id
+          AND (t.root_task_id IS NULL OR (t.parent_task_id=t.root_task_id AND EXISTS(
+  SELECT 1 FROM tasks parent JOIN steps ms ON ms.user_id=parent.user_id AND ms.task_id=parent.id
+  JOIN plan_versions pv ON pv.user_id=parent.user_id AND pv.task_id=parent.id AND pv.id=ms.plan_version_id AND pv.version_no=parent.active_plan_version
+  WHERE parent.user_id=t.user_id AND parent.id=t.root_task_id AND parent.kind='MISSION'
+    AND parent.authorized_scope='{"objectiveExecutor":"COGNITIVE_MISSION_V1","effect":"NONE"}'::jsonb
+    AND parent.status='QUEUED' AND parent.pause_requested_at IS NULL AND parent.cancel_requested_at IS NULL
+    AND ms.status='RUNNING' AND t.authorized_scope=jsonb_build_object('kind','COGNITIVE_MISSION_STEP_V1','missionId',parent.id::text,'stepId',ms.id::text)
+    AND ms.input_ref::jsonb->>'childId'=t.id::text)))
           AND (t.project_id IS NULL OR (t.authorized_scope=jsonb_build_object('kind','AION_PROJECT_CHAT_V1','projectId',t.project_id::text)
             AND EXISTS(SELECT 1 FROM projects p WHERE p.user_id=t.user_id AND p.id=t.project_id AND p.status='ACTIVE'))) AND u.status='ACTIVE' AND m.role='USER' AND (m.content_text IS NOT NULL OR m.content_ref IS NOT NULL)
           AND t.available_at<=clock_timestamp() AND o.available_at<=clock_timestamp()
@@ -109,7 +117,7 @@ export class ChatExecutor{
         const {rows:[t]}=await db.query<{fence:number;version:number}>("UPDATE tasks SET status='RUNNING',reason_code=NULL,last_served_at=clock_timestamp(),lease_owner=$3,lease_until=clock_timestamp()+interval '180 seconds',fence=fence+1,version=version+1 WHERE user_id=$1 AND id=$2 RETURNING fence,version",[userId,task.id,worker]);
         if(!s||!t)throw Error("RESUME_CLAIM_FAILED");
         await appendConversationEvent(db,{userId,conversationId:scope.conversation_id,eventType:"TASK_RUNNING",entityId:task.id,entityVersion:t.version});
-        return {userId,conversationId:scope.conversation_id,projectId:scope.project_id,taskId:task.id,sourceId:task.source_message_id,stepId:resume.step_id,planId:resume.plan_id,operationId:resume.operation_id,taskFence:t.fence,stepFence:s.fence,worker,eventKey:task.event_key,text:task.content_text,contentRef:task.content_ref,sourceSeq:task.seq,historyBeforeSeq:task.history_before,planVersion:resume.version_no,resultRef:task.result_ref,hasToolReceipt:task.tool_result===true,epoch:control.control_epoch};
+        return {rootTaskId:scope.root_task_id,userId,conversationId:scope.conversation_id,projectId:scope.project_id,taskId:task.id,sourceId:task.source_message_id,stepId:resume.step_id,planId:resume.plan_id,operationId:resume.operation_id,taskFence:t.fence,stepFence:s.fence,worker,eventKey:task.event_key,text:task.content_text,contentRef:task.content_ref,sourceSeq:task.seq,historyBeforeSeq:task.history_before,planVersion:resume.version_no,resultRef:task.result_ref,hasToolReceipt:task.tool_result===true,epoch:control.control_epoch};
       }
       const planVersion=(task.active_plan_version??0)+1;
       const {rows:[p]}=await db.query<{id:string}>(`
@@ -135,7 +143,7 @@ export class ChatExecutor{
       `,[userId,task.id,worker,planVersion]);
       if(!t)throw Error("TASK_MISSING");
       await appendConversationEvent(db,{userId,conversationId:scope.conversation_id,eventType:"TASK_RUNNING",entityId:task.id,entityVersion:t.version});
-      return {userId,conversationId:scope.conversation_id,projectId:scope.project_id,taskId:task.id,sourceId:task.source_message_id,stepId:s.id,planId:p.id,
+      return {rootTaskId:scope.root_task_id,userId,conversationId:scope.conversation_id,projectId:scope.project_id,taskId:task.id,sourceId:task.source_message_id,stepId:s.id,planId:p.id,
         operationId:op.id,taskFence:t.fence,stepFence:s.fence,worker,eventKey:task.event_key,text:task.content_text,contentRef:task.content_ref,sourceSeq:task.seq,historyBeforeSeq:task.history_before,planVersion,resultRef:task.result_ref,hasToolReceipt:task.tool_result===true,epoch:control.control_epoch};
     });
   }
@@ -179,33 +187,39 @@ export class ChatExecutor{
       const openProjectText:OpenText|undefined=projectId&&this.cfg.openProjectText?(user,id)=>this.cfg.openProjectText!(user,projectId,id):undefined;
       const openRange:OpenRange|undefined=projectId?(this.cfg.openProjectRange?(user,id,offset,length,hash)=>this.cfg.openProjectRange!(user,projectId,id,offset,length,hash):undefined):this.cfg.openRange;
       const context=await prepareExecutionContext(this.pool,{...c,maxBytes:this.cfg.contextBytes??24000,outputBudget:this.cfg.outputBudget,autoChunk:this.cfg.autoChunk===true,openText:this.cfg.openText,openProjectText,openRange,
-        personalRecall:!projectId&&this.cfg.personalRecall===true,linkedPersonalRecall:!!projectId&&this.cfg.linkedPersonalRecall===true,summaryRecall:this.cfg.summaryRecall===true});
+        personalRecall:!c.rootTaskId&&!projectId&&this.cfg.personalRecall===true,linkedPersonalRecall:!!projectId&&this.cfg.linkedPersonalRecall===true,summaryRecall:!c.rootTaskId&&this.cfg.summaryRecall===true});
       const externalConsent=await readExternalConsent(this.pool,c.userId,c.taskId);
+      const requestedRead=externalConsent?.dispatchMode==="ON_REQUEST";
+      const receipts=c.hasToolReceipt&&(this.cfg.internalReadTools===true||!!this.cfg.externalReads)?await readChatToolContexts(this.pool,c.userId,c.taskId,c.conversationId,c.planVersion):[];
+      const requestReceipt=receipts.find(x=>x.toolId===approvedExternalTool);
+      if(requestReceipt&&(!externalConsent||!requestedRead||requestReceipt.consentHash!==sha(JSON.stringify(externalConsent)))){
+        await this.block(c,"EXTERNAL_READ_REVIEW_REQUIRED");return "BLOCKED" as const;
+      }
       if(externalConsent&&(!this.cfg.externalReads||context.kind!=="READY"||c.projectId!==null)){
         await this.block(c,"EXTERNAL_READ_REVIEW_REQUIRED");return "BLOCKED" as const;
       }
       let external:Awaited<ReturnType<ExternalChatRuntime["execute"]>>|null=null;
-      if(externalConsent&&this.cfg.externalReads){
+      if(externalConsent&&this.cfg.externalReads&&(!requestedRead||requestReceipt)){
         try{external=await this.cfg.externalReads.execute(c,externalConsent);}
         catch{await this.block(c,"EXTERNAL_READ_REVIEW_REQUIRED");return "BLOCKED" as const;}
       }
-      const receipts=c.hasToolReceipt&&this.cfg.internalReadTools===true?await readChatToolContexts(this.pool,c.userId,c.taskId,c.conversationId,c.planVersion):[];
-      if(c.hasToolReceipt&&(!receipts.length||context.kind!=="READY"||(!c.resultRef&&receipts.length!==c.planVersion-1))){
+       if(c.hasToolReceipt&&(!receipts.length||context.kind!=="READY"||(!c.resultRef&&receipts.length!==c.planVersion-1))){
         await this.block(c,"CHAT_TOOL_CONTEXT_UNAVAILABLE");return "BLOCKED" as const;
       }
       // The catalogue is finite: each registered reader can run at most once
       // per task. Prior results are replayed from settled receipts, not fetched again.
-      const canOffer=c.projectId===null&&this.cfg.internalReadTools===true&&c.resultRef===null&&context.kind==="READY"&&
+      const canOffer=!c.rootTaskId&&c.projectId===null&&(this.cfg.internalReadTools===true||!!(requestedRead&&this.cfg.externalReads))&&c.resultRef===null&&context.kind==="READY"&&
         (c.planVersion===1||c.hasToolReceipt)&&!readInternalNode(JSON.stringify(context.inputRef));
-      const skillApproval=canOffer&&this.cfg.nativeSkills===true?await approvedTaskSkill(this.pool,c.userId):null;
-      const tools=canOffer?(skillApproval?chatSkillTools:chatReadTools).filter(t=>!receipts.some(r=>r.toolId===t.toolId)):[];
+      const skillApproval=canOffer&&this.cfg.internalReadTools===true&&this.cfg.nativeSkills===true?await approvedTaskSkill(this.pool,c.userId):null;
+      const offerExternal=canOffer&&requestedRead&&!requestReceipt&&!!this.cfg.externalReads;
+      const tools=canOffer?[...(this.cfg.internalReadTools===true?(skillApproval?chatSkillTools:chatReadTools):[]),...(offerExternal?[externalReadTool]:[])].filter(t=>!receipts.some(r=>r.toolId===t.toolId)):[];
       const offered=tools.length>0;
       const messages:BrainStepInput["inputMessages"]=context.kind==="READY"?
-        [...context.messages,...(external?[{role:"TOOL" as const,text:external.text}]:[]),...receipts.map(r=>({role:"TOOL" as const,text:r.text}))]:[];
+        [...context.messages,...(offerExternal&&externalConsent?[{role:"SYSTEM" as const,text:"The owner explicitly approved this exact optional read: "+JSON.stringify(externalConsent.input)+". Use aion_approved_external_read only if needed; it cannot change the approved parameters."}]:[]),...receipts.map(r=>({role:"TOOL" as const,text:r.text})),...(external?[{role:"TOOL" as const,text:external.text}]:[])]:[];
       if(context.kind==="READY"&&(offered||receipts.length>0||external!==null)&&Buffer.byteLength(JSON.stringify({messages,tools}),"utf8")>(this.cfg.contextBytes??24000)){
         await this.block(c,"CHAT_TOOL_CONTEXT_UNAVAILABLE");return "BLOCKED" as const;
       }
-      const inputRef={...context.inputRef,...(offered?{chatReadToolsVersion:skillApproval?nativeSkillCatalogVersion:chatReadCatalogVersion,offeredToolIds:tools.map(t=>t.toolId)}:{}),
+      const inputRef={...context.inputRef,...(offered?{chatReadToolsVersion:offerExternal?externalReadCatalogVersion:skillApproval?nativeSkillCatalogVersion:chatReadCatalogVersion,offeredToolIds:tools.map(t=>t.toolId),...(offerExternal&&externalConsent?{externalConsentHash:sha(JSON.stringify(externalConsent))}:{})}:{}),
         ...(skillApproval&&offered?{nativeSkillApproval:skillApproval}:{}),
         ...(receipts.length?{toolResultHashes:receipts.map(r=>sha(r.text))}:{}),...(external?{externalReadHash:external.hash}:{})};
       const contextHash=context.kind==="READY"?(offered||receipts.length||external?sha(JSON.stringify({messages,tools,...(skillApproval&&offered?{skillApproval}:{})})):context.contextHash):null;
@@ -300,7 +314,7 @@ export class ChatExecutor{
     if(receipt?.metadata.resultHash!==metadata.resultHash)throw Error("RESULT_RECEIPT_MISMATCH");
     await this.dispatch.settle(ref);
     return tx(this.pool,async db=>{
-      const {rows:[scope]}=await db.query<{conversation_id:string;project_id:string|null}>("SELECT conversation_id,project_id FROM tasks WHERE user_id=$1 AND id=$2 AND kind='CHAT'",[userId,taskId]);
+      const {rows:[scope]}=await db.query<{conversation_id:string;project_id:string|null;root_task_id:string|null}>("SELECT conversation_id,project_id,root_task_id FROM tasks WHERE user_id=$1 AND id=$2 AND kind='CHAT'",[userId,taskId]);
       if(!scope?.conversation_id||!await lockConversation(db,userId,scope.conversation_id))throw Error("CONVERSATION_MISSING");
       const {rows:[task]}=await db.query<{status:string;source_message_id:string;result_ref:string|null;revision_of_response_id:string|null;active_plan_version:number;cancel_requested_at:Date|null;pause_requested_at:Date|null}>(
         "SELECT status,source_message_id,result_ref,acceptance->>'revisionOfResponseId' AS revision_of_response_id,active_plan_version,cancel_requested_at,pause_requested_at FROM tasks WHERE user_id=$1 AND id=$2 AND kind='CHAT' AND project_id IS NOT DISTINCT FROM $3::uuid FOR UPDATE",[userId,taskId,scope.project_id]);
@@ -316,11 +330,12 @@ export class ChatExecutor{
       if(!proof)throw Error("SETTLEMENT_PROOF_REQUIRED");
       if(proof.step_status==="DONE")return "ALREADY_COMMITTED" as const;
       if(!["RUNNING","RECONCILING"].includes(proof.step_status))return "RECONCILING" as const;
+      const missionActive=!scope.root_task_id||(this.cfg.cognitiveMissions===true&&(await db.query("SELECT id FROM tasks WHERE user_id=$1 AND id=$2 AND kind='MISSION' AND status='QUEUED' AND cancel_requested_at IS NULL AND pause_requested_at IS NULL",[userId,scope.root_task_id])).rows.length===1);
       const projectActive=scope.project_id===null||(this.cfg.projectChat===true&&
         (await db.query("SELECT id FROM projects WHERE user_id=$1 AND id=$2 AND status='ACTIVE' FOR SHARE",[userId,scope.project_id])).rows.length===1);
       const node=readInternalNode(row.input_ref);
       if(node&&node.kind!=="ANSWER"){
-        const digest=projectActive?validChunkSummary(staged.result,node.summaryLimit):null;
+        const digest=projectActive&&missionActive?validChunkSummary(staged.result,node.summaryLimit):null;
         const status=digest===null?"PARTIAL":"QUEUED";
         const reason=digest===null?"CHUNK_OUTPUT_REQUIRES_REVIEW":"CONTEXT_CHUNK_NEXT";
         const {rows:[next]}=await db.query<{version:number}>("UPDATE tasks SET status=$3::varchar,reason_code=$4,lease_owner=NULL,lease_until=NULL,version=version+1,updated_at=clock_timestamp() WHERE user_id=$1 AND id=$2 RETURNING version",[userId,taskId,status,reason]);
@@ -330,10 +345,11 @@ export class ChatExecutor{
         await appendConversationEvent(db,{userId,conversationId:scope.conversation_id,eventType:digest===null?"TASK_PARTIAL":"TASK_QUEUED",entityId:taskId,entityVersion:next.version});
         return digest===null?"PARTIAL" as const:"CONTINUE_QUEUED" as const;
       }
-      const scopeRecord=row.input_ref?z.object({chatReadToolsVersion:z.union([z.literal(1),z.literal(chatReadCatalogVersion),z.literal(nativeSkillCatalogVersion)]),
-        offeredToolIds:z.array(z.string()).min(1).max(3).optional(),nativeSkillApproval:z.object({approvalRef:z.string().uuid(),version:z.number().int().positive()}).strict().optional()}).passthrough().safeParse(JSON.parse(row.input_ref)):null;
+      const scopeRecord=row.input_ref?z.object({chatReadToolsVersion:z.union([z.literal(1),z.literal(chatReadCatalogVersion),z.literal(nativeSkillCatalogVersion),z.literal(externalReadCatalogVersion)]),
+        offeredToolIds:z.array(z.string()).min(1).max(4).optional(),externalConsentHash:z.string().regex(/^[a-f0-9]{64}$/).optional(),nativeSkillApproval:z.object({approvalRef:z.string().uuid(),version:z.number().int().positive()}).strict().optional()}).passthrough().safeParse(JSON.parse(row.input_ref)):null;
       const requestedTool=scopeRecord?.success?selectChatReadTool(staged.result,scopeRecord.data.chatReadToolsVersion):null;
-      if(scope.project_id===null&&this.cfg.internalReadTools===true&&this.cfg.allowDispatch?.()!==false&&requestedTool&&scopeRecord?.success&&
+      if(scope.project_id===null&&this.cfg.allowDispatch?.()!==false&&requestedTool&&scopeRecord?.success&&
+        (requestedTool===approvedExternalTool?!!this.cfg.externalReads:this.cfg.internalReadTools===true)&&
         (scopeRecord.data.offeredToolIds?scopeRecord.data.offeredToolIds.includes(requestedTool):row.plan_version===1)&&task.result_ref===null&&!node){
         const prior=await readChatToolContexts(db,userId,taskId,scope.conversation_id,row.plan_version);
         if(prior.length!==row.plan_version-1||prior.some(p=>p.toolId===requestedTool))throw Error("CHAT_TOOL_CHAIN_SCOPE_CHANGED");
@@ -342,7 +358,11 @@ export class ChatExecutor{
         if(!control)return "RECONCILING" as const;
         const approval=requestedTool===taskSkillTool&&this.cfg.nativeSkills===true&&scopeRecord?.success?
           scopeRecord.data.nativeSkillApproval:undefined;
-        const result=await executeChatReadTool(db,userId,taskId,scope.conversation_id,requestedTool,approval);
+        const consent=requestedTool===approvedExternalTool?await readExternalConsent(db,userId,taskId):null;
+        const result=requestedTool===approvedExternalTool?
+          (consent?.dispatchMode==="ON_REQUEST"&&consent.expiresAt>Date.now()&&scopeRecord.data.externalConsentHash===sha(JSON.stringify(consent))?
+            externalRequestReceipt(taskId,scope.conversation_id,scopeRecord.data.externalConsentHash):null):
+          await executeChatReadTool(db,userId,taskId,scope.conversation_id,requestedTool,approval);
         if(result===null){
           const {rows:[blocked]}=await db.query<{version:number}>(
             "UPDATE tasks SET status='BLOCKED',reason_code='CHAT_SKILL_APPROVAL_CHANGED',lease_owner=NULL,lease_until=NULL,version=version+1,updated_at=clock_timestamp() WHERE user_id=$1 AND id=$2 RETURNING version",
@@ -399,7 +419,7 @@ export class ChatExecutor{
         }
       }
       const complete=valid&&!duplicate&&staged.result.status==="COMPLETE"&&staged.result.finishReason==="STOP"&&proposals.every(p=>p.kind==="RESPONSE"&&p.complete);
-      const continuing=projectActive&&valid&&!duplicate&&!complete&&staged.result.finishReason==="LENGTH"&&this.cfg.autoContinue===true;
+      const continuing=projectActive&&missionActive&&valid&&!duplicate&&!complete&&staged.result.finishReason==="LENGTH"&&this.cfg.autoContinue===true;
       const status=complete?"COMPLETED":continuing?"QUEUED":"PARTIAL";
       const reason=complete?null:continuing?"RESPONSE_CONTINUATION":duplicate?"CONTINUATION_OVERLAP_REVIEW":"RESPONSE_REQUIRES_CONTINUATION_OR_REVIEW";
       const {rows:[updated]}=await db.query<{version:number}>("UPDATE tasks SET status=$3::varchar,reason_code=$4,result_ref=$5,result_version=COALESCE(result_version,0)+1,lease_owner=NULL,lease_until=NULL,version=version+1,updated_at=clock_timestamp() WHERE user_id=$1 AND id=$2 RETURNING version",

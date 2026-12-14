@@ -4,7 +4,7 @@ import type {AuthPool,AuthClient} from "../auth/identity.js";
 import {integrationReadInput,executeGoogleRead,executeGitHubRead,githubReadConfig} from "../integrations/hosted-read.js";
 import {grant,oauthServices,settings} from "../integrations/workspace/oauth.js";
 
-export const externalReadConsent=z.object({input:integrationReadInput,allowModelAccess:z.literal(true)}).strict();
+export const externalReadConsent=z.object({input:integrationReadInput,allowModelAccess:z.literal(true),dispatchMode:z.enum(["BEFORE_BRAIN","ON_REQUEST"]).optional()}).strict();
 export const storedExternalConsent=externalReadConsent.extend({sessionId:z.string().uuid(),expiresAt:z.number().int().positive()}).strict();
 type Consent=z.infer<typeof storedExternalConsent>;
 type Lease={userId:string;taskId:string;worker:string;taskFence:number;projectId:string|null};

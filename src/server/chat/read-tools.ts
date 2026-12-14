@@ -6,7 +6,9 @@ import {dispatchInternalRead,internalToolVersion} from "../queue/internal-tools.
 
 import {runApprovedTaskSkill,taskSkillTool} from "../skills/native-runtime.js";
 
-const names=["aion_recent_chat_status","aion_recent_mission_status",taskSkillTool] as const;
+export const approvedExternalTool="aion_approved_external_read" as const;
+export const externalReadCatalogVersion=4;
+const names=["aion_recent_chat_status","aion_recent_mission_status",taskSkillTool,approvedExternalTool] as const;
 const name=z.enum(names);
 type ChatReadTool=z.infer<typeof name>;
 export const chatReadCatalogVersion=2;
@@ -16,7 +18,8 @@ const args=z.object({}).strict();
 const taskStatus=z.string().regex(/^[A-Z_]{1,32}$/);
 const receipt=z.object({
   version:z.literal(1),toolId:name,taskId:z.string().uuid(),conversationId:z.string().uuid(),
-  rows:z.array(z.object({status:taskStatus,reason:z.string().regex(/^[A-Z_]{1,64}$/).nullable()}).strict()).max(5)
+  rows:z.array(z.object({status:taskStatus,reason:z.string().regex(/^[A-Z_]{1,64}$/).nullable()}).strict()).max(5),
+  consentHash:z.string().regex(/^[a-f0-9]{64}$/).optional()
 }).strict();
 
 export const chatReadTools:BrainStepInput["tools"]=names.slice(0,2).map(toolId=>({
@@ -33,8 +36,9 @@ export function selectChatReadTool(result:BrainStepOutput,catalogVersion:number)
     const parsed=name.safeParse(call.toolId);
     if(!parsed.success||call.schemaVersion!==schemaVersion||!args.safeParse(call.args).success)return null;
     if(catalogVersion===1)return parsed.data===names[0]?parsed.data:null;
-    if(catalogVersion===chatReadCatalogVersion)return parsed.data===taskSkillTool?null:parsed.data;
-    return catalogVersion===nativeSkillCatalogVersion?parsed.data:null;
+    if(catalogVersion===chatReadCatalogVersion)return parsed.data===taskSkillTool||parsed.data===approvedExternalTool?null:parsed.data;
+    if(catalogVersion===nativeSkillCatalogVersion)return parsed.data===approvedExternalTool?null:parsed.data;
+    return catalogVersion===externalReadCatalogVersion?parsed.data:null;
   };
   const [call]=result.toolCalls;
   if(result.finishReason==="TOOL_PROPOSAL"&&call&&result.toolCalls.length===1&&result.proposals.length===0)return parse(call);
@@ -51,6 +55,7 @@ export const acceptsChatReadTool=(result:BrainStepOutput)=>selectChatReadTool(re
  * main chat can leave this reader, never message text or project data. */
 export async function executeChatReadTool(db:AuthClient,userId:string,taskId:string,conversationId:string,toolId:ChatReadTool=names[0],
     approval?:{approvalRef:string;version:number}){
+  if(toolId===approvedExternalTool)return null;
   const read=()=>dispatchInternalRead(db,{toolId:toolId===taskSkillTool?"aion_recent_mission_status":toolId,schemaVersion,args:{}},
     {scope:{userId,taskId,conversationId},channel:"BRAIN_PROPOSAL",enabled:true});
   const rows=toolId===taskSkillTool?(approval?await runApprovedTaskSkill(db,{userId,taskId,...approval},read):null):await read();
@@ -73,19 +78,26 @@ export async function readChatToolContexts(pool:Pick<AuthPool,"query">,userId:st
       AND p.version_no<$6 AND s.step_key='brain:'||p.version_no::text AND s.status='DONE'
       AND o.tool_id='brain.generate' AND o.status='CONFIRMED' AND r.status='SETTLED'
       AND left(s.output_ref,$4)= $5
-    ORDER BY p.version_no LIMIT 4
+    ORDER BY p.version_no LIMIT 5
   `,[taskId,userId,conversationId,prefix.length,prefix,beforeVersion]);
   if(rows.length>names.length)throw Error("CHAT_TOOL_CHAIN_LIMIT");
   const seen=new Set<string>();
   return rows.map((row,index)=>{
     if(row.version_no!==index+1||row.output_ref.length>4096)throw Error("CHAT_TOOL_PROOF_INVALID");
-    const {rows:results,toolId:registered,...scope}=receipt.parse(JSON.parse(row.output_ref.slice(prefix.length)));
+    const {rows:results,toolId:registered,consentHash,...scope}=receipt.parse(JSON.parse(row.output_ref.slice(prefix.length)));
+    if((registered===approvedExternalTool)!==Boolean(consentHash)||(registered===approvedExternalTool&&results.length))throw Error("CHAT_TOOL_PROOF_INVALID");
     if(scope.taskId!==taskId||scope.conversationId!==conversationId||seen.has(registered))throw Error("CHAT_TOOL_SCOPE_CHANGED");
     seen.add(registered);
-    return {toolId:registered,text:JSON.stringify({tool:registered,statuses:results})};
+    return {toolId:registered,...(consentHash?{consentHash}:{}),text:JSON.stringify(registered===approvedExternalTool?{tool:registered,requestRecorded:true}:{tool:registered,statuses:results})};
   });
 }
 /** Compatibility for callers expecting the original first receipt. */
 export async function readChatToolContext(pool:AuthPool,userId:string,taskId:string,conversationId:string){
   return (await readChatToolContexts(pool,userId,taskId,conversationId,2))[0]??null;
 }
+
+/** Only a request receipt; it is not evidence that the external call occurred. */
+export function externalRequestReceipt(userTaskId:string,conversationId:string,consentHash:string){
+  return prefix+JSON.stringify(receipt.parse({version:1,toolId:approvedExternalTool,taskId:userTaskId,conversationId,rows:[],consentHash}));
+}
+export const externalReadTool:BrainStepInput["tools"][number]={toolId:approvedExternalTool,schemaVersion,schema:{type:"object",properties:{},required:[],additionalProperties:false}};

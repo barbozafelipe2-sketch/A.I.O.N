@@ -51,7 +51,7 @@ export async function resumePreEffect(pool:AuthPool,userId:string,taskId:string,
     if(!control?.dispatch_enabled)return false;
     const {rows:[scope]}=await db.query<{conversation_id:string}>("SELECT conversation_id FROM tasks WHERE user_id=$1 AND id=$2 AND kind='CHAT'",[userId,taskId]);
     if(!scope?.conversation_id||!await lockConversation(db,userId,scope.conversation_id))return false;
-    const {rows:[t]}=await db.query<{status:string}>("SELECT status FROM tasks WHERE user_id=$1 AND id=$2 AND conversation_id=$3 AND kind='CHAT' AND root_task_id IS NULL AND pause_requested_at IS NULL AND cancel_requested_at IS NULL AND (status='WAITING_BUDGET' OR (status='RUNNING' AND lease_owner LIKE 'aion-chat-%' AND lease_until<=clock_timestamp())) FOR UPDATE",[userId,taskId,scope.conversation_id]);
+    const {rows:[t]}=await db.query<{status:string;root_task_id:string|null}>("SELECT status,root_task_id FROM tasks t WHERE user_id=$1 AND id=$2 AND conversation_id=$3 AND kind='CHAT' AND "+"(t.root_task_id IS NULL OR (t.parent_task_id=t.root_task_id AND EXISTS(\n  SELECT 1 FROM tasks parent JOIN steps ms ON ms.user_id=parent.user_id AND ms.task_id=parent.id\n  JOIN plan_versions pv ON pv.user_id=parent.user_id AND pv.task_id=parent.id AND pv.id=ms.plan_version_id AND pv.version_no=parent.active_plan_version\n  WHERE parent.user_id=t.user_id AND parent.id=t.root_task_id AND parent.kind='MISSION'\n    AND parent.authorized_scope='{\"objectiveExecutor\":\"COGNITIVE_MISSION_V1\",\"effect\":\"NONE\"}'::jsonb\n    AND parent.status='QUEUED' AND parent.pause_requested_at IS NULL AND parent.cancel_requested_at IS NULL\n    AND ms.status='RUNNING' AND t.authorized_scope=jsonb_build_object('kind','COGNITIVE_MISSION_STEP_V1','missionId',parent.id::text,'stepId',ms.id::text)\n    AND ms.input_ref::jsonb->>'childId'=t.id::text)))"+" AND pause_requested_at IS NULL AND cancel_requested_at IS NULL AND (status='WAITING_BUDGET' OR (status='RUNNING' AND lease_owner LIKE 'aion-chat-%' AND lease_until<=clock_timestamp())) FOR UPDATE",[userId,taskId,scope.conversation_id]);
     if(!t)return false;
     const p=await prepared(db,userId,taskId);if(!p)return false;
     if(t.status==="WAITING_BUDGET"){
@@ -60,7 +60,9 @@ export async function resumePreEffect(pool:AuthPool,userId:string,taskId:string,
       if(typeof quote!=="number"||!Number.isSafeInteger(quote)||quote<1)return false;
       const {rows:[clock]}=await db.query<{now:Date}>("SELECT clock_timestamp() AS now");
       if(!clock)return false;
-      for(const [scope,key,limit] of [["DAILY",dailyBucketKey(clock.now.getTime()),limits.dailyLimitMicrousd],["MONTHLY",monthlyBucketKey(clock.now.getTime()),limits.monthlyLimitMicrousd]] as const){
+      const buckets:[string,string,number][]=[["DAILY",dailyBucketKey(clock.now.getTime()),limits.dailyLimitMicrousd],["MONTHLY",monthlyBucketKey(clock.now.getTime()),limits.monthlyLimitMicrousd]];
+      if(t.root_task_id)buckets.push(["MISSION",t.root_task_id,limits.missionLimitMicrousd]);
+      for(const [scope,key,limit] of buckets){
         const {rows:[b]}=await db.query<{remaining:string}>("SELECT (LEAST(limit_microusd,$4::bigint)-reserved_microusd-spent_microusd)::text AS remaining FROM budget_buckets WHERE user_id=$1 AND scope=$2 AND bucket_key=$3",[userId,scope,key,limit]);
         if(BigInt(b?.remaining??limit)<BigInt(quote))return false;
       }

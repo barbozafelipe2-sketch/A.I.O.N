@@ -1,3 +1,4 @@
+import {advanceCognitiveMission,cognitiveMissionEnabled,cognitiveMissionScope} from "../missions/cognitive-mission.js";
 import {projectChatEnabled} from "../chat/project-execution.js";
 import type {AuthPool} from "../auth/identity.js";
 import {GOOGLE_ISSUER} from "../auth/oidc.js";
@@ -8,7 +9,7 @@ import {objectives} from "../missions/planner.js";
 import {claimHistory,finishHistory} from "../routines/vigia.js";
 
 type Env=Record<string,string|undefined>;
-type Lane="CHAT"|"OBJECTIVE"|"HISTORY"|"ROUTINE";
+type Lane="CHAT"|"OBJECTIVE"|"HISTORY"|"ROUTINE"|"COGNITIVE_MISSION";
 type WakeResult="EMPTY"|"PUBLISHED"|"REDELIVERY_POSSIBLE"|"DEFERRED"|"DISABLED";
 type Candidate={id:string;lane:Lane};
 const maxRounds=4;
@@ -37,6 +38,15 @@ export async function dispatchCoreTurn(input:{
                  coalesce(t.last_served_at,t.created_at)) AS waiting_since,
         CASE
           WHEN $3 AND t.kind='CHAT' AND t.status='QUEUED' AND t.lease_owner IS NULL
+            AND (t.root_task_id IS NULL OR $11::boolean)
+            AND (t.root_task_id IS NULL OR (t.parent_task_id=t.root_task_id AND EXISTS(
+  SELECT 1 FROM tasks parent JOIN steps ms ON ms.user_id=parent.user_id AND ms.task_id=parent.id
+  JOIN plan_versions pv ON pv.user_id=parent.user_id AND pv.task_id=parent.id AND pv.id=ms.plan_version_id AND pv.version_no=parent.active_plan_version
+  WHERE parent.user_id=t.user_id AND parent.id=t.root_task_id AND parent.kind='MISSION'
+    AND parent.authorized_scope='{"objectiveExecutor":"COGNITIVE_MISSION_V1","effect":"NONE"}'::jsonb
+    AND parent.status='QUEUED' AND parent.pause_requested_at IS NULL AND parent.cancel_requested_at IS NULL
+    AND ms.status='RUNNING' AND t.authorized_scope=jsonb_build_object('kind','COGNITIVE_MISSION_STEP_V1','missionId',parent.id::text,'stepId',ms.id::text)
+    AND ms.input_ref::jsonb->>'childId'=t.id::text)))
             AND NOT EXISTS (SELECT 1 FROM tasks active WHERE active.user_id=t.user_id
               AND active.kind='CHAT' AND active.status IN ('RUNNING','RECONCILING'))
             AND EXISTS (SELECT 1 FROM outbox b WHERE b.user_id=t.user_id AND b.aggregate_id=t.id
@@ -48,6 +58,11 @@ export async function dispatchCoreTurn(input:{
           WHEN $4 AND t.kind='MISSION' AND t.status='QUEUED' AND t.lease_owner IS NULL
             AND t.authorized_scope=ANY($7::jsonb[]) AND t.conversation_id IS NOT NULL
             THEN 'OBJECTIVE'
+          WHEN $11 AND t.kind='MISSION' AND t.status='QUEUED' AND t.lease_owner IS NULL
+            AND t.authorized_scope=$12::jsonb AND t.conversation_id IS NOT NULL
+            AND NOT EXISTS(SELECT 1 FROM tasks child WHERE child.user_id=t.user_id AND child.root_task_id=t.id
+              AND child.status NOT IN ('COMPLETED','PARTIAL','BLOCKED','FAILED','CANCELLED'))
+            THEN 'COGNITIVE_MISSION'
           WHEN $5 AND t.kind='MISSION' AND t.status IN ('QUEUED','RUNNING') AND t.lease_owner IS NULL
             AND t.objective=ANY($8::text[])
             AND EXISTS (SELECT 1 FROM routines r WHERE r.user_id=t.user_id AND r.project_id IS NULL
@@ -85,7 +100,7 @@ export async function dispatchCoreTurn(input:{
     useLocal&&env.AION_OBJECTIVE_MISSIONS_ENABLED==="1",
     useLocal&&env.AION_HISTORY_MISSIONS_ENABLED==="1",
     useLocal&&env.AION_ROUTINE_WORKER_ENABLED==="1",
-    internalObjectiveScopes.map(scope=>JSON.stringify(scope)),objectives,maxCandidates,projectChatEnabled(env)]);
+    internalObjectiveScopes.map(scope=>JSON.stringify(scope)),objectives,maxCandidates,projectChatEnabled(env),!!publishChat&&cognitiveMissionEnabled(env),JSON.stringify(cognitiveMissionScope)]);
   let advanced=0,failed=0,wake:WakeResult="EMPTY",attemptedChat=false;
   for(const row of rows){
     if(advanced>=maxRounds)break;
@@ -95,6 +110,9 @@ export async function dispatchCoreTurn(input:{
           if(!publishChat||attemptedChat)break;
           wake=await publishChat(row.id);
           if(wake!=="EMPTY"){attemptedChat=true;if(wake!=="DEFERRED"&&wake!=="DISABLED")advanced++;}
+          break;
+        case "COGNITIVE_MISSION":
+          if(await advanceCognitiveMission(pool,ownerSub,row.id))advanced++;
           break;
         case "OBJECTIVE":
           if(await advanceChatAuditObjective(pool,ownerSub,row.id))advanced++;

@@ -108,6 +108,9 @@ export async function handleHostedEvent(name:string,data:unknown,env:Record<stri
   if(!wake.success)return "INVALID_EVENT";
   if(!paidExecutionEnabled(env))return "DISABLED";
   const outcome=await s.executor.consume(wake.data);
-  if(outcome==="COMPLETED"||outcome==="PARTIAL"||outcome==="BLOCKED"||outcome==="CONTINUE_QUEUED"||outcome==="WAITING_BUDGET")await publishHostedQueue(rt,s.ownerId,env);
+  if(outcome==="COMPLETED"||outcome==="PARTIAL"||outcome==="BLOCKED"||outcome==="CONTINUE_QUEUED"||outcome==="WAITING_BUDGET"){
+    const next=await publishHostedQueue(rt,s.ownerId,env);
+    if(next==="EMPTY"&&env.AION_COGNITIVE_MISSIONS_ENABLED==="1")await publishHostedQueue(rt,s.ownerId,env);
+  }
   return outcome;
 }
