@@ -1,0 +1,7 @@
+# Fase 04 / T11 — política determinística de condição local
+
+Primeira fatia de T11, derivada de 20.9.4 do Blueprint. O módulo compara apenas valores locais já validados pelo futuro adaptador autorizado. Não consulta dados, não inicia tarefa e não chama modelo. A política aceita booleano, número finito e texto de tamanho limitado; os ordenadores aceitam números sem coerção. A versão desta fonte local é um inteiro monotônico. Uma mesma versão com outro conteúdo é inconclusiva; leitura antiga não substitui a última verificada.
+
+A primeira leitura estabelece a base, salvo confirmação explícita de FIRE_IF_TRUE para comparações. Uma comparação gera ocorrência candidata apenas ao transitar de falso para verdadeiro. CHANGED pode reagir ao valor ou também à versão, conforme política explícita, mas nunca à primeira leitura. O contador de transição é estável após restauração de estado. Uma observação UNKNOWN não apaga o último estado conhecido.
+
+Antes de ligar T11: persistir a política e o estado escopados a titular/rotina/revisão, validar a fonte local e a aprovação vigente, reavaliar sob lock/compare-and-set, persistir o contador e uma ocorrência única com task/outbox atomicamente. Alterar revisão exige revalidar a aprovação e não pode reutilizar IDs de transição já admitidos. Testar concorrência e retomada com PostgreSQL descartável; somente depois integrar ao sweep e homologar hospedado. Não há nova rota nem alteração da UI ou de produção nesta entrega.
