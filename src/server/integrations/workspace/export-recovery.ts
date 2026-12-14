@@ -1,5 +1,6 @@
 import {createHash} from "node:crypto";
 import {z} from "zod";
+import {canonicalInstant} from "./google-api.js";
 
 // Interrupted Workspace export recovery (Fase 05, pure planner). An export is
 // keyed by a deterministic digest of (owner, source, destination, format,
@@ -39,6 +40,10 @@ export type ExportRecoveryDecision=
 
 export function planExportRecovery(identityRaw:unknown,record:ExportAttemptRecord|null,nowIso:string):ExportRecoveryDecision{
   const identity=exportIdentity.parse(identityRaw);
+  // A malformed 'now' must fail closed: Date.parse(NaN) comparisons are all
+  // false, which would silently treat a live lease as expired and RESUME a
+  // second copy of the export.
+  canonicalInstant.parse(nowIso);
   const key=exportKeyFor(identity);
   if(!record)return {action:"CREATE"};
   if(record.key!==key||record.payloadHash!==identity.payloadHash)return {action:"HELD",reason:"PAYLOAD_CONFLICT"};
