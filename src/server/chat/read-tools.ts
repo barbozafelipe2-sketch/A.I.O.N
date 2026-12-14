@@ -61,22 +61,31 @@ export async function executeChatReadTool(db:AuthClient,userId:string,taskId:str
 
 /** The tool receipt is immutable within the completed first step and is
  * replayed as data, without re-reading the live list on a paid continuation. */
-export async function readChatToolContext(pool:AuthPool,userId:string,taskId:string,conversationId:string){
-  const {rows:[row]}=await pool.query<{output_ref:string}>(`
-    SELECT s.output_ref FROM steps s JOIN tasks t ON t.id=s.task_id AND t.user_id=s.user_id
+export async function readChatToolContexts(pool:Pick<AuthPool,"query">,userId:string,taskId:string,conversationId:string,beforeVersion=2147483647){
+  const {rows}=await pool.query<{output_ref:string;version_no:number}>(`
+    SELECT s.output_ref,p.version_no FROM steps s JOIN tasks t ON t.id=s.task_id AND t.user_id=s.user_id
     JOIN users u ON u.id=t.user_id AND u.status='ACTIVE'
     JOIN plan_versions p ON p.id=s.plan_version_id AND p.task_id=t.id AND p.user_id=t.user_id
     JOIN operations o ON o.step_id=s.id AND o.task_id=t.id AND o.user_id=t.user_id
     JOIN budget_reservations r ON r.operation_id=o.id AND r.user_id=o.user_id AND r.attempt_no=1
     WHERE t.id=$1 AND t.user_id=$2 AND t.conversation_id=$3 AND t.project_id IS NULL AND t.kind='CHAT'
-      AND t.status='RUNNING' AND t.cancel_requested_at IS NULL AND t.pause_requested_at IS NULL
-      AND p.version_no=1 AND s.step_key='brain:1' AND s.status='DONE'
+      AND t.status IN ('RUNNING','RECONCILING') AND t.cancel_requested_at IS NULL AND t.pause_requested_at IS NULL
+      AND p.version_no<$6 AND s.step_key='brain:'||p.version_no::text AND s.status='DONE'
       AND o.tool_id='brain.generate' AND o.status='CONFIRMED' AND r.status='SETTLED'
       AND left(s.output_ref,$4)= $5
-  `,[taskId,userId,conversationId,prefix.length,prefix]);
-  if(!row)return null;
-  if(row.output_ref.length>4096)throw Error("CHAT_TOOL_PROOF_INVALID");
-  const {rows:results,toolId:registered,...scope}=receipt.parse(JSON.parse(row.output_ref.slice(prefix.length)));
-  if(scope.taskId!==taskId||scope.conversationId!==conversationId)throw Error("CHAT_TOOL_SCOPE_CHANGED");
-  return {toolId:registered,text:JSON.stringify({tool:registered,statuses:results})};
+    ORDER BY p.version_no LIMIT 4
+  `,[taskId,userId,conversationId,prefix.length,prefix,beforeVersion]);
+  if(rows.length>names.length)throw Error("CHAT_TOOL_CHAIN_LIMIT");
+  const seen=new Set<string>();
+  return rows.map((row,index)=>{
+    if(row.version_no!==index+1||row.output_ref.length>4096)throw Error("CHAT_TOOL_PROOF_INVALID");
+    const {rows:results,toolId:registered,...scope}=receipt.parse(JSON.parse(row.output_ref.slice(prefix.length)));
+    if(scope.taskId!==taskId||scope.conversationId!==conversationId||seen.has(registered))throw Error("CHAT_TOOL_SCOPE_CHANGED");
+    seen.add(registered);
+    return {toolId:registered,text:JSON.stringify({tool:registered,statuses:results})};
+  });
+}
+/** Compatibility for callers expecting the original first receipt. */
+export async function readChatToolContext(pool:AuthPool,userId:string,taskId:string,conversationId:string){
+  return (await readChatToolContexts(pool,userId,taskId,conversationId,2))[0]??null;
 }

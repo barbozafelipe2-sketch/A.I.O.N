@@ -12,7 +12,7 @@ import {parkBudget} from "./pre-effect-recovery.js";
 import type {OpenText} from "../chat/context.js";
 import {prepareExecutionContext,readInternalNode,validChunkSummary,type OpenRange} from "../chat/chunk-context.js";
 import {commitInlineSegment} from "../chat/segments.js";
-import {selectChatReadTool,chatReadCatalogVersion,chatReadTools,chatSkillTools,nativeSkillCatalogVersion,executeChatReadTool,readChatToolContext} from "../chat/read-tools.js";
+import {selectChatReadTool,chatReadCatalogVersion,chatReadTools,chatSkillTools,nativeSkillCatalogVersion,executeChatReadTool,readChatToolContexts} from "../chat/read-tools.js";
 
 import {approvedTaskSkill,taskSkillTool} from "../skills/native-runtime.js";
 
@@ -175,20 +175,26 @@ export class ChatExecutor{
       const openProjectText:OpenText|undefined=projectId&&this.cfg.openProjectText?(user,id)=>this.cfg.openProjectText!(user,projectId,id):undefined;
       const openRange:OpenRange|undefined=projectId?(this.cfg.openProjectRange?(user,id,offset,length,hash)=>this.cfg.openProjectRange!(user,projectId,id,offset,length,hash):undefined):this.cfg.openRange;
       const context=await prepareExecutionContext(this.pool,{...c,maxBytes:this.cfg.contextBytes??24000,outputBudget:this.cfg.outputBudget,autoChunk:this.cfg.autoChunk===true,openText:this.cfg.openText,openProjectText,openRange});
-      const toolResult=c.hasToolReceipt&&this.cfg.internalReadTools===true?await readChatToolContext(this.pool,c.userId,c.taskId,c.conversationId):null;
-      if(c.hasToolReceipt&&(!toolResult||context.kind!=="READY")){
+      const receipts=c.hasToolReceipt&&this.cfg.internalReadTools===true?await readChatToolContexts(this.pool,c.userId,c.taskId,c.conversationId,c.planVersion):[];
+      if(c.hasToolReceipt&&(!receipts.length||context.kind!=="READY"||(!c.resultRef&&receipts.length!==c.planVersion-1))){
         await this.block(c,"CHAT_TOOL_CONTEXT_UNAVAILABLE");return "BLOCKED" as const;
       }
-      const offered=c.projectId===null&&this.cfg.internalReadTools===true&&c.planVersion===1&&c.resultRef===null&&context.kind==="READY"&&
-        !readInternalNode(JSON.stringify(context.inputRef));
-      const skillApproval=offered&&this.cfg.nativeSkills===true?await approvedTaskSkill(this.pool,c.userId):null;
-      const tools=offered?(skillApproval?chatSkillTools:chatReadTools):[];
+      // The catalogue is finite: each registered reader can run at most once
+      // per task. Prior results are replayed from settled receipts, not fetched again.
+      const canOffer=c.projectId===null&&this.cfg.internalReadTools===true&&c.resultRef===null&&context.kind==="READY"&&
+        (c.planVersion===1||c.hasToolReceipt)&&!readInternalNode(JSON.stringify(context.inputRef));
+      const skillApproval=canOffer&&this.cfg.nativeSkills===true?await approvedTaskSkill(this.pool,c.userId):null;
+      const tools=canOffer?(skillApproval?chatSkillTools:chatReadTools).filter(t=>!receipts.some(r=>r.toolId===t.toolId)):[];
+      const offered=tools.length>0;
       const messages:BrainStepInput["inputMessages"]=context.kind==="READY"?
-        (toolResult?[...context.messages,{role:"TOOL",text:toolResult.text}]:context.messages):[];
-      const inputRef={...context.inputRef,...(offered?{chatReadToolsVersion:skillApproval?nativeSkillCatalogVersion:chatReadCatalogVersion}:{}),
-        ...(skillApproval?{nativeSkillApproval:skillApproval}:{}),
-        ...(toolResult?{toolResultHash:sha(toolResult.text)}:{})};
-      const contextHash=context.kind==="READY"?(offered||toolResult?sha(JSON.stringify(skillApproval?{messages,tools,skillApproval}:{messages,tools})):context.contextHash):null;
+        [...context.messages,...receipts.map(r=>({role:"TOOL" as const,text:r.text}))]:[];
+      if(context.kind==="READY"&&(offered||receipts.length>0)&&Buffer.byteLength(JSON.stringify({messages,tools}),"utf8")>(this.cfg.contextBytes??24000)){
+        await this.block(c,"CHAT_TOOL_CONTEXT_UNAVAILABLE");return "BLOCKED" as const;
+      }
+      const inputRef={...context.inputRef,...(offered?{chatReadToolsVersion:skillApproval?nativeSkillCatalogVersion:chatReadCatalogVersion,offeredToolIds:tools.map(t=>t.toolId)}:{}),
+        ...(skillApproval&&offered?{nativeSkillApproval:skillApproval}:{}),
+        ...(receipts.length?{toolResultHashes:receipts.map(r=>sha(r.text))}:{})};
+      const contextHash=context.kind==="READY"?(offered||receipts.length?sha(JSON.stringify({messages,tools,...(skillApproval&&offered?{skillApproval}:{})})):context.contextHash):null;
       await tx(this.pool,async db=>{
         const {rows:[t]}=await db.query("SELECT id FROM tasks WHERE user_id=$1 AND id=$2 AND status='RUNNING' AND lease_owner=$3 AND fence=$4 AND lease_until>clock_timestamp() FOR UPDATE",[c.userId,c.taskId,c.worker,c.taskFence]);
         if(!t)throw Error("CONTEXT_LEASE_LOST");
@@ -292,10 +298,12 @@ export class ChatExecutor{
         return digest===null?"PARTIAL" as const:"CONTINUE_QUEUED" as const;
       }
       const scopeRecord=row.input_ref?z.object({chatReadToolsVersion:z.union([z.literal(1),z.literal(chatReadCatalogVersion),z.literal(nativeSkillCatalogVersion)]),
-        nativeSkillApproval:z.object({approvalRef:z.string().uuid(),version:z.number().int().positive()}).strict().optional()}).passthrough().safeParse(JSON.parse(row.input_ref)):null;
+        offeredToolIds:z.array(z.string()).min(1).max(3).optional(),nativeSkillApproval:z.object({approvalRef:z.string().uuid(),version:z.number().int().positive()}).strict().optional()}).passthrough().safeParse(JSON.parse(row.input_ref)):null;
       const requestedTool=scopeRecord?.success?selectChatReadTool(staged.result,scopeRecord.data.chatReadToolsVersion):null;
-      if(scope.project_id===null&&this.cfg.internalReadTools===true&&this.cfg.allowDispatch?.()!==false&&requestedTool&&row.plan_version===1&&
-        task.result_ref===null&&!node){
+      if(scope.project_id===null&&this.cfg.internalReadTools===true&&this.cfg.allowDispatch?.()!==false&&requestedTool&&scopeRecord?.success&&
+        (scopeRecord.data.offeredToolIds?scopeRecord.data.offeredToolIds.includes(requestedTool):row.plan_version===1)&&task.result_ref===null&&!node){
+        const prior=await readChatToolContexts(db,userId,taskId,scope.conversation_id,row.plan_version);
+        if(prior.length!==row.plan_version-1||prior.some(p=>p.toolId===requestedTool))throw Error("CHAT_TOOL_CHAIN_SCOPE_CHANGED");
         const {rows:[control]}=await db.query<{id:string}>(
           "SELECT c.user_id AS id FROM system_controls c JOIN users u ON u.id=c.user_id AND u.status='ACTIVE' WHERE c.user_id=$1 AND c.dispatch_enabled", [userId]);
         if(!control)return "RECONCILING" as const;
