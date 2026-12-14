@@ -18,6 +18,7 @@ const listeners = new Set<UpdateListener>();
 let waitingWorker: ServiceWorker | null = null;
 let updateAccepted = false;
 let reloading = false;
+let registrationStarted = false;
 
 export function onServiceWorkerUpdate(listener: UpdateListener): () => void {
   listeners.add(listener);
@@ -39,7 +40,8 @@ function announceUpdate(worker: ServiceWorker): void {
 export function registerServiceWorker(): void {
   if (typeof window === "undefined") return;
   if (!("serviceWorker" in navigator)) return;
-  if (!import.meta.env.PROD) return;
+  if (!import.meta.env.PROD || registrationStarted) return;
+  registrationStarted = true;
   navigator.serviceWorker.addEventListener("controllerchange", () => {
     // Só recarrega quando o usuário aceitou a atualização; a primeira
     // instalação (clients.claim) também dispara controllerchange e não
@@ -48,7 +50,7 @@ export function registerServiceWorker(): void {
     reloading = true;
     window.location.reload();
   });
-  window.addEventListener("load", () => {
+  const register = () => {
     void navigator.serviceWorker
       .register("/sw.js")
       .then((registration) => {
@@ -68,5 +70,7 @@ export function registerServiceWorker(): void {
       .catch(() => {
         /* Offline indisponível neste navegador; nenhuma funcionalidade muda. */
       });
-  });
+  };
+  if (document.readyState === "complete") register();
+  else window.addEventListener("load", register, { once: true });
 }
