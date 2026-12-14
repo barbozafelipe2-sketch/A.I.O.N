@@ -1,3 +1,8 @@
+import {spawn} from "node:child_process";
+import {mkdtemp,readFile,rm,writeFile} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {dirname,join} from "node:path";
+import {fileURLToPath} from "node:url";
 import {requestManual} from "../../src/server/routines/claim-due.js";
 import {occurrencePage} from "../../src/server/routines/occurrences.js";
 import {revokeRoutine} from "../../src/server/routines/manage.js";
@@ -51,7 +56,37 @@ async function fixture(interval=false,civil=false,history=false){
   await revision();
   return {owner,id,startAt,revision};
 }
-describe.runIf(enabled)("Transactional routine admission",()=>{
+// Adapted from Zeus Proxy's Pegasus process-resume acceptance scenario.
+const processRole=process.env.AION_ROUTINE_PROCESS_FIXTURE;
+const fixtureDir=process.env.AION_ROUTINE_PROCESS_DIR;
+const thisFile=fileURLToPath(import.meta.url);
+const vitestCli=join(dirname(createRequire(import.meta.url).resolve("vitest/package.json")),"vitest.mjs");
+const errCode=(e:unknown)=>(e as NodeJS.ErrnoException).code;
+const killGroup=(pid:number)=>{try{process.kill(-pid,"SIGKILL");}catch(e){if(errCode(e)!=="ESRCH")throw e;}};
+
+describe.runIf(enabled&&Boolean(processRole)&&process.platform==="linux")("routine process fixture",()=>{
+  afterAll(()=>db.end());
+  it("executes just the requested fixture step in this process",async()=>{
+    if(!fixtureDir)throw Error("FIXTURE_DIRECTORY_REQUIRED");
+    const owner=await readFile(join(fixtureDir,"owner"),"utf8");
+    if(processRole==="claim"){
+      const claim=await claimHistory(db,owner);
+      if(!claim)throw Error("FIXTURE_CLAIM_REQUIRED");
+      await writeFile(join(fixtureDir,"committed-claim"),JSON.stringify(claim),{flag:"wx"});
+      // Parent kills this fixture after checking the committed checkpoint.
+      await new Promise<void>(()=>{setInterval(()=>undefined,3000).unref();});
+    }else if(processRole==="recover"){
+      const claim=await claimHistory(db,owner);
+      if(!claim)throw Error("FIXTURE_RECOVERY_REQUIRED");
+      const result=await finishHistory(db,owner,claim);
+      if(!result||result.next!=="COMPLETED")throw Error("FIXTURE_COMPLETION_REQUIRED");
+      if(await claimHistory(db,owner))throw Error("FIXTURE_REPLAY_MUST_NOT_CLAIM");
+      await writeFile(join(fixtureDir,"recovered"),JSON.stringify({task:claim.task,fence:claim.fence}),{flag:"wx"});
+    }else throw Error("INVALID_FIXTURE_ROLE");
+  },20000);
+});
+
+describe.runIf(enabled&&!processRole)("Transactional routine admission",()=>{
   afterAll(()=>db.end());
   it("admits 20 concurrent manual retries once without shifting the calendar",async()=>{
     const {owner,id}=await fixture(true,false,true);
@@ -233,6 +268,55 @@ describe.runIf(enabled)("Transactional routine admission",()=>{
     expect((await db.query("SELECT safe_metadata FROM audit_events WHERE resource_id=$1 AND event_type='ROUTINE_COUNT_RESULT'",[task])).rows)
       .toEqual([{safe_metadata:{count:"0"}}]);
   });
+  it.runIf(process.platform==="linux")("resumes the same routine after the worker dies and commits one verified result",async()=>{
+    const {owner,id}=await fixture(false,false,true);
+    const [task]=await claimDue(db,owner,id);
+    expect(task).toBeTruthy();
+    const dir=await mkdtemp(join(tmpdir(),"aion-routine-worker-"));
+    const childPids=new Set<number>();
+    const start=(role:"claim"|"recover")=>{
+      const proc=spawn(process.execPath,[vitestCli,"run","--no-file-parallelism",thisFile],{
+        detached:true,stdio:["ignore","pipe","pipe"],env:{PATH:process.env.PATH,AION_AUTH_DB_TEST:"1",DATABASE_URL:url,
+          AION_ROUTINE_PROCESS_FIXTURE:role,AION_ROUTINE_PROCESS_DIR:dir},
+      });
+      if(proc.pid)childPids.add(proc.pid);
+      let exited=false,log="";
+      proc.stdout.on("data",d=>{log=(log+String(d)).slice(-3000);});
+      proc.stderr.on("data",d=>{log=(log+String(d)).slice(-3000);});
+      const closed=new Promise<{code:number|null;signal:string|null}>((resolve,reject)=>{
+        proc.once("error",reject);
+        proc.once("exit",(code,signal)=>{exited=true;if(proc.pid)childPids.delete(proc.pid);resolve({code,signal});});
+      });
+      void closed.catch(()=>undefined);
+      return {proc,closed,diagnose:()=>{if(exited)throw Error("ROUTINE_FIXTURE_EXITED "+log);},log:()=>log};
+    };
+    try{
+      await writeFile(join(dir,"owner"),owner,{flag:"wx"});
+      const initial=start("claim");
+      const marker=join(dir,"committed-claim");
+      await expect.poll(async()=>{
+        initial.diagnose();
+        return readFile(marker,"utf8").then(v=>v.endsWith("}")).catch(e=>{if(errCode(e)==="ENOENT")return false;throw e;});
+      },{timeout:10000,interval:50}).toBe(true);
+      const first=JSON.parse(await readFile(marker,"utf8")) as Parameters<typeof finishHistory>[2];
+      expect(first.task).toBe(task);
+      expect((await db.query("SELECT status FROM tasks WHERE id=$1 AND user_id=$2",[task,owner])).rows).toEqual([{status:"RUNNING"}]);
+      killGroup(initial.proc.pid!);
+      expect(await initial.closed).toEqual({code:null,signal:"SIGKILL"});
+      // Only the disposable lease is advanced. No hosted scheduler or provider is used.
+      await db.query("UPDATE tasks SET lease_until=clock_timestamp()-interval '1 second' WHERE id=$1 AND user_id=$2",[task,owner]);
+      const restart=start("recover");
+      const result=await restart.closed;
+      expect(result,restart.log()).toEqual({code:0,signal:null});
+      expect(JSON.parse(await readFile(join(dir,"recovered"),"utf8"))).toEqual({task,fence:first.fence+1});
+      expect(await finishHistory(db,owner,first)).toBeNull();
+      expect((await db.query("SELECT id FROM audit_events WHERE resource_id=$1 AND event_type='ROUTINE_COUNT_RESULT'",[task])).rows).toHaveLength(1);
+      expect((await db.query("SELECT id FROM cost_ledger WHERE user_id=$1",[owner])).rows).toHaveLength(0);
+    }finally{
+      for(const pid of childPids)killGroup(pid);
+      await rm(dir,{recursive:true,force:true});
+    }
+  },30000);
   it("blocks if consent is revoked between claim and finish",async()=>{
     const {owner,id}=await fixture(false,false,true);
     await claimDue(db,owner,id);
