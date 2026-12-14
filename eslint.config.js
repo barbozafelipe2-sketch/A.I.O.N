@@ -18,6 +18,13 @@ export default tseslint.config(
     languageOptions: { globals: globals.serviceworker },
   },
   {
+    // Fase 05 integrations deliberately strip C0 control characters from
+    // untrusted provider text before it can reach chat, memory or exports;
+    // the control range in those expressions is the point, not a typo.
+    files: ["src/server/integrations/**/*.{ts,tsx}"],
+    rules: { "no-control-regex": "off" },
+  },
+  {
     files: ["src/**/*.{ts,tsx}", "netlify/**/*.ts", "db/**/*.ts", "tests/**/*.ts"],
     languageOptions: {
       globals: { ...globals.browser, ...globals.node },
