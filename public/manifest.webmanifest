@@ -1,0 +1,21 @@
+{
+  "name": "A.I.O.N.",
+  "short_name": "A.I.O.N.",
+  "description": "Seu Agente Inteligente, Sempre ao Seu Lado",
+  "lang": "pt-BR",
+  "dir": "ltr",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#060d1f",
+  "theme_color": "#060d1f",
+  "icons": [
+    {
+      "purpose": "any maskable",
+      "sizes": "any",
+      "src": "/icons/icon.svg",
+      "type": "image/svg+xml"
+    }
+  ]
+}

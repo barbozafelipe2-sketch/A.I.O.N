@@ -13,6 +13,11 @@ export default tseslint.config(
     languageOptions: { globals: globals.node },
   },
   {
+    // Service worker do PWA (Fase 08): roda no escopo ServiceWorkerGlobalScope.
+    files: ["public/**/*.js"],
+    languageOptions: { globals: globals.serviceworker },
+  },
+  {
     files: ["src/**/*.{ts,tsx}", "netlify/**/*.ts", "db/**/*.ts", "tests/**/*.ts"],
     languageOptions: {
       globals: { ...globals.browser, ...globals.node },

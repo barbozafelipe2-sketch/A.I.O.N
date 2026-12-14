@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="A.I.O.N.">
+  <rect width="512" height="512" rx="112" fill="#060d1f"/>
+  <defs>
+    <filter id="glow" x="-40%" y="-40%" width="180%" height="180%">
+      <feDropShadow dx="0" dy="0" stdDeviation="14" flood-color="#0ea5e9" flood-opacity="0.8"/>
+    </filter>
+  </defs>
+  <path d="M256 116 L356 396 M256 116 L156 396 M196 306 H316"
+        fill="none" stroke="#38bdf8" stroke-width="36"
+        stroke-linecap="round" stroke-linejoin="round" filter="url(#glow)"/>
+</svg>
