@@ -9,7 +9,7 @@ Primeiro bloco incorporado como contrato local. A [auditoria das propostas](prop
 
 Verificação local: 10 testes de contrato e TypeScript estrito. Não houve instalação de pacotes, publicação, upload real ou download hospedado.
 
-Dependências de ZIP/PDF/Office e leitura continuam fora da main; revisar versões e testar em cópia isolada antes de aprovar.
+A integração posterior dos formatos está descrita abaixo. Os resultados anteriores não cobrem essa integração.
 
 ## F07-002 — geração local de CSV e JSON
 
@@ -19,6 +19,34 @@ Fixtures geraram CSV com CRLF e JSON determinístico em memória, com tamanho e 
 
 O planejador retoma somente o prefixo contíguo de recibos, vinculando produção, etapa, entrada e saída anterior. Duplicatas idênticas não são contadas duas vezes e uma divergência no prefixo confirmado bloqueia o próximo passo. Trata recibos de outras produções ou de entradas antigas como não aplicáveis. O servidor que integrar deve passar somente recibos persistidos e autorizados: o contrato local não autentica, não aciona fila e não prova retomada hospedada.
 
-## Em aberto
+## F07-003 a 007 — candidato de servidor, desligado por padrão
 
-F07-003 e 007: conectar admissão real e entrega privada ao armazenamento, com detecção de MIME, limites de processamento e autorização. F07-004–006: versões e testes autorizados dos pacotes de ZIP/PDF/Office e leitura. F07-009: mídia, execução isolada e OCR continuam sujeitos aos seus gates. A fila real ainda não consome o planejador F07-008.
+Execução prevista em Node 24. Manter AION_F07_ARTIFACTS_ENABLED desligada até validar as dependências, empacotamento dos workers, limites de armazenamento e autenticação em ambiente isolado. O servidor requer sessão ativa e PostgreSQL. POST exige x-csrf-token da sessão. O escopo inicial inclui apenas tarefas pessoais do usuário em RUNNING ou COMPLETED, sem pausa ou cancelamento.
+
+POST /api/v1/artifacts aceita JSON com id (UUID novo do artefato), taskRef (UUID de tarefa), name (nome e extensão), kind, source e value. O cliente deve guardar o pedido original para retomada. Para source upload, value contém base64 canônico sem prefixo. Para generate, usar os valores abaixo.
+
+| kind | Entrada para geração | Leitura |
+| --- | --- | --- |
+| pdf | Lista de parágrafos em caracteres latinos básicos | PDF.js, texto de até 200 páginas, sem OCR |
+| docx | Lista de parágrafos | Mammoth, texto simples |
+| pptx | Lista de até 80 textos, um por slide | Texto dos slides em ordem numérica das partes |
+| xlsx | Matriz de até 10.000 linhas e 26 colunas de texto, booleanos ou números | Células por parte e linha, sem cálculo, formatação ou conversão de datas |
+| zip | Lista de até 64 objetos com name e text, arquivos TXT, MD e JSON | Lista de nomes após conferir os membros |
+| csv | Objeto com columns e rows | UTF-8 com estrutura e limites de campos |
+| json | Valor JSON | UTF-8 analisável |
+
+GET /api/v1/artifacts/:id devolve o manifesto do item. Acrescentar /text para leitura ou /download para anexo privado. Nenhum link público é emitido. JSON, CSV e os textos extraídos continuam sendo dados não confiáveis. PDFs digitalizados podem não ter camada textual. A detecção de formatos não substitui antivírus.
+
+Tetos operacionais desta rota: 5.700.000 bytes de pedido, 4 MiB de arquivo, 500.000 caracteres na extração, 256 entradas ZIP e 16 MiB descompactados. O worker tem prazo de 12 segundos por chamada e limite de heap principal de 192 MiB. Esses limites não isolam memória nativa ou o sistema operacional. Documentos válidos fora do subconjunto podem ser recusados. Fórmulas em planilhas, vínculos externos do Office e arquivos aninhados não são suportados. O formato XLSX usa OOXML direto e SAX em lugar do ExcelJS. PptxGenJS 4.0.0 usa override de image-size 2.3.0, combinação ainda sem validação de compatibilidade.
+
+A análise npm audit --omit=dev dos dois lockfiles apontou 13 alertas em cada conjunto (6 altos, 6 moderados e 1 baixo). Nenhum novo nome de pacote apareceu no relatório. Não considerar o conjunto homologado. Verificar advisories e licenças antes de publicar.
+
+## F07-008 — recibos e retomada
+
+A mesma requisição com o mesmo ID e conteúdo retoma o prefixo confirmado. Alterar o conteúdo exige novo ID. Entradas de documentos são divididas em grupos de 16 parágrafos e relidas por hash. O servidor consolida e reabre o arquivo antes de emitir a versão final. A gravação do manifesto final e do último recibo ocorre na mesma transação. Os dados de conteúdo ficam em Blobs privados. Os recibos de etapa ficam em audit_events. A retomada depende do reenvio do pedido. A renderização final ocorre em uma chamada. Ainda não existe consumidor autônomo da fila para regenerar um documento longo. Falhas entre a gravação do blob e o recibo podem deixar objetos sem referência. Definir retenção, coleta e quota por conta antes da produção.
+
+## F07-009 — integrações condicionadas
+
+O código de imagem, Runner e entrega de PDF no Drive de teste aceita adaptadores internos. Sem adaptador homologado, a operação é recusada. A implementação do provedor deve reservar custo, vincular escopo e operação, controlar credenciais e reconciliar o recibo. Nenhuma rota recebe adaptadores ou autorizações do cliente. O Runner requer ambiente isolado, escopo de arquivos, cancelamento, PR aberto e revisão. Não há merge ou deploy automático. Python e OCR estão desligados.
+
+Não foram executados testes desta rodada. Faltam conexão real com os provedores aprovados, fluxo de pesquisa até o Drive, integração com o chat e a fila, validação de arquivos hostis, reabertura, retomada sob interrupção e prova hospedada de isolamento entre contas.

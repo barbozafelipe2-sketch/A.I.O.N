@@ -1,0 +1,63 @@
+import type { Config } from "@netlify/functions";
+import { z } from "zod";
+import { fail, newRequestId, ok, requireSession, safeHandler } from "../../src/server/http/handler.js";
+import { verifyCsrfToken } from "../../src/server/auth/session.js";
+import { produce, readPrivate, submission } from "../../src/server/artifacts/delivery.js";
+
+async function readBounded(req:Request){
+  const max=5_700_000;
+  const reader=req.body?.getReader();
+  if(!reader||Number(req.headers.get("content-length"))>max)throw Error("INVALID_BODY");
+  const chunks:Uint8Array[]=[];
+  let total=0;
+  try{
+    for(;;){
+      const {done,value}=await reader.read();
+      if(done)break;
+      total+=value.length;
+      if(total>max)throw Error("INVALID_BODY");
+      chunks.push(value);
+    }
+    return submission.parse(JSON.parse(new TextDecoder("utf8",{fatal:true}).decode(Buffer.concat(chunks))));
+  }finally{await reader.cancel();}
+}
+export default safeHandler("/api/v1/artifacts",async req=>{
+  const requestId=newRequestId();
+  const deny=(status:number,code:string)=>fail(status,code,"Artifact unavailable",status>=500,requestId);
+  if(process.env.AION_F07_ARTIFACTS_ENABLED!=="1" || Number(process.versions.node.split(".")[0])<24)return deny(503,"CAPABILITY_UNAVAILABLE");
+  const auth=await requireSession(req,requestId);
+  if("response" in auth)return auth.response;
+  const {principal,rt,session}=auth.authed;
+  if(!rt.authPool)return deny(503,"STORAGE_UNAVAILABLE");
+  const path=new URL(req.url).pathname;
+  const headers={"cache-control":"private, no-store","x-content-type-options":"nosniff","content-security-policy":"default-src 'none'; sandbox"};
+  if(req.method==="POST"&&path==="/api/v1/artifacts"){
+    if(!rt.config.sessionSecret||!verifyCsrfToken(rt.config.sessionSecret,session.id,req.headers.get("x-csrf-token")))
+      return deny(403,"CSRF_INVALID");
+    if(req.headers.get("content-type")?.split(";")[0]?.trim()!=="application/json")return deny(415,"JSON_REQUIRED");
+    const input=await readBounded(req).catch(()=>null);
+    if(!input)return deny(400,"INVALID_BODY");
+    try{return ok(await produce(rt.authPool,principal.userId,input),requestId,headers);}
+    catch(error){
+      const code=error instanceof Error?error.message:"";
+      if(code==="TASK_UNAVAILABLE")return deny(404,"NOT_FOUND");
+      if(code==="CONFLICT")return deny(409,"ARTIFACT_CONFLICT");
+      if(["INVALID_OUTPUT","INVALID_UPLOAD","INVALID_MANIFEST","FILE_REJECTED","FILE_LIMIT"].includes(code)||error instanceof z.ZodError)
+        return deny(422,"INVALID_ARTIFACT");
+      return deny(503,"PRODUCTION_INCOMPLETE");
+    }
+  }
+  const match=/^\/api\/v1\/artifacts\/([^/]+)(?:\/(download|text))?$/.exec(path);
+  const id=z.string().uuid().toLowerCase().safeParse(match?.[1]);
+  if(req.method!=="GET"||!id.success)return deny(404,"NOT_FOUND");
+  const file=await readPrivate(rt.authPool,principal.userId,id.data);
+  if(!file)return deny(404,"NOT_FOUND");
+  if(match?.[2]==="download"){
+    return new Response(Uint8Array.from(file.bytes),{headers:{...headers,
+      "content-type":file.entry.mime,"content-length":String(file.bytes.length),
+      "content-disposition":"attachment; filename*=UTF-8''"+encodeURIComponent(file.entry.name).replace(/['()*]/g,c=>"%"+c.charCodeAt(0).toString(16)),
+    }});
+  }
+  return ok(match?.[2]==="text"?{entry:file.entry,text:file.text}:file.entry,requestId,headers);
+});
+export const config:Config={path:["/api/v1/artifacts","/api/v1/artifacts/:id","/api/v1/artifacts/:id/download","/api/v1/artifacts/:id/text"]};

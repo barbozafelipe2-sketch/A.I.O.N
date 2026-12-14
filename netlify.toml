@@ -23,3 +23,7 @@
 
 [context.deploy-preview.environment]
   APP_ENV = "staging"
+
+[functions."artifacts"]
+  included_files = ["src/server/files/*.mjs"]
+  external_node_modules = ["pg", "pdfkit", "pdfjs-dist", "docx", "mammoth", "pptxgenjs", "jszip", "saxes", "yauzl"]
