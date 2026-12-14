@@ -57,4 +57,23 @@ describe("civil expired prefix (F04 routine recovery windows)",()=>{
     expect(()=>projectExpiredCivilPrefix(daily,"2026-01-01T15:00:00.000Z","2026-02-01T00:00:00.000Z",0))
       .toThrowError("OFF_SCHEDULE_CURSOR");
   });
+  it("fails closed when the expired prefix exceeds the 20,000-slot ceiling (audit O4)",()=>{
+    const ancient={...daily,startAt:"2000-01-01T05:00:00.000Z"};
+    // 2000-01-02 09:00 EST = 14:00Z (due is Jan 2: the projection starts
+    // from the previous civil day, and 1999 is outside the supported
+    // 2000-2099 range). 20,090 daily slots expire before 2055-01-03, so
+    // the projection must refuse instead of counting them.
+    expect(()=>projectExpiredCivilPrefix(ancient,"2000-01-02T14:00:00.000Z","2055-01-03T00:00:00.000Z",0))
+      .toThrowError("CIVIL_RECOVERY_WINDOW_TOO_LARGE");
+  },30_000); // reaching the ceiling means stepping 20,001 civil days: slow by design
+  it("counts the autumn fold day once, at its earliest occurrence (audit O4)",()=>{
+    const foldDaily={...daily,localTime:"01:30"};
+    // Nov 1 2026: 01:30 occurs twice in New York (EDT 05:30Z, then EST 06:30Z);
+    // dstFoldPolicy EARLIEST keeps only the first. Due Oct 30 01:30 EDT = 05:30Z;
+    // now Nov 2 06:00Z, lateness 0 => Oct 30, Oct 31 and Nov 1 expired (3, not 4);
+    // Nov 2 01:30 EST = 06:30Z is the next eligible slot.
+    const prefix=projectExpiredCivilPrefix(foldDaily,"2026-10-30T05:30:00.000Z","2026-11-02T06:00:00.000Z",0);
+    expect(prefix).toEqual({firstScheduledFor:"2026-10-30T05:30:00.000Z",
+      lastScheduledFor:"2026-11-01T05:30:00.000Z",count:3,nextScheduledFor:"2026-11-02T06:30:00.000Z"});
+  });
 });
