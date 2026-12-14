@@ -44,6 +44,7 @@ export async function dispatchCoreTurn(input:{
   SELECT 1 FROM tasks parent JOIN steps ms ON ms.user_id=parent.user_id AND ms.task_id=parent.id
   JOIN plan_versions pv ON pv.user_id=parent.user_id AND pv.task_id=parent.id AND pv.id=ms.plan_version_id AND pv.version_no=parent.active_plan_version
   WHERE parent.user_id=t.user_id AND parent.id=t.root_task_id AND parent.kind='MISSION'
+    AND parent.project_id IS NOT DISTINCT FROM t.project_id
     AND parent.authorized_scope='{"objectiveExecutor":"COGNITIVE_MISSION_V1","effect":"NONE"}'::jsonb
     AND parent.status='QUEUED' AND parent.pause_requested_at IS NULL AND parent.cancel_requested_at IS NULL
     AND ms.status='RUNNING' AND t.authorized_scope=jsonb_build_object('kind','COGNITIVE_MISSION_STEP_V1','missionId',parent.id::text,'stepId',ms.id::text)
@@ -85,8 +86,10 @@ export async function dispatchCoreTurn(input:{
       FROM tasks t JOIN users u ON u.id=t.user_id JOIN system_controls c ON c.user_id=u.id AND c.dispatch_enabled
       WHERE u.status='ACTIVE' AND u.google_issuer=$1 AND u.google_sub=$2 AND (t.project_id IS NULL OR ($10::boolean
         AND EXISTS(SELECT 1 FROM projects p WHERE p.user_id=t.user_id AND p.id=t.project_id AND p.status='ACTIVE')
-        AND (t.kind='MISSION' OR (t.kind='CHAT'
-        AND t.authorized_scope=jsonb_build_object('kind','AION_PROJECT_CHAT_V1','projectId',t.project_id::text)))))
+        AND (t.kind='MISSION' OR (t.kind='CHAT' AND (
+          (t.root_task_id IS NULL AND t.authorized_scope=jsonb_build_object('kind','AION_PROJECT_CHAT_V1','projectId',t.project_id::text))
+          OR ($11::boolean AND t.root_task_id IS NOT NULL)
+        )))))
         AND t.cancel_requested_at IS NULL AND t.pause_requested_at IS NULL AND t.available_at<=statement_timestamp()
         AND t.status IN ('QUEUED','RUNNING')
     ), ranked AS (

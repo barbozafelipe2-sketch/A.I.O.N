@@ -8,6 +8,9 @@ import {historyOperation,historyObjective,historyCriterion} from "../../src/shar
 import {createHistoryMission,readHistoryMission} from "../../src/server/missions/history.js";
 import {readHistoryResults} from "../../src/server/routines/vigia.js";
 import {runLocalTick} from "../../src/server/routines/tick.js";
+import {projectRepository} from "../../src/server/projects/repository.js";
+import {createCognitiveMission} from "../../src/server/missions/cognitive-mission.js";
+import {dispatchCoreTurn} from "../../src/server/queue/core-dispatch.js";
 
 const enabled=process.env.AION_AUTH_DB_TEST==="1";
 const connectionString="postgres://postgres:ci-password@localhost:5432/aion_ci";
@@ -64,5 +67,31 @@ describe.runIf(enabled)("local offline rehearsal, no hosted scheduler",()=>{
         (SELECT count(*)::int FROM operations WHERE user_id=$1) operations`,[owner]);
       expect(rows).toEqual([{slots:1,jobs:1,completions:3,charges:0,operations:0}]);
     }finally{await reader.end();}
+  },20000);
+  it("wakes an authorized cognitive mission child in its active project",async()=>{
+    const owner=randomUUID(),db=new Pool({connectionString});
+    try{
+      await db.query("INSERT INTO users(id,google_issuer,google_sub,display_name,status) VALUES($1,'https://accounts.google.com',$2,'Project mission fixture','ACTIVE')",[owner,owner]);
+      await db.query("INSERT INTO system_controls(user_id,dispatch_enabled,changed_by) VALUES($1,true,'fixture')",[owner]);
+      const repo=projectRepository(db,owner);
+      const project=await repo.create({name:"Mission project",slug:"mission-project",description:""});
+      if(!project)throw Error("PROJECT_MISSING");
+      const mission=await createCognitiveMission(db,owner,{clientRequestId:randomUUID(),title:"Project plan",objective:"Summarize the project notes",criteria:["Return a short plan"],approve:true,projectId:project.id});
+      if(!mission)throw Error("MISSION_MISSING");
+      const calls:string[]=[];
+      const publishChat=async(id:string)=>{calls.push(id);return "PUBLISHED" as const;};
+      const env={AION_PROJECTS_ENABLED:"1",AION_PROJECT_CHAT_EXECUTION_ENABLED:"1",AION_COGNITIVE_MISSIONS_ENABLED:"1"};
+      const turn=(overrides:Record<string,string>={})=>dispatchCoreTurn({pool:db,ownerSub:owner,env:{...env,...overrides},publishChat});
+      expect(await turn()).toMatchObject({advanced:1,failed:0});
+      const {rows:[child]}=await db.query<{id:string;project_id:string}>("SELECT id,project_id FROM tasks WHERE user_id=$1 AND root_task_id=$2 AND kind='CHAT'",[owner,mission]);
+      expect(child?.project_id).toBe(project.id);
+      expect(await turn({AION_PROJECT_CHAT_EXECUTION_ENABLED:"0"})).toMatchObject({wake:"EMPTY",failed:0});
+      expect(calls).toEqual([]);
+      expect(await turn()).toMatchObject({wake:"PUBLISHED",failed:0});
+      expect(calls).toEqual([child?.id]);
+      expect(await repo.patch(project.id,{expectedVersion:project.version,fields:{status:"ARCHIVED"}})).toMatchObject({kind:"UPDATED"});
+      expect(await turn()).toMatchObject({wake:"EMPTY",failed:0});
+      expect(calls).toEqual([child?.id]);
+    }finally{await db.end();}
   },20000);
 });
