@@ -17,14 +17,30 @@ BASE E VERIFICAÇÃO DE BASE
 - SHA da main conferido antes de começar: 13eaba01d802c8b8a353bb27e2c12181d45f349c
   (commit "feat(aion): prove conditional worker and coalesced routine
   admission locally [skip netlify]", 2026-12-14T01:04:50Z).
-- SHA da main ao entregar este arquivo: dbd29567a7867006d8e9547514cf4f7b765b39e7
+- SHA da main ao entregar este arquivo: 12aeebc1d854343f0335376aad5e4a69caed8495
   (a main avançou durante o trabalho — frente T11/T12 ativa; é também o
   SHA do qual a branch blocos-fase-08 foi criada).
-- Os cinco arquivos que os diffs desta fase alteram (index.html,
-  src/App.tsx, src/main.tsx, src/index.css — este último intocado — e
-  src/features/chat/PersistentChat.tsx) foram relidos em 12aeebc1 e de
-  novo em dbd29567 e estão BYTE A BYTE idênticos aos da base; os diffs
-  seguem aplicáveis à main atual sem alteração.
+- Os arquivos existentes que os diffs desta fase alteram são quatro
+  (index.html, src/App.tsx, src/main.tsx e
+  src/features/chat/PersistentChat.tsx); src/index.css foi conferido e
+  NÃO é alterado por nenhum diff. Os quatro foram relidos em 12aeebc1 e
+  de novo em dbd29567 e estão BYTE A BYTE idênticos aos da base; os
+  diffs seguem aplicáveis à main atual sem alteração.
+
+CORREÇÕES DA AUDITORIA (2026-12-13, skill AUD-001, a pedido do Felipe)
+----------------------------------------------------------------------
+Este arquivo foi auditado contra a instrução original e corrigido no
+mesmo dia; o relatório completo (AUDITORIA-F08.md) vai na mesma branch.
+Correções: (1) F08-004 — o botão Ouvir NÃO usa mais a prévia (preview)
+de mensagem diferida: só aparece com o texto integral carregado, como o
+bloco sempre afirmou; (2) F08-008 — o painel lateral agora só MONTA em
+viewport larga (hook matchMedia no App.tsx); antes ele montava oculto
+também no celular; (3) F08-003 — teste de STT fortalecido (emite um
+resultado final e afirma a entrega ao rascunho) e extrator de fala junta
+segmentos com espaço; (4) F08-001 — manifesto reformatado legível e
+contagem de linhas do index.html corrigida (13, não 15); (5) F08-009 —
+redação sobre o chat como canal corrigida (não há módulo de
+notificações; resultados é que já aparecem no chat).
 
 ORDEM DE APLICAÇÃO (importante)
 -------------------------------
@@ -86,7 +102,7 @@ BLOCO F08-001 — Fase 08 — PWA: manifesto, ícone oficial e metadados no inde
   src/index.css atual — e acentos azuis) e os metadados de tema/instalação
   no index.html.
 - O que falta hoje (verificado na main, SHA da base): NÃO existe pasta
-  public/, nenhum manifest, nenhum theme-color; o index.html tem 15 linhas
+  public/, nenhum manifest, nenhum theme-color; o index.html tem 13 linhas
   e só carrega título e viewport. Sem isto, não há instalação como PWA —
   pré-requisito do Web Push no iOS (F08-009) e do gate em dispositivo.
 
@@ -147,12 +163,31 @@ index 0000000..6c9d224
 +</svg>
 diff --git a/public/manifest.webmanifest b/public/manifest.webmanifest
 new file mode 100644
-index 0000000..cbb7253
+index 0000000..2ff0a84
 --- /dev/null
 +++ b/public/manifest.webmanifest
-@@ -0,0 +1 @@
-+{"background_color":"#060d1f","description":"Seu Agente Inteligente, Sempre ao Seu Lado","dir":"ltr","display":"standalone","icons":[{"purpose":"any maskable","sizes":"any","src":"/icons/icon.svg","type":"image/svg+xml"}],"lang":"pt-BR","name":"A.I.O.N.","orientation":"any","scope":"/","short_name":"A.I.O.N.","start_url":"/","theme_color":"#060d1f"}
-\ No newline at end of file
+@@ -0,0 +1,21 @@
++{
++  "name": "A.I.O.N.",
++  "short_name": "A.I.O.N.",
++  "description": "Seu Agente Inteligente, Sempre ao Seu Lado",
++  "lang": "pt-BR",
++  "dir": "ltr",
++  "start_url": "/",
++  "scope": "/",
++  "display": "standalone",
++  "orientation": "any",
++  "background_color": "#060d1f",
++  "theme_color": "#060d1f",
++  "icons": [
++    {
++      "purpose": "any maskable",
++      "sizes": "any",
++      "src": "/icons/icon.svg",
++      "type": "image/svg+xml"
++    }
++  ]
++}
 diff --git a/tests/contracts/pwa-manifest.test.ts b/tests/contracts/pwa-manifest.test.ts
 new file mode 100644
 index 0000000..9bbdcce
@@ -493,10 +528,10 @@ BLOCO F08-003 — Fase 08 — Voz: STT sob demanda no composer (nativo, texto ed
 -------------------------------------------------------
 diff --git a/src/features/voice/speech-recognition.ts b/src/features/voice/speech-recognition.ts
 new file mode 100644
-index 0000000..0f71714
+index 0000000..a536204
 --- /dev/null
 +++ b/src/features/voice/speech-recognition.ts
-@@ -0,0 +1,142 @@
+@@ -0,0 +1,145 @@
 +/**
 + * STT sob demanda (Fase 08, cap. 9 e cap. 20.1 FASE 08): microfone junto ao
 + * composer, fala convertida em TEXTO EDITÁVEL no rascunho — nunca envio
@@ -560,12 +595,15 @@ index 0000000..0f71714
 +
 +/** Extrai apenas os trechos FINAIS do evento (provisórios não entram no rascunho). */
 +export function extractFinalTranscript(event: RecognitionResultEventLike): string {
-+  let text = "";
++  const parts: string[] = [];
 +  for (let i = event.resultIndex; i < event.results.length; i += 1) {
 +    const result = event.results[i];
-+    if (result && result.isFinal) text += result[0].transcript;
++    if (result && result.isFinal) {
++      const part = result[0].transcript.trim();
++      if (part) parts.push(part);
++    }
 +  }
-+  return text.trim();
++  return parts.join(" ");
 +}
 +
 +/** Acrescenta a fala ao rascunho existente sem apagar o que já foi digitado. */
@@ -641,10 +679,10 @@ index 0000000..0f71714
 +}
 diff --git a/tests/contracts/voice-stt.test.ts b/tests/contracts/voice-stt.test.ts
 new file mode 100644
-index 0000000..fa58dbd
+index 0000000..afcdb20
 --- /dev/null
 +++ b/tests/contracts/voice-stt.test.ts
-@@ -0,0 +1,83 @@
+@@ -0,0 +1,89 @@
 +import { describe, expect, it } from "vitest";
 +import {
 +  appendTranscript,
@@ -657,6 +695,10 @@ index 0000000..fa58dbd
 +} from "../../src/features/voice/speech-recognition.js";
 +
 +class FakeRecognition implements RecognitionLike {
++  static instances: FakeRecognition[] = [];
++  constructor() {
++    FakeRecognition.instances.push(this);
++  }
 +  lang = "";
 +  interimResults = true;
 +  continuous = true;
@@ -716,10 +758,12 @@ index 0000000..fa58dbd
 +    });
 +    expect(session.start()).toBe(true);
 +    expect(session.isListening()).toBe(true);
++    const fake = FakeRecognition.instances.at(-1);
++    fake?.emitFinal("feche a rotina de amanhã");
++    expect(heard).toEqual(["feche a rotina de amanhã"]);
 +    session.stop();
 +    expect(ended).toBe(true);
 +    expect(session.isListening()).toBe(false);
-+    expect(heard).toEqual([]);
 +  });
 +
 +  it("without native support start() is false so the UI falls back to typing", () => {
@@ -780,7 +824,8 @@ index 9b814ab..c986038 100644
 - Comandos (rodados por mim, local/simulado):
   * npx vitest run tests/contracts/voice-stt.test.ts → 4/4 passaram:
     detecção de suporte (padrão e webkit), só resultados FINAIS entram,
-    append preserva o rascunho, sessão start/stop/onEnd, sem suporte
+    append preserva o rascunho, sessão start/stop/onEnd COM emissão de
+    resultado final afirmada no rascunho, sem suporte
     start() retorna false (fallback = digitar).
   * npx tsc --noEmit --strict no módulo → OK.
   * git apply do diff contra a base → aplica limpo; o arquivo final do
@@ -982,7 +1027,7 @@ index 0000000..6422e26
 +  });
 +});
 diff --git a/src/features/chat/PersistentChat.tsx b/src/features/chat/PersistentChat.tsx
-index c986038..c477650 100644
+index c986038..800f259 100644
 --- a/src/features/chat/PersistentChat.tsx
 +++ b/src/features/chat/PersistentChat.tsx
 @@ -1,5 +1,6 @@
@@ -1008,7 +1053,7 @@ index c986038..c477650 100644
    }
 +  function toggleSpeak(m:Message){
 +    if(speakingId===m.id){speechPlayer.current.stop();setSpeakingId(null);return;}
-+    const text=segments[m.id]?.text??m.contentText??m.preview??"";
++    const text=segments[m.id]?.text??m.contentText??"";
 +    if(!text)return;
 +    if(speechPlayer.current.speak(text,{onEnd:()=>setSpeakingId(null)}))setSpeakingId(m.id);
 +  }
@@ -1019,7 +1064,7 @@ index c986038..c477650 100644
          {m.superseded?<small className="block text-slate-400">Versão anterior preservada</small>:m.revisionOfId?<small className="block text-sky-300">Versão revisada</small>:null}
          {enabled&&!busy&&!m.superseded&&m.role==="USER"&&["COMPLETED","PARTIAL","BLOCKED","FAILED","CANCELLED"].includes(m.taskStatus??"")&&<button type="button" className="block text-sky-300" onClick={()=>void beginEdit(m)}>Editar (criar nova versão)</button>}
          {enabled&&!busy&&!m.superseded&&m.role==="ASSISTANT"&&["COMPLETE","PARTIAL"].includes(m.status)&&<button type="button" className="block text-sky-300" onClick={()=>void revise(m,"regenerate")}>Regenerar (nova execução)</button>}
-+        {ttsSupported&&m.role==="ASSISTANT"&&(segments[m.id]?.text??m.contentText??m.preview)&&<button type="button" className="block text-sky-300" onClick={()=>toggleSpeak(m)}>{speakingId===m.id?"Parar leitura":"Ouvir"}</button>}
++        {ttsSupported&&m.role==="ASSISTANT"&&(segments[m.id]?.text??m.contentText)&&<button type="button" className="block text-sky-300" onClick={()=>toggleSpeak(m)}>{speakingId===m.id?"Parar leitura":"Ouvir"}</button>}
          <small className="block text-slate-400">{m.taskStatus??m.status}{m.taskReason==="CONTEXT_CHUNK_NEXT"?" — Processando trechos do texto original":m.taskReason==="CHUNK_OUTPUT_REQUIRES_REVIEW"?" — Texto preservado; consolidação incompleta":m.taskReason==="CONTEXT_REQUIRES_CHUNKING"?" — Entrada requer processamento em partes":m.taskReason==="RESPONSE_CONTINUATION"?" — Continuando resposta":""}</small></li>)}
      </ol>
      {edit&&<div className="grid gap-2 rounded-lg border border-slate-600 p-3">
@@ -1192,7 +1237,7 @@ index 0000000..5265441
 +  });
 +});
 diff --git a/src/features/chat/PersistentChat.tsx b/src/features/chat/PersistentChat.tsx
-index c477650..8ffe216 100644
+index 800f259..7c5af04 100644
 --- a/src/features/chat/PersistentChat.tsx
 +++ b/src/features/chat/PersistentChat.tsx
 @@ -1,5 +1,6 @@
@@ -1358,7 +1403,7 @@ BLOCO F08-007 — Fase 08 — Interface oficial: bolhas e avatares no chat
 3) CÓDIGO (git diff, caminhos completos)
 -----------------------------------------
 diff --git a/src/features/chat/PersistentChat.tsx b/src/features/chat/PersistentChat.tsx
-index 8ffe216..0af2a94 100644
+index 7c5af04..d3b7133 100644
 --- a/src/features/chat/PersistentChat.tsx
 +++ b/src/features/chat/PersistentChat.tsx
 @@ -155,13 +155,19 @@ export function PersistentChat({userId,csrfToken,preferredName}:{userId:string;c
@@ -1377,7 +1422,7 @@ index 8ffe216..0af2a94 100644
          {m.superseded?<small className="block text-slate-400">Versão anterior preservada</small>:m.revisionOfId?<small className="block text-sky-300">Versão revisada</small>:null}
          {enabled&&!busy&&!m.superseded&&m.role==="USER"&&["COMPLETED","PARTIAL","BLOCKED","FAILED","CANCELLED"].includes(m.taskStatus??"")&&<button type="button" className="block text-sky-300" onClick={()=>void beginEdit(m)}>Editar (criar nova versão)</button>}
          {enabled&&!busy&&!m.superseded&&m.role==="ASSISTANT"&&["COMPLETE","PARTIAL"].includes(m.status)&&<button type="button" className="block text-sky-300" onClick={()=>void revise(m,"regenerate")}>Regenerar (nova execução)</button>}
-         {ttsSupported&&m.role==="ASSISTANT"&&(segments[m.id]?.text??m.contentText??m.preview)&&<button type="button" className="block text-sky-300" onClick={()=>toggleSpeak(m)}>{speakingId===m.id?"Parar leitura":"Ouvir"}</button>}
+         {ttsSupported&&m.role==="ASSISTANT"&&(segments[m.id]?.text??m.contentText)&&<button type="button" className="block text-sky-300" onClick={()=>toggleSpeak(m)}>{speakingId===m.id?"Parar leitura":"Ouvir"}</button>}
 -        <small className="block text-slate-400">{m.taskStatus??m.status}{m.taskReason==="CONTEXT_CHUNK_NEXT"?" — Processando trechos do texto original":m.taskReason==="CHUNK_OUTPUT_REQUIRES_REVIEW"?" — Texto preservado; consolidação incompleta":m.taskReason==="CONTEXT_REQUIRES_CHUNKING"?" — Entrada requer processamento em partes":m.taskReason==="RESPONSE_CONTINUATION"?" — Continuando resposta":""}</small></li>)}
 +        <small className="block text-slate-400">{m.taskStatus??m.status}{m.taskReason==="CONTEXT_CHUNK_NEXT"?" — Processando trechos do texto original":m.taskReason==="CHUNK_OUTPUT_REQUIRES_REVIEW"?" — Texto preservado; consolidação incompleta":m.taskReason==="CONTEXT_REQUIRES_CHUNKING"?" — Entrada requer processamento em partes":m.taskReason==="RESPONSE_CONTINUATION"?" — Continuando resposta":""}</small></div></li>)}
      </ol>
@@ -1420,8 +1465,10 @@ BLOCO F08-008 — Fase 08 — Interface oficial: layout responsivo (painel later
 - Tarefa: no desktop (lg+), o modo Chat passa a mostrar o chat à esquerda
   e um painel lateral de 300px à direita com Missões e Rotinas (os
   componentes reais já existentes); no celular, nada muda — chat é a
-  prioridade e os painéis seguem atrás da navegação. O contêiner autenticado
-  alarga para max-w-6xl só em telas grandes.
+  prioridade, os painéis NÃO montam no modo chat (seguem atrás da
+  navegação, como hoje) e só montam em viewport larga, via hook
+  matchMedia "(min-width: 1024px)" no próprio App.tsx. O contêiner
+  autenticado alarga para max-w-6xl só em telas grandes.
 - O que falta hoje: layout de coluna única max-w-2xl — em desktop, ver
   uma missão exige sair do chat; a referência oficial pede o painel ao lado.
 - Fora deste bloco, declarado: o painel de Memória global NÃO entra —
@@ -1433,39 +1480,60 @@ BLOCO F08-008 — Fase 08 — Interface oficial: layout responsivo (painel later
 -------------------------------------------------
 - SHA de base: 13eaba01d802c8b8a353bb27e2c12181d45f349c (idêntico na main atual).
 - Arquivo ALTERADO (único):
-  * src/App.tsx — Workspace ganha o grid condicional do modo chat e o
-    aside (hidden no mobile, lg:block), e o <main> ganha lg:max-w-6xl.
+  * src/App.tsx — Workspace ganha o hook useWideViewport (matchMedia
+    1024px), o grid condicional do modo chat com o aside montado SOMENTE
+    em viewport larga, e o <main> ganha lg:max-w-6xl.
 - Dependências: nenhuma de pacote. MissionDesk/RoutineDesk montam UMA
-  vez por modo (no modo chat só existem no aside; nos modos próprios, só
-  no corpo) — sem montagem dupla nem fetch duplicado. MissionProofPane
+  vez por modo (no modo chat só existem no aside e só em tela larga; nos
+  modos próprios, só no corpo) — sem montagem dupla nem fetch duplicado,
+  inclusive no celular. MissionProofPane
   continua só no modo Missões, como hoje. Independente dos diffs do
   PersistentChat (arquivo diferente).
 
 3) CÓDIGO (git diff, caminhos completos, contra a base)
 -------------------------------------------------------
 diff --git a/src/App.tsx b/src/App.tsx
-index e2d4333..0130086 100644
+index e2d4333..82321a6 100644
 --- a/src/App.tsx
 +++ b/src/App.tsx
-@@ -9,6 +9,7 @@ import { readSession, type SessionState } from "./features/session-state.js";
+@@ -7,8 +7,26 @@ import { PersistentChat } from "./features/chat/PersistentChat.js";
  
+ import { readSession, type SessionState } from "./features/session-state.js";
+ 
++/** Verdadeiro só em telas largas (lg+, 1024px) — usado para montar o painel
++ *  lateral do chat apenas onde ele é visível (no celular os painéis nem
++ *  montam no modo chat; seguem atrás da navegação, como hoje). */
++function useWideViewport():boolean{
++  const [wide,setWide]=useState<boolean>(()=>typeof window!=="undefined"&&typeof window.matchMedia==="function"&&window.matchMedia("(min-width: 1024px)").matches);
++  useEffect(()=>{
++    if(typeof window==="undefined"||typeof window.matchMedia!=="function")return;
++    const mq=window.matchMedia("(min-width: 1024px)");
++    const onChange=(event:MediaQueryListEvent)=>setWide(event.matches);
++    setWide(mq.matches);
++    mq.addEventListener("change",onChange);
++    return ()=>mq.removeEventListener("change",onChange);
++  },[]);
++  return wide;
++}
++
  function Workspace({userId,csrfToken,missionProofEnabled}:{userId:string;csrfToken:string;missionProofEnabled?:boolean}){
    const [focus,setFocus]=useState<"chat"|"projects"|"missions"|"routines">("chat");
 +  const inChat=focus==="chat";
++  const wide=useWideViewport();
    return <div className="w-full space-y-4">
      <nav aria-label="Área do A.I.O.N." className="flex flex-wrap justify-center gap-3">
        <button type="button" aria-pressed={focus==="chat"} onClick={()=>setFocus("chat")}>Chat</button>
-@@ -16,8 +17,18 @@ function Workspace({userId,csrfToken,missionProofEnabled}:{userId:string;csrfTok
+@@ -16,8 +34,18 @@ function Workspace({userId,csrfToken,missionProofEnabled}:{userId:string;csrfTok
        <button type="button" aria-pressed={focus==="missions"} onClick={()=>setFocus("missions")}>Missões</button>
        <button type="button" aria-pressed={focus==="routines"} onClick={()=>setFocus("routines")}>Rotinas</button>
      </nav>
 +    {/* Referência oficial (cap. 9): no desktop, chat à esquerda e painel de
 +        missões/rotinas à direita; no celular, o chat é a prioridade e os
-+        painéis ficam recolhidos atrás da navegação acima. Os painéis montam
-+        uma única vez: no modo chat só aparecem no aside (lg+). */}
-+    <div className={inChat?"space-y-4 lg:grid lg:grid-cols-[minmax(0,1fr)_300px] lg:items-start lg:gap-4 lg:space-y-0":undefined}>
++        painéis ficam recolhidos atrás da navegação acima (nem montam no
++        modo chat — montagem única, sem fetch duplicado). */}
++    <div className={inChat&&wide?"grid grid-cols-[minmax(0,1fr)_300px] items-start gap-4":undefined}>
 +      <div hidden={!inChat}><PersistentChat userId={userId} csrfToken={csrfToken}/></div>
-+      {inChat&&<aside aria-label="Painéis de missões e rotinas" className="hidden space-y-4 lg:block">
++      {inChat&&wide&&<aside aria-label="Painéis de missões e rotinas" className="space-y-4">
 +        <MissionDesk csrfToken={csrfToken}/>
 +        <RoutineDesk csrfToken={csrfToken}/>
 +      </aside>}
@@ -1475,7 +1543,7 @@ index e2d4333..0130086 100644
      {focus==="projects"&&<ProjectsPane csrfToken={csrfToken}/>}
      {focus==="missions"&&<><MissionDesk csrfToken={csrfToken}/>{missionProofEnabled&&<MissionProofPane/>}</>}
    </div>;
-@@ -46,7 +57,7 @@ export default function App() {
+@@ -46,7 +74,7 @@ export default function App() {
    }, [attempt]);
  
    return (
@@ -1498,8 +1566,8 @@ index e2d4333..0130086 100644
 5) RISCOS E REVERSÃO
 --------------------
 - Risco: em telas lg estreitas o painel de 300px pode apertar o chat —
-  mitigação simples se o Felipe reprovar: subir o breakpoint para xl
-  (mudança de uma classe, registrada aqui).
+  mitigação simples se o Felipe reprovar: subir o breakpoint (trocar
+  1024px no hook e o lg: do contêiner para xl, registrada aqui).
 - Reversão: git apply -R volta ao layout de coluna única atual.
 - Depende do Felipe: aprovar o comportamento no desktop dele e decidir
   o destino do painel de Memória (junto do F08-006).
@@ -1523,8 +1591,10 @@ BLOCO F08-009 — Fase 08 — BLOQUEADO — Web Push consentido (VAPID) + altern
 - O que falta hoje (verificado, tudo zero no repo): chaves VAPID, tabela
   de inscrições (push_subscriptions NÃO existe no schema de 51 tabelas),
   módulo src/server/notifications (não existe), handler de push no
-  service worker, tela de consentimento. O chat interno como canal já
-  existe (entrega no chat da Fase 04); Gmail como canal é da Fase 05.
+  service worker, tela de consentimento. NÃO há canal nem módulo de
+  notificações: o que já existe é resultado de missão/rotina aparecendo
+  no chat pelas fases anteriores — é a alternativa visual ao push, não
+  um sistema de alertas. Gmail como canal é da Fase 05.
 
 2) SHA DE BASE + ARQUIVOS AFETADOS + DEPENDÊNCIAS
 -------------------------------------------------
@@ -1579,8 +1649,9 @@ BLOCO F08-009 — Fase 08 — BLOQUEADO — Web Push consentido (VAPID) + altern
       alternativa;
   (d) F08-006 destravado para as preferências terem onde morar.
 - Riscos: push é melhor-esforço por definição (o Blueprint já registra:
-  "nenhuma entrega garantida") — o canal garantido continua sendo o chat
-  interno; permissão negada/spam de alertas queima a confiança do canal,
+  "nenhuma entrega garantida") — o registro garantido continua sendo o
+  resultado dentro do app/chat; permissão negada/spam de alertas queima
+  a confiança do canal,
   por isso consentimento e dedupe são parte do bloco, não enfeite.
 - Reversão (quando existir): revogar inscrições + desligar o envio por
   flag; a migração, se aplicada, segue o docs/rollback.md do repo.
