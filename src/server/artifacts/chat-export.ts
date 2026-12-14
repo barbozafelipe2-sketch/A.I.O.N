@@ -58,7 +58,7 @@ export function exportValue(kind:Format,messageId:string,text:string):unknown{
   }else{
     let cell:string|null=null;
     for(const line of lines){
-      const piece=cell===null?line:cell+"\n"+line;
+      const piece:string=cell===null?line:cell+"\n"+line;
       if(piece.length<=CELL_MAX){cell=piece;continue;}
       if(cell!==null)rows.push([cell]);
       cell=null;
