@@ -12,7 +12,9 @@ import {parkBudget} from "./pre-effect-recovery.js";
 import type {OpenText} from "../chat/context.js";
 import {prepareExecutionContext,readInternalNode,validChunkSummary,type OpenRange} from "../chat/chunk-context.js";
 import {commitInlineSegment} from "../chat/segments.js";
-import {selectChatReadTool,chatReadCatalogVersion,chatReadTools,executeChatReadTool,readChatToolContext} from "../chat/read-tools.js";
+import {selectChatReadTool,chatReadCatalogVersion,chatReadTools,chatSkillTools,nativeSkillCatalogVersion,executeChatReadTool,readChatToolContext} from "../chat/read-tools.js";
+
+import {approvedTaskSkill,taskSkillTool} from "../skills/native-runtime.js";
 
 export const wakeSchema=z.object({schemaVersion:z.literal(1),eventId:z.string().uuid(),taskId:z.string().uuid(),
   expectedVersion:z.number().int().positive(),environment:z.enum(["test","staging","production"])}).strict();
@@ -20,7 +22,7 @@ type Journal=DurableJournal&{getReceipt(operationId:string,attemptNo:number):Pro
 type Price={version:string;inputPerMillionMicros:number;outputPerMillionMicros:number};
 type Permit=(request:{operationId:string;maxCostMicrousd:number;pricingVersion:string})=>Promise<boolean>;
 type Config={environment:Wake["environment"];ownerId:string;slotVersion:string;outputBudget:number;timeoutMs:number;
-  price:Price;limits:BudgetLimits;homologated:boolean;allowDispatch?:()=>boolean;contextBytes?:number;autoContinue?:boolean;autoChunk?:boolean;internalReadTools?:boolean;openText?:OpenText;openRange?:OpenRange};
+  price:Price;limits:BudgetLimits;homologated:boolean;allowDispatch?:()=>boolean;contextBytes?:number;autoContinue?:boolean;autoChunk?:boolean;internalReadTools?:boolean;nativeSkills?:boolean;openText?:OpenText;openRange?:OpenRange};
 type Claim={userId:string;conversationId:string;taskId:string;sourceId:string;stepId:string;planId:string;
   operationId:string;taskFence:number;stepFence:number;worker:string;eventKey:string;text:string|null;contentRef:string|null;sourceSeq:number;historyBeforeSeq:number;planVersion:number;resultRef:string|null;hasToolReceipt:boolean;epoch:number};
 type Ref={userId:string;operationId:string;attemptNo:number;reservationId:string};
@@ -174,12 +176,14 @@ export class ChatExecutor{
       }
       const offered=this.cfg.internalReadTools===true&&c.planVersion===1&&c.resultRef===null&&context.kind==="READY"&&
         !readInternalNode(JSON.stringify(context.inputRef));
-      const tools=offered?chatReadTools:[];
+      const skillApproval=offered&&this.cfg.nativeSkills===true?await approvedTaskSkill(this.pool,c.userId):null;
+      const tools=offered?(skillApproval?chatSkillTools:chatReadTools):[];
       const messages:BrainStepInput["inputMessages"]=context.kind==="READY"?
         (toolResult?[...context.messages,{role:"TOOL",text:toolResult.text}]:context.messages):[];
-      const inputRef={...context.inputRef,...(offered?{chatReadToolsVersion:chatReadCatalogVersion}:{}),
+      const inputRef={...context.inputRef,...(offered?{chatReadToolsVersion:skillApproval?nativeSkillCatalogVersion:chatReadCatalogVersion}:{}),
+        ...(skillApproval?{nativeSkillApproval:skillApproval}:{}),
         ...(toolResult?{toolResultHash:sha(toolResult.text)}:{})};
-      const contextHash=context.kind==="READY"?(offered||toolResult?sha(JSON.stringify({messages,tools})):context.contextHash):null;
+      const contextHash=context.kind==="READY"?(offered||toolResult?sha(JSON.stringify(skillApproval?{messages,tools,skillApproval}:{messages,tools})):context.contextHash):null;
       await tx(this.pool,async db=>{
         const {rows:[t]}=await db.query("SELECT id FROM tasks WHERE user_id=$1 AND id=$2 AND status='RUNNING' AND lease_owner=$3 AND fence=$4 AND lease_until>clock_timestamp() FOR UPDATE",[c.userId,c.taskId,c.worker,c.taskFence]);
         if(!t)throw Error("CONTEXT_LEASE_LOST");
@@ -280,14 +284,26 @@ export class ChatExecutor{
         await appendConversationEvent(db,{userId,conversationId:scope.conversation_id,eventType:digest===null?"TASK_PARTIAL":"TASK_QUEUED",entityId:taskId,entityVersion:next.version});
         return digest===null?"PARTIAL" as const:"CONTINUE_QUEUED" as const;
       }
-      const scopeRecord=row.input_ref?z.object({chatReadToolsVersion:z.union([z.literal(1),z.literal(chatReadCatalogVersion)])}).passthrough().safeParse(JSON.parse(row.input_ref)):null;
+      const scopeRecord=row.input_ref?z.object({chatReadToolsVersion:z.union([z.literal(1),z.literal(chatReadCatalogVersion),z.literal(nativeSkillCatalogVersion)]),
+        nativeSkillApproval:z.object({approvalRef:z.string().uuid(),version:z.number().int().positive()}).strict().optional()}).passthrough().safeParse(JSON.parse(row.input_ref)):null;
       const requestedTool=scopeRecord?.success?selectChatReadTool(staged.result,scopeRecord.data.chatReadToolsVersion):null;
       if(this.cfg.internalReadTools===true&&this.cfg.allowDispatch?.()!==false&&requestedTool&&row.plan_version===1&&
         task.result_ref===null&&!node){
         const {rows:[control]}=await db.query<{id:string}>(
           "SELECT c.user_id AS id FROM system_controls c JOIN users u ON u.id=c.user_id AND u.status='ACTIVE' WHERE c.user_id=$1 AND c.dispatch_enabled", [userId]);
         if(!control)return "RECONCILING" as const;
-        const result=await executeChatReadTool(db,userId,taskId,scope.conversation_id,requestedTool);
+        const approval=requestedTool===taskSkillTool&&this.cfg.nativeSkills===true&&scopeRecord?.success?
+          scopeRecord.data.nativeSkillApproval:undefined;
+        const result=await executeChatReadTool(db,userId,taskId,scope.conversation_id,requestedTool,approval);
+        if(result===null){
+          const {rows:[blocked]}=await db.query<{version:number}>(
+            "UPDATE tasks SET status='BLOCKED',reason_code='CHAT_SKILL_APPROVAL_CHANGED',lease_owner=NULL,lease_until=NULL,version=version+1,updated_at=clock_timestamp() WHERE user_id=$1 AND id=$2 RETURNING version",
+            [userId,taskId]);
+          if(!blocked)throw Error("TASK_MISSING");
+          await db.query("UPDATE steps SET status='DONE',lease_owner=NULL,lease_until=NULL,version=version+1 WHERE user_id=$1 AND id=$2",[userId,proof.step_id]);
+          await appendConversationEvent(db,{userId,conversationId:scope.conversation_id,eventType:"TASK_BLOCKED",entityId:taskId,entityVersion:blocked.version});
+          return "BLOCKED" as const;
+        }
         await db.query("UPDATE steps SET status='DONE',output_ref=$3,lease_owner=NULL,lease_until=NULL,version=version+1 WHERE user_id=$1 AND id=$2",
           [userId,proof.step_id,result]);
         const {rows:[next]}=await db.query<{version:number}>(

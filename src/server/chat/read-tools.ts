@@ -4,10 +4,13 @@ import type {BrainStepInput,BrainStepOutput} from "../models/brain-adapter.js";
 import {publicChatTaskReason} from "./public-task-reason.js";
 import {dispatchInternalRead,internalToolVersion} from "../queue/internal-tools.js";
 
-const names=["aion_recent_chat_status","aion_recent_mission_status"] as const;
+import {runApprovedTaskSkill,taskSkillTool} from "../skills/native-runtime.js";
+
+const names=["aion_recent_chat_status","aion_recent_mission_status",taskSkillTool] as const;
 const name=z.enum(names);
 type ChatReadTool=z.infer<typeof name>;
 export const chatReadCatalogVersion=2;
+export const nativeSkillCatalogVersion=3;
 const schemaVersion=internalToolVersion, prefix="AION_CHAT_TOOL_V1:";
 const args=z.object({}).strict();
 const taskStatus=z.string().regex(/^[A-Z_]{1,32}$/);
@@ -16,9 +19,13 @@ const receipt=z.object({
   rows:z.array(z.object({status:taskStatus,reason:z.string().regex(/^[A-Z_]{1,64}$/).nullable()}).strict()).max(5)
 }).strict();
 
-export const chatReadTools:BrainStepInput["tools"]=names.map(toolId=>({
+export const chatReadTools:BrainStepInput["tools"]=names.slice(0,2).map(toolId=>({
   toolId,schemaVersion,schema:{type:"object",properties:{},required:[],additionalProperties:false}
 }));
+
+export const chatSkillTools:BrainStepInput["tools"]=[...chatReadTools,{
+  toolId:taskSkillTool,schemaVersion,schema:{type:"object",properties:{},required:[],additionalProperties:false}
+}];
 
 export function selectChatReadTool(result:BrainStepOutput,catalogVersion:number):ChatReadTool|null{
   if(result.status!=="COMPLETE"||result.contentSegments.length)return null;
@@ -26,7 +33,8 @@ export function selectChatReadTool(result:BrainStepOutput,catalogVersion:number)
     const parsed=name.safeParse(call.toolId);
     if(!parsed.success||call.schemaVersion!==schemaVersion||!args.safeParse(call.args).success)return null;
     if(catalogVersion===1)return parsed.data===names[0]?parsed.data:null;
-    return catalogVersion===chatReadCatalogVersion?parsed.data:null;
+    if(catalogVersion===chatReadCatalogVersion)return parsed.data===taskSkillTool?null:parsed.data;
+    return catalogVersion===nativeSkillCatalogVersion?parsed.data:null;
   };
   const [call]=result.toolCalls;
   if(result.finishReason==="TOOL_PROPOSAL"&&call&&result.toolCalls.length===1&&result.proposals.length===0)return parse(call);
@@ -41,9 +49,12 @@ export const acceptsChatReadTool=(result:BrainStepOutput)=>selectChatReadTool(re
 /** Called inside the existing settled-step transaction and after ownership,
  * pause/cancel and approval checks. Only local status codes from the same
  * main chat can leave this reader, never message text or project data. */
-export async function executeChatReadTool(db:AuthClient,userId:string,taskId:string,conversationId:string,toolId:ChatReadTool=names[0]){
-  const rows=await dispatchInternalRead(db,{toolId,schemaVersion,args:{}},
+export async function executeChatReadTool(db:AuthClient,userId:string,taskId:string,conversationId:string,toolId:ChatReadTool=names[0],
+    approval?:{approvalRef:string;version:number}){
+  const read=()=>dispatchInternalRead(db,{toolId:toolId===taskSkillTool?"aion_recent_mission_status":toolId,schemaVersion,args:{}},
     {scope:{userId,taskId,conversationId},channel:"BRAIN_PROPOSAL",enabled:true});
+  const rows=toolId===taskSkillTool?(approval?await runApprovedTaskSkill(db,{userId,taskId,...approval},read):null):await read();
+  if(!rows)return null;
   return prefix+JSON.stringify(receipt.parse({version:1,toolId,taskId,conversationId,
     rows:rows.map(row=>({status:row.status,reason:publicChatTaskReason(row.reason_code)}))}));
 }
