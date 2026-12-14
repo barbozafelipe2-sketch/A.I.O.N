@@ -1,5 +1,6 @@
 import {useEffect,useState} from "react";
 import {z} from "zod";
+import {CognitiveMissionDesk} from "./CognitiveMissionDesk.js";
 
 const goals=["Audit routine history by status","Audit routine history by occurrence type"] as const;
 const labels=["Por estado","Por tipo de ocorrência"];
@@ -53,6 +54,7 @@ export function MissionDesk({csrfToken}:{csrfToken:string}){
   return <section className="space-y-4 rounded-2xl border border-slate-700 p-4 text-left" aria-label="Missões">
     <div className="flex items-center justify-between"><h2 className="text-lg font-semibold">Missões</h2>
       <button className={style} disabled={busy} onClick={()=>{setNotice("");refresh(n=>n+1);}}>Atualizar</button></div>
+    <CognitiveMissionDesk csrfToken={csrfToken}/>
     {notice&&<p role="alert">{notice}</p>}
     {data&&!data.workerEnabled&&<p role="status" className="text-amber-300">Execução automática desligada. Novas missões ficarão na fila.</p>}
     {data&&!options.length&&<p>Nenhuma rotina disponível para auditoria.</p>}

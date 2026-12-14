@@ -27,6 +27,17 @@ export default safeHandler(base,async req=>{
   const match=/^\/api\/v1\/missions\/cognitive\/([0-9a-f-]{36})(\/cancel|\/approve-tool|\/pause|\/resume)?$/i.exec(url.pathname);
   const target=z.string().uuid().safeParse(match?.[1]);
   const approvalRoute=z.string().uuid().safeParse(/^\/api\/v1\/approvals\/([0-9a-f-]{36})\/decision$/i.exec(url.pathname)?.[1]);
+  if(req.method==="GET"&&url.pathname===base){
+    const {rows:items}=await pool.query<{id:string;title:string;status:string}>(`SELECT id,title,status FROM tasks
+      WHERE user_id=$1 AND kind='MISSION' AND authorized_scope=$2::jsonb ORDER BY updated_at DESC,id DESC LIMIT 20`,
+      [user,JSON.stringify(cognitiveMissionScope)]);
+    const canQueue=paidExecutionEnabled()&&sharedCoreDispatchEnabled(rt.config.appEnv,process.env)&&
+      process.env.AION_HOSTED_CHAT_RECOVERY_ENABLED==="1"&&process.env.AION_ROUTINE_SWEEP_ENABLED==="1";
+    const toolGate=canQueue&&missionToolsEnabled();
+    return ok({items,canQueue,recentReauth:hasRecentReauth(session,Date.now()),
+      tools:{artifact:toolGate&&process.env.AION_F07_ARTIFACTS_ENABLED==="1"&&Number(process.versions.node.split(".")[0])>=24,
+        docs:toolGate&&process.env.AION_INTEGRATION_WRITES_ENABLED==="1"&&process.env.AION_MISSION_WORKSPACE_ZERO_COST_HOMOLOGATED==="1"}},rid,{"cache-control":"private, no-store"});
+  }
   if(req.method==="GET"&&target.success&&!match?.[2]){
     const view=await cognitiveMissionView(pool,user,target.data);
     if(!view)return deny(404,"NOT_FOUND");
