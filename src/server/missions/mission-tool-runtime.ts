@@ -14,7 +14,8 @@ import {grant,oauthServices,settings} from "../integrations/workspace/oauth.js";
 import {composeImageSlot} from "../media/gateway-image.js";
 import {renderImage} from "../media/image.js";
 import {persistImageArtifact} from "../artifacts/image-artifact.js";
-import {netlifyRunnerUnavailable} from "../coding/netlify-runner.js";
+import {composeCodeRunner,netlifyRunnerUnavailable,type RunnerTransport} from "../coding/netlify-runner.js";
+import {prepareCodeReview} from "../coding/runner.js";
 import {missionStepInput,missionToolReceipt,needsApproval,effectKind,toolParams,missionApprovalCeiling,missionImageQuote,type PreparedTool,type MissionToolReceipt} from "./mission-tool-contract.js";
 
 const scope=JSON.stringify({objectiveExecutor:"COGNITIVE_MISSION_V1",effect:"NONE"});
@@ -23,6 +24,12 @@ export const missionToolHash=(p:PreparedTool)=>hash(JSON.stringify(toolParams(p)
 export const missionApprovalHash=(p:PreparedTool)=>canonicalParamsHash(toolParams(p));
 const approvalAction=(p:PreparedTool)=>effectKind(p.spec)+":v1";
 const approvalResource=(step:string,session:string)=>JSON.stringify({stepId:step,sessionId:session});
+/** Exact approval ceiling per kind: Workspace writes are homologated at
+ * zero marginal cost and images at the fixed quote bound into the spec
+ * (missionApprovalCeiling, one microdollar hold otherwise); a Runner job
+ * is approved up to the exact ceiling the owner authorized in the
+ * prepared request. */
+const approvalMaxCost=(p:PreparedTool)=>p.spec.kind==="runner"?Math.max(1,p.spec.request.ceiling):missionApprovalCeiling(p.spec);
 export const missionToolsEnabled=(env:Record<string,string|undefined>=process.env)=>env.AION_MISSION_TOOLS_ENABLED==="1";
 const pricingVersion="mission-tool-v1";
 const workerPrefix="aion-mission-tool-";
@@ -48,13 +55,13 @@ async function approvalLive(db:Pick<AuthPool,"query">,user:string,task:string,st
       AND a.max_cost_microusd=$10 AND a.consumed_dispatches=CASE WHEN $9='CONSUMED' THEN 1 ELSE 0 END
       AND ($9<>'CONSUMED' OR EXISTS(SELECT 1 FROM approval_dispatches d JOIN operations o ON o.id=d.operation_id AND o.user_id=a.user_id
           WHERE d.approval_id=a.id AND d.operation_id=a.operation_id AND d.attempt_no=1 AND o.approval_id=a.id AND o.status='DISPATCHING'))
-  `,[a.approvalId,user,task,p.operationId,approvalAction(p),a.paramsHash,a.sessionId,approvalResource(step,a.sessionId),consumed?"CONSUMED":"APPROVED",missionApprovalCeiling(p.spec)]);
+  `,[a.approvalId,user,task,p.operationId,approvalAction(p),a.paramsHash,a.sessionId,approvalResource(step,a.sessionId),consumed?"CONSUMED":"APPROVED",approvalMaxCost(p)]);
   return rows.length===1;
 }
 async function consumeMissionApproval(db:AuthClient,c:Row,p:PreparedTool,approvalId:string|null,attemptNo:number,quote:number){
   if(!needsApproval(p.spec))return approvalId===null;
   const a=p.approval;
-  if(!a?.approvalId||a.approvalId!==approvalId||attemptNo!==1||quote>missionApprovalCeiling(p.spec))return false;
+  if(!a?.approvalId||a.approvalId!==approvalId||attemptNo!==1||quote>approvalMaxCost(p))return false;
   const {rows:[consumed]}=await db.query(`UPDATE approvals SET status='CONSUMED',consumed_dispatches=1,consumed_cost_microusd=$8,consumed_at=clock_timestamp(),version=version+1
     WHERE id=$1 AND user_id=$2 AND task_id=$3 AND operation_id=$4 AND action=$5 AND params_hash=$6 AND resource=$7
       AND status='APPROVED' AND expires_at>clock_timestamp() AND max_dispatches=1 AND consumed_dispatches=0 AND consumed_cost_microusd=0
@@ -75,13 +82,13 @@ export async function approveMissionTool(pool:AuthPool,user:string,task:string,s
     `,[user,task,scope,step]);
     if(!row)return false;
     const input=missionStepInput.parse(JSON.parse(row.input_ref)),p=prepared(row.input_ref);
-    if((p.spec.kind!=="workspace_write"&&p.spec.kind!=="image")||missionApprovalHash(p)!==paramsHash||expiresAt<=Date.now())return false;
+    if((p.spec.kind!=="workspace_write"&&p.spec.kind!=="runner"&&p.spec.kind!=="image")||missionApprovalHash(p)!==paramsHash||expiresAt<=Date.now())return false;
     const resource=approvalResource(step,sessionId);
     const {rows:[pending]}=await db.query(`INSERT INTO approvals(id,user_id,task_id,operation_id,action,resource,params_hash,max_cost_microusd,
       max_dispatches,consumed_cost_microusd,nonce_hash,status,expires_at)
       SELECT $1,$2,$3,$4,$5,$6,$7,$8,1,0,$9,'PENDING',to_timestamp($10::double precision/1000)
       FROM sessions WHERE user_id=$2 AND id=$11 AND revoked_at IS NULL AND expires_at>clock_timestamp()
-      ON CONFLICT (nonce_hash) DO NOTHING RETURNING id`,[approvalId,user,task,p.operationId,approvalAction(p),resource,paramsHash,missionApprovalCeiling(p.spec),hash(nonce),expiresAt,sessionId]);
+      ON CONFLICT (nonce_hash) DO NOTHING RETURNING id`,[approvalId,user,task,p.operationId,approvalAction(p),resource,paramsHash,approvalMaxCost(p),hash(nonce),expiresAt,sessionId]);
     if(!pending)return false;
     const {rows:[approved]}=await db.query("UPDATE approvals SET status=$3,approved_at=CASE WHEN $3='APPROVED' THEN clock_timestamp() ELSE NULL END,decided_by=$2,version=version+1 WHERE id=$1 AND version=1 AND status='PENDING' AND expires_at>clock_timestamp() RETURNING id",[approvalId,user,decision==="approve"?"APPROVED":"DENIED"]);
     if(!approved)throw Error("MISSION_APPROVAL_EXPIRED");
@@ -116,11 +123,6 @@ async function claim(pool:AuthPool,user:string,wake:MissionToolWake){
     `,[user,task,scope,wake.stepId,wake.operationId]);
     if(!row)return null;
     const p=prepared(row.input_ref);
-    if(p.spec.kind==="runner"){
-      await db.query("UPDATE tasks SET status='BLOCKED',reason_code=$3,version=version+1 WHERE user_id=$1 AND id=$2",[user,task,netlifyRunnerUnavailable]);
-      await event(db,user,task,"QUEUED","BLOCKED",netlifyRunnerUnavailable,p.operationId);
-      return null;
-    }
     if(!await approvalLive(db,user,task,row.step_id,p)){
       await db.query("UPDATE tasks SET status='WAITING_APPROVAL',reason_code='MISSION_TOOL_APPROVAL_EXPIRED',version=version+1 WHERE user_id=$1 AND id=$2",[user,task]);
       return null;
@@ -159,6 +161,14 @@ function preflight(p:PreparedTool,env:Record<string,string|undefined>){
     const quote=missionImageQuote(env,p.spec.slot);
     if(!quote||quote.ceiling!==p.spec.ceiling)throw Error("IMAGE_QUOTE_CHANGED");
     return quote.ceiling;
+  }
+  if(p.spec.kind==="runner"){
+    // Autonomous dispatch exists only behind the homologation flag (owner
+    // decision 2026-12-14, audit bloco 3/5). Flag off — the production
+    // default — keeps the exact historical rejection. Flag on reserves the
+    // owner-authorized ceiling; the settled charge stays the reported one.
+    if(env.AION_RUNNER_HOMOLOGATED!=="1")throw Error(netlifyRunnerUnavailable);
+    return Math.max(1,p.spec.request.ceiling);
   }
   throw Error(netlifyRunnerUnavailable);
 }
@@ -299,7 +309,8 @@ function costAccuracy(p:PreparedTool):"ESTIMATED"|"REPORTED"|"VERIFIED"{
   return p.spec.kind==="image"?"ESTIMATED":p.spec.kind==="runner"?"REPORTED":"VERIFIED";
 }
 /** A wake is only a hint. All payloads, approval, owner and budget come from SQL. */
-export async function executeMissionTool(rt:Runtime,user:string,wake:MissionToolWake,env:Record<string,string|undefined>=process.env){
+export async function executeMissionTool(rt:Runtime,user:string,wake:MissionToolWake,env:Record<string,string|undefined>=process.env,
+  deps:{runnerTransport?:RunnerTransport}={}){
   const pool=rt.authPool;if(!pool||!missionToolsEnabled(env))return false;
   const task=wake.taskId,c=await claim(pool,user,wake);if(!c)return false;
   const p=prepared(c.input_ref),paramsHash=missionToolHash(p),tool={id:effectKind(p.spec),paramsHash};
@@ -358,6 +369,24 @@ export async function executeMissionTool(rt:Runtime,user:string,wake:MissionTool
         const confirmed=await verifyWorkspaceReceipt(pool,user,p);
         if(!confirmed||confirmed.responseHash!==result.receipt.responseHash||confirmed.fileId!==result.receipt.fileId||confirmed.providerRef!==result.receipt.providerRef)throw Error("WORKSPACE_RECEIPT_MISMATCH");
         value=confirmed;proofKind="AUTHENTICATED_WORKSPACE_RECEIPT";
+    },
+    "mission.runner":async()=>{
+        if(p.spec.kind!=="runner")throw Error("MISSION_TOOL_SCOPE");
+        // Composition is side-effect free and precedes authorization: an
+        // uncomposed runner (homologation flag off, scope unconfigured or
+        // no homologated transport bound) refuses before the one-shot
+        // approval is consumed, with the historical unavailable code.
+        const adapter=composeCodeRunner(rt,env,deps.runnerTransport);
+        if(!adapter)throw Error(netlifyRunnerUnavailable);
+        if(!await authorize())throw Error("MISSION_TOOL_DENIED");
+        // The capability job is rebuilt from the prepared, owner-approved
+        // request — never from model output. prepareCodeReview owns the
+        // durable capability gate (one-use authorization + reconciliation
+        // in audit_events), the run itself, scope verification of the
+        // resulting pull request and the review; its value carries the
+        // distinct evidence (checks, review, diff hash) the receipt keeps.
+        value=await prepareCodeReview({kind:"runner",owner:user,operation:p.operationId,
+          deadline:Date.now()+900_000,...p.spec.request},adapter,new AbortController().signal);
     }});
     const receipt=missionToolReceipt.parse({operationId:p.operationId,kind:p.spec.kind,paramsHash,actualMicrousd,value,proofKind});
     const record=staged.parse({receipt,reservationId});

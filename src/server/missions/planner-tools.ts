@@ -12,7 +12,7 @@ export type PlanningStep=ObjectiveStep&{instruction:string;tool?:MissionTool};
 function slots(tools:readonly MissionTool[]){
   return new Map(tools.flatMap((spec,index)=>{
     const toolId=effectKind(spec);
-    return spec.kind!=="runner"&&resolveRegisteredTool({toolId,schemaVersion:toolSchemaVersion,args:spec},"MISSION_STEP")
+    return resolveRegisteredTool({toolId,schemaVersion:toolSchemaVersion,args:spec},"MISSION_STEP")
       ?[["work_tool_"+index,{toolId,schemaVersion:toolSchemaVersion,spec}] as const]:[];
   }));
 }
@@ -42,6 +42,8 @@ export function resolvePlanningPage(steps:z.infer<typeof plannerOutput>["steps"]
       out.push({key:step.key,kind:"TOOL",dependsOn:[draft],instruction:"Render authorized private artifact",tool:spec});
     }else if(spec.kind==="workspace_write"||spec.kind==="image"){
       out.push({key:step.key,kind:"TOOL",dependsOn:deps,instruction:"Await exact owner approval, then execute authorized "+spec.kind,tool:spec});
+    }else if(spec.kind==="runner"){
+      out.push({key:step.key,kind:"TOOL",dependsOn:deps,instruction:"Await exact owner approval, then dispatch the authorized Agent Runner job",tool:spec});
     }else return null;
   }
   return out;

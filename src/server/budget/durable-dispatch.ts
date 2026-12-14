@@ -38,7 +38,7 @@ async function lock(db:AuthClient,ref:Ref,searchHash?:string,missionTool?:Missio
   const supported=missionTool!==undefined?["mission.artifact","mission.runner","mission.workspace_write","capability.image","capability.drive"].includes(missionTool.id)&&lockedOp.tool_id===missionTool.id&&step.kind==="TOOL"&&lockedOp.params_hash===missionTool.paramsHash&&/^[a-f0-9]{64}$/.test(missionTool.paramsHash):searchHash===undefined ? lockedOp.tool_id==="brain.generate" && step.kind==="COGNITIVE"
     : lockedOp.tool_id==="gateway.web_search" && step.kind==="SEARCH" &&
       /^[a-f0-9]{64}$/.test(searchHash) && lockedOp.params_hash===searchHash;
-  if(!supported||lockedOp.risk!==(missionTool&&missionTool.id!=="mission.artifact"?"MEDIUM":"LOW")||(lockedOp.approval_id!==null&&lockedOp.tool_id!=="mission.workspace_write"&&!lockedOp.tool_id.startsWith("capability.")))throw Error("OPERATION_NOT_SUPPORTED");
+  if(!supported||lockedOp.risk!==(missionTool&&missionTool.id!=="mission.artifact"?"MEDIUM":"LOW")||(lockedOp.approval_id!==null&&lockedOp.tool_id!=="mission.workspace_write"&&lockedOp.tool_id!=="mission.runner"&&!lockedOp.tool_id.startsWith("capability.")))throw Error("OPERATION_NOT_SUPPORTED");
   return {control,brain,usesBrain,op:lockedOp,task,step};
 }
 async function releaseBrain(db:AuthClient,operationId:string){
@@ -85,7 +85,7 @@ export class DurableDispatch{
       const {r,a}=await reservation(db,ref);
       matchPrice(intent,r);
       if(r.status!=="HELD"||a.status!=="RESERVED"||a.dispatch_started_at!==null||a.dispatch_authorized_epoch!==control.control_epoch)return false;
-      if((op.tool_id==="mission.workspace_write"||op.tool_id.startsWith("capability."))&&(!op.approval_id||!consume))return false;
+      if((op.tool_id==="mission.workspace_write"||op.tool_id==="mission.runner"||op.tool_id.startsWith("capability."))&&(!op.approval_id||!consume))return false;
       if(consume&&!await consume(db,op.approval_id))return false;
       if(usesBrain)await db.query("UPDATE execution_locks SET owner=$1,fence=fence+1,lease_until=NULL,updated_at=clock_timestamp() WHERE lock_name='brain'",[ref.operationId]);
       await db.query("UPDATE operation_attempts SET status='DISPATCHING',started_at=clock_timestamp(),dispatch_started_at=clock_timestamp() WHERE id=$1",[a.id]);

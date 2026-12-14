@@ -5,6 +5,7 @@ import {
   type CapabilityComposers,
 } from "../../src/server/artifacts/capability-dispatch";
 import type { Gate } from "../../src/server/artifacts/capabilities";
+import { TransportRunner } from "../../src/server/coding/netlify-runner";
 import type { ImageSlot } from "../../src/server/media/image";
 import type { Runtime } from "../../src/server/http/runtime";
 import type { AuthPool } from "../../src/server/auth/identity";
@@ -80,6 +81,37 @@ describe("capability job dispatch (Fase 07 integration)", () => {
       },
       new AbortController().signal,
     )).rejects.toThrow("RUNNER_DISABLED");
+  });
+
+  it("runs a runner job through a composed adapter and returns the verified receipt", async () => {
+    const calls: string[] = [];
+    const adapter = new TransportRunner(
+      { repository: "dono/repo", allowedFiles: ["src/a.ts"], isolated: true, temporaryCredentials: true, restrictedNetwork: true },
+      openGate,
+      {
+        createRun: async () => { calls.push("create"); return { pullRequest: 7 }; },
+        cancelRun: async () => undefined,
+        inspectPullRequest: async () => ({
+          repo: "dono/repo", branch: "aion/ajuste", baseSha: "b".repeat(40), merged: false,
+          sha: "c".repeat(40), files: ["src/a.ts"], diff: "diff --git a/src/a.ts", complete: true, checks: "PASSED",
+        }),
+        reviewCommit: async () => "APPROVED" as const,
+      },
+    );
+    const composers: CapabilityComposers = { ...nullComposers, runner: () => adapter };
+    const result = await dispatchCapabilityJob(
+      { rt: rtWithPool(), userId: owner, sessionId: "s", composers },
+      {
+        ...base, kind: "runner", objective: "ajustar o módulo", repo: "dono/repo",
+        baseSha: "b".repeat(40), branch: "aion/ajuste", files: ["src/a.ts"], actions: ["edit", "check", "open-pr"],
+      },
+      new AbortController().signal,
+    );
+    expect(result.kind).toBe("runner");
+    if (result.kind !== "runner") throw Error("expected a runner result");
+    expect(result.value).toMatchObject({ pr: 7, sha: "c".repeat(40), checks: "PASSED", review: "APPROVED" });
+    expect(result.value.diffHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(calls).toEqual(["create"]);
   });
 
   it("surfaces DRIVE_DISABLED when delivery is not composed", async () => {

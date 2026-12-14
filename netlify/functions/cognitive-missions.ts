@@ -130,7 +130,12 @@ export default safeHandler(base,async req=>{
   if(!hasRecentReauth(session,Date.now()))return deny(403,"REAUTH_REQUIRED");
   let raw:unknown;try{raw=await readProjectJson(req,100000);}catch{return deny(400,"INVALID_MISSION");}
   const data=freeMissionRequest.safeParse(raw);if(!data.success)return deny(400,"INVALID_MISSION");
-  if(data.data.tools?.some(tool=>tool.kind==="runner"))return fail(503,netlifyRunnerUnavailable,"Netlify Agent Runner is not enabled for in-app dispatch",false,rid);
+  // Runner tools are admitted only in a homologated environment (owner
+  // decision 2026-12-14, audit bloco 3/5). With AION_RUNNER_HOMOLOGATED off
+  // — the default everywhere — admission keeps the exact historical 503.
+  // Admission alone dispatches nothing: planning, exact owner approval,
+  // the durable capability gate and composition still gate every run.
+  if(data.data.tools?.some(tool=>tool.kind==="runner")&&process.env.AION_RUNNER_HOMOLOGATED!=="1")return fail(503,netlifyRunnerUnavailable,"Netlify Agent Runner is not enabled for in-app dispatch",false,rid);
   if(data.data.tools?.length&&!missionToolsEnabled())return deny(503,"MISSION_TOOLS_DISABLED");
   const id=await createCognitiveMission(pool,user,raw);if(!id)return deny(409,"MISSION_CONFLICT");
   await publishHostedQueue(rt,user).catch(()=>undefined);

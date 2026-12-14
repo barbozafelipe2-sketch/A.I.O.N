@@ -1,9 +1,14 @@
 import { z } from "zod";
 import type { Gate, Job } from "../artifacts/capabilities.js";
+import { createPostgresCapabilityGate } from "../artifacts/capability-gate.js";
 import type { Runtime } from "../http/runtime.js";
 import type { Runner } from "./runner.js";
 
-/** Internal fixture transport. The application never composes this adapter. */
+/** Transport seam for the Agent Runner. No production transport is bound:
+ * the alternative HTTP transport was removed (e254d867) because Netlify's
+ * documented surfaces (dashboard/CLI) expose no verifiable in-app execution
+ * contract. A transport may only be supplied by a trusted hosted layer that
+ * homologated one; tests inject a fake through the same seam. */
 export interface RunnerTransport {
   createRun(input: {
     repo: string; branch: string; baseSha: string; objective: string;
@@ -66,16 +71,54 @@ export class TransportRunner implements Runner {
 export const netlifyRunnerUnavailable="NETLIFY_AGENT_RUNNER_UNAVAILABLE";
 
 /** Availability is a server contract, never inferred from a URL, credential,
- * status message or configured toggle. This status is safe to expose to owner UI. */
+ * status message or configured toggle. This status is safe to expose to owner UI.
+ *
+ * Owner decision, 2026-12-14 (audit bloco 3/5): the earlier product policy
+ * that prohibited autonomous in-app dispatch (AUTONOMOUS_DISPATCH_PROHIBITED)
+ * is superseded — the Blueprint's autonomy is restored behind the durable
+ * capability gate and the homologation flag. What still blocks composition
+ * by default is the runtime contract: no transport is homologated and bound,
+ * so the honest state stays BLOCKED/RUNTIME_CONTRACT_NOT_VERIFIED until a
+ * verified transport and the flag are both present in the environment. */
 export const netlifyRunnerCapability=Object.freeze({
   provider:"NETLIFY_AGENT_RUNNER" as const,agent:"CLAUDE_CODE" as const,
-  state:"BLOCKED" as const,reason:"AUTONOMOUS_DISPATCH_PROHIBITED" as const,
+  state:"BLOCKED" as const,reason:"RUNTIME_CONTRACT_NOT_VERIFIED" as const,
   operatorLaunch:"EXPLICIT_PER_TASK" as const,automatedObservation:"READ_ONLY_KNOWN_AUTHORIZED_RUN" as const,
   supportedOperatorSurfaces:["NETLIFY_DASHBOARD","NETLIFY_CLI"] as const,
 });
 
-/** Product policy prohibits in-app Runner startup, even if a provider API
- * becomes available. Only a separately authorized operator may launch a run. */
-export function composeCodeRunner(_rt: Runtime, _env: Record<string,string|undefined> = process.env): Runner|null {
-  return null;
+const runnerConfig=z.object({
+  repository:z.string().regex(/^[\w.-]+\/[\w.-]+$/),
+  allowedFiles:z.array(z.string().max(240).regex(/^(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*$/)).min(1).max(48),
+}).strict();
+
+/** Trusted server-side composition of the autonomous Runner adapter.
+ *
+ * Every condition is required; any absence is the honest disabled state
+ * (null), never a partial or fake adapter:
+ * - the homologation flag AION_RUNNER_HOMOLOGATED=1 (owner decision
+ *   2026-12-14 restored autonomy behind this flag; default off everywhere);
+ * - an authorized scope: exactly one repository and its allowed files,
+ *   the same controls the operator plan enforces manually;
+ * - the deployment's own attestations that runs are isolated, use
+ *   temporary credentials and a restricted network (production secrets
+ *   are never available — the adapter hard-codes that to false);
+ * - a durable capability gate over the runtime pool (one-use
+ *   authorization + reconciliation in audit_events);
+ * - a transport supplied by the trusted hosted layer. None is bound by
+ *   default: Netlify documents no verifiable in-app execution contract,
+ *   so composition stays null until one is homologated and injected. */
+export function composeCodeRunner(rt: Runtime, env: Record<string,string|undefined> = process.env,
+  transport?: RunnerTransport): Runner|null {
+  if(env.AION_RUNNER_HOMOLOGATED!=="1"||!rt.authPool||!transport)return null;
+  if(env.AION_RUNNER_ISOLATED!=="1"||env.AION_RUNNER_TEMPORARY_CREDENTIALS!=="1"||
+    env.AION_RUNNER_RESTRICTED_NETWORK!=="1")return null;
+  let allowedFiles:unknown;
+  try{ allowedFiles=JSON.parse(env.AION_RUNNER_ALLOWED_FILES??""); }catch{ return null; }
+  const config=runnerConfig.safeParse({repository:env.AION_RUNNER_REPOSITORY,allowedFiles});
+  if(!config.success)return null;
+  return new TransportRunner(
+    {repository:config.data.repository,allowedFiles:config.data.allowedFiles,
+      isolated:true,temporaryCredentials:true,restrictedNetwork:true},
+    createPostgresCapabilityGate(rt.authPool),transport);
 }

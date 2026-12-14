@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { TransportRunner, composeCodeRunner, type RunnerTransport } from "../../src/server/coding/netlify-runner";
+import { TransportRunner, composeCodeRunner, netlifyRunnerCapability, type RunnerTransport } from "../../src/server/coding/netlify-runner";
 import { prepareCodeReview } from "../../src/server/coding/runner";
 import type { Gate } from "../../src/server/artifacts/capabilities";
 import type { Runtime } from "../../src/server/http/runtime";
@@ -67,16 +67,81 @@ describe("transport runner adapter (Fase 07)", () => {
     expect(calls).toEqual([]);
   });
 
-  it("stays uncomposed even with retired bridge settings", () => {
+  it("stays uncomposed without homologation, a bound transport or the authorized scope", () => {
     const rt = { authPool: {}, config: {} } as unknown as Runtime;
-    expect(composeCodeRunner(rt, {})).toBeNull();
-    const env = {
-      AION_RUNNER_HOMOLOGATED: "1", AION_RUNNER_API_URL: "https://other.example",
-      AION_HOMOLOGATED_RUNNER_URL: "https://runner.example", AION_RUNNER_API_TOKEN: "t",
-      AION_RUNNER_SITE_ID: "site", AION_RUNNER_REPOSITORY: "dono/repo",
-      AION_RUNNER_ALLOWED_FILES: JSON.stringify(["src/a.ts"]),
+    const { transport } = fakeTransport();
+    const full: Record<string, string> = {
+      AION_RUNNER_HOMOLOGATED: "1", AION_RUNNER_REPOSITORY: "dono/repo",
+      AION_RUNNER_ALLOWED_FILES: JSON.stringify(["src/a.ts"]), AION_RUNNER_ISOLATED: "1",
+      AION_RUNNER_TEMPORARY_CREDENTIALS: "1", AION_RUNNER_RESTRICTED_NETWORK: "1",
     };
-    expect(composeCodeRunner(rt, env)).toBeNull();
-    expect(composeCodeRunner(rt, { ...env, AION_RUNNER_API_URL: "https://runner.example" })).toBeNull();
+    // flag off: the historical fail-closed posture, whatever else is set
+    expect(composeCodeRunner(rt, { ...full, AION_RUNNER_HOMOLOGATED: "0" }, transport)).toBeNull();
+    expect(composeCodeRunner(rt, {})).toBeNull();
+    // no transport bound by the trusted hosted layer: nothing to dispatch to
+    expect(composeCodeRunner(rt, full)).toBeNull();
+    // scope incomplete or invalid: no composition
+    expect(composeCodeRunner(rt, { ...full, AION_RUNNER_REPOSITORY: "not-a-repo" }, transport)).toBeNull();
+    expect(composeCodeRunner(rt, { ...full, AION_RUNNER_ALLOWED_FILES: "[]" }, transport)).toBeNull();
+    expect(composeCodeRunner(rt, { ...full, AION_RUNNER_ALLOWED_FILES: "not-json" }, transport)).toBeNull();
+    expect(composeCodeRunner(rt, { ...full, AION_RUNNER_ALLOWED_FILES: JSON.stringify(["../escape.ts"]) }, transport)).toBeNull();
+    expect(composeCodeRunner(rt, { ...full, AION_RUNNER_ISOLATED: "0" }, transport)).toBeNull();
+    expect(composeCodeRunner(rt, { ...full, AION_RUNNER_TEMPORARY_CREDENTIALS: "0" }, transport)).toBeNull();
+    expect(composeCodeRunner(rt, { ...full, AION_RUNNER_RESTRICTED_NETWORK: "0" }, transport)).toBeNull();
+    // no auth pool: the durable gate cannot be built, so no composition
+    expect(composeCodeRunner({ config: {} } as unknown as Runtime, full, transport)).toBeNull();
+    expect(netlifyRunnerCapability.state).toBe("BLOCKED");
+    expect(netlifyRunnerCapability.reason).toBe("RUNTIME_CONTRACT_NOT_VERIFIED");
+  });
+
+  it("composed runner completes the gated cycle once; the gate refuses a replay", async () => {
+    const gate = gatePool();
+    const rt = { authPool: gate.pool, config: {} } as unknown as Runtime;
+    const { transport, calls } = fakeTransport();
+    const composed = composeCodeRunner(rt, {
+      AION_RUNNER_HOMOLOGATED: "1", AION_RUNNER_REPOSITORY: "dono/repo",
+      AION_RUNNER_ALLOWED_FILES: JSON.stringify(["src/a.ts"]), AION_RUNNER_ISOLATED: "1",
+      AION_RUNNER_TEMPORARY_CREDENTIALS: "1", AION_RUNNER_RESTRICTED_NETWORK: "1",
+    }, transport);
+    if (!(composed instanceof TransportRunner)) throw Error("expected a composed TransportRunner");
+    expect(composed.repository).toBe("dono/repo");
+    expect(composed.productionSecrets).toBe(false);
+    const result = await prepareCodeReview(job, composed, new AbortController().signal);
+    expect(result).toMatchObject({ pr: 7, sha, checks: "PASSED", review: "APPROVED" });
+    expect(calls).toEqual(["create"]);
+    expect(gate.authorized.size).toBe(1);
+    expect(gate.appended.map((event) => event.eventType)).toEqual(["CAPABILITY_RECONCILED"]);
+    // One-use authorization: the same operation can never dispatch twice.
+    await expect(prepareCodeReview(job, composed, new AbortController().signal)).rejects.toThrow("CAPABILITY_DENIED");
+    expect(calls).toEqual(["create"]);
   });
 });
+
+function gatePool() {
+  const authorized = new Map<string, { userId: string; metadata: Record<string, unknown> }>();
+  const appended: Array<{ userId: string; eventType: string; resourceId: string; metadata: Record<string, unknown> }> = [];
+  let serial = 0;
+  const pool = {
+    query: async (sql: string, params: unknown[] = []): Promise<{ rows: unknown[] }> => {
+      if (sql.includes("INSERT INTO audit_events") && sql.includes("ON CONFLICT")) {
+        const [id, userId, , metadata] = params as [string, string, string, Record<string, unknown>];
+        if (authorized.has(id)) return { rows: [] };
+        authorized.set(id, { userId, metadata });
+        return { rows: [{ id }] };
+      }
+      if (sql.includes("SELECT user_id FROM audit_events")) {
+        const [id] = params as [string];
+        const found = authorized.get(id);
+        return { rows: found ? [{ user_id: found.userId }] : [] };
+      }
+      if (sql.includes("INSERT INTO audit_events")) {
+        const [userId, eventType, resourceId, metadata] = params as [string, string, string, Record<string, unknown>];
+        appended.push({ userId, eventType, resourceId, metadata });
+        serial++;
+        return { rows: [{ id: "event-" + serial }] };
+      }
+      throw Error("unexpected gate query");
+    },
+  } as unknown as Runtime["authPool"];
+  return { pool, authorized, appended };
+}
