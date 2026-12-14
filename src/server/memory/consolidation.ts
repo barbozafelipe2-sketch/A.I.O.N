@@ -100,7 +100,7 @@ export async function consolidateConversation(
   try {
     await db.query("BEGIN");
     const { rows: [conversation] } = await db.query<{ id: string }>(
-      "SELECT id FROM conversations WHERE user_id = $1 AND id = $2 AND kind = 'MAIN'",
+      "SELECT c.id FROM conversations c JOIN users u ON u.id=c.user_id AND u.status='ACTIVE' WHERE c.user_id=$1 AND c.id=$2 AND c.kind='MAIN' FOR UPDATE OF c",
       [userId, input.conversationId]);
     if (!conversation) throw new ConsolidationError(404, "CONVERSATION_NOT_FOUND");
     if (projectId) {

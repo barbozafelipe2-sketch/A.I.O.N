@@ -24,13 +24,21 @@ export async function selectSummaryRecall(db:AuthSql,scope:Scope,before:number,q
   const explicit=/\[\[summary:([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})\]\]/i.exec(request)?.[1];
   const terms=explicit?[]:termsOf(request);if(!explicit&&!terms.length)return [];
   const {rows}=await db.query<SummaryRow>(`
-    SELECT cs.id,cs.content,cs.source_seq_start,cs.source_seq_end ${allowedScope}
+    WITH matches AS (
+      SELECT cs.id,cs.content,cs.source_seq_start,cs.source_seq_end,
+        (SELECT count(*) FROM unnest($5::text[]) words(word) WHERE strpos(lower(cs.content),words.word)>0) AS relevance,
+        CASE WHEN cs.source_manifest->>'kind'='OWNER_CONFIRMED_SYNTHESIS_V1' THEN 0 ELSE 1 END AS evidence_preference
+      ${allowedScope}
       AND cs.source_seq_end<$4 AND octet_length(cs.content)<=32000
       AND (($6::uuid IS NOT NULL AND cs.id=$6 AND cs.source_manifest->>'kind'='EXTRACTIVE_DIGEST_V1')
         OR ($6::uuid IS NULL AND EXISTS(SELECT 1 FROM unnest($5::text[]) AS words(word)
           WHERE strpos(lower(cs.content),words.word)>0)))
-    ORDER BY (SELECT count(*) FROM unnest($5::text[]) AS words(word) WHERE strpos(lower(cs.content),words.word)>0) DESC,
-      cs.source_seq_end DESC,cs.id LIMIT 3
+    ), distinct_ranges AS (
+      SELECT DISTINCT ON (source_seq_start,source_seq_end) *
+      FROM matches ORDER BY source_seq_start,source_seq_end,evidence_preference,relevance DESC,id
+    )
+    SELECT id,content,source_seq_start,source_seq_end FROM distinct_ranges
+    ORDER BY relevance DESC,source_seq_end DESC,evidence_preference,id LIMIT 3
   `,[scope.userId,scope.conversationId,scope.projectId,before,terms,explicit??null]);
   return rows.map(row=>({proof:{id:row.id,sha256:exactHash(row)},
     text:row.content,sourceSeqStart:row.source_seq_start,sourceSeqEnd:row.source_seq_end}));
