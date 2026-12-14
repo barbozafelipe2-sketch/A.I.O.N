@@ -7,8 +7,26 @@ import { PersistentChat } from "./features/chat/PersistentChat.js";
 
 import { readSession, type SessionState } from "./features/session-state.js";
 
-function Workspace({userId,csrfToken,searchEnabled,exportEnabled,missionProofEnabled}:{userId:string;csrfToken:string;searchEnabled?:boolean;exportEnabled?:boolean;missionProofEnabled?:boolean}){
+/** Verdadeiro só em telas largas (lg+, 1024px) — usado para montar o painel
+ *  lateral do chat apenas onde ele é visível (no celular os painéis nem
+ *  montam no modo chat; seguem atrás da navegação, como hoje). */
+function useWideViewport():boolean{
+  const [wide,setWide]=useState<boolean>(()=>typeof window!=="undefined"&&typeof window.matchMedia==="function"&&window.matchMedia("(min-width: 1024px)").matches);
+  useEffect(()=>{
+    if(typeof window==="undefined"||typeof window.matchMedia!=="function")return;
+    const mq=window.matchMedia("(min-width: 1024px)");
+    const onChange=(event:MediaQueryListEvent)=>setWide(event.matches);
+    setWide(mq.matches);
+    mq.addEventListener("change",onChange);
+    return ()=>mq.removeEventListener("change",onChange);
+  },[]);
+  return wide;
+}
+
+function Workspace({userId,csrfToken,missionProofEnabled}:{userId:string;csrfToken:string;missionProofEnabled?:boolean}){
   const [focus,setFocus]=useState<"chat"|"projects"|"missions"|"routines">("chat");
+  const inChat=focus==="chat";
+  const wide=useWideViewport();
   return <div className="w-full space-y-4">
     <nav aria-label="Área do A.I.O.N." className="flex flex-wrap justify-center gap-3">
       <button type="button" aria-pressed={focus==="chat"} onClick={()=>setFocus("chat")}>Chat</button>
@@ -16,8 +34,18 @@ function Workspace({userId,csrfToken,searchEnabled,exportEnabled,missionProofEna
       <button type="button" aria-pressed={focus==="missions"} onClick={()=>setFocus("missions")}>Missões</button>
       <button type="button" aria-pressed={focus==="routines"} onClick={()=>setFocus("routines")}>Rotinas</button>
     </nav>
+    {/* Referência oficial (cap. 9): no desktop, chat à esquerda e painel de
+        missões/rotinas à direita; no celular, o chat é a prioridade e os
+        painéis ficam recolhidos atrás da navegação acima (nem montam no
+        modo chat — montagem única, sem fetch duplicado). */}
+    <div className={inChat&&wide?"grid grid-cols-[minmax(0,1fr)_300px] items-start gap-4":undefined}>
+      <div hidden={!inChat}><PersistentChat userId={userId} csrfToken={csrfToken}/></div>
+      {inChat&&wide&&<aside aria-label="Painéis de missões e rotinas" className="space-y-4">
+        <MissionDesk csrfToken={csrfToken}/>
+        <RoutineDesk csrfToken={csrfToken}/>
+      </aside>}
+    </div>
     {focus==="routines"&&<RoutineDesk csrfToken={csrfToken}/>}
-    <div hidden={focus!=="chat"}><PersistentChat searchEnabled={searchEnabled} exportEnabled={exportEnabled} userId={userId} csrfToken={csrfToken}/></div>
     {focus==="projects"&&<ProjectsPane csrfToken={csrfToken}/>}
     {focus==="missions"&&<><MissionDesk csrfToken={csrfToken}/>{missionProofEnabled&&<MissionProofPane/>}</>}
   </div>;
@@ -46,7 +74,7 @@ export default function App() {
   }, [attempt]);
 
   return (
-    <main className="mx-auto flex min-h-screen w-full max-w-2xl flex-col items-center justify-center gap-6 px-6 text-center">
+    <main className="mx-auto flex min-h-screen w-full max-w-2xl flex-col items-center justify-center gap-6 px-6 text-center lg:max-w-6xl">
       <div
         aria-hidden
         className="text-6xl font-bold text-sky-400 drop-shadow-[0_0_18px_rgba(56,189,248,0.65)]"
@@ -68,7 +96,7 @@ export default function App() {
       )}
 
       {session.kind === "authenticated" && (
-        <Workspace searchEnabled={session.searchEnabled} exportEnabled={session.exportEnabled} key={session.userId} userId={session.userId} csrfToken={session.csrfToken} missionProofEnabled={session.missionProofEnabled} />
+        <Workspace key={session.userId} userId={session.userId} csrfToken={session.csrfToken} missionProofEnabled={session.missionProofEnabled} />
       )}
 
       {session.kind === "unavailable" && (
