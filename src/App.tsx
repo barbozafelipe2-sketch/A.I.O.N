@@ -7,6 +7,9 @@ import { MissionDesk } from "./features/missions/MissionDesk.js";
 import { MissionProofPane } from "./features/missions/MissionProofPane.js";
 import { ProjectsPane,MemoryDesk } from "./features/projects/ProjectsPane.js";
 import { PersistentChat } from "./features/chat/PersistentChat.js";
+import { NotificationsPane } from "./features/notifications/NotificationsPane.js";
+import { SettingsPane } from "./features/settings/SettingsPane.js";
+import { onServiceWorkerUpdate } from "./features/pwa/register-service-worker.js";
 
 import { readSession, type SessionState } from "./features/session-state.js";
 
@@ -34,6 +37,8 @@ function Workspace({session}:{session:Extract<SessionState,{kind:"authenticated"
  const key="aion.profile."+userId;
  const [name,rename]=useState(()=>{try{return localStorage.getItem(key)||"Barboza"}catch{return "Barboza"}});
  const [online,setOnline]=useState(navigator.onLine);
+ const [applyUpdate,setApplyUpdate]=useState<(()=>void)|null>(null);
+ useEffect(()=>onServiceWorkerUpdate(apply=>setApplyUpdate(()=>apply)),[]);
  const wide=useWideViewport(),inChat=focus==="chat";
  const data=useOverview((inChat&&wide)||focus==="alerts");
  const running=data.jobs?.find(m=>m.status==="RUNNING"&&m.progress!==undefined);
@@ -55,6 +60,7 @@ function Workspace({session}:{session:Extract<SessionState,{kind:"authenticated"
    <button aria-label="Notificações" className={alerts?.length?"notify":""} onClick={()=>go("alerts")}><Icon name="alerts"/></button>
    <button aria-label="Configurações" onClick={()=>go("settings")}><Icon name="settings"/></button>
   </header>
+  {applyUpdate&&<div role="status" className="updateBanner"><span>Nova versão do A.I.O.N. disponível.</span><button onClick={()=>applyUpdate()}>Atualizar agora</button></div>}
   {open&&<button aria-label="Fechar menu" className="shade" onClick={()=>toggle(false)}/>}
   <nav aria-label="Área do A.I.O.N." className={open?"opened":""}>
    {link("chat")}{link("missions")}{link("routines")}{link("memory")}{link("projects")}
@@ -71,9 +77,9 @@ function Workspace({session}:{session:Extract<SessionState,{kind:"authenticated"
    {focus==="memory"&&<MemoryDesk csrfToken={csrfToken}/>}
    {focus==="projects"&&<ProjectsPane csrfToken={csrfToken}/>}
    {focus==="missions"&&<><MissionDesk csrfToken={csrfToken}/>{missionProofEnabled&&<MissionProofPane/>}</>}
-   {focus==="alerts"&&<><p>{alerts?alerts.length+" missões pausadas ou bloqueadas.":data.jobs===null?"Missões indisponíveis.":"Consultando…"}</p><Overview data={data} go={go}/></>}
-   {focus==="settings"&&<section><label>Nome neste dispositivo<input value={name} maxLength={32} onChange={e=>rename(e.target.value)}/></label>
-   <button onClick={()=>{const value=name.trim()||"Barboza";rename(value);try{localStorage.setItem(key,value)}catch{/* session only */}go("chat")}}>Salvar e voltar</button></section>}
+   {focus==="alerts"&&<><p>{alerts?alerts.length+" missões pausadas ou bloqueadas.":data.jobs===null?"Missões indisponíveis.":"Consultando…"}</p><Overview data={data} go={go}/><NotificationsPane csrfToken={csrfToken}/></>}
+   {focus==="settings"&&<><section><label>Nome neste dispositivo<input value={name} maxLength={32} onChange={e=>rename(e.target.value)}/></label>
+   <button onClick={()=>{const value=name.trim()||"Barboza";rename(value);try{localStorage.setItem(key,value)}catch{/* session only */}go("chat")}}>Salvar e voltar</button></section><SettingsPane csrfToken={csrfToken}/></>}
    {focus==="help"&&<section>Use o clipe para abrir seus arquivos privados. O microfone transcreve sua fala para revisão antes do envio. Em Missões, acompanhe as etapas e pause ou retome uma execução. Para revisar autorizações, abra Rotinas.</section>}
   </div>}
  </main>

@@ -36,6 +36,20 @@
       "when": 1797209830433,
       "tag": "0004_routine_condition_states",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1797220126378,
+      "tag": "0005_vengeful_bill_hollister",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797220366276,
+      "tag": "0006_daily_lifeguard",
+      "breakpoints": true
     }
   ]
 }

@@ -102,6 +102,31 @@ export const userSettings = pgTable(
   (t) => [foreignKey({ columns: [t.userId], foreignColumns: [users.id] })],
 );
 
+/** In-app notifications (Fases 08/09). Web Push is a separate, still
+ *  ungated transport; this table is the in-app channel the proactivity
+ *  guard delivers into. dedupe_key is unique per user: the same breach
+ *  in the same window can only ever create one notification. */
+export const notifications = pgTable(
+  "notifications",
+  {
+    id: id(),
+    userId: userId(),
+    kind: varchar("kind", { length: 24 })
+      .$type<"BRIEFING" | "ALERT" | "SUGGESTION" | "MISSION_PROPOSAL">()
+      .notNull(),
+    dedupeKey: text("dedupe_key").notNull(),
+    title: text("title").notNull(),
+    body: text("body"),
+    critical: boolean("critical").notNull().default(false),
+    readAt: timestamp("read_at", { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("notifications_user_dedupe_unique").on(t.userId, t.dedupeKey),
+    foreignKey({ columns: [t.userId], foreignColumns: [users.id] }),
+  ],
+);
+
 /** Kill switch. dispatch_enabled defaults to FALSE in a new environment. */
 export const systemControls = pgTable(
   "system_controls",
@@ -249,6 +274,11 @@ export const projects = pgTable(
     name: text("name").notNull(),
     slug: text("slug").notNull(),
     status: varchar("status", { length: 16 }).$type<"ACTIVE" | "ARCHIVED">().notNull(),
+    /** Workspace mode (Fase 08): PERSONAL projects are never shareable. */
+    mode: varchar("mode", { length: 16 })
+      .$type<"BUSINESS" | "CREATIVE" | "CODE" | "PERSONAL">()
+      .notNull()
+      .default("PERSONAL"),
     description: text("description"),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
@@ -258,6 +288,30 @@ export const projects = pgTable(
     uniqueIndex("projects_user_slug_unique").on(t.userId, t.slug),
     uniqueIndex("projects_user_id_unique").on(t.userId, t.id),
     foreignKey({ columns: [t.userId], foreignColumns: [users.id] }),
+  ],
+);
+
+/** Project sharing (Fase 08). A share grants read access to one project
+ *  for one other user. PERSONAL projects can never appear here: the
+ *  service refuses them and the mode check is repeated on every read. */
+export const projectShares = pgTable(
+  "project_shares",
+  {
+    id: id(),
+    userId: userId(),
+    projectId: uuid("project_id").notNull(),
+    granteeUserId: uuid("grantee_user_id").notNull(),
+    role: varchar("role", { length: 16 }).$type<"VIEWER">().notNull().default("VIEWER"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("project_shares_unique").on(t.projectId, t.granteeUserId),
+    uniqueIndex("project_shares_user_id_unique").on(t.userId, t.id),
+    foreignKey({
+      columns: [t.userId, t.projectId],
+      foreignColumns: [projects.userId, projects.id],
+    }),
+    foreignKey({ columns: [t.granteeUserId], foreignColumns: [users.id] }),
   ],
 );
 

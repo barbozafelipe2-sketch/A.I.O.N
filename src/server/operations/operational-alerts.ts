@@ -48,6 +48,38 @@ export interface OperationalAlert {
   candidate: ProactiveCandidate;
   decision: ProactivityDecision;
   reasons: string[];
+  /** Owner-facing text (pt-BR), built from the same numbers that
+   *  triggered the alert — never from a model. */
+  title: string;
+  body: string;
+}
+
+function alertText(candidate: ProactiveCandidate, summary: MetricsSummaryLike): { title: string; body: string } {
+  const segment = candidate.dedupeKey.split(":")[1];
+  switch (segment) {
+    case "cost":
+      return {
+        title: "Custo confirmado acima do limite",
+        body: `Custo confirmado na janela: ${summary.confirmedCostMicrousd.total} micro-USD em ${summary.missions.counted} missões concluídas.`,
+      };
+    case "failures":
+      return {
+        title: "Missões falhando acima do limite",
+        body: `${summary.missions.failed} missões falharam na janela, de ${summary.missions.counted} concluídas.`,
+      };
+    case "latency":
+      return {
+        title: "Latência p95 acima do limite",
+        body: `p95 da janela: ${summary.missions.nearestRankP95Ms} ms (nearest-rank).`,
+      };
+    case "uncertain":
+      return {
+        title: "Tentativas com resultado incerto",
+        body: `${summary.attempts.uncertain} tentativas ficaram UNCERTAIN na janela e pedem reconciliação.`,
+      };
+    default:
+      return { title: "Alerta operacional", body: "Um limite operacional foi atingido na janela avaliada." };
+  }
 }
 
 /** Stable per-window dedupe identity: the same breach in the same window
@@ -120,6 +152,7 @@ export function evaluateOperationalAlerts(
 ): OperationalAlert[] {
   return buildOperationalCandidates(summary, limits).map((candidate) => {
     const verdict = evaluateProactiveCandidate(candidate, prefs, seenDedupeKeys, nowMs);
-    return { candidate, decision: verdict.decision, reasons: verdict.reasons };
+    const text = alertText(candidate, summary);
+    return { candidate, decision: verdict.decision, reasons: verdict.reasons, ...text };
   });
 }

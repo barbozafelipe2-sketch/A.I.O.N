@@ -1,7 +1,10 @@
 import {useEffect,useRef,useState,type FormEvent} from "react";
 import {z} from "zod";
 
-const projectSchema=z.object({id:z.string().uuid(),name:z.string(),description:z.string().nullable(),status:z.literal("ACTIVE"),version:z.number().int().min(1).max(2147483647).optional()});
+const projectModes=["BUSINESS","CREATIVE","CODE","PERSONAL"] as const;
+type ProjectMode=typeof projectModes[number];
+const modeLabels:Record<ProjectMode,string>={BUSINESS:"Business",CREATIVE:"Creative",CODE:"Code",PERSONAL:"Personal"};
+const projectSchema=z.object({id:z.string().uuid(),name:z.string(),description:z.string().nullable(),status:z.literal("ACTIVE"),mode:z.enum(projectModes).optional(),version:z.number().int().min(1).max(2147483647).optional()});
 const messageSchema=z.object({id:z.string().uuid(),seq:z.number().int(),role:z.enum(["USER","ASSISTANT"]),text:z.string()});
 const projectsSchema=z.object({data:z.object({items:z.array(projectSchema),nextCursor:z.string().nullable()})});
 const historySchema=z.object({data:z.object({projectId:z.string().uuid(),items:z.array(messageSchema),nextCursor:z.string().nullable()})});
@@ -149,6 +152,7 @@ const slugFromName=(name:string)=>name.normalize("NFD").replace(/[\u0300-\u036f]
 
 function ProjectCreate({csrfToken,onCreated,onClose}:{csrfToken:string;onCreated:(project:Project)=>void;onClose:()=>void}){
   const [name,setName]=useState(""),[slug,setSlug]=useState<string|null>(null),[description,setDescription]=useState("");
+  const [mode,setMode]=useState<ProjectMode>("PERSONAL");
   const [error,setError]=useState(""),[pending,setPending]=useState(false),[closed,setClosed]=useState(false);
   const flight=useRef<AbortController|null>(null);
   useEffect(()=>()=>flight.current?.abort(),[]);
@@ -165,7 +169,7 @@ function ProjectCreate({csrfToken,onCreated,onClose}:{csrfToken:string;onCreated
     try{
       const res=await fetch("/api/v1/projects",{method:"POST",credentials:"same-origin",cache:"no-store",signal:controller.signal,
         headers:{"content-type":"application/json","x-csrf-token":csrfToken},
-        body:JSON.stringify({name:cleanName,slug:identifier,description:cleanDescription||null})});
+        body:JSON.stringify({name:cleanName,slug:identifier,description:cleanDescription||null,mode})});
       if(controller.signal.aborted)return;
       if(res.status===404){setClosed(true);setError("A criação de projetos não está disponível.");return;}
       if(res.status===401||res.status===403){setClosed(true);setError("Sua sessão não autorizou a criação. Recarregue a página e entre novamente se necessário.");return;}
@@ -187,6 +191,10 @@ function ProjectCreate({csrfToken,onCreated,onClose}:{csrfToken:string;onCreated
     <label className="block">Nome do projeto<input className={inputClass} required maxLength={120} value={name} disabled={pending||closed} onChange={e=>setName(e.target.value)}/></label>
     <label className="block">Identificador do projeto<input className={inputClass} required maxLength={80} value={identifier} disabled={pending||closed} autoCapitalize="none" onChange={e=>setSlug(e.target.value)}/></label>
     <label className="block">Descrição (opcional)<textarea className={inputClass} maxLength={1000} value={description} disabled={pending||closed} onChange={e=>setDescription(e.target.value)}/></label>
+    <label className="block">Modo do projeto<select className={inputClass} value={mode} disabled={pending||closed} onChange={e=>setMode(e.target.value as ProjectMode)}>
+      {projectModes.map(m=><option key={m} value={m}>{modeLabels[m]}</option>)}
+    </select></label>
+    {mode==="PERSONAL"&&<p className="text-sm text-slate-300">Projetos Personal nunca podem ser compartilhados.</p>}
     {error&&<p role="alert" className="text-amber-300">{error}</p>}
     <div className="flex gap-2">
       <button type="submit" disabled={pending||closed} className={secondary}>{pending?"Criando…":"Criar projeto"}</button>
@@ -286,8 +294,95 @@ function ProjectArchive({project,csrfToken,onArchived,onRefresh,onClose}:{
   </section>;
 }
 
+const shareSchema=z.object({data:z.object({id:z.string().uuid(),projectId:z.string().uuid(),granteeEmail:z.string().nullable(),role:z.literal("VIEWER")})});
+const shareListSchema=z.object({data:z.object({items:z.array(z.object({id:z.string().uuid(),granteeEmail:z.string().nullable()}))})});
+const sharedWithMeSchema=z.object({data:z.object({items:z.array(z.object({id:z.string().uuid(),name:z.string(),mode:z.enum(projectModes),ownerEmail:z.string().nullable()}))})});
+
+function ProjectShare({project,csrfToken}:{project:Project;csrfToken:string}){
+  const [email,setEmail]=useState(""),[shares,setShares]=useState<{id:string;granteeEmail:string|null}[]>([]);
+  const [notice,setNotice]=useState(""),[busy,setBusy]=useState(false);
+  const personal=project.mode==="PERSONAL";
+  useEffect(()=>{
+    if(personal)return;
+    let live=true;
+    void (async()=>{
+      try{
+        const res=await fetch("/api/v1/projects/"+project.id+"/shares",{credentials:"same-origin",cache:"no-store"});
+        if(!res.ok)return;
+        const parsed=shareListSchema.parse(await res.json());
+        if(live)setShares(parsed.data.items);
+      }catch{/* lista de compartilhamentos indisponível */}
+    })();
+    return ()=>{live=false;};
+  },[project.id,personal]);
+  async function share(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();
+    if(busy||personal)return;
+    setBusy(true);setNotice("");
+    try{
+      const res=await fetch("/api/v1/projects/"+project.id+"/shares",{method:"POST",credentials:"same-origin",cache:"no-store",
+        headers:{"content-type":"application/json","x-csrf-token":csrfToken},body:JSON.stringify({email:email.trim()})});
+      if(res.status===422){setNotice("Projetos Personal não podem ser compartilhados (ou o e-mail é o seu).");return;}
+      if(res.status===404){setNotice("Conta não encontrada para esse e-mail.");return;}
+      if(!res.ok)throw Error("SHARE_UNCONFIRMED");
+      const created=shareSchema.parse(await res.json()).data;
+      setShares(old=>old.some(s=>s.id===created.id)?old:[...old,{id:created.id,granteeEmail:created.granteeEmail}]);
+      setEmail("");setNotice("Projeto compartilhado (somente leitura).");
+    }catch{setNotice("Não consegui confirmar o compartilhamento.");}
+    finally{setBusy(false);}
+  }
+  async function revoke(id:string){
+    try{
+      const res=await fetch("/api/v1/projects/"+project.id+"/shares/"+id,{method:"DELETE",credentials:"same-origin",cache:"no-store",
+        headers:{"x-csrf-token":csrfToken}});
+      if(!res.ok)throw Error("REVOKE_UNCONFIRMED");
+      setShares(old=>old.filter(s=>s.id!==id));
+    }catch{setNotice("Não consegui confirmar a revogação.");}
+  }
+  if(personal)return <section aria-label="Compartilhamento" className="mt-5 border-t border-slate-600 pt-4">
+    <h3 className="font-semibold">Compartilhamento</h3>
+    <p className="text-sm text-slate-300">Projeto Personal: compartilhamento desativado por regra.</p>
+  </section>;
+  return <section aria-label="Compartilhamento" className="mt-5 border-t border-slate-600 pt-4">
+    <h3 className="font-semibold">Compartilhamento</h3>
+    <form onSubmit={e=>void share(e)} className="mt-2 flex flex-wrap gap-2">
+      <label className="sr-only" htmlFor={"share-email-"+project.id}>E-mail de quem recebe acesso de leitura</label>
+      <input id={"share-email-"+project.id} type="email" required value={email} disabled={busy} onChange={e=>setEmail(e.target.value)}
+        placeholder="email@exemplo.com" className="rounded border border-slate-500 bg-slate-900 px-2 py-1 text-white"/>
+      <button type="submit" className={secondary} disabled={busy||!email.trim()}>Compartilhar (leitura)</button>
+    </form>
+    {notice&&<p role="status" className="mt-2 text-sm text-amber-300">{notice}</p>}
+    {!!shares.length&&<ul className="mt-2 space-y-1">{shares.map(s=><li key={s.id} className="flex items-center gap-2 text-sm">
+      <span>{s.granteeEmail??"conta"}</span>
+      <button type="button" className={secondary} onClick={()=>void revoke(s.id)}>Revogar</button>
+    </li>)}</ul>}
+  </section>;
+}
+
+function SharedWithMe(){
+  const [items,setItems]=useState<{id:string;name:string;mode:ProjectMode;ownerEmail:string|null}[]>([]);
+  useEffect(()=>{
+    let live=true;
+    void (async()=>{
+      try{
+        const res=await fetch("/api/v1/projects/shared-with-me",{credentials:"same-origin",cache:"no-store"});
+        if(!res.ok)return;
+        const parsed=sharedWithMeSchema.parse(await res.json());
+        if(live)setItems(parsed.data.items);
+      }catch{/* compartilhados indisponíveis */}
+    })();
+    return ()=>{live=false;};
+  },[]);
+  if(!items.length)return null;
+  return <section aria-label="Compartilhados comigo" className="mt-5 border-t border-slate-600 pt-4">
+    <h3 className="font-semibold">Compartilhados comigo</h3>
+    <ul className="mt-2 space-y-1">{items.map(p=><li key={p.id} className="text-sm">{p.name} · {modeLabels[p.mode]} · de {p.ownerEmail??"outra conta"} (somente leitura)</li>)}</ul>
+  </section>;
+}
+
 export function ProjectsPane({csrfToken}:{csrfToken:string}){
-  const {state,load}=usePage("/api/v1/projects?status=ACTIVE&limit=30",parseProjects);
+  const [modeFilter,setModeFilter]=useState<ProjectMode|"">("");
+  const {state,load}=usePage("/api/v1/projects?status=ACTIVE&limit=30"+(modeFilter?"&mode="+modeFilter:""),parseProjects);
   const [selected,setSelected]=useState<Project|null>(null);
   const [creating,setCreating]=useState(false);
   const [created,setCreated]=useState<Project|null>(null);
@@ -312,8 +407,12 @@ export function ProjectsPane({csrfToken}:{csrfToken:string}){
     {creating&&(state.status==="ready"||state.status==="loading")&&<ProjectCreate csrfToken={csrfToken}
       onClose={()=>{setCreating(false);load(null);}}
       onCreated={project=>{setCreating(false);setCreated(project);setSelected(project);load(null);}}/>}
+    <label className="mt-3 block">Filtrar por modo<select aria-label="Filtrar projetos por modo" className="ml-2 rounded border border-slate-500 bg-slate-900 px-2 py-1 text-white" value={modeFilter} onChange={e=>{setModeFilter(e.target.value as ProjectMode|"");setSelected(null);}}>
+      <option value="">Todos</option>
+      {projectModes.map(m=><option key={m} value={m}>{modeLabels[m]}</option>)}
+    </select></label>
     {!!latestDisplay.length&&<ul className="mt-3 flex flex-wrap gap-2">{latestDisplay.map(p=>
-      <li key={p.id}><button type="button" aria-pressed={selected?.id===p.id} className={secondary} onClick={()=>{if(selected?.id!==p.id){setEditing(false);setArchiving(false);}setArchiveNotice("");setSelected(p);}}>{p.name}</button></li>)}</ul>}
+      <li key={p.id}><button type="button" aria-pressed={selected?.id===p.id} className={secondary} onClick={()=>{if(selected?.id!==p.id){setEditing(false);setArchiving(false);}setArchiveNotice("");setSelected(p);}}>{p.name}{p.mode?` · ${modeLabels[p.mode]}`:""}</button></li>)}</ul>}
     {state.nextCursor&&<button type="button" className={secondary} onClick={()=>load(state.nextCursor)}>Carregar mais projetos</button>}
     {selected?.version!==undefined&&selected.version<2147483647&&state.status==="ready"&&!creating&&!editing&&!archiving&&
       <button type="button" className={secondary} onClick={()=>setEditing(true)}>Renomear projeto selecionado</button>}
@@ -330,6 +429,8 @@ export function ProjectsPane({csrfToken}:{csrfToken:string}){
         onClose={()=>setEditing(false)} onObserved={record} onSaved={p=>{record(p);setEditing(false);}}/>}
     {selected&&(state.status==="ready"||state.status==="loading")&&<ProjectHistory key={"history:"+selected.id} project={selected}/>}
     {selected&&(state.status==="ready"||state.status==="loading")&&<ProjectMemories key={"memory:"+selected.id} projectId={selected.id} csrfToken={csrfToken}/>}
+    {selected&&(state.status==="ready"||state.status==="loading")&&<ProjectShare key={"share:"+selected.id} project={selected} csrfToken={csrfToken}/>}
+    <SharedWithMe/>
   </section>;
 }
 
