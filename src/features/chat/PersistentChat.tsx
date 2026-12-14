@@ -1,8 +1,8 @@
-import {PublicSearch} from "./PublicSearch.js";
-import {ChatExport} from "./ChatExport.js";
 import { useCallback,useEffect,useRef,useState,type FormEvent } from "react";
 import {PrivateUploads} from "./PrivateUploads.js";
-import {DailyBriefingPreference} from "./DailyBriefingPreference.js";
+import {buildGreeting,markGreetingShown,shouldShowGreeting} from "./greeting.js";
+import {createSpeechPlayer,isSpeechSynthesisSupported} from "../voice/speech-synthesis.js";
+import {appendTranscript,createSpeechSession,isSpeechRecognitionSupported,type SpeechSession} from "../voice/speech-recognition.js";
 type Message={id:string;seq:number;version:number;role:string;status:string;preview:string|null;contentText:string|null;contentDeferred:boolean;generationId?:string|null;taskStatus?:string|null;taskReason?:string|null;revisionOfId?:string|null;superseded?:boolean;replyToId?:string|null};
 type History={conversationId:string|null;messages:Message[];nextCursor:string|null;admissionEnabled:boolean;storedTextEnabled?:boolean};
 type Pending={clientMessageId:string;text:string};
@@ -12,7 +12,7 @@ async function api<T>(path:string,init?:RequestInit):Promise<T>{
   if(!res.ok||body.data===undefined)throw Error(body.error?.code??"REQUEST_UNAVAILABLE");
   return body.data;
 }
-export function PersistentChat({userId,csrfToken,searchEnabled,exportEnabled}:{userId:string;csrfToken:string;searchEnabled?:boolean;exportEnabled?:boolean}){
+export function PersistentChat({userId,csrfToken,preferredName}:{userId:string;csrfToken:string;preferredName?:string}){
   const storageKey="aion.pending."+userId;
   const [pending,setPending]=useState<Pending|null>(()=>{try{const s=sessionStorage.getItem(storageKey);return s?JSON.parse(s) as Pending:null;}catch{return null;}});
   const [draft,setDraft]=useState(pending?.text??"");
@@ -25,6 +25,14 @@ export function PersistentChat({userId,csrfToken,searchEnabled,exportEnabled}:{u
   const [edit,setEdit]=useState<{id:string;version:number;text:string}|null>(null);
   const revisionIds=useRef(new Map<string,string>());
   const [error,setError]=useState("");
+  const [greetingVisible]=useState(()=>{try{return shouldShowGreeting(sessionStorage,userId);}catch{return true;}});
+  useEffect(()=>{if(greetingVisible){try{markGreetingShown(sessionStorage,userId);}catch{/* sessionStorage indisponível: a saudação pode reaparecer, sem quebrar o chat */}}},[greetingVisible,userId]);
+  const speechPlayer=useRef(createSpeechPlayer());
+  const [speakingId,setSpeakingId]=useState<string|null>(null);
+  const ttsSupported=isSpeechSynthesisSupported();
+  const [listening,setListening]=useState(false);
+  const speechSession=useRef<SpeechSession|null>(null);
+  const sttSupported=isSpeechRecognitionSupported();
   const [historyStatus,setHistoryStatus]=useState<"loading"|"ready"|"unavailable">("loading");
   const latestHistory=useRef(0);
   const flight=useRef(false);
@@ -73,6 +81,18 @@ export function PersistentChat({userId,csrfToken,searchEnabled,exportEnabled}:{u
       setPending(null);setDraft("");await load();
     }catch{if(mounted.current)setError("Envio não confirmado. Tente novamente com o mesmo identificador.");}
     finally{flight.current=false;if(mounted.current)setBusy(false);}
+  }
+  function toggleMic(){
+    if(listening){speechSession.current?.stop();return;}
+    if(!sttSupported)return;
+    if(!speechSession.current)speechSession.current=createSpeechSession({onFinal:text=>setDraft(current=>appendTranscript(current,text)),onError:()=>{setListening(false);setError("Não consegui captar o áudio. Você pode digitar a mensagem.");},onEnd:()=>setListening(false)});
+    if(speechSession.current.start())setListening(true);else setError("Voz indisponível neste navegador. Você pode digitar a mensagem.");
+  }
+  function toggleSpeak(m:Message){
+    if(speakingId===m.id){speechPlayer.current.stop();setSpeakingId(null);return;}
+    const text=segments[m.id]?.text??m.contentText??"";
+    if(!text)return;
+    if(speechPlayer.current.speak(text,{onEnd:()=>setSpeakingId(null)}))setSpeakingId(m.id);
   }
   async function sendStored(artifactId:string){
     if(!enabled||!storedEnabled||flight.current)return;
@@ -127,7 +147,7 @@ export function PersistentChat({userId,csrfToken,searchEnabled,exportEnabled}:{u
     }catch{setError("Não foi possível carregar o conteúdo privado.");}finally{reading.current.delete(m.id);}
   }
   return <section aria-label="Conversa AION" className="w-full text-left rounded-xl border border-slate-700 p-4 space-y-3">
-    <p className="text-slate-200">E aí, Barboza! Como posso ajudar hoje?</p>
+    {greetingVisible&&<p className="text-slate-200">{buildGreeting(preferredName)}</p>}
     {historyStatus==="loading"&&<p role="status">Consultando o histórico privado…</p>}
     {historyStatus==="unavailable"&&<p role="status" className="text-amber-300">Não foi possível confirmar o acesso ao histórico agora. O envio está pausado.</p>}
     {historyStatus==="ready"&&!enabled&&<p role="status" className="text-amber-300">Histórico disponível em modo somente leitura. O envio ainda não está habilitado.</p>}
@@ -135,14 +155,19 @@ export function PersistentChat({userId,csrfToken,searchEnabled,exportEnabled}:{u
     <div className="flex gap-4"><button type="button" onClick={()=>void load().catch(()=>setError("Histórico indisponível."))}>Atualizar</button>
     {cursor&&<button type="button" onClick={()=>void load(cursor).catch(()=>setError("Página indisponível."))}>Mensagens anteriores</button>}</div>
     <ol aria-label="Histórico" className="max-h-[55vh] overflow-auto space-y-3" aria-live="polite">
-      {messages.map(m=><li key={m.id} className="whitespace-pre-wrap break-words"><strong>{m.role==="USER"?"Você":"A.I.O.N."}: </strong>{segments[m.id]&&segments[m.id]?.generationId===m.generationId?segments[m.id]?.text:m.contentText??m.preview??""}
+      {messages.map(m=><li key={m.id} className={"flex gap-2 "+(m.role==="USER"?"flex-row-reverse":"flex-row")}>
+        {m.role==="USER"
+          ?<span aria-hidden className="mt-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-sky-700 text-white"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M12 12a5 5 0 1 0-5-5 5 5 0 0 0 5 5Zm0 2c-4.42 0-8 2.24-8 5v3h16v-3c0-2.76-3.58-5-8-5Z"/></svg></span>
+          :<span aria-hidden className="mt-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-sky-500/15 font-bold text-sky-300 shadow-[0_0_10px_rgba(56,189,248,0.35)]">A</span>}
+        <div className={"max-w-[85%] whitespace-pre-wrap break-words rounded-2xl px-3 py-2 "+(m.role==="USER"?"border border-sky-700/50 bg-sky-600/25":"border border-slate-700 bg-slate-800/80")}>
+        <strong className="mb-1 block text-xs uppercase tracking-wide text-slate-400">{m.role==="USER"?"Você":"A.I.O.N."}</strong>
+        {segments[m.id]&&segments[m.id]?.generationId===m.generationId?segments[m.id]?.text:m.contentText??m.preview??""}
         {m.contentDeferred&&(!segments[m.id]||segments[m.id]?.generationId!==m.generationId||segments[m.id]?.hasMore||segments[m.id]?.version!==m.version||m.status==="STREAMING")&&<button className="block text-sky-300" type="button" onClick={()=>void expand(m)}>{segments[m.id]?"Carregar novos segmentos":"Abrir conteúdo"}</button>}
         {m.superseded?<small className="block text-slate-400">Versão anterior preservada</small>:m.revisionOfId?<small className="block text-sky-300">Versão revisada</small>:null}
         {enabled&&!busy&&!m.superseded&&m.role==="USER"&&["COMPLETED","PARTIAL","BLOCKED","FAILED","CANCELLED"].includes(m.taskStatus??"")&&<button type="button" className="block text-sky-300" onClick={()=>void beginEdit(m)}>Editar (criar nova versão)</button>}
         {enabled&&!busy&&!m.superseded&&m.role==="ASSISTANT"&&["COMPLETE","PARTIAL"].includes(m.status)&&<button type="button" className="block text-sky-300" onClick={()=>void revise(m,"regenerate")}>Regenerar (nova execução)</button>}
-        {exportEnabled&&!m.superseded&&m.role==="ASSISTANT"&&m.status==="COMPLETE"&&m.generationId&&
-          <ChatExport key={m.id+"-"+m.version} message={m.id} csrfToken={csrfToken}/>}
-        <small className="block text-slate-400">{m.taskStatus??m.status}{m.taskReason==="CONTEXT_CHUNK_NEXT"?" — Processando trechos do texto original":m.taskReason==="CHUNK_OUTPUT_REQUIRES_REVIEW"?" — Texto preservado; consolidação incompleta":m.taskReason==="CONTEXT_REQUIRES_CHUNKING"?" — Entrada requer processamento em partes":m.taskReason==="RESPONSE_CONTINUATION"?" — Continuando resposta":""}</small></li>)}
+        {ttsSupported&&m.role==="ASSISTANT"&&(segments[m.id]?.text??m.contentText)&&<button type="button" className="block text-sky-300" onClick={()=>toggleSpeak(m)}>{speakingId===m.id?"Parar leitura":"Ouvir"}</button>}
+        <small className="block text-slate-400">{m.taskStatus??m.status}{m.taskReason==="CONTEXT_CHUNK_NEXT"?" — Processando trechos do texto original":m.taskReason==="CHUNK_OUTPUT_REQUIRES_REVIEW"?" — Texto preservado; consolidação incompleta":m.taskReason==="CONTEXT_REQUIRES_CHUNKING"?" — Entrada requer processamento em partes":m.taskReason==="RESPONSE_CONTINUATION"?" — Continuando resposta":""}</small></div></li>)}
     </ol>
     {edit&&<div className="grid gap-2 rounded-lg border border-slate-600 p-3">
       <label htmlFor="aion-edit">Revisar mensagem — original preservado</label>
@@ -150,13 +175,14 @@ export function PersistentChat({userId,csrfToken,searchEnabled,exportEnabled}:{u
       <button type="button" disabled={busy||!edit.text.trim()} onClick={()=>void revise(edit,"revisions",edit.text)}>Salvar revisão e gerar resposta</button>
       <button type="button" disabled={busy} onClick={()=>setEdit(null)}>Cancelar edição</button>
     </div>}
-    {searchEnabled&&<PublicSearch key={userId} csrfToken={csrfToken} files={!!exportEnabled}/>}
-    <DailyBriefingPreference key={userId} csrfToken={csrfToken}/>
     <PrivateUploads userId={userId} csrfToken={csrfToken} onSend={enabled&&storedEnabled&&!busy?sendStored:undefined}/>
     <form onSubmit={e=>void submit(e)} className="grid gap-2">
       <label htmlFor="aion-message">Mensagem</label>
       <textarea id="aion-message" rows={4} value={draft} disabled={busy||!enabled} onChange={e=>setDraft(e.target.value)} className="rounded-lg border border-slate-600 bg-slate-900 p-3"/>
-      <button type="submit" disabled={!enabled||busy||!draft.trim()} className="rounded-lg bg-sky-500 p-2 disabled:opacity-50">{busy?"Enviando…":pending?.text===draft?"Tentar novamente":"Enviar"}</button>
+      <div className="flex gap-2">
+      <button type="button" disabled={!enabled||busy||!sttSupported} aria-pressed={listening} onClick={toggleMic} title={sttSupported?"Falar: a fala vira texto editável antes de enviar":"Voz indisponível neste navegador — digite a mensagem"} className="rounded-lg border border-slate-600 p-2 disabled:opacity-50">{listening?"Ouvindo… toque para parar":"Falar"}</button>
+      <button type="submit" disabled={!enabled||busy||!draft.trim()} className="flex-1 rounded-lg bg-sky-500 p-2 disabled:opacity-50">{busy?"Enviando…":pending?.text===draft?"Tentar novamente":"Enviar"}</button>
+      </div>
     </form>
   </section>;
 }
