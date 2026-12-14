@@ -1,5 +1,5 @@
 import {AsyncWorkloadsClient} from "@netlify/async-workloads";
-import {executeMissionTool,recoverMissionTool,missionToolWake,missionToolsEnabled} from "../missions/mission-tool-runtime.js";
+import {executeMissionTool,recoverMissionTool,missionToolWake,missionToolsEnabled,resumeMissionToolBudget} from "../missions/mission-tool-runtime.js";
 import type {AuthPool} from "../auth/identity.js";
 import {GOOGLE_ISSUER} from "../auth/oidc.js";
 import {getRuntime,type Runtime} from "../http/runtime.js";
@@ -101,6 +101,13 @@ export async function recoverHostedChat(rt:Runtime,env:Record<string,string|unde
   const recovered=await sweepHostedQueue(s);
   const {rows:effects}=await s.pool.query<{id:string}>(`SELECT id FROM tasks WHERE user_id=$1 AND kind='MISSION' AND authorized_scope='{"objectiveExecutor":"COGNITIVE_MISSION_V1","effect":"NONE"}'::jsonb AND (status='RECONCILING' OR (status='RUNNING' AND lease_owner LIKE 'aion-mission-tool-%' AND lease_until<=clock_timestamp())) ORDER BY updated_at LIMIT 4`,[s.ownerId]);
   for(const effect of effects){try{await recoverMissionTool(rt,s.ownerId,effect.id);}catch{recovered.failed++;}}
+  if(missionToolsEnabled(env)){
+    try{
+      const {rows:waiting}=await s.pool.query<{id:string}>(`SELECT id FROM tasks WHERE user_id=$1 AND kind='MISSION' AND status='WAITING_BUDGET'
+        AND reason_code='INSUFFICIENT_BUDGET' AND pause_requested_at IS NULL AND cancel_requested_at IS NULL ORDER BY updated_at,id LIMIT 4`,[s.ownerId]);
+      for(const {id} of waiting){try{await resumeMissionToolBudget(rt,s.ownerId,id,env);}catch{recovered.failed++;}}
+    }catch{recovered.failed++;}
+  }
   const published=publish?await publishHostedQueue(rt,s.ownerId,env):"EMPTY";
   return recovered.failed?"RECOVERY_PARTIAL":published;
 }

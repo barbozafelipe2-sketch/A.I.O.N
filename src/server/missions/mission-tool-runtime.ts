@@ -1,3 +1,4 @@
+import {budgetQuoteFits} from "../queue/pre-effect-recovery.js";
 import {paramsHash as canonicalParamsHash} from "../security/approvals.js";
 import {dispatchRegisteredTool,toolSchemaVersion} from "../queue/tool-registry.js";
 import {createHash,randomUUID} from "node:crypto";
@@ -123,7 +124,8 @@ async function claim(pool:AuthPool,user:string,wake:MissionToolWake){
       return null;
     }
     const worker=workerPrefix+randomUUID();
-    await db.query("INSERT INTO operations(id,user_id,task_id,step_id,tool_id,tool_version,params_hash,risk,status,correlation_key,approval_id) VALUES($1,$2,$3,$4,$5,1,$6,$7,'PREPARED',$8,$9)",[p.operationId,user,task,row.step_id,effectKind(p.spec),missionToolHash(p),needsApproval(p.spec)?"MEDIUM":"LOW","mission-tool:"+p.operationId,p.approval?.approvalId??null]);
+    const {rows:[op]}=await db.query("INSERT INTO operations(id,user_id,task_id,step_id,tool_id,tool_version,params_hash,risk,status,correlation_key,approval_id) VALUES($1,$2,$3,$4,$5,1,$6,$7,'PREPARED',$8,$9) ON CONFLICT(id) DO UPDATE SET approval_id=EXCLUDED.approval_id WHERE operations.user_id=EXCLUDED.user_id AND operations.task_id=EXCLUDED.task_id AND operations.step_id=EXCLUDED.step_id AND operations.tool_id=EXCLUDED.tool_id AND operations.tool_version=EXCLUDED.tool_version AND operations.params_hash=EXCLUDED.params_hash AND operations.status='PREPARED' AND NOT EXISTS(SELECT 1 FROM operation_attempts x WHERE x.operation_id=operations.id) AND NOT EXISTS(SELECT 1 FROM budget_reservations x WHERE x.operation_id=operations.id) AND NOT EXISTS(SELECT 1 FROM checkpoints x WHERE x.user_id=operations.user_id AND x.step_id=operations.step_id) RETURNING id",[p.operationId,user,task,row.step_id,effectKind(p.spec),missionToolHash(p),needsApproval(p.spec)?"MEDIUM":"LOW","mission-tool:"+p.operationId,p.approval?.approvalId??null]);
+    if(!op)return null;
     const {rows:[t]}=await db.query<{fence:number}>("UPDATE tasks SET status='RUNNING',lease_owner=$3,lease_until=clock_timestamp()+interval '240 seconds',fence=fence+1,version=version+1,last_served_at=clock_timestamp() WHERE user_id=$1 AND id=$2 RETURNING fence",[user,task,worker]);
     const {rows:[s]}=await db.query<{fence:number}>("UPDATE steps SET status='RUNNING',lease_owner=$3,lease_until=clock_timestamp()+interval '240 seconds',fence=fence+1,version=version+1 WHERE user_id=$1 AND id=$2 RETURNING fence",[user,row.step_id,worker]);
     if(!t||!s)throw Error("MISSION_TOOL_CLAIM_FAILED");
@@ -177,6 +179,56 @@ async function block(pool:AuthPool,c:Row,reason:string){
       await event(db,c.user_id,c.id,"RUNNING",current?.status??"BLOCKED",reason,c.step_id);}
   });
 }
+
+async function parkMissionBudget(pool:AuthPool,c:Row,p:PreparedTool,quote:number){
+  return tx(pool,async db=>{
+    await db.query("SELECT user_id FROM system_controls WHERE user_id=$1 FOR UPDATE",[c.user_id]);
+    const {rows:[task]}=await db.query<{pause_requested_at:Date|null;cancel_requested_at:Date|null}>("SELECT pause_requested_at,cancel_requested_at FROM tasks WHERE user_id=$1 AND id=$2 AND status='RUNNING' AND lease_owner=$3 AND fence=$4 FOR UPDATE",[c.user_id,c.id,c.worker,c.fence]);
+    if(!task)return false;
+    const {rows:[op]}=await db.query(`SELECT o.id FROM operations o JOIN steps s ON s.user_id=o.user_id AND s.task_id=o.task_id AND s.id=o.step_id
+      WHERE o.user_id=$1 AND o.task_id=$2 AND s.id=$3 AND s.status='RUNNING' AND s.lease_owner=$4 AND s.fence=$5 AND o.id=$6 AND o.status='PREPARED'
+        AND NOT EXISTS(SELECT 1 FROM operation_attempts x WHERE x.operation_id=o.id)
+        AND NOT EXISTS(SELECT 1 FROM budget_reservations x WHERE x.operation_id=o.id)
+        AND NOT EXISTS(SELECT 1 FROM checkpoints x WHERE x.user_id=s.user_id AND x.step_id=s.id) FOR UPDATE OF s,o`,[c.user_id,c.id,c.step_id,c.worker,c.step_fence,p.operationId]);
+    if(!op)return false;
+    const next=task.cancel_requested_at?"CANCELLED":task.pause_requested_at?"PAUSED":"WAITING_BUDGET";
+    const reason=next==="PAUSED"?"OWNER_PAUSED_BUDGET":next==="CANCELLED"?"OWNER_CANCELLED":"INSUFFICIENT_BUDGET";
+    const input=missionStepInput.parse(JSON.parse(c.input_ref));
+    await db.query("UPDATE steps SET status='WAITING',input_ref=$3,lease_owner=NULL,lease_until=NULL,fence=fence+1,version=version+1 WHERE user_id=$1 AND id=$2",[c.user_id,c.step_id,JSON.stringify({...input,prepared:{...p,budgetQuoteMicrousd:quote}})]);
+    await db.query("UPDATE tasks SET status=$3,reason_code=$4,lease_owner=NULL,lease_until=NULL,fence=fence+1,version=version+1,updated_at=clock_timestamp() WHERE user_id=$1 AND id=$2",[c.user_id,c.id,next,reason]);
+    await event(db,c.user_id,c.id,"RUNNING",next,reason,p.operationId);
+    return true;
+  });
+}
+
+export async function resumeMissionToolBudget(rt:Runtime,user:string,task:string,env:Record<string,string|undefined>){
+  const pool=rt.authPool;if(!pool||!missionToolsEnabled(env))return false;
+  return tx(pool,async db=>{
+    const {rows:[control]}=await db.query<{dispatch_enabled:boolean}>("SELECT dispatch_enabled FROM system_controls WHERE user_id=$1 FOR UPDATE",[user]);
+    if(!control?.dispatch_enabled)return false;
+    const {rows:[row]}=await db.query<{step_id:string;input_ref:string;operation_id:string}>(`SELECT s.id AS step_id,s.input_ref,o.id AS operation_id FROM tasks t
+      JOIN plan_versions pv ON pv.user_id=t.user_id AND pv.task_id=t.id AND pv.version_no=t.active_plan_version
+      JOIN steps s ON s.user_id=t.user_id AND s.task_id=t.id AND s.plan_version_id=pv.id
+      JOIN operations o ON o.user_id=t.user_id AND o.task_id=t.id AND o.step_id=s.id
+      WHERE t.user_id=$1 AND t.id=$2 AND t.authorized_scope=$3::jsonb AND t.status='WAITING_BUDGET'
+        AND t.reason_code='INSUFFICIENT_BUDGET' AND t.lease_owner IS NULL AND t.cancel_requested_at IS NULL AND t.pause_requested_at IS NULL
+        AND (t.deadline_at IS NULL OR t.deadline_at>clock_timestamp())
+        AND s.kind='TOOL' AND s.status='WAITING' AND o.status='PREPARED'
+        AND NOT EXISTS(SELECT 1 FROM operation_attempts x WHERE x.operation_id=o.id)
+        AND NOT EXISTS(SELECT 1 FROM budget_reservations x WHERE x.operation_id=o.id)
+        AND NOT EXISTS(SELECT 1 FROM checkpoints x WHERE x.user_id=s.user_id AND x.step_id=s.id)
+      FOR UPDATE OF t,s,o`,[user,task,scope]);
+    if(!row)return false;
+    const p=prepared(row.input_ref);let quote:number;
+    try{quote=preflight(p,env);}catch{return false;}
+    if(p.operationId!==row.operation_id||p.budgetQuoteMicrousd!==quote||!await budgetQuoteFits(db,user,quote,rt.config.budget,task))return false;
+    const allowed=await approvalLive(db,user,task,row.step_id,p);
+    const next=allowed?"QUEUED":"WAITING_APPROVAL",reason=allowed?"MISSION_BUDGET_RESUMED":"MISSION_TOOL_APPROVAL_EXPIRED";
+    await db.query("UPDATE tasks SET status=$3,reason_code=$4,available_at=clock_timestamp(),updated_at=clock_timestamp(),version=version+1 WHERE user_id=$1 AND id=$2",[user,task,next,reason]);
+    await event(db,user,task,"WAITING_BUDGET",next,reason,p.operationId);
+    return true;
+  });
+}
 /** A wake is only a hint. All payloads, approval, owner and budget come from SQL. */
 export async function executeMissionTool(rt:Runtime,user:string,wake:MissionToolWake,env:Record<string,string|undefined>=process.env){
   const pool=rt.authPool;if(!pool||!missionToolsEnabled(env))return false;
@@ -184,9 +236,9 @@ export async function executeMissionTool(rt:Runtime,user:string,wake:MissionTool
   const p=prepared(c.input_ref),paramsHash=missionToolHash(p),tool={id:effectKind(p.spec),paramsHash};
   const journal=netlifyIndependentJournal(),controls=new PostgresControls(pool,rt.config.budget),dispatch=new DurableDispatch(pool,journal,undefined,tool);
   const lease={worker:c.worker,taskFence:c.fence,stepFence:c.step_fence};
-  let reservationId:string|undefined,authorized=false,stored=false;
+  let reservationId:string|undefined,quoteAmount:number|undefined,authorized=false,stored=false;
   try{
-    const quote=preflight(p,env);
+    const quote=preflight(p,env);quoteAmount=quote;
     const hold=await controls.reserve({userId:user,operationId:p.operationId,attemptNo:1,quote,pricingVersion,expectedEpoch:c.epoch,lease});
     reservationId=hold.id;
     const ref={userId:user,operationId:p.operationId,attemptNo:1,reservationId};

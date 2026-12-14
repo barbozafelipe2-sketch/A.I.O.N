@@ -29,7 +29,7 @@ export async function parkBudget(pool:AuthPool,c:Scope,quote:number){
   return tx(pool,async db=>{
     await db.query("SELECT user_id FROM system_controls WHERE user_id=$1 FOR UPDATE",[c.userId]);
     if(!await lockConversation(db,c.userId,c.conversationId))return false;
-    const {rows:[t]}=await db.query("SELECT id FROM tasks WHERE user_id=$1 AND id=$2 AND conversation_id=$3 AND status='RUNNING' AND lease_owner=$4 AND fence=$5 FOR UPDATE",[c.userId,c.taskId,c.conversationId,c.worker,c.taskFence]);
+    const {rows:[t]}=await db.query<{root_task_id:string|null}>("SELECT root_task_id FROM tasks WHERE user_id=$1 AND id=$2 AND conversation_id=$3 AND status='RUNNING' AND lease_owner=$4 AND fence=$5 FOR UPDATE",[c.userId,c.taskId,c.conversationId,c.worker,c.taskFence]);
     if(!t)return false;
     const p=await prepared(db,c.userId,c.taskId);
     if(!p||p.step_id!==c.stepId||p.operation_id!==c.operationId||p.step_status!=="RUNNING")return false;
@@ -38,6 +38,7 @@ export async function parkBudget(pool:AuthPool,c:Scope,quote:number){
     if(!step)throw Error("BUDGET_STEP_FENCE_LOST");
     const {rows:[next]}=await db.query<{version:number}>("UPDATE tasks SET status='WAITING_BUDGET',reason_code='INSUFFICIENT_BUDGET',lease_owner=NULL,lease_until=NULL,fence=fence+1,version=version+1 WHERE user_id=$1 AND id=$2 RETURNING version",[c.userId,c.taskId]);
     if(!next)throw Error("BUDGET_TASK_MISSING");
+    if(t.root_task_id)await db.query("UPDATE tasks SET status='WAITING_BUDGET',reason_code='MISSION_CHILD_INSUFFICIENT_BUDGET',version=version+1 WHERE user_id=$1 AND id=$2 AND status='QUEUED' AND cancel_requested_at IS NULL AND pause_requested_at IS NULL",[c.userId,t.root_task_id]);
     await appendConversationEvent(db,{userId:c.userId,conversationId:c.conversationId,eventType:"TASK_WAITING_BUDGET",entityId:c.taskId,entityVersion:next.version});
     return true;
   });
@@ -45,27 +46,34 @@ export async function parkBudget(pool:AuthPool,c:Scope,quote:number){
 /** Explicit recovery sweep. Requeue only when no external effect was ever
  * authorized and the current quote fits BOTH budget buckets. Reserve still
  * rechecks current limits/epoch before any actual dispatch. */
+export async function budgetQuoteFits(db:AuthClient,userId:string,quote:number,limits:BudgetLimits,missionId:string|null){
+  if(!Number.isSafeInteger(quote)||quote<=0)return false;
+      const {rows:[clock]}=await db.query<{now:Date}>("SELECT clock_timestamp() AS now");
+      if(!clock)return false;
+      const buckets:[string,string,number][]=[["DAILY",dailyBucketKey(clock.now.getTime()),limits.dailyLimitMicrousd],["MONTHLY",monthlyBucketKey(clock.now.getTime()),limits.monthlyLimitMicrousd]];
+      if(missionId)buckets.push(["MISSION",missionId,limits.missionLimitMicrousd]);
+      for(const [scope,key,limit] of buckets){
+        const {rows:[b]}=await db.query<{remaining:string}>("SELECT (LEAST(limit_microusd,$4::bigint)-reserved_microusd-spent_microusd)::text AS remaining FROM budget_buckets WHERE user_id=$1 AND scope=$2 AND bucket_key=$3",[userId,scope,key,limit]);
+        if(BigInt(b?.remaining??limit)<BigInt(quote))return false;
+      }
+
+  return true;
+}
 export async function resumePreEffect(pool:AuthPool,userId:string,taskId:string,limits:BudgetLimits){
   return tx(pool,async db=>{
     const {rows:[control]}=await db.query<{dispatch_enabled:boolean}>("SELECT dispatch_enabled FROM system_controls WHERE user_id=$1 FOR UPDATE",[userId]);
     if(!control?.dispatch_enabled)return false;
     const {rows:[scope]}=await db.query<{conversation_id:string}>("SELECT conversation_id FROM tasks WHERE user_id=$1 AND id=$2 AND kind='CHAT'",[userId,taskId]);
     if(!scope?.conversation_id||!await lockConversation(db,userId,scope.conversation_id))return false;
-    const {rows:[t]}=await db.query<{status:string;root_task_id:string|null}>("SELECT status,root_task_id FROM tasks t WHERE user_id=$1 AND id=$2 AND conversation_id=$3 AND kind='CHAT' AND "+"(t.root_task_id IS NULL OR (t.parent_task_id=t.root_task_id AND EXISTS(\n  SELECT 1 FROM tasks parent JOIN steps ms ON ms.user_id=parent.user_id AND ms.task_id=parent.id\n  JOIN plan_versions pv ON pv.user_id=parent.user_id AND pv.task_id=parent.id AND pv.id=ms.plan_version_id AND pv.version_no=parent.active_plan_version\n  WHERE parent.user_id=t.user_id AND parent.id=t.root_task_id AND parent.kind='MISSION'\n    AND parent.authorized_scope='{\"objectiveExecutor\":\"COGNITIVE_MISSION_V1\",\"effect\":\"NONE\"}'::jsonb\n    AND parent.status='QUEUED' AND parent.pause_requested_at IS NULL AND parent.cancel_requested_at IS NULL\n    AND ms.status='RUNNING' AND t.authorized_scope=jsonb_build_object('kind','COGNITIVE_MISSION_STEP_V1','missionId',parent.id::text,'stepId',ms.id::text)\n    AND ms.input_ref::jsonb->>'childId'=t.id::text)))"+" AND pause_requested_at IS NULL AND cancel_requested_at IS NULL AND (status='WAITING_BUDGET' OR (status='RUNNING' AND lease_owner LIKE 'aion-chat-%' AND lease_until<=clock_timestamp())) FOR UPDATE",[userId,taskId,scope.conversation_id]);
+    const {rows:[t]}=await db.query<{status:string;root_task_id:string|null}>("SELECT status,root_task_id FROM tasks t WHERE user_id=$1 AND id=$2 AND conversation_id=$3 AND kind='CHAT' AND "+"(t.root_task_id IS NULL OR (t.parent_task_id=t.root_task_id AND EXISTS(\n  SELECT 1 FROM tasks parent JOIN steps ms ON ms.user_id=parent.user_id AND ms.task_id=parent.id\n  JOIN plan_versions pv ON pv.user_id=parent.user_id AND pv.task_id=parent.id AND pv.id=ms.plan_version_id AND pv.version_no=parent.active_plan_version\n  WHERE parent.user_id=t.user_id AND parent.id=t.root_task_id AND parent.kind='MISSION'\n    AND parent.authorized_scope='{\"objectiveExecutor\":\"COGNITIVE_MISSION_V1\",\"effect\":\"NONE\"}'::jsonb\n    AND (parent.status='QUEUED' OR (parent.status='WAITING_BUDGET' AND parent.reason_code='MISSION_CHILD_INSUFFICIENT_BUDGET' AND t.status='WAITING_BUDGET')) AND parent.pause_requested_at IS NULL AND parent.cancel_requested_at IS NULL\n    AND ms.status='RUNNING' AND t.authorized_scope=jsonb_build_object('kind','COGNITIVE_MISSION_STEP_V1','missionId',parent.id::text,'stepId',ms.id::text)\n    AND ms.input_ref::jsonb->>'childId'=t.id::text)))"+" AND pause_requested_at IS NULL AND cancel_requested_at IS NULL AND (status='WAITING_BUDGET' OR (status='RUNNING' AND lease_owner LIKE 'aion-chat-%' AND lease_until<=clock_timestamp())) FOR UPDATE",[userId,taskId,scope.conversation_id]);
     if(!t)return false;
     const p=await prepared(db,userId,taskId);if(!p)return false;
     if(t.status==="WAITING_BUDGET"){
       const value=JSON.parse(p.input_ref??"{}") as {budgetQuoteMicrousd?:number};
       const quote=value.budgetQuoteMicrousd;
       if(typeof quote!=="number"||!Number.isSafeInteger(quote)||quote<1)return false;
-      const {rows:[clock]}=await db.query<{now:Date}>("SELECT clock_timestamp() AS now");
-      if(!clock)return false;
-      const buckets:[string,string,number][]=[["DAILY",dailyBucketKey(clock.now.getTime()),limits.dailyLimitMicrousd],["MONTHLY",monthlyBucketKey(clock.now.getTime()),limits.monthlyLimitMicrousd]];
-      if(t.root_task_id)buckets.push(["MISSION",t.root_task_id,limits.missionLimitMicrousd]);
-      for(const [scope,key,limit] of buckets){
-        const {rows:[b]}=await db.query<{remaining:string}>("SELECT (LEAST(limit_microusd,$4::bigint)-reserved_microusd-spent_microusd)::text AS remaining FROM budget_buckets WHERE user_id=$1 AND scope=$2 AND bucket_key=$3",[userId,scope,key,limit]);
-        if(BigInt(b?.remaining??limit)<BigInt(quote))return false;
-      }
+      if(!await budgetQuoteFits(db,userId,quote,limits,t.root_task_id))return false;
+      if(t.root_task_id)await db.query("UPDATE tasks SET status='QUEUED',reason_code='MISSION_CHILD_BUDGET_RESUMED',version=version+1 WHERE user_id=$1 AND id=$2 AND status='WAITING_BUDGET' AND reason_code='MISSION_CHILD_INSUFFICIENT_BUDGET' AND cancel_requested_at IS NULL AND pause_requested_at IS NULL",[userId,t.root_task_id]);
     }
     await db.query("UPDATE steps SET status='READY',lease_owner=NULL,lease_until=NULL,fence=fence+1,version=version+1 WHERE user_id=$1 AND id=$2",[userId,p.step_id]);
     const {rows:[next]}=await db.query<{version:number}>("UPDATE tasks SET status='QUEUED',reason_code='PRE_EFFECT_RESUME',lease_owner=NULL,lease_until=NULL,fence=fence+1,version=version+1,available_at=clock_timestamp() WHERE user_id=$1 AND id=$2 RETURNING version",[userId,taskId]);

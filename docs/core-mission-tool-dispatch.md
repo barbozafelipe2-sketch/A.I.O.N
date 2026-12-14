@@ -25,3 +25,7 @@ Netlify documents Claude Code using the project dashboard or the documented CLI 
 ## Rollout / validation
 
 Requires existing production paid executor, shared scheduler, AWL, recovery, AION_COGNITIVE_MISSIONS_ENABLED and AION_MISSION_TOOLS_ENABLED. F07 flag and Node >=24 required for artifacts. Writes also require AION_INTEGRATION_WRITES_ENABLED and explicit zero-marginal-cost homologation. No runner bridge configuration is used. All new flags default off. API only; the mission UI needs to expose the new approvals and receipts. Run typecheck/build and hosted tests for all seven formats, invalid JSON, stale grant, expired/revoked session, duplicate wake, concurrent chat, cancellation, budget, crash before/after dispatch, ambiguous provider receipt, runner proof/price and no repeated effects after replan. No tests or deploy executed in this implementation round.
+
+## Wait, pause and resume
+
+An insufficient reservation leaves no attempt or hold. The exact prepared operation waits with its quote and cleared fences. Existing scheduled recovery checks DAILY, MONTHLY and MISSION balances; a later reserve rechecks them atomically. Expired consent returns to WAITING_APPROVAL before another claim. Child cognitive budget waits also surface on the parent. Owner /pause and /resume retain the preceding dependency and refuse to override an active or uncertain effect. Cancellation can close a paused or budget-waiting mission; in-flight receipts still follow reconciliation. Never infer nonexecution from an unknown outcome.

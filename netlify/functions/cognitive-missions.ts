@@ -24,7 +24,7 @@ export default safeHandler(base,async req=>{
   const auth=await requireSession(req,rid);if("response" in auth)return auth.response;
   const {rt,principal,session}=auth.authed,pool=rt.authPool,user=principal.userId;
   if(!pool||!rt.config.sessionSecret)return deny(503,"MISSION_STORAGE_UNAVAILABLE");
-  const match=/^\/api\/v1\/missions\/cognitive\/([0-9a-f-]{36})(\/cancel|\/approve-tool)?$/i.exec(url.pathname);
+  const match=/^\/api\/v1\/missions\/cognitive\/([0-9a-f-]{36})(\/cancel|\/approve-tool|\/pause|\/resume)?$/i.exec(url.pathname);
   const target=z.string().uuid().safeParse(match?.[1]);
   const approvalRoute=z.string().uuid().safeParse(/^\/api\/v1\/approvals\/([0-9a-f-]{36})\/decision$/i.exec(url.pathname)?.[1]);
   if(req.method==="GET"&&target.success&&!match?.[2]){
@@ -60,12 +60,40 @@ export default safeHandler(base,async req=>{
     if(decision==="approve")await publishHostedQueue(rt,user).catch(()=>undefined);
     return ok({taskId,approved:decision==="approve"},rid);
   }
+  if(target.success&&(match?.[2]==="/pause"||match?.[2]==="/resume")){
+    const pause=match[2]==="/pause",db=await pool.connect();
+    let state:string|undefined;
+    try{
+      await db.query("BEGIN");
+      const {rows:[control]}=await db.query<{dispatch_enabled:boolean}>("SELECT dispatch_enabled FROM system_controls WHERE user_id=$1 FOR UPDATE",[user]);
+      if(!control||(!pause&&!control.dispatch_enabled)){await db.query("ROLLBACK");return deny(409,"MISSION_NOT_RESUMABLE");}
+      const {rows:[task]}=await db.query<{status:string;reason_code:string|null}>(`SELECT t.status,t.reason_code FROM tasks t
+        WHERE t.user_id=$1 AND t.id=$2 AND t.kind='MISSION' AND t.authorized_scope=$3::jsonb AND t.cancel_requested_at IS NULL AND t.lease_owner IS NULL
+          AND NOT EXISTS (SELECT 1 FROM tasks child WHERE child.user_id=t.user_id AND child.root_task_id=t.id AND child.status IN ('RUNNING','RECONCILING'))
+          AND NOT EXISTS (SELECT 1 FROM operations o WHERE o.user_id=t.user_id AND o.task_id=t.id AND o.status IN ('DISPATCHING','UNCERTAIN'))
+        FOR UPDATE OF t`,[user,target.data,JSON.stringify(cognitiveMissionScope)]);
+      if(!task||(pause?!["QUEUED","WAITING_BUDGET","WAITING_APPROVAL"].includes(task.status):task.status!=="PAUSED")){
+        await db.query("ROLLBACK");return deny(409,pause?"MISSION_NOT_PAUSABLE":"MISSION_NOT_RESUMABLE");
+      }
+      const original=task.reason_code==="MISSION_CHILD_INSUFFICIENT_BUDGET"?"CHILD_BUDGET":
+        task.status==="WAITING_BUDGET"?"BUDGET":task.status==="WAITING_APPROVAL"?"APPROVAL":"QUEUED";
+      const prior=task.reason_code?.replace("OWNER_PAUSED_","");
+      state=pause?"PAUSED":prior==="BUDGET"||prior==="CHILD_BUDGET"?"WAITING_BUDGET":prior==="APPROVAL"?"WAITING_APPROVAL":"QUEUED";
+      const reason=pause?"OWNER_PAUSED_"+original:prior==="CHILD_BUDGET"?"MISSION_CHILD_INSUFFICIENT_BUDGET":
+        prior==="BUDGET"?"INSUFFICIENT_BUDGET":prior==="APPROVAL"?"MISSION_TOOL_APPROVAL_REQUIRED":"OWNER_RESUMED";
+      await db.query("UPDATE tasks SET status=$3,reason_code=$4,pause_requested_at=CASE WHEN $5 THEN clock_timestamp() ELSE NULL END,available_at=clock_timestamp(),updated_at=clock_timestamp(),fence=fence+1,version=version+1 WHERE user_id=$1 AND id=$2",[user,target.data,state,reason,pause]);
+      await db.query("INSERT INTO task_events(user_id,task_id,event_seq,event_type,from_status,to_status,actor_type,reason_code) SELECT $1,$2,COALESCE(MAX(event_seq),0)+1,'MISSION_TRANSITION',$3,$4,'USER',$5 FROM task_events WHERE user_id=$1 AND task_id=$2",[user,target.data,task.status,state,reason]);
+      await db.query("COMMIT");
+    }catch(e){await db.query("ROLLBACK").catch(()=>undefined);throw e;}finally{db.release();}
+    if(!pause&&state==="QUEUED")await publishHostedQueue(rt,user).catch(()=>undefined);
+    return ok({id:target.data,status:state},rid);
+  }
   if(target.success&&match?.[2]==="/cancel"){
     const db=await pool.connect();
     try{
       await db.query("BEGIN");
       await db.query("SELECT user_id FROM system_controls WHERE user_id=$1 FOR UPDATE",[user]);
-      const {rows:[before]}=await db.query<{status:string}>("SELECT status FROM tasks WHERE user_id=$1 AND id=$2 AND kind='MISSION' AND authorized_scope=$3::jsonb AND status IN ('QUEUED','WAITING_APPROVAL','RUNNING','RECONCILING') FOR UPDATE",[user,target.data,JSON.stringify(cognitiveMissionScope)]);
+      const {rows:[before]}=await db.query<{status:string}>("SELECT status FROM tasks WHERE user_id=$1 AND id=$2 AND kind='MISSION' AND authorized_scope=$3::jsonb AND status IN ('QUEUED','WAITING_APPROVAL','WAITING_BUDGET','PAUSED','RUNNING','RECONCILING') FOR UPDATE",[user,target.data,JSON.stringify(cognitiveMissionScope)]);
       const {rows:[parent]}=before?await db.query<{id:string;status:string}>("UPDATE tasks SET cancel_requested_at=clock_timestamp(),status=CASE WHEN status IN ('RUNNING','RECONCILING') THEN status ELSE 'CANCELLED' END,reason_code='OWNER_CANCELLED',version=version+1 WHERE user_id=$1 AND id=$2 RETURNING id,status",[user,target.data]):{rows:[]};
       if(!parent){await db.query("ROLLBACK");return deny(409,"MISSION_NOT_ACTIVE");}
       await db.query("UPDATE tasks SET cancel_requested_at=clock_timestamp(),status='CANCELLED',version=version+1 WHERE user_id=$1 AND root_task_id=$2 AND status IN ('QUEUED','WAITING_BUDGET','BLOCKED')",[user,parent.id]);
@@ -85,4 +113,4 @@ export default safeHandler(base,async req=>{
   await publishHostedQueue(rt,user).catch(()=>undefined);
   return ok({taskId:id,status:"QUEUED"},rid);
 });
-export const config:Config={path:["/api/v1/missions/cognitive","/api/v1/missions/cognitive/:id","/api/v1/missions/cognitive/:id/cancel","/api/v1/missions/cognitive/:id/approve-tool","/api/v1/approvals/:approvalId/decision"]};
+export const config:Config={path:["/api/v1/missions/cognitive","/api/v1/missions/cognitive/:id","/api/v1/missions/cognitive/:id/cancel","/api/v1/missions/cognitive/:id/pause","/api/v1/missions/cognitive/:id/resume","/api/v1/missions/cognitive/:id/approve-tool","/api/v1/approvals/:approvalId/decision"]};
