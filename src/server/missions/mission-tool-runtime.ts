@@ -1,4 +1,4 @@
-import {readMissionArtifactDraft} from "./artifact-draft-source.js";
+import {readMissionArtifactDrafts} from "./artifact-draft-source.js";
 import {budgetQuoteFits} from "../queue/pre-effect-recovery.js";
 import {paramsHash as canonicalParamsHash} from "../security/approvals.js";
 import {dispatchRegisteredTool,toolSchemaVersion} from "../queue/tool-registry.js";
@@ -148,10 +148,15 @@ async function live(db:Pick<AuthPool,"query">,c:Row,p:PreparedTool,consumed=fals
   `,[c.user_id,c.id,c.step_id,scope,c.worker,c.fence,c.step_fence,c.epoch]);
   return !!row&&missionToolHash(prepared(row.input_ref))===missionToolHash(p)&&await approvalLive(db,c.user_id,c.id,c.step_id,p,consumed);
 }
+function preparedArtifactSources(p:PreparedTool){
+  if(p.artifactSource&&p.artifactSources)throw Error("MISSION_ARTIFACT_DRAFT_CONFLICT");
+  return p.artifactSources??(p.artifactSource?[p.artifactSource]:undefined);
+}
 function preflight(p:PreparedTool,env:Record<string,string|undefined>){
   if(p.spec.kind==="artifact"){
-    if(env.AION_F07_ARTIFACTS_ENABLED!=="1"||Number(process.versions.node.split(".")[0])<24||(p.value===undefined)===(!p.artifactSource))throw Error("ARTIFACT_DISABLED");
-    submission.parse({id:p.operationId,taskRef:p.operationId,name:p.spec.name,kind:p.spec.format,source:"generate",value:p.value});
+    const hasInline=p.value!==undefined, hasReference=preparedArtifactSources(p)!==undefined;
+    if(env.AION_F07_ARTIFACTS_ENABLED!=="1"||Number(process.versions.node.split(".")[0])<24||hasInline===hasReference)throw Error("ARTIFACT_DISABLED");
+    if(hasInline)submission.parse({id:p.operationId,taskRef:p.operationId,name:p.spec.name,kind:p.spec.format,source:"generate",value:p.value});
     return 1; // no additional paid provider call; reserve minimum positive unit
   }
   if(p.spec.kind==="workspace_write"){
@@ -284,11 +289,12 @@ async function verifyWorkspaceReceipt(pool:AuthPool,user:string,p:PreparedTool){
 async function verifyArtifactReceipt(pool:AuthPool,user:string,task:string,p:PreparedTool){
   if(p.spec.kind!=="artifact")return null;
   let value=p.value;
-  if(p.artifactSource){
+  const sources=preparedArtifactSources(p);
+  if(sources){
     const {rows:[scope]}=await pool.query<{project_id:string|null}>(`SELECT t.project_id FROM tasks t WHERE t.user_id=$1 AND t.id=$2
       AND (t.project_id IS NULL OR EXISTS(SELECT 1 FROM projects p WHERE p.user_id=t.user_id AND p.id=t.project_id AND p.status='ACTIVE'))`,[user,task]);
     if(!scope)return null;
-    value=await readMissionArtifactDraft(pool,{user_id:user,id:task,project_id:scope.project_id},p.artifactSource);
+    value=await readMissionArtifactDrafts(pool,{user_id:user,id:task,project_id:scope.project_id},sources,p.spec.format);
   }
   const input=submission.parse({id:p.operationId,taskRef:task,name:p.spec.name,kind:p.spec.format,source:"generate",value});
   const {rows:[bound]}=await pool.query<{project_id:string|null}>("SELECT a.project_id FROM artifacts a JOIN tasks t ON t.user_id=a.user_id AND t.id=a.task_id AND t.project_id IS NOT DISTINCT FROM a.project_id WHERE a.user_id=$1 AND a.id=$2 AND a.task_id=$3 AND a.kind=$4 AND a.status='READY'",
@@ -342,8 +348,9 @@ export async function executeMissionTool(rt:Runtime,user:string,wake:MissionTool
     "mission.artifact":async()=>{
         if(p.spec.kind!=="artifact")throw Error("MISSION_TOOL_SCOPE");
         if(!await authorize())throw Error("MISSION_TOOL_DENIED");
-        const draftValue=p.artifactSource
-          ? await readMissionArtifactDraft(pool,{user_id:user,id:task,project_id:c.project_id??null},p.artifactSource)
+        const sources=preparedArtifactSources(p);
+        const draftValue=sources
+          ? await readMissionArtifactDrafts(pool,{user_id:user,id:task,project_id:c.project_id??null},sources,p.spec.format)
           : p.value;
         const entry=await produce(pool,user,submission.parse({id:p.operationId,taskRef:task,name:p.spec.name,kind:p.spec.format,source:"generate",value:draftValue}),c.project_id??null);
         const verified=await verifyArtifactReceipt(pool,user,task,p);

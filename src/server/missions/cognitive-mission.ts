@@ -1,4 +1,4 @@
-import {missionDraftHash,verifiedMissionChildText as childText} from "./artifact-draft-source.js";
+import {missionDraftHash,assembleMissionArtifactDrafts,verifiedMissionChildText as childText} from "./artifact-draft-source.js";
 import {plannerOutput,planningCatalog,resolvePlanningPage} from "./planner-tools.js";
 import {missionTools,missionStepInput,artifactDraft,needsApproval,type MissionTool,type PreparedTool,type ContextFragment} from "./mission-tool-contract.js";
 import {STEP_CONTEXT_BUDGET_BYTES,digestPayloadBudget,utf8Bytes,sliceUtf8,planContextSegments,fragmentLabel,digestInstruction,compactKeyList} from "./context-segments.js";
@@ -82,7 +82,7 @@ async function stepText(db:AuthClient,h:Head,s:Step){
   return childText(db,h,input.childId,s.output_ref);
 }
 function plannerToolPrompt(tools:readonly MissionTool[]){
-  return "You may propose an authorized tool between cognitive steps by using an exact catalog handle {key,toolId,schemaVersion,dependsOn} with no arguments. Use each handle at most once and only when useful. The runtime verifies arguments and owner approvals. Catalog: "+JSON.stringify(planningCatalog(tools));
+  return "You may propose an authorized tool between cognitive steps by using an exact catalog handle {key,toolId,schemaVersion,dependsOn} with no arguments. For PDF or DOCX only, you may opt into ordered independent sections with draftParts:true on a tool that depends on 2–8 section work steps. Use each handle at most once and only when useful. The runtime verifies arguments and owner approvals. Catalog: "+JSON.stringify(planningCatalog(tools));
 }
 function jsonOnly(s:string){return JSON.parse(s.trim()) as unknown;}
 async function enqueueChild(db:AuthClient,h:Head,s:Step,prompt:string){
@@ -263,13 +263,15 @@ export async function advanceCognitiveMission(pool:AuthPool,ownerSub:string,task
       const p:PreparedTool={spec:input.tool,operationId:randomUUID()};
       if(input.tool.kind==="artifact"){
         try{
-          if(dependencies.length!==1)throw Error("DRAFT_REQUIRED");
-          const draft=dependencies[0]!,value=jsonOnly(draft.text);
-          if(dependencyBytes>100000||utf8Bytes(JSON.stringify({...p,value}))>100000){
-            const src=byKey.get(draft.key);
-            const childId=src&&inputSchema.parse(JSON.parse(src.input_ref)).childId;
-            if(!childId||!src?.output_ref||src.kind!=="COGNITIVE")throw Error("DRAFT_REQUIRED");
-            p.artifactSource={childId,messageId:src.output_ref,sha256:missionDraftHash(draft.text),bytes:utf8Bytes(draft.text)};
+          if(!dependencies.length||dependencies.length>8)throw Error("DRAFT_REQUIRED");
+          const value=assembleMissionArtifactDrafts(dependencies.map(draft=>draft.text),input.tool.format);
+          if(dependencies.length>1||dependencyBytes>100000||utf8Bytes(JSON.stringify({...p,value}))>100000){
+            p.artifactSources=dependencies.map(draft=>{
+              const src=byKey.get(draft.key);
+              const childId=src&&inputSchema.parse(JSON.parse(src.input_ref)).childId;
+              if(!childId||!src?.output_ref||src.kind!=="COGNITIVE")throw Error("DRAFT_REQUIRED");
+              return {childId,messageId:src.output_ref,sha256:missionDraftHash(draft.text),bytes:utf8Bytes(draft.text)};
+            });
           }else p.value=value;
         }catch{return finish("PARTIAL",dependencyBytes>100000?"MISSION_CONTEXT_LIMIT":"MISSION_ARTIFACT_DRAFT_INVALID");}
       }

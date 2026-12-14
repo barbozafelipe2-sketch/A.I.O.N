@@ -5,7 +5,7 @@ import type {ObjectiveStep} from "./objective-plan.js";
 
 const key=z.string().regex(/^work_[a-z0-9_]{1,40}$/);
 const ordinary=z.object({key,instruction:z.string().trim().min(1).max(2000),dependsOn:z.array(key)}).strict();
-const chosen=z.object({key,toolId:z.string(),schemaVersion:z.string(),dependsOn:z.array(key)}).strict();
+const chosen=z.object({key,toolId:z.string(),schemaVersion:z.string(),dependsOn:z.array(key),draftParts:z.literal(true).optional()}).strict();
 export const plannerOutput=z.object({steps:z.array(z.union([ordinary,chosen])).min(1),hasMore:z.boolean().default(false)}).strict();
 export type PlanningStep=ObjectiveStep&{instruction:string;tool?:MissionTool};
 
@@ -36,7 +36,20 @@ export function resolvePlanningPage(steps:z.infer<typeof plannerOutput>["steps"]
     const entry=registered.get(step.key);
     if(!dynamic||!entry||step.toolId!==entry.toolId||step.schemaVersion!==entry.schemaVersion)return null;
     const spec=entry.spec;
-    if(spec.kind==="artifact"){
+    if(step.draftParts&&(
+      spec.kind!=="artifact"||(spec.format!=="docx"&&spec.format!=="pdf")||
+      step.dependsOn.length<2||step.dependsOn.length>8||new Set(step.dependsOn).size!==step.dependsOn.length
+    ))return null;
+    if(spec.kind==="artifact"&&step.draftParts){
+      const drafts=step.dependsOn.map((source,i)=>{
+        const draft="draft_"+step.key+"_"+i;
+        out.push({key:draft,kind:"COGNITIVE",dependsOn:[page,source],instruction:
+          artifactDraft(spec)+" Only write section "+(i+1)+" of "+step.dependsOn.length+
+          " using this section's source. Do not summarize other sections, add a document-wide introduction or conclusion, or repeat the document title."});
+        return draft;
+      });
+      out.push({key:step.key,kind:"TOOL",dependsOn:drafts,instruction:"Render the authorized document sections in their declared order",tool:spec});
+    }else if(spec.kind==="artifact"){
       const draft="draft_"+step.key;
       out.push({key:draft,kind:"COGNITIVE",dependsOn:deps,instruction:artifactDraft(spec)});
       out.push({key:step.key,kind:"TOOL",dependsOn:[draft],instruction:"Render authorized private artifact",tool:spec});
