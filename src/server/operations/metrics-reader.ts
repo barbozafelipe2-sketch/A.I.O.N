@@ -1,0 +1,101 @@
+import type { AuthPool } from "../auth/identity.js";
+import { summarizeMissionMetrics } from "./mission-metrics.js";
+
+/**
+ * Postgres reader for the mission metrics projection (Fase 09). Until
+ * this module existed, `summarizeMissionMetrics` was an offline
+ * projection with no hosted reader: the operations endpoints had no
+ * durable-pool source. This reader selects, for one owner, the missions
+ * that reached a terminal state inside the window and ALL of their
+ * attempts (the projection requires complete attempt sets per mission).
+ *
+ * Honest gaps, by construction:
+ * - Token usage has no persisted per-attempt source in the schema, so
+ *   input/output tokens are reported as null (unknown) — never zero.
+ * - Confirmed cost comes from `cost_ledger` CHARGE rows per attempt; an
+ *   attempt without a CHARGE row has unknown cost (null), and an
+ *   UNCERTAIN attempt's cost is null by the projection's own contract.
+ * - `attemptCoverageComplete` is true exactly when the mission has at
+ *   least one terminal attempt and no attempt still open; a mission
+ *   with none (or with any in flight) reports unknown totals instead
+ *   of a fabricated zero or a partial sum.
+ * - Mission start/completion are the task's created/updated timestamps;
+ *   PARTIAL missions are not terminal outcomes of the projection and
+ *   stay out of the cohort.
+ */
+
+type MissionRow = { id: string; created_at: Date | string; updated_at: Date | string; status: string };
+type AttemptRow = { id: string; task_id: string; status: string };
+type ChargeRow = { attempt_id: string; total: string | number };
+
+const ms = (value: Date | string) => (value instanceof Date ? value.getTime() : new Date(value).getTime());
+
+export async function readMissionMetrics(
+  pool: Pick<AuthPool, "query">,
+  user: string,
+  startMs: number,
+  endMs: number,
+) {
+  const { rows: missions } = await pool.query<MissionRow>(
+    `SELECT id, created_at, updated_at, status FROM tasks
+      WHERE user_id = $1 AND kind = 'MISSION'
+        AND status IN ('COMPLETED', 'FAILED', 'CANCELLED')
+        AND updated_at >= to_timestamp($2::double precision / 1000)
+        AND updated_at < to_timestamp($3::double precision / 1000)
+      ORDER BY updated_at, id`,
+    [user, startMs, endMs],
+  );
+  if (missions.length === 0) {
+    return summarizeMissionMetrics({ startMs, endMs, missions: [], attempts: [] });
+  }
+  const missionIds = missions.map((m) => m.id);
+  const { rows: attempts } = await pool.query<AttemptRow>(
+    `SELECT a.id, o.task_id, a.status FROM operation_attempts a
+       JOIN operations o ON o.id = a.operation_id AND o.user_id = a.user_id
+      WHERE a.user_id = $1 AND o.task_id = ANY($2::uuid[])
+      ORDER BY a.id`,
+    [user, missionIds],
+  );
+  const attemptIds = attempts.map((a) => a.id);
+  const charges = new Map<string, number>();
+  if (attemptIds.length > 0) {
+    const { rows: chargeRows } = await pool.query<ChargeRow>(
+      `SELECT attempt_id, COALESCE(SUM(amount_microusd), 0) AS total FROM cost_ledger
+        WHERE user_id = $1 AND attempt_id = ANY($2::uuid[]) AND entry_type = 'CHARGE'
+        GROUP BY attempt_id`,
+      [user, attemptIds],
+    );
+    for (const row of chargeRows) charges.set(row.attempt_id, Number(row.total));
+  }
+  // Only terminal attempt states are outcomes of the projection; a
+  // mission with any attempt still RESERVED/DISPATCHING/NOT_EXECUTED has
+  // incomplete coverage and must report unknown totals, not partial sums.
+  const terminal = attempts.filter((a) => ["CONFIRMED", "FAILED", "UNCERTAIN"].includes(a.status));
+  const terminalByMission = new Map<string, number>();
+  for (const a of terminal) terminalByMission.set(a.task_id, (terminalByMission.get(a.task_id) ?? 0) + 1);
+  const openByMission = new Map<string, number>();
+  for (const a of attempts) {
+    if (!["CONFIRMED", "FAILED", "UNCERTAIN"].includes(a.status)) {
+      openByMission.set(a.task_id, (openByMission.get(a.task_id) ?? 0) + 1);
+    }
+  }
+  return summarizeMissionMetrics({
+    startMs,
+    endMs,
+    missions: missions.map((m) => ({
+      missionId: m.id,
+      startedAtMs: ms(m.created_at),
+      completedAtMs: ms(m.updated_at),
+      outcome: m.status as "COMPLETED" | "FAILED" | "CANCELLED",
+      attemptCoverageComplete: (terminalByMission.get(m.id) ?? 0) > 0 && (openByMission.get(m.id) ?? 0) === 0,
+    })),
+    attempts: terminal.map((a) => ({
+      attemptId: a.id,
+      missionId: a.task_id,
+      outcome: a.status as "CONFIRMED" | "FAILED" | "UNCERTAIN",
+      confirmedMicrousd: a.status === "UNCERTAIN" ? null : charges.get(a.id) ?? null,
+      inputTokens: null,
+      outputTokens: null,
+    })),
+  });
+}

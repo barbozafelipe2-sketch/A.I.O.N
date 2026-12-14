@@ -1,3 +1,4 @@
+import {GOOGLE_ISSUER} from "../../src/server/auth/oidc.js";
 import {sharedCoreDispatchEnabled} from "../../src/server/queue/core-dispatch.js";
 import {runMaintenanceLanes,type MaintenanceLane} from "../../src/server/queue/maintenance-lanes.js";
 import {deliverDailyBriefing} from "../../src/server/operations/daily-briefing-delivery.js";
@@ -81,6 +82,24 @@ export default async function routineSweep(){
       const {configuredWebPush,sweepWebPush}=await import("../../src/server/notifications/web-push.js");
       const push=configuredWebPush();
       if(push)await sweepWebPush(authPool,ownerSub,push);
+    }
+  });
+  if(process.env.AION_OPS_ALERTS_ENABLED==="1")lanes.push({
+    id:"OPS_ALERTS",run:async()=>{
+      const {deliverOwnerAlerts}=await import("../../src/server/operations/ops-alerts.js");
+      const {rows:[owner]}=await authPool.query<{id:string}>(
+        "SELECT id FROM users WHERE google_issuer=$1 AND google_sub=$2 AND status='ACTIVE'",
+        [GOOGLE_ISSUER,ownerSub]);
+      if(owner)await deliverOwnerAlerts(authPool,owner.id,process.env,now);
+    }
+  });
+  if(process.env.AION_BACKUP_SNAPSHOT_ENABLED==="1")lanes.push({
+    id:"BACKUP_SNAPSHOT",run:async()=>{
+      const {composeHostedBackup,runBackupAutomation}=await import("../../src/server/operations/backup-automation.js");
+      const outcome=await runBackupAutomation(composeHostedBackup(authPool),{
+        nowMs:now,purgeEnabled:process.env.AION_BACKUP_RETENTION_PURGE_ENABLED==="1"});
+      if(outcome.ran&&outcome.backup&&!outcome.backup.stored)
+        throw Error("BACKUP_SNAPSHOT_PROBLEMS:"+outcome.backup.problems.map(p=>p.type).join(","));
     }
   });
   await runMaintenanceLanes(lanes,now);
