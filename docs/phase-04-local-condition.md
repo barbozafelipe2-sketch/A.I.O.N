@@ -49,3 +49,21 @@ owner candidates and processes up to four existing local condition worker claims
 It does not register or enable a routine, add a public endpoint or allow externally
 supplied evidence. A genuine authoring and approval flow for CONDITION, deployed
 closed-app acceptance and retention/reconciliation policy remain separate.
+
+## Opt-in local authoring
+
+The shared authoring handler can be instantiated internally with localConditions: true.
+The mounted Netlify default never does so. The create/edit body uses the existing
+clientRequestId, name, confirmScope and (for edit) expectedVersion, plus exactly
+spec: {kind: "CONDITION", sourceRoutineId: "<UUID>", threshold: <1–100000>}.
+Source must be another same-owner, non-project, no-cost history-count routine.
+No input supplies privileges, objective, evidence, operator, cost or execution settings.
+The server compiles and hashes a fixed read-only spec.
+
+Approval uses the same owner session, CSRF, recent reauthentication, revision ID,
+spec hash, expected version, expiry, and idempotency checks as ordinary routines.
+The source is checked again at approval. Approval does not enable the routine; the
+normal owner revoke path remains usable. Edits produce a new unapproved revision.
+Activation is separate: the existing enable endpoint only supports calendar
+routines. No condition UI, production activation, or hosted scheduler linkage is
+introduced here.

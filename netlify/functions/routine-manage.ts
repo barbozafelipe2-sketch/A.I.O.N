@@ -4,7 +4,7 @@ import {hasRecentReauth,verifyCsrfToken} from "../../src/server/auth/session.js"
 import {fail,newRequestId,ok,requireSession,safeHandler} from "../../src/server/http/handler.js";
 import {manageRoutine,RoutineInputError} from "../../src/server/routines/manage.js";
 
-export default safeHandler("/api/v1/routines",async req=>{
+export const routineAuthoringHandler=(options:{localConditions?:true}={})=>safeHandler("/api/v1/routines",async req=>{
   const requestId=newRequestId();
   const deny=(status:number,code:string)=>fail(status,code,"Routine request rejected",status>=500,requestId);
   const match=/^\/api\/v1\/routines(?:\/([^/]+)(\/approve)?)?$/.exec(new URL(req.url).pathname);
@@ -31,7 +31,8 @@ export default safeHandler("/api/v1/routines",async req=>{
       FROM routines r JOIN routine_versions v ON v.user_id=r.user_id AND v.routine_id=r.id AND v.version_no=r.schedule_version
       LEFT JOIN approvals a ON a.user_id=r.user_id AND a.id=v.approval_ref
       WHERE r.user_id=$1 AND ($2::uuid IS NULL OR r.id=$2) AND r.project_id IS NULL AND r.budget_microusd=0
-      ORDER BY r.updated_at DESC,r.id LIMIT 100`,[principal.userId,id]);
+        AND ($3 OR r.spec->>'kind' IS DISTINCT FROM 'CONDITION')
+      ORDER BY r.updated_at DESC,r.id LIMIT 100`,[principal.userId,id,options.localConditions===true]);
     if(id && !rows.length) return deny(404,"NOT_FOUND");
     return ok(id?rows[0]:{items:rows,workerEnabled:process.env.AION_ROUTINE_SWEEP_ENABLED==="1" &&
       process.env.AION_ROUTINE_WORKER_ENABLED==="1"},requestId);
@@ -39,11 +40,13 @@ export default safeHandler("/api/v1/routines",async req=>{
   if(!verifyCsrfToken(rt.config.sessionSecret,session.id,req.headers.get("x-csrf-token"))) return deny(403,"CSRF_INVALID");
   if(action==="approve" && !hasRecentReauth(session,Date.now())) return deny(403,"REAUTH_REQUIRED");
   try{
-    const result=await manageRoutine(rt.authPool,principal.userId,id,action,await req.json().catch(()=>null));
+    const result=await manageRoutine(rt.authPool,principal.userId,id,action,await req.json().catch(()=>null),options);
     return result?ok(result,requestId):deny(409,"ROUTINE_CONFLICT");
   }catch(e){
     if(e instanceof RoutineInputError) return deny(400,"INVALID_ROUTINE");
     throw e;
   }
 });
+// The routed handler never opts into private condition authoring.
+export default routineAuthoringHandler();
 export const config:Config={path:["/api/v1/routines","/api/v1/routines/:id","/api/v1/routines/:id/approve"]};

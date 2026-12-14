@@ -1,7 +1,8 @@
 import {historyOperation,historyObjective,historyCriterion} from "./history-contract.js";
 import {randomUUID} from "node:crypto";
 import {z} from "zod";
-import type {AuthPool} from "../auth/identity.js";
+import {conditionCriterion,conditionIntent,conditionObjective} from "./claim-local-condition.js";
+import type {AuthClient,AuthPool} from "../auth/identity.js";
 import {civil,firstCivil} from "./civil-window.js";
 import {nextUtcRoutineOccurrence,utcRoutineProjection} from "./schedule-calculator.js";
 
@@ -28,11 +29,31 @@ export const commands={
     expiresAt:z.string().datetime({precision:3})}).strict(),
 };
 type Action=keyof typeof commands;
+const conditionDraft={
+  ...common,name:draft.name,confirmScope:z.literal(true),
+  spec:z.object({kind:z.literal("CONDITION"),sourceRoutineId:z.string().uuid().toLowerCase(),
+    threshold:z.number().int().min(1).max(100_000)}).strict(),
+};
+const conditionCommands={create:z.object(conditionDraft).strict(),
+  edit:z.object({...conditionDraft,expectedVersion:version}).strict()};
+
+async function lockConditionSource(db:AuthClient,owner:string,routine:string,source:string){
+  if(routine===source) return false;
+  const {rows}=await db.query(`SELECT s.id FROM routines s
+    WHERE s.user_id=$1 AND s.id=$2 AND s.project_id IS NULL AND s.budget_microusd=0
+      AND s.spec->>'operation'=$3 AND s.spec->>'objective'=$4
+      AND s.spec->'acceptanceCriteria'=$5::jsonb AND s.spec->'scope'=s.scope
+      AND s.scope='{"read":true}'::jsonb AND s.spec->>'kind' IN ('ONCE','INTERVAL','DAILY','WEEKLY','MONTHLY')
+    FOR SHARE`,[owner,source,historyOperation,historyObjective,JSON.stringify([historyCriterion])]);
+  return rows.length===1;
+}
 type Receipt={id:string;version:number;revisionId:string;specHash:string};
 export class RoutineInputError extends Error {}
 
-export async function manageRoutine(pool:AuthPool,owner:string,id:string|null,action:Action,input:unknown){
-  const parsed=commands[action].safeParse(input);
+export async function manageRoutine(pool:AuthPool,owner:string,id:string|null,action:Action,input:unknown,options:{localConditions?:true}={}){
+  const standard=commands[action].safeParse(input);
+  const parsed=standard.success || action==="approve" || options.localConditions!==true
+    ? standard : conditionCommands[action].safeParse(input);
   if(!parsed.success || (action==="create")!==(id===null)) throw new RoutineInputError();
   const data=parsed.data;
   const db=await pool.connect();
@@ -57,15 +78,22 @@ export async function manageRoutine(pool:AuthPool,owner:string,id:string|null,ac
     const routine=id??randomUUID();
     let receipt:Receipt;
     if("revisionId" in data){
-      const {rows:[current]}=await db.query<{id:string}>(`SELECT v.id FROM routines r
+      const {rows:[current]}=await db.query<{id:string;spec:unknown;is_condition:boolean}>(`SELECT v.id,v.spec,v.spec->>'kind'='CONDITION' AS is_condition FROM routines r
         JOIN routine_versions v ON v.routine_id=r.id AND v.user_id=r.user_id AND v.version_no=r.schedule_version
         WHERE r.user_id=$1 AND r.id=$2 AND r.version=$3 AND v.id=$4 AND v.spec_hash=$5
         AND v.spec_hash=encode(sha256(convert_to(v.spec::text,'UTF8')),'hex')
         AND r.spec=v.spec AND v.scope_snapshot=r.scope AND r.scope='{"read":true}'::jsonb
-        AND r.project_id IS NULL AND r.budget_microusd=0 AND NOT r.enabled AND r.next_due_at IS NOT NULL
+        AND r.project_id IS NULL AND r.budget_microusd=0 AND NOT r.enabled
+        AND ((r.spec->>'kind' IS DISTINCT FROM 'CONDITION' AND r.next_due_at IS NOT NULL)
+          OR ($7 AND r.spec->>'kind'='CONDITION' AND r.next_due_at IS NULL))
         AND v.approval_ref IS NULL AND $6::timestamptz>clock_timestamp()
-        FOR UPDATE OF r,v`,[owner,routine,data.expectedVersion,data.revisionId,data.specHash,data.expiresAt]);
+        FOR UPDATE OF r,v`,[owner,routine,data.expectedVersion,data.revisionId,data.specHash,data.expiresAt,options.localConditions===true]);
       if(!current) return await conflict();
+      if(current.is_condition){
+        const spec=conditionIntent.safeParse(current.spec);
+        if(!spec.success || !await lockConditionSource(db,owner,routine,spec.data.condition.routineId))
+          return await conflict();
+      }
       const task=randomUUID(),approval=randomUUID();
       await db.query(`INSERT INTO tasks(id,user_id,kind,title,objective,acceptance,status)
         VALUES($1,$2,'ROUTINE_APPROVAL','Routine approval','Record owner consent','["Confirmed"]','COMPLETED')`,[task,owner]);
@@ -77,22 +105,34 @@ export async function manageRoutine(pool:AuthPool,owner:string,id:string|null,ac
       await db.query("UPDATE routines SET version=version+1,updated_at=clock_timestamp() WHERE id=$1",[routine]);
       receipt={id:routine,version:data.expectedVersion+1,revisionId:current.id,specHash:data.specHash};
     }else{
-      const {schedule,...details}=data.spec;
-      let first;
-      try{
-        first=schedule.kind==="ONCE" || schedule.kind==="INTERVAL"
-          ? nextUtcRoutineOccurrence(schedule,new Date(account.now.getTime()-1).toISOString())
-          : firstCivil(schedule,account.now);
-      }catch{throw new RoutineInputError();}
-      if(!first) throw new RoutineInputError();
-      const spec={...schedule,...details,enabled:true,budgetMicrousd:0};
-      const values=[routine,owner,data.name,spec,schedule.timezone,first.scheduledFor,
-        details.latePolicy,details.maxLatenessSeconds,details.scope];
+      let values:unknown[];
+      const local="sourceRoutineId" in data.spec;
+      if("sourceRoutineId" in data.spec){
+        if(!await lockConditionSource(db,owner,routine,data.spec.sourceRoutineId)) return await conflict();
+        const spec=conditionIntent.parse({kind:"CONDITION",enabled:true,budgetMicrousd:0,
+          scope:{read:true},objective:conditionObjective,acceptanceCriteria:[conditionCriterion],
+          condition:{source:"VERIFIED_SCHEDULED_COMPLETION_COUNT",routineId:data.spec.sourceRoutineId,
+            operator:"GTE",threshold:data.spec.threshold}});
+        values=[routine,owner,data.name,spec,"UTC",null,"SKIP",0,spec.scope];
+      }else{
+        const {schedule,...details}=data.spec;
+        let first;
+        try{
+          first=schedule.kind==="ONCE" || schedule.kind==="INTERVAL"
+            ? nextUtcRoutineOccurrence(schedule,new Date(account.now.getTime()-1).toISOString())
+            : firstCivil(schedule,account.now);
+        }catch{throw new RoutineInputError();}
+        if(!first) throw new RoutineInputError();
+        const spec={...schedule,...details,enabled:true,budgetMicrousd:0};
+        values=[routine,owner,data.name,spec,schedule.timezone,first.scheduledFor,
+          details.latePolicy,details.maxLatenessSeconds,details.scope];
+      }
       const saved="expectedVersion" in data
         ? await db.query(`UPDATE routines SET name=$3,spec=$4,timezone=$5,next_due_at=$6,late_policy=$7,
           max_lateness_seconds=$8,scope=$9,enabled=false,schedule_version=schedule_version+1,
           version=version+1,updated_at=clock_timestamp() WHERE id=$1 AND user_id=$2 AND version=$10
-          AND project_id IS NULL AND budget_microusd=0 RETURNING id`,[...values,data.expectedVersion])
+          AND project_id IS NULL AND budget_microusd=0
+          AND (routines.spec->>'kind' IS NOT DISTINCT FROM 'CONDITION')=$11 RETURNING id`,[...values,data.expectedVersion,local])
         : await db.query(`INSERT INTO routines(id,user_id,name,spec,timezone,next_due_at,late_policy,
           max_lateness_seconds,scope,budget_microusd,enabled) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,0,false) RETURNING id`,values);
       if(!saved.rows.length) return await conflict();
