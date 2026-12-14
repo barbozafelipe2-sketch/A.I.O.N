@@ -1,6 +1,6 @@
 import { createCipheriv, createDecipheriv, createHmac, randomBytes } from "node:crypto";
 import { sha256Hex, safeEqual, type AuthFlowRecord, type AuthFlowStore } from "./oidc.js";
-import type { SessionRecord, SessionStore } from "./session.js";
+import { SESSION_IDLE_TTL_MS, type SessionRecord, type SessionStore } from "./session.js";
 
 /** Driver-neutral parameterized PostgreSQL interface. No implicit production connection. */
 export interface AuthSql {
@@ -124,6 +124,17 @@ export class PostgresSessionStore implements SessionStore {
         revoked_at=COALESCE(revoked_at,$5)
       WHERE id=$1 AND user_id=$2 AND token_hash=$3
     `, [s.id, s.userId, s.tokenHash, date(s.lastSeenAt), optionalDate(s.revokedAt)]);
+  }
+  async touchIfActive(session: SessionRecord, now: number): Promise<boolean> {
+    const {rows}=await this.db.query<{id:string}>(`
+      UPDATE sessions s SET last_seen_at=GREATEST(s.last_seen_at,$4)
+        FROM users u
+       WHERE s.user_id=u.id AND u.status='ACTIVE'
+         AND s.id=$1 AND s.user_id=$2 AND s.token_hash=$3 AND s.revoked_at IS NULL
+         AND s.expires_at>$4 AND s.last_seen_at>$5
+       RETURNING s.id
+    `,[session.id,session.userId,session.tokenHash,date(now),date(now-SESSION_IDLE_TTL_MS)]);
+    return rows.length===1;
   }
   async revokeAllForUser(userId: string, now: number): Promise<void> {
     await this.db.query(`

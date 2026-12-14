@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { PostgresAuthFlowStore, PostgresSessionStore, type AuthSql } from "../../src/server/auth/postgres.js";
 import { sha256Hex, type AuthFlowRecord } from "../../src/server/auth/oidc.js";
-import { createSession, revokeSession, touchSession, validateSession } from "../../src/server/auth/session.js";
+import { createSession, refreshActiveSession, revokeSession, touchSession, validateSession } from "../../src/server/auth/session.js";
 import { issueOwnerSession, lookupOwner, OwnerDenied, type AuthPool } from "../../src/server/auth/identity.js";
 
 const enabled = process.env.AION_AUTH_DB_TEST === "1";
@@ -92,7 +92,10 @@ describe.runIf(enabled)("PostgreSQL authentication across independent instances"
     const stored = await b.getByTokenHash(sha256Hex(first.token));
     expect(stored?.id).toBe(first.session.id);
     expect(JSON.stringify(stored)).not.toContain(first.token);
+    expect(await refreshActiveSession(b,{...first.session,userId:other},now+1)).toBe(false);
+    expect(await refreshActiveSession(b,first.session,now+1)).toBe(true);
     await revokeSession(a,first.session,now+2);
+    expect(await refreshActiveSession(b,first.session,now+3)).toBe(false);
     await touchSession(b,first.session,now+3);
     expect(await validateSession(b,first.token,now+4)).toEqual({ok:false,reason:"revoked"});
     await a.revokeAllForUser(user,now+5);

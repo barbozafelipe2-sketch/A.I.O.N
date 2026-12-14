@@ -33,6 +33,7 @@ export interface SessionStore {
   getByTokenHash(tokenHash: string): Promise<SessionRecord | null>;
   update(session: SessionRecord): Promise<void>;
   revokeAllForUser(userId: string, now: number): Promise<void>;
+  touchIfActive?(session: SessionRecord, now: number): Promise<boolean>;
 }
 
 export class InMemorySessionStore implements SessionStore {
@@ -47,6 +48,13 @@ export class InMemorySessionStore implements SessionStore {
   }
   async update(session: SessionRecord): Promise<void> {
     this.byHash.set(session.tokenHash, { ...session });
+  }
+  async touchIfActive(session: SessionRecord, now: number): Promise<boolean> {
+    const row=this.byHash.get(session.tokenHash);
+    if (!row || row.id!==session.id || row.userId!==session.userId || row.revokedAt!==null ||
+        row.expiresAt<=now || row.lastSeenAt+SESSION_IDLE_TTL_MS<=now) return false;
+    row.lastSeenAt=Math.max(row.lastSeenAt,now);
+    return true;
   }
   async revokeAllForUser(userId: string, now: number): Promise<void> {
     for (const s of this.byHash.values()) {
@@ -83,11 +91,15 @@ export function clearSessionCookie(): string {
 
 export function parseSessionCookie(cookieHeader: string | null | undefined): string | null {
   if (!cookieHeader) return null;
+  let token: string | undefined;
   for (const part of cookieHeader.split(";")) {
     const [name, ...rest] = part.trim().split("=");
-    if (name === SESSION_COOKIE_NAME) return rest.join("=") || null;
+    if (name !== SESSION_COOKIE_NAME) continue;
+    const next=rest.join("=");
+    if (token!==undefined || !next || next.length>256) return null;
+    token=next;
   }
-  return null;
+  return token??null;
 }
 
 export async function createSession(
@@ -150,6 +162,12 @@ export async function touchSession(
   await store.update({ ...session, lastSeenAt: now });
 }
 
+/** Never issue refreshed session metadata on a stale, revoked or foreign row. */
+export async function refreshActiveSession(store: SessionStore, session: SessionRecord, now: number): Promise<boolean> {
+  if (!store.touchIfActive || !Number.isSafeInteger(now)) return false;
+  return store.touchIfActive(session,now);
+}
+
 export async function revokeSession(
   store: SessionStore,
   session: SessionRecord,
@@ -160,7 +178,10 @@ export async function revokeSession(
 
 export function hasRecentReauth(session: SessionRecord, now: number): boolean {
   return (
+    Number.isSafeInteger(now) &&
     session.reauthenticatedAt !== null &&
+    Number.isSafeInteger(session.reauthenticatedAt) &&
+    session.reauthenticatedAt <= now &&
     session.reauthenticatedAt + REAUTH_WINDOW_MS > now
   );
 }
