@@ -1,0 +1,2293 @@
+AION-BLOCOS.txt — Propostas de código por bloco (A.I.O.N) — PONTO 09 DO BACKLOG (Operação)
+====================================================================
+Regras deste arquivo (instrução do Felipe, 2026-12-13):
+- Um bloco por tarefa de implementação do ponto 09, acrescentado ao final.
+- Cada bloco é uma PROPOSTA: nada aqui está na main nem em produção.
+- O Felipe confere o diff, aplica só o bloco aprovado, adapta e testa antes de integrar.
+- Sem segredos, sem dados reais, sem deploy, sem merge na main a partir deste arquivo.
+- Escopo: SOMENTE o ponto 09 (Operação: métricas, alertas e limites proativos;
+  backup e restauração de banco, arquivos e diário de execução).
+  O briefing no chat JÁ TEM código na main e NÃO é refeito aqui.
+  Nenhum bloco toca nos arquivos do T11/T12 (scheduler da Fase 04).
+
+BASE: main @ 2c55588464e7627436768bb4ee4aad18c55c55e9 (a main que o Felipe conferiu)
+
+DIVERGÊNCIA REGISTRADA (transparência):
+- Ao começar, a main já tinha avançado além de 2c55588 (commits da frente
+  da Fase 08: settings e layout). Head da main na criação desta branch:
+  f479b6f4007c85fe893cab161ea5a637aa602b47.
+- A ferramenta de criação de branch do conector GitHub só aceita branch de
+  origem (não aceita SHA), por isso a branch `blocos-fase-09-operacao` foi
+  criada da main atual — a branch antiga `blocos-fase-09` (base 13eaba01,
+  escopo Proatividade) NÃO foi reutilizada nem sobrescrita.
+- TODOS os diffs deste arquivo foram calculados sobre o conteúdo de
+  2c55588. Verificação feita arquivo a arquivo: tudo o que os blocos tocam
+  está byte-idêntico entre 2c55588 e a main atual — src/server/config/env.ts
+  e .env.example (comparação direta) e todo o src/server/operations/
+  (blob SHAs iguais nas duas pontas). Os demais arquivos dos blocos são
+  NOVOS e estão ausentes nas duas (operations/ tinha só os 6 arquivos
+  conhecidos; netlify/functions não tem nenhum operations-*).
+  Ou seja: cada diff aplica limpo tanto sobre 2c55588 quanto sobre a main
+  de hoje, sem conflito com as outras frentes.
+
+O QUE JÁ EXISTIA NA BASE (não refeito — os blocos LIGAM estas peças):
+- src/server/operations/mission-metrics.ts — projeção pura de métricas
+  (summarizeMissionMetrics), com testes; não lia armazenamento nenhum.
+- src/server/operations/proactive-preview.ts — gate puro de UM alerta
+  (reviewProactivePreview); ninguém gerava os candidatos de alerta.
+- src/server/operations/idle-audit.ts — avaliador puro de repouso;
+  continua sem feed de dados (depende da Fase 04 — ver F09OP-005).
+- src/server/operations/restore-review.ts — revisão pura de restauração
+  isolada (reviewIsolatedRestore + restoreManifestSha256); ninguém
+  produzia snapshot nem executava restauração.
+- src/server/operations/daily-briefing*.ts — briefing no chat (tem código).
+- src/server/budget/postgres-snapshot.ts — leitura consistente do ledger.
+
+VALIDAÇÃO COMUM AOS BLOCOS COM CÓDIGO (ambiente local, 2026-12-13):
+- Testes: vitest 4.0.16 sobre árvore espelho (mesmos caminhos relativos do
+  repo, vitest.config.ts do repo): 38/38 testes passando em 9 arquivos —
+  14 contratos pré-existentes (mission-metrics, proactive-preview,
+  restore-review, idle-audit) + 6 unitários pré-existentes de config
+  (tests/unit/config.test.ts contra o env.ts modificado do F09OP-002) +
+  18 novos dos blocos 001–004. Detalhamento por bloco no item 4 de cada um.
+- Typecheck: tsc --strict --noEmit limpo em duas configurações do espelho:
+  (a) módulos novos + testes; (b) a cadeia completa de imports do servidor
+  (handler, runtime, auth, budget, journal, operations), incluindo os 3
+  endpoints novos do F09OP-005 e netlify/functions/budget.ts como controle.
+- Aplicação: os 5 patches aplicam em sequência (git apply --check + apply)
+  sobre a base e reproduzem byte a byte os 13 arquivos testados no espelho.
+- NÃO TESTADO (vale para todos): npm run check / lint / build na árvore
+  completa do repo, Postgres real (os testes usam fakes estruturais da
+  interface SQL), Netlify Blobs real, qualquer prova hospedada, deploy.
+  Teste local/simulado NÃO é prova hospedada nem certificação.
+
+====================================================================
+BLOCO F09OP-001 — Ponto 09 — Coletor de métricas operacionais: ligar a projeção ao journal/ledger
+====================================================================
+
+1) TAREFA + O QUE FALTA HOJE
+----------------------------
+- Tarefa (backlog ponto 09): "ligar métricas" — a projeção
+  summarizeMissionMetrics (mission-metrics.ts) existe e tem testes, mas o
+  próprio cabeçalho dela diz que os insumos "must have been selected from
+  a single authorized owner's journal/ledger" — e ninguém faz essa seleção
+  na base 2c55588. A projeção só era exercitada com fixtures sintéticas.
+- Este bloco é a seleção: consultas SOMENTE de leitura sobre as tabelas do
+  dono (tasks, task_events, operations, operation_attempts, cost_ledger)
+  mapeadas para o insumo exato da projeção, preservando as regras de
+  honestidade dela:
+  * custo confirmado da tentativa = líquido do cost_ledger
+    (CHARGE - REFUND + ADJUSTMENT); sem linhas no ledger, custo é
+    DESCONHECIDO (null), nunca zero;
+  * tentativa UNCERTAIN ou ainda em voo (RESERVED/DISPATCHING/
+    NOT_EXECUTED) marca a cobertura da missão como incompleta — os totais
+    saem "desconhecidos" em vez de subestimados;
+  * conclusão da missão = evento terminal em task_events (fallback:
+    tasks.updated_at); início = tasks.created_at.
+- Sinal de saúde do diário incluído: collectUncertainAttempts conta as
+  tentativas UNCERTAIN (efeito nunca reconciliado) e a idade da mais
+  antiga, a partir das linhas duráveis.
+- Lacuna declarada, não disfarçada: TOKENS não têm fonte persistida nesta
+  base (nenhuma coluna do schema guarda input/output tokens). O coletor
+  emite null nos dois campos — os totais de tokens ficam "desconhecidos"
+  até existir fonte de uso (evidência das Fases 02/05, fora deste ponto).
+
+2) SHA DE BASE + ARQUIVOS AFETADOS + DEPENDÊNCIAS
+-------------------------------------------------
+- SHA de base: 2c55588464e7627436768bb4ee4aad18c55c55e9
+- Arquivos NOVOS (nenhum arquivo existente é alterado):
+  * src/server/operations/metrics-collection.ts — coletor + sinal de incerteza
+  * tests/contracts/metrics-collection.test.ts  — testes com SQL falso estrutural
+- Dependências:
+  * mission-metrics.ts (projeção existente, sem alteração) — o coletor
+    alimenta summarizeMissionMetrics; collectMissionMetrics já devolve o
+    resumo pronto.
+  * Interface OpsSql estrutural (query<T>): satisfeita por AuthPool/
+    AuthClient (src/server/auth/postgres.ts, identity.ts) sem importar
+    internals de auth.
+  * Tabelas de Fases 01/02/04 — somente leitura; nenhuma escrita, nenhuma
+    reserva, nenhum dispatch.
+  * Fora dos arquivos do T11/T12. NENHUMA dependência nova de pacote
+    (zod já presente).
+
+3) CÓDIGO (git diff — aplicar só este bloco)
+--------------------------------------------
+diff --git a/src/server/operations/metrics-collection.ts b/src/server/operations/metrics-collection.ts
+new file mode 100644
+index 0000000..f7b7555
+--- /dev/null
++++ b/src/server/operations/metrics-collection.ts
+@@ -0,0 +1,186 @@
++import { z } from "zod";
++import { summarizeMissionMetrics } from "./mission-metrics.js";
++
++/**
++ * Operational metrics collection (Blueprint 1.0, Fase 09 — Operação).
++ *
++ * `summarizeMissionMetrics` is a pure projection: it reads no storage and
++ * trusts that its inputs were "selected from a single authorized owner's
++ * journal/ledger". This module is that selection. It performs read-only
++ * queries over the owner's tasks / operation attempts / cost ledger and
++ * maps them onto the projection input, preserving its honesty rules:
++ *
++ * - A mission is a task of kind MISSION in a terminal state; its completion
++ *   instant is the terminal `task_events` entry (falling back to
++ *   `tasks.updated_at`), its start is `tasks.created_at`.
++ * - An attempt's confirmed cost is the net of its cost_ledger rows
++ *   (CHARGE - REFUND + ADJUSTMENT). No ledger rows means the cost is
++ *   UNKNOWN (null), never zero.
++ * - An UNCERTAIN attempt, or one still in flight (RESERVED / DISPATCHING /
++ *   NOT_EXECUTED), makes the mission's attempt coverage incomplete, so the
++ *   projection reports totals as unknown instead of understated.
++ * - Token usage is NOT persisted anywhere at this base (no column stores
++ *   input/output tokens), so token fields are always null here. Reporting
++ *   them as zero would be fabrication; they stay unknown until a usage
++ *   source exists (Fase 02/05 evidence, not this module).
++ *
++ * The SQL surface is structural: AuthPool/AuthClient satisfy it. All
++ * queries are SELECTs bound to one owner id; nothing is written, reserved
++ * or dispatched.
++ */
++
++export interface OpsSql {
++  query<T>(statement: string, params?: unknown[]): Promise<{ rows: T[] }>;
++}
++
++const windowInput = z.object({
++  startMs: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
++  endMs: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
++}).strict().refine(x => x.startMs < x.endMs);
++
++const missionRow = z.object({
++  mission_id: z.string().min(1),
++  started_ms: z.union([z.number(), z.string()]),
++  completed_ms: z.union([z.number(), z.string()]),
++  outcome: z.enum(["COMPLETED", "FAILED", "CANCELLED"]),
++}).strict();
++
++const attemptRow = z.object({
++  attempt_id: z.string().min(1),
++  mission_id: z.string().min(1),
++  status: z.enum(["RESERVED", "DISPATCHING", "CONFIRMED", "NOT_EXECUTED", "UNCERTAIN", "FAILED"]),
++  net_microusd: z.union([z.number(), z.string()]),
++  ledger_rows: z.union([z.number(), z.string()]),
++}).strict();
++
++function epochMs(value: number | string): number {
++  const n = typeof value === "string" ? Number(value) : value;
++  if (!Number.isSafeInteger(n) || n < 0) throw Error("METRIC_ROW_INVALID");
++  return n;
++}
++
++const FINAL_ATTEMPT = new Set(["CONFIRMED", "FAILED", "UNCERTAIN"]);
++
++/** Builds the exact input of `summarizeMissionMetrics` from durable rows. */
++export async function buildMissionMetricsInput(
++  sql: OpsSql,
++  ownerId: string,
++  window: { startMs: number; endMs: number },
++) {
++  const w = windowInput.parse(window);
++  const { rows: rawMissions } = await sql.query<unknown>(
++    `SELECT t.id AS mission_id,
++            (EXTRACT(EPOCH FROM t.created_at) * 1000)::bigint AS started_ms,
++            (EXTRACT(EPOCH FROM COALESCE(ev.occurred_at, t.updated_at)) * 1000)::bigint AS completed_ms,
++            t.status AS outcome
++       FROM tasks t
++       LEFT JOIN LATERAL (
++         SELECT e.created_at AS occurred_at
++           FROM task_events e
++          WHERE e.user_id = t.user_id AND e.task_id = t.id
++            AND e.to_status IN ('COMPLETED', 'FAILED', 'CANCELLED')
++          ORDER BY e.event_seq DESC
++          LIMIT 1
++       ) ev ON true
++      WHERE t.user_id = $1 AND t.kind = 'MISSION'
++        AND t.status IN ('COMPLETED', 'FAILED', 'CANCELLED')
++        AND COALESCE(ev.occurred_at, t.updated_at) >= to_timestamp($2 / 1000.0)
++        AND COALESCE(ev.occurred_at, t.updated_at) < to_timestamp($3 / 1000.0)
++      ORDER BY t.id`,
++    [ownerId, w.startMs, w.endMs],
++  );
++  const missions = rawMissions.map(row => missionRow.parse(row));
++  if (missions.length > 5000) throw Error("METRIC_WINDOW_TOO_LARGE");
++  if (missions.length === 0) {
++    return { startMs: w.startMs, endMs: w.endMs, missions: [], attempts: [] };
++  }
++  const missionIds = missions.map(m => m.mission_id);
++  const { rows: rawAttempts } = await sql.query<unknown>(
++    `SELECT a.id AS attempt_id, o.task_id AS mission_id, a.status AS status,
++            COALESCE(SUM(CASE c.entry_type
++                           WHEN 'CHARGE' THEN c.amount_microusd
++                           WHEN 'REFUND' THEN -c.amount_microusd
++                           ELSE c.amount_microusd END), 0)::text AS net_microusd,
++            COUNT(c.id)::text AS ledger_rows
++       FROM operation_attempts a
++       JOIN operations o ON o.user_id = a.user_id AND o.id = a.operation_id
++       LEFT JOIN cost_ledger c ON c.user_id = a.user_id AND c.attempt_id = a.id
++      WHERE a.user_id = $1 AND o.task_id = ANY($2::uuid[])
++      GROUP BY a.id, o.task_id, a.status
++      ORDER BY a.id`,
++    [ownerId, missionIds],
++  );
++  const attempts = rawAttempts.map(row => attemptRow.parse(row));
++  if (attempts.length > 20000) throw Error("METRIC_WINDOW_TOO_LARGE");
++
++  const incomplete = new Set<string>();
++  const projected = [];
++  for (const a of attempts) {
++    if (!FINAL_ATTEMPT.has(a.status)) {
++      incomplete.add(a.mission_id);
++      continue;
++    }
++    if (a.status === "UNCERTAIN") incomplete.add(a.mission_id);
++    const ledgerRows = epochMs(a.ledger_rows);
++    const net = Number(a.net_microusd);
++    if (!Number.isSafeInteger(net) || net < 0) throw Error("METRIC_ROW_INVALID");
++    projected.push({
++      attemptId: a.attempt_id,
++      missionId: a.mission_id,
++      outcome: a.status as "CONFIRMED" | "FAILED" | "UNCERTAIN",
++      confirmedMicrousd:
++        a.status === "UNCERTAIN" ? null : ledgerRows > 0 ? net : null,
++      inputTokens: null,
++      outputTokens: null,
++    });
++  }
++  return {
++    startMs: w.startMs,
++    endMs: w.endMs,
++    missions: missions.map(m => ({
++      missionId: m.mission_id,
++      startedAtMs: epochMs(m.started_ms),
++      completedAtMs: epochMs(m.completed_ms),
++      outcome: m.outcome,
++      attemptCoverageComplete: !incomplete.has(m.mission_id),
++    })),
++    attempts: projected,
++  };
++}
++
++/** Collects and summarizes one owner's operational mission metrics. */
++export async function collectMissionMetrics(
++  sql: OpsSql,
++  ownerId: string,
++  window: { startMs: number; endMs: number },
++) {
++  return summarizeMissionMetrics(await buildMissionMetricsInput(sql, ownerId, window));
++}
++
++const uncertainRow = z.object({
++  uncertain_count: z.union([z.number(), z.string()]),
++  oldest_uncertain_ms: z.union([z.number(), z.string()]).nullable(),
++}).strict();
++
++/** Journal-health signal from durable rows: operation attempts still
++ * UNCERTAIN (an effect whose outcome was never reconciled). Age is measured
++ * from the attempt's creation; an absent row set reports zeroes, never a
++ * fabricated age. */
++export async function collectUncertainAttempts(sql: OpsSql, ownerId: string, nowMs: number) {
++  const { rows } = await sql.query<unknown>(
++    `SELECT COUNT(*)::text AS uncertain_count,
++            (EXTRACT(EPOCH FROM MIN(a.created_at)) * 1000)::bigint AS oldest_uncertain_ms
++       FROM operation_attempts a
++      WHERE a.user_id = $1 AND a.status = 'UNCERTAIN'`,
++    [ownerId],
++  );
++  const row = uncertainRow.parse(rows[0] ?? { uncertain_count: 0, oldest_uncertain_ms: null });
++  const count = epochMs(row.uncertain_count);
++  return {
++    uncertainCount: count,
++    oldestUncertainAgeMs:
++      count === 0 || row.oldest_uncertain_ms === null
++        ? null
++        : Math.max(0, nowMs - epochMs(row.oldest_uncertain_ms)),
++  };
++}
+diff --git a/tests/contracts/metrics-collection.test.ts b/tests/contracts/metrics-collection.test.ts
+new file mode 100644
+index 0000000..96b4c77
+--- /dev/null
++++ b/tests/contracts/metrics-collection.test.ts
+@@ -0,0 +1,103 @@
++import { describe, expect, it } from "vitest";
++import {
++  buildMissionMetricsInput,
++  collectMissionMetrics,
++  collectUncertainAttempts,
++  type OpsSql,
++} from "../../src/server/operations/metrics-collection.js";
++
++/** Fake read-only SQL: routes by statement shape, records every call. */
++function fakeSql(responses: { missions?: unknown[]; attempts?: unknown[]; uncertain?: unknown[] }) {
++  const calls: { statement: string; params?: unknown[] }[] = [];
++  const sql: OpsSql = {
++    async query<T>(statement: string, params?: unknown[]) {
++      calls.push({ statement, params });
++      if (statement.includes("FROM tasks")) return { rows: (responses.missions ?? []) as T[] };
++      if (statement.includes("operation_attempts") && statement.includes("cost_ledger")) {
++        return { rows: (responses.attempts ?? []) as T[] };
++      }
++      if (statement.includes("operation_attempts")) return { rows: (responses.uncertain ?? []) as T[] };
++      throw Error("unexpected statement: " + statement.slice(0, 60));
++    },
++  };
++  return { sql, calls };
++}
++
++const mission = {
++  mission_id: "11111111-1111-1111-1111-111111111111",
++  started_ms: "900",
++  completed_ms: "1500",
++  outcome: "COMPLETED",
++};
++
++describe("Phase 09 metrics collection (journal/ledger -> projection)", () => {
++  it("maps durable rows onto the projection with net ledger cost", async () => {
++    const { sql } = fakeSql({
++      missions: [mission],
++      attempts: [
++        { attempt_id: "a-1", mission_id: mission.mission_id, status: "CONFIRMED", net_microusd: "1200", ledger_rows: "1" },
++        { attempt_id: "a-2", mission_id: mission.mission_id, status: "FAILED", net_microusd: "200", ledger_rows: "2" },
++      ],
++    });
++    const input = await buildMissionMetricsInput(sql, "owner-1", { startMs: 1000, endMs: 2000 });
++    expect(input.missions).toEqual([{
++      missionId: mission.mission_id, startedAtMs: 900, completedAtMs: 1500,
++      outcome: "COMPLETED", attemptCoverageComplete: true,
++    }]);
++    expect(input.attempts).toEqual([
++      { attemptId: "a-1", missionId: mission.mission_id, outcome: "CONFIRMED", confirmedMicrousd: 1200, inputTokens: null, outputTokens: null },
++      { attemptId: "a-2", missionId: mission.mission_id, outcome: "FAILED", confirmedMicrousd: 200, inputTokens: null, outputTokens: null },
++    ]);
++    const summary = await collectMissionMetrics(sql, "owner-1", { startMs: 1000, endMs: 2000 });
++    expect(summary.confirmedCostMicrousd).toEqual({ total: 1400, missingMissions: 0 });
++    // Tokens are not persisted at this base: totals stay unknown, never zero.
++    expect(summary.inputTokens).toEqual({ total: null, missingMissions: 1 });
++  });
++
++  it("marks coverage incomplete for uncertain or in-flight attempts and never prices uncertainty", async () => {
++    const { sql } = fakeSql({
++      missions: [mission],
++      attempts: [
++        { attempt_id: "a-1", mission_id: mission.mission_id, status: "UNCERTAIN", net_microusd: "0", ledger_rows: "0" },
++        { attempt_id: "a-2", mission_id: mission.mission_id, status: "DISPATCHING", net_microusd: "0", ledger_rows: "0" },
++      ],
++    });
++    const input = await buildMissionMetricsInput(sql, "owner-1", { startMs: 1000, endMs: 2000 });
++    expect(input.missions[0]?.attemptCoverageComplete).toBe(false);
++    expect(input.attempts).toEqual([
++      { attemptId: "a-1", missionId: mission.mission_id, outcome: "UNCERTAIN", confirmedMicrousd: null, inputTokens: null, outputTokens: null },
++    ]);
++    const summary = await collectMissionMetrics(sql, "owner-1", { startMs: 1000, endMs: 2000 });
++    expect(summary.confirmedCostMicrousd.total).toBeNull();
++    expect(summary.attempts.uncertain).toBe(1);
++  });
++
++  it("treats a confirmed attempt without ledger rows as unknown cost, not zero", async () => {
++    const { sql } = fakeSql({
++      missions: [mission],
++      attempts: [
++        { attempt_id: "a-1", mission_id: mission.mission_id, status: "CONFIRMED", net_microusd: "0", ledger_rows: "0" },
++      ],
++    });
++    const input = await buildMissionMetricsInput(sql, "owner-1", { startMs: 1000, endMs: 2000 });
++    expect(input.attempts[0]?.confirmedMicrousd).toBeNull();
++  });
++
++  it("returns an empty projection input when no mission completed in the window", async () => {
++    const { sql, calls } = fakeSql({ missions: [] });
++    const input = await buildMissionMetricsInput(sql, "owner-1", { startMs: 1000, endMs: 2000 });
++    expect(input).toEqual({ startMs: 1000, endMs: 2000, missions: [], attempts: [] });
++    expect(calls).toHaveLength(1);
++  });
++
++  it("reports uncertain attempts with an honest age", async () => {
++    const { sql } = fakeSql({ uncertain: [{ uncertain_count: "2", oldest_uncertain_ms: "4000" }] });
++    await expect(collectUncertainAttempts(sql, "owner-1", 10_000)).resolves.toEqual({
++      uncertainCount: 2, oldestUncertainAgeMs: 6000,
++    });
++    const empty = fakeSql({ uncertain: [{ uncertain_count: "0", oldest_uncertain_ms: null }] });
++    await expect(collectUncertainAttempts(empty.sql, "owner-1", 10_000)).resolves.toEqual({
++      uncertainCount: 0, oldestUncertainAgeMs: null,
++    });
++  });
++});
+
+4) VALIDAÇÃO
+------------
+- Executado (local, árvore espelho): vitest — 5/5 testes do arquivo novo
+  (mapeamento líquido do ledger; cobertura incompleta por UNCERTAIN/em voo;
+  custo desconhecido sem ledger; janela vazia sem segunda consulta; idade
+  honesta das incertezas) + regressão dos 14 contratos pré-existentes.
+  tsc --strict --noEmit limpo. Patch reaplicado sobre a base reproduz os
+  arquivos testados byte a byte.
+- NÃO TESTADO: as consultas contra Postgres real (o fake é estrutural —
+  a sintaxe SQL foi conferida por leitura contra db/schema.ts, não por
+  execução em banco); prova hospedada; volumes no limite da projeção.
+
+5) RISCOS E REVERSÃO + O QUE DEPENDE DO FELIPE
+----------------------------------------------
+- Risco: janela ampla demais estoura os limites da projeção (5.000
+  missões / 20.000 tentativas) — o coletor falha explicitamente com
+  METRIC_WINDOW_TOO_LARGE em vez de truncar em silêncio.
+- Reversão: apagar os 2 arquivos novos. Nada na base chama este módulo;
+  nenhum comportamento existente muda.
+- Depende do Felipe: nada para o bloco existir como biblioteca. O consumo
+  via HTTP é o BLOCO F09OP-005.
+
+====================================================================
+BLOCO F09OP-002 — Ponto 09 — Regras de alerta e limites proativos operacionais
+====================================================================
+
+1) TAREFA + O QUE FALTA HOJE
+----------------------------
+- Tarefa (backlog ponto 09): "ligar alertas e limites proativos".
+  Na base, reviewProactivePreview (proactive-preview.ts) decide se UM
+  alerta pode ser preparado (grant, quiet hours, relevância mínima,
+  sub-orçamento) — mas nenhuma camada decide QUAIS alertas existem. Sem
+  ela, o gate não tem o que avaliar.
+- Este bloco é essa camada: um avaliador PURO sobre os sinais que a
+  plataforma já produz (resumo de métricas do F09OP-001, snapshot de
+  orçamento do readPostgresBudget, saúde de incertezas, resultado do
+  idle audit quando houver) que emite candidatos com alertKey estável e
+  relevância no formato que o preview consome:
+  * orçamento diário/mensal: WARN em 80% e CRITICAL em 95% de
+    (gasto + reservado) sobre o limite;
+  * tentativas incertas: WARN; CRITICAL se a mais antiga passa de 1h;
+  * custo não resolvido (total null com missões no período): WARN;
+  * taxa de falha de missões >= 25% (mínimo 4 missões): WARN;
+  * latência p95 acima de 10 min: WARN;
+  * idle audit FAIL: CRITICAL; INCONCLUSIVE: INFO;
+  * dispatch desligado: INFO de baixa relevância (é o estado seguro
+    padrão — registrado, sem ruído).
+- Os limites viram CONFIGURAÇÃO (variáveis OPS_* com defaults no
+  env.ts), não constantes espalhadas: ajustar limite não pede código.
+  Nada é gravado, despachado ou enviado por este bloco — registro e
+  dispatch continuam atrás do preview e da admissão durável (Fase 04).
+
+2) SHA DE BASE + ARQUIVOS AFETADOS + DEPENDÊNCIAS
+-------------------------------------------------
+- SHA de base: 2c55588464e7627436768bb4ee4aad18c55c55e9
+- Arquivos NOVOS:
+  * src/server/operations/alert-rules.ts       — avaliador puro + thresholds
+  * tests/contracts/alert-rules.test.ts        — testes do avaliador e da config
+- Arquivos ALTERADOS (só adições, com defaults):
+  * src/server/config/env.ts — 6 variáveis OPS_* opcionais com default +
+    campo `operations` no ServerConfig + guarda fail-closed
+    (OPS_BUDGET_CRITICAL_RATIO < OPS_BUDGET_WARN_RATIO = erro de config).
+  * .env.example — seção nova documentando as variáveis e os defaults.
+- Dependências:
+  * Formatos de saída de summarizeMissionMetrics e readPostgresBudget —
+    apenas LIDOS; nenhum dos dois é alterado. A sub-schema de métricas é
+    intencionalmente não-estrita (a projeção pode ganhar campos sem
+    quebrar os alertas).
+  * opsThresholdsFromConfig lê ServerConfig.operations (sem ciclo:
+    env.ts não importa operations).
+  * Fora dos arquivos do T11/T12. NENHUMA dependência nova de pacote.
+
+3) CÓDIGO (git diff — aplicar só este bloco)
+--------------------------------------------
+diff --git a/.env.example b/.env.example
+index a5dc858..34d8428 100644
+--- a/.env.example
++++ b/.env.example
+@@ -36,3 +36,13 @@ MODEL_IMAGE_ID=
+ BUDGET_DAILY_LIMIT_MICROUSD=5000000
+ BUDGET_MONTHLY_LIMIT_MICROUSD=100000000
+ BUDGET_MISSION_LIMIT_MICROUSD=2000000
++
++# --- Operational alert thresholds (Fase 09; proactive limits) ---------------
++# Ratios are fractions of the budget limit (spent + reserved). The critical
++# ratio must be >= the warn ratio or configuration fails closed.
++OPS_BUDGET_WARN_RATIO=0.8
++OPS_BUDGET_CRITICAL_RATIO=0.95
++OPS_FAILURE_RATE_WARN=0.25
++OPS_FAILURE_MIN_MISSIONS=4
++OPS_P95_LATENCY_WARN_MS=600000
++OPS_UNCERTAIN_AGE_WARN_MS=3600000
+diff --git a/src/server/config/env.ts b/src/server/config/env.ts
+index 02b8b48..f27d3c6 100644
+--- a/src/server/config/env.ts
++++ b/src/server/config/env.ts
+@@ -47,6 +47,12 @@ const envSchema = z.object({
+   BUDGET_DAILY_LIMIT_MICROUSD: z.coerce.number().int().nonnegative().default(5_000_000),
+   BUDGET_MONTHLY_LIMIT_MICROUSD: z.coerce.number().int().nonnegative().default(100_000_000),
+   BUDGET_MISSION_LIMIT_MICROUSD: z.coerce.number().int().nonnegative().default(2_000_000),
++  OPS_BUDGET_WARN_RATIO: z.coerce.number().min(0).max(1).default(0.8),
++  OPS_BUDGET_CRITICAL_RATIO: z.coerce.number().min(0).max(1).default(0.95),
++  OPS_FAILURE_RATE_WARN: z.coerce.number().min(0).max(1).default(0.25),
++  OPS_FAILURE_MIN_MISSIONS: z.coerce.number().int().nonnegative().default(4),
++  OPS_P95_LATENCY_WARN_MS: z.coerce.number().int().nonnegative().default(600_000),
++  OPS_UNCERTAIN_AGE_WARN_MS: z.coerce.number().int().nonnegative().default(3_600_000),
+ });
+ 
+ export type RawEnv = z.infer<typeof envSchema>;
+@@ -68,6 +74,15 @@ export interface ServerConfig {
+     monthlyLimitMicrousd: number;
+     missionLimitMicrousd: number;
+   };
++  /** Fase 09 operational alert thresholds (proactive limits). */
++  operations: {
++    budgetWarnRatio: number;
++    budgetCriticalRatio: number;
++    failureRateWarn: number;
++    failureMinMissions: number;
++    p95LatencyWarnMs: number;
++    uncertainAgeWarnMs: number;
++  };
+   capabilities: CapabilityStatus[];
+ }
+ 
+@@ -133,6 +148,18 @@ export function loadServerConfig(
+   }
+   const env = parsed.data;
+ 
++  // Proactive limits must stay ordered: a critical ratio below the warn
++  // ratio would make the WARN tier unreachable and hide the CRITICAL one.
++  if (env.OPS_BUDGET_CRITICAL_RATIO < env.OPS_BUDGET_WARN_RATIO) {
++    return {
++      ok: false,
++      error: {
++        message: "Configuration error: invalid operational thresholds",
++        issues: ["OPS_BUDGET_CRITICAL_RATIO: must be >= OPS_BUDGET_WARN_RATIO"],
++      },
++    };
++  }
++
+   // Origin discipline: HTTPS is mandatory outside local/test.
+   const origin = new URL(env.APP_ORIGIN);
+   if (
+@@ -206,6 +233,14 @@ export function loadServerConfig(
+       monthlyLimitMicrousd: env.BUDGET_MONTHLY_LIMIT_MICROUSD,
+       missionLimitMicrousd: env.BUDGET_MISSION_LIMIT_MICROUSD,
+     },
++    operations: {
++      budgetWarnRatio: env.OPS_BUDGET_WARN_RATIO,
++      budgetCriticalRatio: env.OPS_BUDGET_CRITICAL_RATIO,
++      failureRateWarn: env.OPS_FAILURE_RATE_WARN,
++      failureMinMissions: env.OPS_FAILURE_MIN_MISSIONS,
++      p95LatencyWarnMs: env.OPS_P95_LATENCY_WARN_MS,
++      uncertainAgeWarnMs: env.OPS_UNCERTAIN_AGE_WARN_MS,
++    },
+     capabilities,
+   };
+   return { ok: true, config };
+diff --git a/src/server/operations/alert-rules.ts b/src/server/operations/alert-rules.ts
+new file mode 100644
+index 0000000..46cce86
+--- /dev/null
++++ b/src/server/operations/alert-rules.ts
+@@ -0,0 +1,166 @@
++import { z } from "zod";
++import type { ServerConfig } from "../config/env.js";
++
++/**
++ * Operational alert rules (Blueprint 1.0, Fase 09 — Operação).
++ *
++ * The proactive preview (`reviewProactivePreview`) decides whether ONE
++ * alert may be prepared for an owner: grant, quiet hours, relevance floor,
++ * sub-budget. What was missing is the layer that decides WHICH alerts
++ * exist. This module is that layer: a pure evaluator over the operational
++ * signals the platform already produces (mission metrics, the budget
++ * snapshot, uncertain-attempt health, the idle audit). It emits alert
++ * candidates with stable keys and relevance scores shaped for the preview
++ * contract — it does not read storage, record alerts or dispatch
++ * anything. Recording/dispatch stays behind the preview gate and the
++ * durable admission of the Fase 04 scheduler.
++ *
++ * Thresholds are configuration (see `operations` in the server config),
++ * never literals buried in call sites. A signal that is unknown (null
++ * totals, missing audit) never becomes a fabricated number: it either
++ * produces its own "unresolved" candidate or stays silent, per rule.
++ */
++
++export interface OpsThresholds {
++  budgetWarnRatio: number;
++  budgetCriticalRatio: number;
++  failureRateWarn: number;
++  failureMinMissions: number;
++  p95LatencyWarnMs: number;
++  uncertainAgeWarnMs: number;
++}
++
++export const DEFAULT_OPS_THRESHOLDS: OpsThresholds = {
++  budgetWarnRatio: 0.8,
++  budgetCriticalRatio: 0.95,
++  failureRateWarn: 0.25,
++  failureMinMissions: 4,
++  p95LatencyWarnMs: 600_000,
++  uncertainAgeWarnMs: 3_600_000,
++};
++
++export function opsThresholdsFromConfig(config: ServerConfig): OpsThresholds {
++  return { ...config.operations };
++}
++
++const bucket = z.object({
++  scope: z.enum(["DAILY", "MONTHLY"]),
++  bucketKey: z.string().min(1),
++  limitMicrousd: z.number().int().nonnegative(),
++  reservedMicrousd: z.number().int().nonnegative(),
++  spentMicrousd: z.number().int().nonnegative(),
++  remainingMicrousd: z.number().int(),
++}).strict();
++
++const input = z.object({
++  nowMs: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
++  // The metrics object is the full `summarizeMissionMetrics` output; only
++  // the fields below are read, so this sub-schema is intentionally not
++  // .strict() — the projection may grow fields without breaking alerts.
++  metrics: z.object({
++    missions: z.object({
++      counted: z.number().int().nonnegative(),
++      failed: z.number().int().nonnegative(),
++      nearestRankP95Ms: z.number().int().nonnegative().nullable(),
++    }),
++    confirmedCostMicrousd: z.object({
++      total: z.number().int().nonnegative().nullable(),
++      missingMissions: z.number().int().nonnegative(),
++    }),
++  }),
++  budget: z.object({
++    dispatchEnabled: z.boolean(),
++    buckets: z.array(bucket).max(8),
++  }).strict(),
++  journal: z.object({
++    uncertainCount: z.number().int().nonnegative(),
++    oldestUncertainAgeMs: z.number().int().nonnegative().nullable(),
++  }).strict(),
++  idleAudit: z.object({ status: z.enum(["PASS", "FAIL", "INCONCLUSIVE"]) }).strict().nullable(),
++  thresholds: z.object({
++    budgetWarnRatio: z.number().min(0).max(1),
++    budgetCriticalRatio: z.number().min(0).max(1),
++    failureRateWarn: z.number().min(0).max(1),
++    failureMinMissions: z.number().int().nonnegative(),
++    p95LatencyWarnMs: z.number().int().nonnegative(),
++    uncertainAgeWarnMs: z.number().int().nonnegative(),
++  }).strict(),
++}).strict().refine(x => x.thresholds.budgetCriticalRatio >= x.thresholds.budgetWarnRatio);
++
++export interface OpsAlertCandidate {
++  alertKey: string;
++  severity: "INFO" | "WARN" | "CRITICAL";
++  /** Relevance in [0, 1], consumed by the proactive preview floor. */
++  relevance: number;
++  /** Safe numeric/boolean evidence only — never content or identifiers. */
++  evidence: Record<string, number | boolean | null>;
++}
++
++/** Evaluates every operational rule once and returns the deduplicated,
++ * relevance-ordered candidates. Pure: same input, same output. */
++export function evaluateOpsAlerts(value: unknown): { evaluatedAtMs: number; candidates: OpsAlertCandidate[] } {
++  const check = input.safeParse(value);
++  if (!check.success) throw Error("OPS_ALERT_INPUT_INVALID");
++  const { nowMs, metrics, budget, journal, idleAudit, thresholds } = check.data;
++  const byKey = new Map<string, OpsAlertCandidate>();
++  const add = (candidate: OpsAlertCandidate) => {
++    const prior = byKey.get(candidate.alertKey);
++    if (prior && JSON.stringify(prior) !== JSON.stringify(candidate)) throw Error("OPS_ALERT_CONFLICT");
++    byKey.set(candidate.alertKey, candidate);
++  };
++
++  for (const b of budget.buckets) {
++    const used = b.spentMicrousd + b.reservedMicrousd;
++    const ratio = b.limitMicrousd > 0 ? used / b.limitMicrousd : used > 0 ? 1 : 0;
++    const key = `ops-budget-${b.scope.toLowerCase()}`;
++    if (ratio >= thresholds.budgetCriticalRatio) {
++      add({ alertKey: key, severity: "CRITICAL", relevance: 0.9,
++        evidence: { usedMicrousd: used, limitMicrousd: b.limitMicrousd, ratioBps: Math.round(ratio * 10000) } });
++    } else if (ratio >= thresholds.budgetWarnRatio) {
++      add({ alertKey: key, severity: "WARN", relevance: 0.7,
++        evidence: { usedMicrousd: used, limitMicrousd: b.limitMicrousd, ratioBps: Math.round(ratio * 10000) } });
++    }
++  }
++
++  if (journal.uncertainCount > 0) {
++    const stale = journal.oldestUncertainAgeMs !== null &&
++      journal.oldestUncertainAgeMs >= thresholds.uncertainAgeWarnMs;
++    add({ alertKey: "ops-uncertain-attempts", severity: stale ? "CRITICAL" : "WARN",
++      relevance: stale ? 0.95 : 0.8,
++      evidence: { uncertainCount: journal.uncertainCount, oldestUncertainAgeMs: journal.oldestUncertainAgeMs } });
++  }
++
++  if (metrics.confirmedCostMicrousd.total === null && metrics.missions.counted > 0) {
++    add({ alertKey: "ops-cost-unresolved", severity: "WARN", relevance: 0.6,
++      evidence: { missingMissions: metrics.confirmedCostMicrousd.missingMissions, countedMissions: metrics.missions.counted } });
++  }
++
++  const counted = metrics.missions.counted;
++  if (counted >= thresholds.failureMinMissions && counted > 0 &&
++      metrics.missions.failed / counted >= thresholds.failureRateWarn) {
++    add({ alertKey: "ops-mission-failure-rate", severity: "WARN", relevance: 0.65,
++      evidence: { failedMissions: metrics.missions.failed, countedMissions: counted,
++        failureRateBps: Math.round((metrics.missions.failed / counted) * 10000) } });
++  }
++
++  const p95 = metrics.missions.nearestRankP95Ms;
++  if (p95 !== null && p95 > thresholds.p95LatencyWarnMs) {
++    add({ alertKey: "ops-latency-p95", severity: "WARN", relevance: 0.55,
++      evidence: { p95Ms: p95, warnMs: thresholds.p95LatencyWarnMs } });
++  }
++
++  if (idleAudit?.status === "FAIL") {
++    add({ alertKey: "ops-idle-audit-fail", severity: "CRITICAL", relevance: 0.9, evidence: { idleAuditFail: true } });
++  } else if (idleAudit?.status === "INCONCLUSIVE") {
++    add({ alertKey: "ops-idle-audit-inconclusive", severity: "INFO", relevance: 0.35, evidence: { idleAuditFail: false } });
++  }
++
++  if (!budget.dispatchEnabled) {
++    add({ alertKey: "ops-dispatch-disabled", severity: "INFO", relevance: 0.3, evidence: { dispatchEnabled: false } });
++  }
++
++  const candidates = [...byKey.values()].sort(
++    (a, b) => b.relevance - a.relevance || a.alertKey.localeCompare(b.alertKey),
++  );
++  return { evaluatedAtMs: nowMs, candidates };
++}
+diff --git a/tests/contracts/alert-rules.test.ts b/tests/contracts/alert-rules.test.ts
+new file mode 100644
+index 0000000..2815c7b
+--- /dev/null
++++ b/tests/contracts/alert-rules.test.ts
+@@ -0,0 +1,80 @@
++import { describe, expect, it } from "vitest";
++import { loadServerConfig } from "../../src/server/config/env.js";
++import {
++  DEFAULT_OPS_THRESHOLDS,
++  evaluateOpsAlerts,
++  opsThresholdsFromConfig,
++} from "../../src/server/operations/alert-rules.js";
++import { summarizeMissionMetrics } from "../../src/server/operations/mission-metrics.js";
++
++const metrics = summarizeMissionMetrics({
++  startMs: 0, endMs: 1000,
++  missions: [{ missionId: "m-1", startedAtMs: 0, completedAtMs: 100, outcome: "COMPLETED", attemptCoverageComplete: true }],
++  attempts: [{ attemptId: "a-1", missionId: "m-1", outcome: "CONFIRMED", confirmedMicrousd: 10, inputTokens: null, outputTokens: null }],
++});
++const budget = {
++  dispatchEnabled: true,
++  buckets: [
++    { scope: "DAILY" as const, bucketKey: "2026-12-13", limitMicrousd: 1000, reservedMicrousd: 0, spentMicrousd: 100, remainingMicrousd: 900 },
++    { scope: "MONTHLY" as const, bucketKey: "2026-12", limitMicrousd: 10000, reservedMicrousd: 0, spentMicrousd: 100, remainingMicrousd: 9900 },
++  ],
++};
++const calm = {
++  nowMs: 5000, metrics, budget,
++  journal: { uncertainCount: 0, oldestUncertainAgeMs: null },
++  idleAudit: { status: "PASS" as const },
++  thresholds: DEFAULT_OPS_THRESHOLDS,
++};
++
++describe("Phase 09 operational alert rules", () => {
++  it("stays silent on a calm platform", () => {
++    expect(evaluateOpsAlerts(calm)).toEqual({ evaluatedAtMs: 5000, candidates: [] });
++  });
++
++  it("raises budget tiers by ratio and orders candidates by relevance", () => {
++    const hot = {
++      ...calm,
++      budget: { dispatchEnabled: false, buckets: [
++        { ...budget.buckets[0]!, spentMicrousd: 960, remainingMicrousd: 40 },
++        { ...budget.buckets[1]!, spentMicrousd: 8500, remainingMicrousd: 1500 },
++      ]},
++      journal: { uncertainCount: 1, oldestUncertainAgeMs: 7_200_000 },
++    };
++    const { candidates } = evaluateOpsAlerts(hot);
++    expect(candidates.map(c => c.alertKey)).toEqual([
++      "ops-uncertain-attempts", "ops-budget-daily", "ops-budget-monthly", "ops-dispatch-disabled",
++    ]);
++    expect(candidates[0]).toMatchObject({ severity: "CRITICAL", relevance: 0.95 });
++    expect(candidates[1]).toMatchObject({ severity: "CRITICAL", relevance: 0.9 });
++    expect(candidates[2]).toMatchObject({ severity: "WARN", relevance: 0.7 });
++  });
++
++  it("flags unresolved cost and idle-audit failure without inventing numbers", () => {
++    const unresolved = summarizeMissionMetrics({
++      startMs: 0, endMs: 1000,
++      missions: [{ missionId: "m-1", startedAtMs: 0, completedAtMs: 100, outcome: "COMPLETED", attemptCoverageComplete: false }],
++      attempts: [{ attemptId: "a-1", missionId: "m-1", outcome: "UNCERTAIN", confirmedMicrousd: null, inputTokens: null, outputTokens: null }],
++    });
++    const { candidates } = evaluateOpsAlerts({ ...calm, metrics: unresolved, idleAudit: { status: "FAIL" } });
++    expect(candidates.map(c => c.alertKey)).toEqual(["ops-idle-audit-fail", "ops-cost-unresolved"]);
++  });
++
++  it("rejects unordered thresholds and malformed signals", () => {
++    expect(() => evaluateOpsAlerts({
++      ...calm, thresholds: { ...DEFAULT_OPS_THRESHOLDS, budgetCriticalRatio: 0.5 },
++    })).toThrow("OPS_ALERT_INPUT_INVALID");
++    expect(() => evaluateOpsAlerts({ ...calm, journal: { uncertainCount: -1, oldestUncertainAgeMs: null } }))
++      .toThrow("OPS_ALERT_INPUT_INVALID");
++  });
++
++  it("loads thresholds from server config with the documented defaults", () => {
++    const loaded = loadServerConfig({ APP_ORIGIN: "http://localhost:8888" });
++    if (!loaded.ok) throw Error("config should load");
++    expect(opsThresholdsFromConfig(loaded.config)).toEqual(DEFAULT_OPS_THRESHOLDS);
++    const bad = loadServerConfig({
++      APP_ORIGIN: "http://localhost:8888",
++      OPS_BUDGET_WARN_RATIO: "0.9", OPS_BUDGET_CRITICAL_RATIO: "0.5",
++    });
++    expect(bad.ok).toBe(false);
++  });
++});
+
+4) VALIDAÇÃO
+------------
+- Executado (local, árvore espelho): vitest — 5/5 testes do arquivo novo
+  (plataforma calma = silêncio; faixas de orçamento ordenadas por
+  relevância; custo não resolvido + idle FAIL; thresholds desordenados
+  rejeitados; defaults carregados do loadServerConfig real) E o teste
+  pré-existente tests/unit/config.test.ts (6 testes) passando contra o
+  env.ts modificado. tsc --strict limpo. Patch reproduz os arquivos
+  testados byte a byte.
+- NÃO TESTADO: npm run check completo na árvore do repo; prova hospedada;
+  o encadeamento candidato -> reviewProactivePreview com grants reais
+  (é do chamador; ver F09OP-005).
+
+5) RISCOS E REVERSÃO + O QUE DEPENDE DO FELIPE
+----------------------------------------------
+- Risco: env.ts é arquivo compartilhado — a alteração é estritamente
+  aditiva (variáveis novas com default; quem não define nada recebe os
+  defaults e o comportamento anterior). O teste de config pré-existente
+  segue verde (item 4).
+- Reversão: reverter os 4 arquivos do diff.
+- Depende do Felipe: os DEFAULTS dos limites (0,80/0,95; 25%; p95 de
+  10 min; incerteza de 1h) são proposta operacional, não homologação —
+  ele ajusta por variável de ambiente, sem tocar em código.
+
+====================================================================
+BLOCO F09OP-003 — Ponto 09 — Snapshot coordenado: backup de Postgres, Blobs e diário
+====================================================================
+
+1) TAREFA + O QUE FALTA HOJE
+----------------------------
+- Tarefa (backlog ponto 09): "automatizar backup ... do banco de dados,
+  dos arquivos e do diário de execução" com "reconciliação
+  pós-snapshot" (docs/codigo-pendente-00-10.md). Na base, NADA produz
+  backup: reviewIsolatedRestore sabe julgar uma restauração, mas o
+  manifesto que ele vincula por hash não nasce em lugar nenhum.
+- Este bloco é o produtor. Sob um único cutoff, ele gera um pacote num
+  store de backup dedicado (aion-backups-v1), só com escritas
+  onlyIfNew:
+  * Postgres: exportação canônica das 54 tabelas (ordem declarada =
+    ordem do db/schema.ts), digest por tabela e digest do banco —
+    o postgresSha256 do manifesto;
+  * Blobs: cópia dos dois stores existentes (aion-operation-journal-v1
+    e aion-private-objects-v1) com digest por blob e digest do
+    manifesto de blobs — o blobsManifestSha256;
+  * Diário: janela de cobertura calculada de listSince(0) com
+    verifyEntryHash em CADA entrada — entrada adulterada aborta o
+    snapshot (SNAPSHOT_JOURNAL_INTEGRITY), nunca entra no pacote.
+- O manifesto é EXATAMENTE o formato versão 1 que restore-review.ts
+  vincula (restoreManifestSha256 confere sobre a saída deste bloco) e é
+  escrito POR ÚLTIMO: manifesto visível = pacote completo. Reexecutar
+  com o mesmo snapshotId devolve o snapshot existente (idempotente),
+  nunca sobrescreve.
+- Limites duros declarados: 100 mil linhas/tabela, 20 mil blobs, 64 MiB
+  de payload — acima disso, SNAPSHOT_TOO_LARGE; backup parcial
+  silencioso não existe.
+- Nota de escopo: a plataforma é single-owner nesta base (allowlist do
+  dono, cap. 20.6.1), então a exportação é do banco inteiro; um futuro
+  multi-owner precisa escopar por dono antes de reusar este módulo
+  (registrado no cabeçalho do código).
+
+2) SHA DE BASE + ARQUIVOS AFETADOS + DEPENDÊNCIAS
+-------------------------------------------------
+- SHA de base: 2c55588464e7627436768bb4ee4aad18c55c55e9
+- Arquivos NOVOS (nenhum arquivo existente é alterado):
+  * src/server/operations/snapshot.ts       — produtor do snapshot + leitura do pacote
+  * tests/contracts/snapshot.test.ts        — testes com drivers falsos
+- Dependências:
+  * DurableJournal e verifyEntryHash (journal/journal.ts) e
+    restoreManifestSha256 (operations/restore-review.ts) — reusados sem
+    alteração. A codificação canônica (datas -> ISO, bigint -> texto
+    decimal como o node-pg devolve int8, bytes -> base64, JSON com
+    chaves ordenadas) é a mesma que o F09OP-004 usa para medir o alvo
+    restaurado — digest comparável nas duas pontas.
+  * Adaptadores Netlify (netlifySnapshotBlobSource / netlifyBackupStore)
+    seguem o padrão "candidate wiring" de netlifyPrivateObjects e
+    netlifyIndependentJournal: existem no módulo, NÃO são usados por
+    nenhuma rota hospedada até homologação.
+  * Fora dos arquivos do T11/T12. NENHUMA dependência nova de pacote
+    (@netlify/blobs e zod já presentes).
+
+3) CÓDIGO (git diff — aplicar só este bloco)
+--------------------------------------------
+diff --git a/src/server/operations/snapshot.ts b/src/server/operations/snapshot.ts
+new file mode 100644
+index 0000000..de9403e
+--- /dev/null
++++ b/src/server/operations/snapshot.ts
+@@ -0,0 +1,381 @@
++import { createHash } from "node:crypto";
++import { getStore } from "@netlify/blobs";
++import { z } from "zod";
++import { verifyEntryHash, type DurableJournal } from "../journal/journal.js";
++import { restoreManifestSha256 } from "./restore-review.js";
++import type { OpsSql } from "./metrics-collection.js";
++
++/**
++ * Coordinated snapshot producer (Blueprint 1.0, Fase 09 — Operação).
++ *
++ * `reviewIsolatedRestore` already knows how to judge a restore, but at
++ * this base nothing produces the evidence it judges: no coordinated
++ * backup of Postgres + Blobs + the durable journal exists. This module is
++ * the producer. It exports, under one cutoff:
++ *
++ * - every Postgres table (canonical encoding, per-table digest and one
++ *   database digest — the `postgresSha256` of the version-1 manifest);
++ * - every blob of the private-object and journal stores (per-blob digest
++ *   and one manifest digest — the `blobsManifestSha256`);
++ * - the journal coverage window, with every entry hash verified.
++ *
++ * The package lands in a dedicated backup store with only-if-new writes;
++ * the manifest is written LAST, so a visible manifest always denotes a
++ * complete package, and re-running with the same snapshot id returns the
++ * existing snapshot instead of overwriting it. The manifest shape is
++ * exactly the version-1 shape `restore-review.ts` binds by hash.
++ *
++ * Scope note: the platform is single-owner at this base (owner allowlist,
++ * cap. 20.6.1), so the database export is whole-database. A future
++ * multi-owner deployment must scope the export per owner before reuse.
++ * The package contains credential-adjacent material (session token
++ * hashes, encrypted OAuth credentials): the backup store must stay
++ * private and owner-only, like the stores it mirrors.
++ */
++
++export const SNAPSHOT_TABLES = [
++  "users", "sessions", "auth_flows", "user_settings", "system_controls",
++  "api_idempotency", "conversations", "messages", "conversation_events",
++  "message_segments", "projects", "project_context_links", "memories",
++  "memory_sources", "context_summaries", "goals", "commitments", "tasks",
++  "plan_versions", "steps", "step_dependencies", "task_events",
++  "checkpoints", "operations", "operation_attempts", "tool_runs",
++  "reconciliation_receipts", "outbox", "inbox_receipts", "execution_locks",
++  "approvals", "approval_dispatches", "routines", "routine_versions",
++  "occurrences", "pricing_versions", "budget_limits", "budget_buckets",
++  "budget_reservations", "reservation_buckets", "cost_ledger", "artifacts",
++  "artifact_versions", "uploads", "upload_parts", "delivery_receipts",
++  "audit_events", "prompt_versions", "personality_versions",
++  "skill_versions", "eval_runs", "oauth_credentials", "push_subscriptions",
++  "routine_condition_states",
++] as const;
++
++export const SNAPSHOT_BLOB_STORES = ["aion-operation-journal-v1", "aion-private-objects-v1"] as const;
++export const BACKUP_STORE_NAME = "aion-backups-v1";
++
++const MAX_TABLE_ROWS = 100_000;
++const MAX_BLOBS = 20_000;
++const MAX_BLOB_TOTAL_BYTES = 64 * 1024 * 1024;
++
++export interface SnapshotBlobSource {
++  list(): Promise<string[]>;
++  get(key: string): Promise<Uint8Array | null>;
++}
++
++export interface SnapshotBackupStore extends SnapshotBlobSource {
++  set(key: string, value: Uint8Array, options: { onlyIfNew: true }): Promise<{ modified: boolean }>;
++}
++
++export interface SnapshotDeps {
++  sql: OpsSql;
++  blobSources: Partial<Record<(typeof SNAPSHOT_BLOB_STORES)[number], SnapshotBlobSource>>;
++  journal: DurableJournal;
++  backup: SnapshotBackupStore;
++}
++
++// ---------------------------------------------------------------------------
++// Canonical encoding: one deterministic byte shape for any stored value.
++// ---------------------------------------------------------------------------
++
++export type CanonicalValue =
++  | null | boolean | number | string
++  | CanonicalValue[] | { [key: string]: CanonicalValue };
++
++export function encodeCanonical(value: unknown): CanonicalValue {
++  if (value === null) return null;
++  if (typeof value === "boolean" || typeof value === "string") return value;
++  if (typeof value === "number") {
++    if (!Number.isFinite(value)) throw Error("SNAPSHOT_VALUE_UNSUPPORTED");
++    return value;
++  }
++  // Integers canonicalize by decimal text: node-pg returns int8 as string,
++  // so a bigint and its string form are the same stored value, and the
++  // digest of a restored database must equal the source digest.
++  if (typeof value === "bigint") return value.toString();
++  if (value instanceof Date) return { $date: value.toISOString() };
++  if (value instanceof Uint8Array) {
++    return { $bytes: Buffer.from(value).toString("base64") };
++  }
++  if (Array.isArray(value)) return value.map(encodeCanonical);
++  if (typeof value === "object") {
++    const entries = Object.entries(value as Record<string, unknown>)
++      .sort(([a], [b]) => a.localeCompare(b))
++      .map(([k, v]) => [k, encodeCanonical(v)] as const);
++    const out: { [key: string]: CanonicalValue } = {};
++    for (const [k, v] of entries) out[k] = v;
++    // Escape marker-shaped plain objects so decoding stays unambiguous.
++    if (Object.keys(out).some(k => k.startsWith("$"))) return { $json: out };
++    return out;
++  }
++  throw Error("SNAPSHOT_VALUE_UNSUPPORTED");
++}
++
++/** Inverse of `encodeCanonical` for import: dates come back as ISO strings
++ * (the SQL casts in the restore place them), bytes as a Buffer, JSON
++ * values as plain data. */
++export function decodeCanonical(value: CanonicalValue): unknown {
++  if (value === null || typeof value !== "object") return value;
++  if (Array.isArray(value)) return value.map(decodeCanonical);
++  const keys = Object.keys(value);
++  if (keys.length === 1 && keys[0] === "$date") return value.$date;
++  if (keys.length === 1 && keys[0] === "$bytes") {
++    return Buffer.from(value.$bytes as string, "base64");
++  }
++  if (keys.length === 1 && keys[0] === "$json") return decodeCanonical(value.$json);
++  const out: Record<string, unknown> = {};
++  for (const k of keys) out[k] = decodeCanonical(value[k]!);
++  return out;
++}
++
++/** SQL cast needed to re-import a canonical value, or null for plain. */
++export function canonicalCast(value: CanonicalValue): "timestamptz" | "bytea" | "jsonb" | null {
++  if (value !== null && typeof value === "object" && !Array.isArray(value)) {
++    const keys = Object.keys(value);
++    if (keys.length === 1 && keys[0] === "$date") return "timestamptz";
++    if (keys.length === 1 && keys[0] === "$bytes") return "bytea";
++    if (keys.length === 1 && keys[0] === "$json") return "jsonb";
++    return "jsonb";
++  }
++  if (Array.isArray(value)) return "jsonb";
++  return null;
++}
++
++const sha256 = (data: string | Uint8Array) => createHash("sha256").update(data).digest("hex");
++
++export function canonicalRowJson(row: Record<string, unknown>): string {
++  return JSON.stringify(encodeCanonical(row));
++}
++
++export function tableDigest(name: string, rows: Record<string, unknown>[]): string {
++  const hashes = rows.map(row => sha256(canonicalRowJson(row))).sort();
++  return sha256(`${name}\n${rows.length}\n${hashes.join("\n")}`);
++}
++
++export function postgresDigest(tables: { name: string; digest: string }[]): string {
++  const byName = new Map(tables.map(t => [t.name, t.digest]));
++  const lines = SNAPSHOT_TABLES.map(name => {
++    const digest = byName.get(name);
++    if (!digest) throw Error("SNAPSHOT_TABLE_SET_INCOMPLETE");
++    return `${name}:${digest}`;
++  });
++  return sha256(lines.join("\n"));
++}
++
++export interface BlobManifestEntry { store: string; key: string; sha256: string; bytes: number }
++
++export function blobsManifestDigest(entries: BlobManifestEntry[]): string {
++  const lines = [...entries]
++    .sort((a, b) => (a.store + "\n" + a.key).localeCompare(b.store + "\n" + b.key))
++    .map(e => `${e.store}\n${e.key}\n${e.sha256}\n${e.bytes}`);
++  return sha256(lines.join("\n"));
++}
++
++// ---------------------------------------------------------------------------
++// Snapshot creation
++// ---------------------------------------------------------------------------
++
++const key = z.string().min(1).max(96).regex(/^[A-Za-z0-9_-]+$/);
++const epoch = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
++const snapshotInput = z.object({
++  snapshotId: key, ownerId: key, sourceSiteId: key, cutoffMs: epoch,
++}).strict();
++const manifestSchema = z.object({
++  version: z.literal(1), snapshotId: key, ownerId: key, sourceSiteId: key,
++  cutoffMs: epoch, postgresSha256: z.string().regex(/^[a-f0-9]{64}$/),
++  blobsManifestSha256: z.string().regex(/^[a-f0-9]{64}$/),
++}).strict();
++
++export interface SnapshotManifest {
++  version: 1;
++  snapshotId: string;
++  ownerId: string;
++  sourceSiteId: string;
++  cutoffMs: number;
++  postgresSha256: string;
++  blobsManifestSha256: string;
++}
++
++export interface SnapshotResult {
++  manifest: SnapshotManifest;
++  manifestSha256: string;
++  reused: boolean;
++  tables: number;
++  rows: number;
++  blobs: number;
++  journalEntries: number;
++}
++
++const text = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
++
++export async function createSnapshot(deps: SnapshotDeps, rawInput: unknown): Promise<SnapshotResult> {
++  const input = snapshotInput.parse(rawInput);
++  const prefix = `v1/${input.ownerId}/${input.snapshotId}`;
++
++  const existing = await deps.backup.get(`${prefix}/manifest.json`);
++  if (existing !== null) {
++    const manifest = manifestSchema.parse(
++      JSON.parse(new TextDecoder().decode(existing)),
++    ) as SnapshotManifest;
++    const metaRaw = await deps.backup.get(`${prefix}/snapshot-meta.json`);
++    const meta = metaRaw ? JSON.parse(new TextDecoder().decode(metaRaw)) as
++      { tables: number; rows: number; blobs: number; journalEntries: number } : null;
++    return {
++      manifest, manifestSha256: restoreManifestSha256(manifest), reused: true,
++      tables: meta?.tables ?? 0, rows: meta?.rows ?? 0,
++      blobs: meta?.blobs ?? 0, journalEntries: meta?.journalEntries ?? 0,
++    };
++  }
++
++  // Postgres: full canonical export in declared table order.
++  const tableData: { name: string; rows: Record<string, CanonicalValue>[]; digest: string }[] = [];
++  let totalRows = 0;
++  for (const name of SNAPSHOT_TABLES) {
++    const { rows } = await deps.sql.query<Record<string, unknown>>(`SELECT * FROM "${name}"`);
++    if (rows.length > MAX_TABLE_ROWS) throw Error("SNAPSHOT_TOO_LARGE");
++    totalRows += rows.length;
++    const encoded = rows.map(row => encodeCanonical(row) as Record<string, CanonicalValue>);
++    tableData.push({ name, rows: encoded, digest: tableDigest(name, rows) });
++  }
++  const postgresSha256 = postgresDigest(tableData);
++
++  // Journal: coverage window with per-entry integrity verification.
++  const entries = await deps.journal.listSince(0);
++  for (const entry of entries) {
++    if (!verifyEntryHash(entry)) throw Error("SNAPSHOT_JOURNAL_INTEGRITY");
++  }
++  // Coverage window: from the first entry ever recorded through the last
++  // entry at or before the cutoff. An empty journal covers the cutoff
++  // instant vacuously; entries only after the cutoff leave the window
++  // starting at the first of them, which the restore review will flag.
++  let coveredFromMs = input.cutoffMs;
++  let coveredThroughMs: number | null = null;
++  for (const entry of entries) {
++    if (entry.recordedAt < coveredFromMs) coveredFromMs = entry.recordedAt;
++    if (entry.recordedAt <= input.cutoffMs &&
++        (coveredThroughMs === null || entry.recordedAt > coveredThroughMs)) {
++      coveredThroughMs = entry.recordedAt;
++    }
++  }
++  if (coveredThroughMs === null) coveredThroughMs = coveredFromMs;
++
++  // Blobs: payload copy + manifest entries.
++  const blobEntries: BlobManifestEntry[] = [];
++  const payloads: { backupKey: string; bytes: Uint8Array }[] = [];
++  let totalBytes = 0;
++  for (const storeName of SNAPSHOT_BLOB_STORES) {
++    const source = deps.blobSources[storeName];
++    if (!source) throw Error("SNAPSHOT_SOURCE_MISSING");
++    const keys = (await source.list()).sort();
++    for (const blobKey of keys) {
++      const bytes = await source.get(blobKey);
++      if (bytes === null) throw Error("SNAPSHOT_BLOB_MISSING");
++      totalBytes += bytes.byteLength;
++      if (totalBytes > MAX_BLOB_TOTAL_BYTES || blobEntries.length >= MAX_BLOBS) {
++        throw Error("SNAPSHOT_TOO_LARGE");
++      }
++      blobEntries.push({ store: storeName, key: blobKey, sha256: sha256(bytes), bytes: bytes.byteLength });
++      payloads.push({ backupKey: `${prefix}/blobs/${storeName}/${sha256(blobKey)}`, bytes });
++    }
++  }
++  const blobsManifestSha256 = blobsManifestDigest(blobEntries);
++
++  const manifest: SnapshotManifest = {
++    version: 1, snapshotId: input.snapshotId, ownerId: input.ownerId,
++    sourceSiteId: input.sourceSiteId, cutoffMs: input.cutoffMs,
++    postgresSha256, blobsManifestSha256,
++  };
++  const manifestSha256 = restoreManifestSha256(manifest);
++
++  // Package writes: payloads and indexes first, the manifest last — its
++  // presence is the completeness marker every reader checks.
++  for (const payload of payloads) {
++    await deps.backup.set(payload.backupKey, payload.bytes, { onlyIfNew: true });
++  }
++  const tablesFile: Record<string, { rows: Record<string, CanonicalValue>[] }> = {};
++  for (const t of tableData) tablesFile[t.name] = { rows: t.rows };
++  await deps.backup.set(`${prefix}/postgres.json`, text({ format: 1, tables: tablesFile }), { onlyIfNew: true });
++  await deps.backup.set(`${prefix}/blobs-index.json`, text({ format: 1, entries: blobEntries }), { onlyIfNew: true });
++  await deps.backup.set(`${prefix}/journal.json`, text({
++    format: 1, coveredFromMs, coveredThroughMs, entryCount: entries.length,
++  }), { onlyIfNew: true });
++  await deps.backup.set(`${prefix}/snapshot-meta.json`, text({
++    tables: tableData.length, rows: totalRows, blobs: blobEntries.length,
++    journalEntries: entries.length,
++  }), { onlyIfNew: true });
++  await deps.backup.set(`${prefix}/manifest.json`, text(manifest), { onlyIfNew: true });
++
++  return {
++    manifest, manifestSha256, reused: false,
++    tables: tableData.length, rows: totalRows,
++    blobs: blobEntries.length, journalEntries: entries.length,
++  };
++}
++
++// ---------------------------------------------------------------------------
++// Package reading (shared with the restore)
++// ---------------------------------------------------------------------------
++
++export interface SnapshotPackage {
++  manifest: SnapshotManifest;
++  tables: Record<string, { rows: Record<string, CanonicalValue>[] }>;
++  blobEntries: BlobManifestEntry[];
++  journal: { coveredFromMs: number; coveredThroughMs: number; entryCount: number };
++}
++
++export async function readSnapshotPackage(
++  backup: SnapshotBlobSource, ownerId: string, snapshotId: string,
++): Promise<SnapshotPackage> {
++  const prefix = `v1/${ownerId}/${snapshotId}`;
++  const readJson = async (name: string): Promise<unknown> => {
++    const raw = await backup.get(`${prefix}/${name}`);
++    if (raw === null) throw Error("SNAPSHOT_PACKAGE_INCOMPLETE");
++    return JSON.parse(new TextDecoder().decode(raw));
++  };
++  const manifest = manifestSchema.parse(await readJson("manifest.json"));
++  const postgres = await readJson("postgres.json") as {
++    format: number; tables: Record<string, { rows: Record<string, CanonicalValue>[] }>;
++  };
++  const blobs = await readJson("blobs-index.json") as { format: number; entries: BlobManifestEntry[] };
++  const journalFile = await readJson("journal.json") as SnapshotPackage["journal"] & { format: number };
++  if (postgres.format !== 1 || blobs.format !== 1 || journalFile.format !== 1) {
++    throw Error("SNAPSHOT_PACKAGE_INVALID");
++  }
++  const journal = {
++    coveredFromMs: journalFile.coveredFromMs,
++    coveredThroughMs: journalFile.coveredThroughMs,
++    entryCount: journalFile.entryCount,
++  };
++  return { manifest, tables: postgres.tables, blobEntries: blobs.entries, journal };
++}
++
++export function snapshotBlobBackupKey(ownerId: string, snapshotId: string, store: string, blobKey: string): string {
++  return `v1/${ownerId}/${snapshotId}/blobs/${store}/${sha256(blobKey)}`;
++}
++
++// ---------------------------------------------------------------------------
++// Netlify wiring candidates (not used by hosted routes until homologation)
++// ---------------------------------------------------------------------------
++
++export function netlifySnapshotBlobSource(storeName: string): SnapshotBlobSource {
++  const store = getStore({ name: storeName, consistency: "strong" });
++  return {
++    async list() {
++      const { blobs } = await store.list();
++      return blobs.map(b => b.key);
++    },
++    async get(blobKey: string) {
++      const value = await store.get(blobKey, { type: "arrayBuffer", consistency: "strong" });
++      return value === null ? null : new Uint8Array(value);
++    },
++  };
++}
++
++export function netlifyBackupStore(): SnapshotBackupStore {
++  const store = getStore({ name: BACKUP_STORE_NAME, consistency: "strong" });
++  return {
++    ...netlifySnapshotBlobSource(BACKUP_STORE_NAME),
++    async set(blobKey: string, value: Uint8Array, options: { onlyIfNew: true }) {
++      return store.set(blobKey, value.buffer as ArrayBuffer, options);
++    },
++  };
++}
+diff --git a/tests/contracts/snapshot.test.ts b/tests/contracts/snapshot.test.ts
+new file mode 100644
+index 0000000..3428e98
+--- /dev/null
++++ b/tests/contracts/snapshot.test.ts
+@@ -0,0 +1,119 @@
++import { createHash } from "node:crypto";
++import { describe, expect, it } from "vitest";
++import { InMemoryJournal } from "../../src/server/journal/journal.js";
++import { restoreManifestSha256 } from "../../src/server/operations/restore-review.js";
++import {
++  SNAPSHOT_TABLES,
++  blobsManifestDigest,
++  createSnapshot,
++  postgresDigest,
++  readSnapshotPackage,
++  tableDigest,
++  type SnapshotBackupStore,
++  type SnapshotBlobSource,
++  type SnapshotDeps,
++} from "../../src/server/operations/snapshot.js";
++import type { OpsSql } from "../../src/server/operations/metrics-collection.js";
++
++function memoryStore(): SnapshotBackupStore & { map: Map<string, Uint8Array> } {
++  const map = new Map<string, Uint8Array>();
++  return {
++    map,
++    async list() { return [...map.keys()]; },
++    async get(k) { return map.get(k) ?? null; },
++    async set(k, v, options) {
++      if (options.onlyIfNew && map.has(k)) return { modified: false };
++      map.set(k, v);
++      return { modified: true };
++    },
++  };
++}
++
++function sourceFrom(map: Map<string, Uint8Array>): SnapshotBlobSource {
++  return {
++    async list() { return [...map.keys()]; },
++    async get(k) { return map.get(k) ?? null; },
++  };
++}
++
++const tableRows: Record<string, Record<string, unknown>[]> = {
++  users: [{ id: "u-1", created_at: new Date(1000), payload: { a: 1 } }],
++  tasks: [{ id: "t-1", user_id: "u-1", amount: 42n }],
++};
++const sql: OpsSql = {
++  async query<T>(statement: string) {
++    const match = /FROM "([a-z0-9_]+)"/.exec(statement);
++    if (!match) throw Error("unexpected statement");
++    return { rows: (tableRows[match[1]!] ?? []) as T[] };
++  },
++};
++
++async function makeDeps() {
++  const journal = new InMemoryJournal();
++  await journal.appendIntent({ operationId: "op-1", attemptNo: 1, maxCostMicrousd: 500, recordedAt: 900 });
++  await journal.appendReceipt({ operationId: "op-1", attemptNo: 1, state: "CONFIRMED", recordedAt: 950 });
++  const backup = memoryStore();
++  const deps: SnapshotDeps = {
++    sql,
++    journal,
++    backup,
++    blobSources: {
++      "aion-operation-journal-v1": sourceFrom(new Map([["v1/abc", new TextEncoder().encode("journal-bytes")]])),
++      "aion-private-objects-v1": sourceFrom(new Map([["v1/obj", new Uint8Array([1, 2, 3])]])),
++    },
++  };
++  return { deps, backup };
++}
++
++const input = { snapshotId: "snap-1", ownerId: "owner-1", sourceSiteId: "site-a", cutoffMs: 1000 };
++
++describe("Phase 09 coordinated snapshot", () => {
++  it("produces a manifest the existing restore review can bind by hash", async () => {
++    const { deps, backup } = await makeDeps();
++    const result = await createSnapshot(deps, input);
++    expect(result.reused).toBe(false);
++    expect(result.tables).toBe(SNAPSHOT_TABLES.length);
++    expect(result.rows).toBe(2);
++    expect(result.blobs).toBe(2);
++    expect(result.journalEntries).toBe(2);
++    expect(result.manifestSha256).toBe(restoreManifestSha256(result.manifest));
++    // Digests recomputed independently from the same fixtures must agree.
++    const expectedPg = postgresDigest(SNAPSHOT_TABLES.map(name => ({
++      name, digest: tableDigest(name, tableRows[name] ?? []),
++    })));
++    expect(result.manifest.postgresSha256).toBe(expectedPg);
++    const sha = (data: Uint8Array) => createHash("sha256").update(data).digest("hex");
++    const expectedBlobs = blobsManifestDigest([
++      { store: "aion-operation-journal-v1", key: "v1/abc", sha256: sha(new TextEncoder().encode("journal-bytes")), bytes: 13 },
++      { store: "aion-private-objects-v1", key: "v1/obj", sha256: sha(new Uint8Array([1, 2, 3])), bytes: 3 },
++    ]);
++    expect(result.manifest.blobsManifestSha256).toBe(expectedBlobs);
++    // The manifest is the completeness marker: it exists in the package.
++    const pkg = await readSnapshotPackage(backup, "owner-1", "snap-1");
++    expect(pkg.manifest).toEqual(result.manifest);
++    expect(pkg.journal).toEqual({ coveredFromMs: 900, coveredThroughMs: 950, entryCount: 2 });
++    expect(pkg.blobEntries).toHaveLength(2);
++  });
++
++  it("is idempotent: a second run with the same id returns the existing snapshot", async () => {
++    const { deps } = await makeDeps();
++    const first = await createSnapshot(deps, input);
++    const second = await createSnapshot(deps, input);
++    expect(second.reused).toBe(true);
++    expect(second.manifestSha256).toBe(first.manifestSha256);
++    expect(second.rows).toBe(first.rows);
++  });
++
++  it("fails closed on a tampered journal entry and on a missing blob source", async () => {
++    const { deps } = await makeDeps();
++    const tampered = new InMemoryJournal();
++    await tampered.appendIntent({ operationId: "op-9", attemptNo: 1, maxCostMicrousd: 1, recordedAt: 10 });
++    const entries = await tampered.listSince(0);
++    entries[0]!.metadata.injected = "x";
++    const badJournal = { listSince: async () => entries } as unknown as SnapshotDeps["journal"];
++    await expect(createSnapshot({ ...deps, journal: badJournal }, input))
++      .rejects.toThrow("SNAPSHOT_JOURNAL_INTEGRITY");
++    await expect(createSnapshot({ ...deps, blobSources: {} }, input))
++      .rejects.toThrow("SNAPSHOT_SOURCE_MISSING");
++  });
++});
+
+4) VALIDAÇÃO
+------------
+- Executado (local, árvore espelho): vitest — 3/3 testes do arquivo novo
+  (manifesto vinculável pelo hash da revisão existente; digests de
+  Postgres e de Blobs recomputados de forma independente no teste e
+  conferindo; janela do diário 900–950 com 2 entradas; idempotência;
+  falha fechada em diário adulterado e em fonte de blobs ausente).
+  tsc --strict limpo. Patch reproduz os arquivos byte a byte.
+- NÃO TESTADO: Postgres real e Netlify Blobs real (drivers falsos
+  estruturais); volumes próximos dos limites; prova hospedada.
+
+5) RISCOS E REVERSÃO + O QUE DEPENDE DO FELIPE
+----------------------------------------------
+- RISCO DE CONTEÚDO: o pacote de backup contém material adjacente a
+  credenciais (hashes de token de sessão, credenciais OAuth já
+  criptografadas na origem). O store aion-backups-v1 precisa permanecer
+  privado e restrito ao dono, como os stores de origem. Criptografia
+  adicional do pacote é decisão do Felipe (não aplicada aqui).
+- Reversão: apagar os 2 arquivos novos. O store de backup só nasce no
+  primeiro uso hospedado; nada na base chama este módulo.
+- Depende do Felipe: homologação da Fase 00 para o store de backup
+  (Blobs é last-write-wins — mitigado por onlyIfNew + hashes em tudo,
+  mas a prova hospedada é da Fase 00) e a decisão sobre criptografia
+  do pacote, se quiser além do controle de acesso.
+
+====================================================================
+BLOCO F09OP-004 — Ponto 09 — Restauração isolada executável + reconciliação pós-snapshot
+====================================================================
+
+1) TAREFA + O QUE FALTA HOJE
+----------------------------
+- Tarefa (backlog ponto 09): "automatizar ... restauração" coordenada
+  "com reconciliação pós-snapshot". Na base, reviewIsolatedRestore só
+  JULGA evidência: nenhum código aplica um snapshot em lugar nenhum,
+  mede um alvo restaurado ou reconcilia efeitos pendentes.
+- Este bloco é o executor. Ele aplica o pacote do F09OP-003 num alvo
+  ISOLADO (banco e stores fornecidos pelo chamador) e devolve o veredito
+  do próprio reviewIsolatedRestore, sem alterá-lo:
+  * ANTES de escrever qualquer coisa: o manifesto é vinculado à âncora
+    confiável (dono, snapshot, site de origem, hash do manifesto) —
+    divergência = BLOCKED sem escrita nenhuma;
+  * alvo com o mesmo id da origem = TARGET_NOT_ISOLATED; qualquer tabela
+    do alvo não-vazia = TARGET_NOT_EMPTY (prova de isolamento);
+  * blobs copiados payload a payload com verificação de hash, depois
+    relidos do alvo e re-medidos;
+  * Postgres importado numa única transação, na ordem declarada de
+    tabelas, com os casts da codificação canônica; ao fim, o alvo é
+    re-medido com as MESMAS funções de digest do snapshot;
+  * reconciliação: o diário restaurado é replayado (BlobJournal sobre o
+    store alvo) e os efeitos ainda não reconciliados são listados —
+    intents sem recibo e recibos UNCERTAIN sem late receipt — no
+    formato de chave que o schema da revisão aceita.
+- dispatchEnabled é sempre false no veredito (a revisão existente já o
+  fixa); este executor nunca habilita dispatch nem escreve na origem.
+- Códigos de gap de pré-escrita deste bloco (TARGET_NOT_EMPTY,
+  RESTORE_IMPORT_FAILED) usam o mesmo formato {status, gaps,
+  dispatchEnabled:false} dos códigos da revisão.
+
+2) SHA DE BASE + ARQUIVOS AFETADOS + DEPENDÊNCIAS
+-------------------------------------------------
+- SHA de base: 2c55588464e7627436768bb4ee4aad18c55c55e9
+- Arquivos NOVOS (nenhum arquivo existente é alterado):
+  * src/server/operations/restore-apply.ts  — executor da restauração isolada
+  * tests/contracts/restore-apply.test.ts   — round-trip completo com fakes estruturais
+- Dependências:
+  * F09OP-003 (snapshot.ts): formato do pacote, digests canônicos e
+    leitura do pacote — aplicar 003 antes de 004.
+  * restore-review.ts (veredito) e journal/blob-journal.ts (replay do
+    diário restaurado) — reusados sem alteração.
+  * Fora dos arquivos do T11/T12. NENHUMA dependência nova de pacote.
+
+3) CÓDIGO (git diff — aplicar só este bloco)
+--------------------------------------------
+diff --git a/src/server/operations/restore-apply.ts b/src/server/operations/restore-apply.ts
+new file mode 100644
+index 0000000..09b42ec
+--- /dev/null
++++ b/src/server/operations/restore-apply.ts
+@@ -0,0 +1,214 @@
++import { createHash } from "node:crypto";
++import { BlobJournal } from "../journal/blob-journal.js";
++import { reviewIsolatedRestore, restoreManifestSha256 } from "./restore-review.js";
++import {
++  SNAPSHOT_TABLES,
++  blobsManifestDigest,
++  canonicalCast,
++  decodeCanonical,
++  postgresDigest,
++  readSnapshotPackage,
++  snapshotBlobBackupKey,
++  tableDigest,
++  type BlobManifestEntry,
++  type SnapshotBlobSource,
++} from "./snapshot.js";
++import type { OpsSql } from "./metrics-collection.js";
++
++/**
++ * Isolated restore executor (Blueprint 1.0, Fase 09 — Operação).
++ *
++ * `reviewIsolatedRestore` judges restore evidence, but at this base
++ * nothing produces that evidence: no code applies a snapshot anywhere.
++ * This module applies a snapshot package (from `createSnapshot`) into an
++ * ISOLATED target — a separate database and separate blob namespaces
++ * supplied by the caller — and then measures the target to build the
++ * observation the review consumes:
++ *
++ * - the manifest is bound to the trusted anchor BEFORE any write
++ *   (owner, snapshot, source site, manifest hash); a mismatch writes
++ *   nothing;
++ * - the target database must be empty (isolation proof); a non-empty
++ *   target aborts before the import transaction;
++ * - blobs are copied payload-by-payload with hash verification, then
++ *   re-read from the target and re-digested;
++ * - Postgres rows are imported in one transaction, in declared table
++ *   order, and the target is re-digested with the same canonical
++ *   function the snapshot used;
++ * - the restored journal is replayed to compute its coverage window and
++ *   the still-unreconciled effects (intents without receipts, uncertain
++ *   receipts without a late receipt) — the reconciliation the roadmap
++ *   requires after a snapshot.
++ *
++ * The verdict is whatever `reviewIsolatedRestore` returns; this executor
++ * never enables dispatch and never writes to the source site. Gap codes
++ * beyond the review's own set (TARGET_NOT_EMPTY, RESTORE_IMPORT_FAILED)
++ * are reported in the same shape for pre-write aborts.
++ */
++
++export interface RestoreSqlClient extends OpsSql {
++  release(): void;
++}
++
++export interface RestoreSqlPool {
++  connect(): Promise<RestoreSqlClient>;
++}
++
++export interface RestoreTargetBlobStore {
++  get(key: string, options: { type: "arrayBuffer"; consistency: "strong" }): Promise<ArrayBuffer | null>;
++  set(key: string, value: ArrayBuffer, options: { onlyIfNew: true }): Promise<{ modified: boolean }>;
++  list(): Promise<{ blobs: { key: string }[] }>;
++}
++
++export interface RestoreDeps {
++  backup: SnapshotBlobSource;
++  targetPool: RestoreSqlPool;
++  targetStores: Partial<Record<string, RestoreTargetBlobStore>>;
++}
++
++export interface RestoreAnchor {
++  snapshotId: string;
++  ownerId: string;
++  sourceSiteId: string;
++  manifestSha256: string;
++  targetSiteId: string;
++  reconcileThroughMs: number;
++}
++
++type RestoreVerdict = ReturnType<typeof reviewIsolatedRestore>;
++const blocked = (...gaps: string[]): RestoreVerdict =>
++  ({ status: "BLOCKED", gaps, dispatchEnabled: false });
++
++const sha256 = (data: Uint8Array) => createHash("sha256").update(data).digest("hex");
++
++export async function applyIsolatedRestore(
++  deps: RestoreDeps,
++  anchor: RestoreAnchor,
++): Promise<RestoreVerdict> {
++  let pkg;
++  try {
++    pkg = await readSnapshotPackage(deps.backup, anchor.ownerId, anchor.snapshotId);
++  } catch {
++    return blocked("INVALID_RESTORE_EVIDENCE");
++  }
++  const { manifest } = pkg;
++  if (manifest.ownerId !== anchor.ownerId || manifest.snapshotId !== anchor.snapshotId ||
++      manifest.sourceSiteId !== anchor.sourceSiteId ||
++      restoreManifestSha256(manifest) !== anchor.manifestSha256) {
++    return blocked("SNAPSHOT_BINDING_MISMATCH");
++  }
++  if (anchor.targetSiteId === manifest.sourceSiteId) return blocked("TARGET_NOT_ISOLATED");
++
++  const client = await deps.targetPool.connect();
++  try {
++    // Isolation proof: every snapshot table in the target must be empty.
++    for (const name of SNAPSHOT_TABLES) {
++      const { rows } = await client.query<{ n: string }>(
++        `SELECT COUNT(*)::text AS n FROM "${name}"`,
++      );
++      if (Number(rows[0]?.n ?? 0) !== 0) return blocked("TARGET_NOT_EMPTY");
++    }
++
++    // Blobs: copy verified payloads, then measure the target as found.
++    const observedEntries: BlobManifestEntry[] = [];
++    for (const entry of pkg.blobEntries) {
++      const target = deps.targetStores[entry.store];
++      if (!target) return blocked("BLOBS_DIGEST_MISMATCH");
++      const payload = await deps.backup.get(
++        snapshotBlobBackupKey(anchor.ownerId, anchor.snapshotId, entry.store, entry.key),
++      );
++      if (payload !== null && sha256(payload) === entry.sha256 && payload.byteLength === entry.bytes) {
++        await target.set(entry.key, payload.buffer as ArrayBuffer, { onlyIfNew: true });
++      }
++      const found = await target.get(entry.key, { type: "arrayBuffer", consistency: "strong" });
++      if (found !== null) {
++        const bytes = new Uint8Array(found);
++        observedEntries.push({
++          store: entry.store, key: entry.key,
++          sha256: sha256(bytes), bytes: bytes.byteLength,
++        });
++      }
++    }
++
++    // Postgres: one transaction, declared table order, canonical values.
++    try {
++      await client.query("BEGIN");
++      for (const name of SNAPSHOT_TABLES) {
++        const rows = pkg.tables[name]?.rows ?? [];
++        for (const row of rows) {
++          const columns = Object.keys(row).sort();
++          const params = columns.map(column => {
++            const value = row[column]!;
++            const decoded = decodeCanonical(value);
++            return canonicalCast(value) === "jsonb" ? JSON.stringify(decoded) : decoded;
++          });
++          const slots = columns.map((column, i) => {
++            const cast = canonicalCast(row[column]!);
++            return cast ? `$${i + 1}::${cast}` : `$${i + 1}`;
++          });
++          await client.query(
++            `INSERT INTO "${name}" (${columns.map(c => `"${c}"`).join(",")}) VALUES (${slots.join(",")})`,
++            params,
++          );
++        }
++      }
++      await client.query("COMMIT");
++    } catch {
++      await client.query("ROLLBACK").catch(() => undefined);
++      return blocked("RESTORE_IMPORT_FAILED");
++    }
++
++    // Measure the restored database with the snapshot's own digests.
++    const observedTables = [];
++    for (const name of SNAPSHOT_TABLES) {
++      const { rows } = await client.query<Record<string, unknown>>(`SELECT * FROM "${name}"`);
++      observedTables.push({ name, digest: tableDigest(name, rows) });
++    }
++    const observedPostgresSha256 = postgresDigest(observedTables);
++
++    // Journal: replay the restored store for coverage + reconciliation.
++    const journalStore = deps.targetStores["aion-operation-journal-v1"];
++    if (!journalStore) return blocked("JOURNAL_COVERAGE_UNVERIFIED");
++    const journal = new BlobJournal({
++      async get(blobKey: string) {
++        const value = await journalStore.get(blobKey, { type: "arrayBuffer", consistency: "strong" });
++        return value === null ? null : new TextDecoder().decode(value);
++      },
++      async set(blobKey: string, value: string) {
++        const bytes = new TextEncoder().encode(value);
++        return journalStore.set(blobKey, bytes.buffer as ArrayBuffer, { onlyIfNew: true });
++      },
++      async list() {
++        return journalStore.list();
++      },
++    });
++    const restoredEntries = await journal.listSince(0);
++    let coveredFromMs = manifest.cutoffMs;
++    let coveredThroughMs = manifest.cutoffMs;
++    const intents = new Map<string, boolean>();
++    const receipts = new Map<string, string>();
++    const lateReceipts = new Set<string>();
++    for (const entry of restoredEntries) {
++      if (entry.recordedAt < coveredFromMs) coveredFromMs = entry.recordedAt;
++      if (entry.recordedAt > coveredThroughMs) coveredThroughMs = entry.recordedAt;
++      const id = `${entry.operationId}-${entry.attemptNo}`;
++      if (entry.kind === "INTENT") intents.set(id, true);
++      if (entry.kind === "RECEIPT") receipts.set(id, entry.state);
++      if (entry.kind === "LATE_RECEIPT") lateReceipts.add(id);
++    }
++    // Pending ids use the review's key alphabet ([A-Za-z0-9_-]): the
++    // operation id plus the attempt number, dash-separated.
++    const pendingEffectIds = [...intents.keys()].filter(id =>
++      !receipts.has(id) || (receipts.get(id) === "UNCERTAIN" && !lateReceipts.has(id)),
++    ).sort();
++
++    return reviewIsolatedRestore(manifest, anchor, {
++      targetSiteId: anchor.targetSiteId,
++      postgresSha256: observedPostgresSha256,
++      blobsManifestSha256: blobsManifestDigest(observedEntries),
++      durableJournal: { coveredFromMs, coveredThroughMs, pendingEffectIds },
++    });
++  } finally {
++    client.release();
++  }
++}
+diff --git a/tests/contracts/restore-apply.test.ts b/tests/contracts/restore-apply.test.ts
+new file mode 100644
+index 0000000..b614c3e
+--- /dev/null
++++ b/tests/contracts/restore-apply.test.ts
+@@ -0,0 +1,224 @@
++import { describe, expect, it } from "vitest";
++import { BlobJournal } from "../../src/server/journal/blob-journal.js";
++import {
++  applyIsolatedRestore,
++  type RestoreSqlClient,
++  type RestoreTargetBlobStore,
++} from "../../src/server/operations/restore-apply.js";
++import {
++  createSnapshot,
++  type SnapshotBackupStore,
++  type SnapshotBlobSource,
++  type SnapshotDeps,
++} from "../../src/server/operations/snapshot.js";
++import type { OpsSql } from "../../src/server/operations/metrics-collection.js";
++
++// --- Fakes -----------------------------------------------------------------
++
++function byteStore() {
++  const map = new Map<string, Uint8Array>();
++  const put = (key: string, value: Uint8Array | ArrayBuffer, onlyIfNew?: boolean) => {
++    if (onlyIfNew && map.has(key)) return { modified: false };
++    map.set(key, value instanceof Uint8Array ? value : new Uint8Array(value));
++    return { modified: true };
++  };
++  return {
++    map,
++    asBackup(): SnapshotBackupStore {
++      return {
++        async list() { return [...map.keys()]; },
++        async get(k) { return map.get(k) ?? null; },
++        async set(k, v, options) { return put(k, v, options.onlyIfNew); },
++      };
++    },
++    asTarget(): RestoreTargetBlobStore {
++      return {
++        async list() { return { blobs: [...map.keys()].map(key => ({ key })) }; },
++        async get(k) {
++          const v = map.get(k);
++          return v === undefined ? null : (v.buffer as ArrayBuffer);
++        },
++        async set(k, v, options) { return put(k, v, options.onlyIfNew); },
++      };
++    },
++  };
++}
++
++function blobSource(map: Map<string, Uint8Array>): SnapshotBlobSource {
++  return {
++    async list() { return [...map.keys()]; },
++    async get(k) { return map.get(k) ?? null; },
++  };
++}
++
++class FakePg {
++  tables = new Map<string, Record<string, unknown>[]>();
++  async query<T>(statement: string, params: unknown[] = []): Promise<{ rows: T[] }> {
++    const trimmed = statement.trim();
++    if (["BEGIN", "COMMIT", "ROLLBACK"].includes(trimmed)) return { rows: [] };
++    let match = /^SELECT COUNT\(\*\)::text AS n FROM "([a-z0-9_]+)"$/.exec(trimmed);
++    if (match) return { rows: [{ n: String(this.tables.get(match[1]!)?.length ?? 0) }] as T[] };
++    match = /^SELECT \* FROM "([a-z0-9_]+)"$/.exec(trimmed);
++    if (match) return { rows: structuredClone(this.tables.get(match[1]!) ?? []) as T[] };
++    match = /^INSERT INTO "([a-z0-9_]+)" \((.+)\) VALUES \((.+)\)$/.exec(trimmed);
++    if (match) {
++      const columns = match[2]!.split(",").map(c => c.trim().replaceAll('"', ""));
++      const slots = match[3]!.split(",").map(s => s.trim());
++      const row: Record<string, unknown> = {};
++      columns.forEach((column, i) => {
++        const cast = /::(timestamptz|bytea|jsonb)$/.exec(slots[i]!)?.[1];
++        const raw = params[i];
++        row[column] = cast === "timestamptz" ? new Date(raw as string)
++          : cast === "jsonb" ? JSON.parse(raw as string)
++          : raw;
++      });
++      const rows = this.tables.get(match[1]!) ?? [];
++      rows.push(row);
++      this.tables.set(match[1]!, rows);
++      return { rows: [] };
++    }
++    throw Error("unexpected statement: " + trimmed.slice(0, 80));
++  }
++  client(): RestoreSqlClient {
++    return { query: this.query.bind(this), release() {} };
++  }
++  pool() {
++    return { connect: async () => this.client() };
++  }
++}
++
++// --- Fixture: a real snapshot over a real BlobJournal ----------------------
++
++const OP = "11111111-1111-1111-1111-111111111111";
++
++async function buildSnapshot(withPendingEffect = false) {
++  const journalBytes = new Map<string, Uint8Array>();
++  const journal = new BlobJournal({
++    async get(k) {
++      const v = journalBytes.get(k);
++      return v === undefined ? null : new TextDecoder().decode(v);
++    },
++    async set(k, v) {
++      const bytes = new TextEncoder().encode(v);
++      if (journalBytes.has(k)) return { modified: false };
++      journalBytes.set(k, bytes);
++      return { modified: true };
++    },
++    async list() { return { blobs: [...journalBytes.keys()].map(key => ({ key })) }; },
++  });
++  await journal.appendIntent({ operationId: OP, attemptNo: 1, maxCostMicrousd: 500, recordedAt: 900 });
++  if (!withPendingEffect) {
++    await journal.appendReceipt({ operationId: OP, attemptNo: 1, state: "CONFIRMED", recordedAt: 950 });
++  }
++  const sourceRows: Record<string, Record<string, unknown>[]> = {
++    users: [{ id: "u-1", created_at: new Date(1000), payload: { a: 1 } }],
++    tasks: [{ id: "t-1", user_id: "u-1", amount: 42n, note: null }],
++  };
++  const sourceSql: OpsSql = {
++    async query<T>(statement: string) {
++      const match = /FROM "([a-z0-9_]+)"/.exec(statement);
++      if (!match) throw Error("unexpected statement");
++      return { rows: structuredClone(sourceRows[match[1]!] ?? []) as T[] };
++    },
++  };
++  const backup = byteStore();
++  const deps: SnapshotDeps = {
++    sql: sourceSql,
++    journal,
++    backup: backup.asBackup(),
++    blobSources: {
++      "aion-operation-journal-v1": blobSource(journalBytes),
++      "aion-private-objects-v1": blobSource(new Map([["v1/obj", new Uint8Array([1, 2, 3])]])),
++    },
++  };
++  const created = await createSnapshot(deps, {
++    snapshotId: "snap-1", ownerId: "owner-1", sourceSiteId: "site-a", cutoffMs: 1000,
++  });
++  return { backup, created };
++}
++
++function targetDeps(backupStore: ReturnType<typeof byteStore>) {
++  const pg = new FakePg();
++  const journalStore = byteStore();
++  const objectStore = byteStore();
++  return {
++    pg, journalStore, objectStore,
++    deps: {
++      backup: backupStore.asBackup(),
++      targetPool: pg.pool(),
++      targetStores: {
++        "aion-operation-journal-v1": journalStore.asTarget(),
++        "aion-private-objects-v1": objectStore.asTarget(),
++      },
++    },
++  };
++}
++
++describe("Phase 09 isolated restore executor", () => {
++  it("round-trips a snapshot into an isolated target the review accepts", async () => {
++    const { backup, created } = await buildSnapshot();
++    const { deps, pg, objectStore } = targetDeps(backup);
++    const verdict = await applyIsolatedRestore(deps, {
++      snapshotId: "snap-1", ownerId: "owner-1", sourceSiteId: "site-a",
++      manifestSha256: created.manifestSha256, targetSiteId: "site-b", reconcileThroughMs: 1000,
++    });
++    expect(verdict).toEqual({ status: "READY_FOR_HUMAN_REVIEW", gaps: [], dispatchEnabled: false });
++    expect(pg.tables.get("users")).toHaveLength(1);
++    expect(pg.tables.get("tasks")?.[0]).toMatchObject({ id: "t-1", amount: "42" });
++    expect(objectStore.map.get("v1/obj")).toEqual(new Uint8Array([1, 2, 3]));
++  });
++
++  it("writes nothing when the anchor does not bind the manifest", async () => {
++    const { backup, created } = await buildSnapshot();
++    const { deps, pg, journalStore } = targetDeps(backup);
++    const verdict = await applyIsolatedRestore(deps, {
++      snapshotId: "snap-1", ownerId: "owner-1", sourceSiteId: "site-a",
++      manifestSha256: "0".repeat(64), targetSiteId: "site-b", reconcileThroughMs: 1000,
++    });
++    void created;
++    expect(verdict).toEqual({ status: "BLOCKED", gaps: ["SNAPSHOT_BINDING_MISMATCH"], dispatchEnabled: false });
++    expect(pg.tables.size).toBe(0);
++    expect(journalStore.map.size).toBe(0);
++  });
++
++  it("refuses the source site as target and a non-empty target database", async () => {
++    const { backup, created } = await buildSnapshot();
++    const same = targetDeps(backup);
++    await expect(applyIsolatedRestore(same.deps, {
++      snapshotId: "snap-1", ownerId: "owner-1", sourceSiteId: "site-a",
++      manifestSha256: created.manifestSha256, targetSiteId: "site-a", reconcileThroughMs: 1000,
++    })).resolves.toMatchObject({ gaps: ["TARGET_NOT_ISOLATED"] });
++
++    const dirty = targetDeps(backup);
++    dirty.pg.tables.set("users", [{ id: "someone-else" }]);
++    await expect(applyIsolatedRestore(dirty.deps, {
++      snapshotId: "snap-1", ownerId: "owner-1", sourceSiteId: "site-a",
++      manifestSha256: created.manifestSha256, targetSiteId: "site-b", reconcileThroughMs: 1000,
++    })).resolves.toMatchObject({ gaps: ["TARGET_NOT_EMPTY"] });
++  });
++
++  it("reports an unreconciled effect instead of hiding it", async () => {
++    const { backup, created } = await buildSnapshot(true);
++    const { deps } = targetDeps(backup);
++    const verdict = await applyIsolatedRestore(deps, {
++      snapshotId: "snap-1", ownerId: "owner-1", sourceSiteId: "site-a",
++      manifestSha256: created.manifestSha256, targetSiteId: "site-b", reconcileThroughMs: 1000,
++    });
++    expect(verdict.status).toBe("BLOCKED");
++    expect(verdict.gaps).toContain("EFFECTS_UNRECONCILED");
++  });
++
++  it("detects a tampered backup payload by digest", async () => {
++    const { backup, created } = await buildSnapshot();
++    for (const [k, v] of backup.map) {
++      if (k.includes("/blobs/") && v.byteLength === 3) backup.map.set(k, new Uint8Array([9, 9, 9]));
++    }
++    const { deps } = targetDeps(backup);
++    const verdict = await applyIsolatedRestore(deps, {
++      snapshotId: "snap-1", ownerId: "owner-1", sourceSiteId: "site-a",
++      manifestSha256: created.manifestSha256, targetSiteId: "site-b", reconcileThroughMs: 1000,
++    });
++    expect(verdict.status).toBe("BLOCKED");
++    expect(verdict.gaps).toContain("BLOBS_DIGEST_MISMATCH");
++  });
++});
+
+4) VALIDAÇÃO
+------------
+- Executado (local, árvore espelho): vitest — 5/5 testes do arquivo
+  novo, incluindo o ROUND-TRIP completo: snapshot real (com BlobJournal
+  real) -> restauração em fakes estruturais -> veredito
+  READY_FOR_HUMAN_REVIEW com gaps vazios; âncora errada não escreve
+  nada; alvo=origem e alvo não-vazio recusados; efeito não reconciliado
+  reportado (EFFECTS_UNRECONCILED); payload adulterado detectado por
+  digest (BLOBS_DIGEST_MISMATCH). Durante o desenvolvimento o round-trip
+  pegou um defeito real de formato (id de efeito com ":" fora do alfabeto
+  de chaves da revisão) — corrigido e coberto pelo teste. tsc --strict
+  limpo. Patch reproduz os arquivos byte a byte.
+- NÃO TESTADO: Postgres/Blobs reais; restauração hospedada; importação
+  em volume (inserts linha a linha dentro da transação — correto, não
+  otimizado); restauração parcial interrompida no meio (a transação de
+  Postgres desfaz o banco, mas blobs já copiados ficam no alvo isolado —
+  inofensivo: alvo é descartável e onlyIfNew torna a nova tentativa
+  idempotente).
+
+5) RISCOS E REVERSÃO + O QUE DEPENDE DO FELIPE
+----------------------------------------------
+- Risco: a separação FÍSICA do alvo (outro banco, outros stores) é do
+  chamador/infraestrutura — o bloco recusa o que consegue provar (id de
+  site igual, banco não-vazio), mas não prova sozinho que um store
+  "isolado" não é o de produção com outro nome. A âncora confiável
+  precisa vir de armazenamento autorizado, nunca do próprio pacote
+  (a revisão existente já exige isso).
+- Reversão: apagar os 2 arquivos novos. Nenhum chamador na base.
+- Depende do Felipe: provisionar o ambiente isolado de restauração e a
+  âncora (Fase 00) e conduzir o primeiro drill hospedado — ver
+  F09OP-006.
+
+====================================================================
+BLOCO F09OP-005 — Ponto 09 — Endpoints de operação do dono (métricas, alertas, snapshot manual)
+====================================================================
+
+1) TAREFA + O QUE FALTA HOJE
+----------------------------
+- Tarefa: dar saída HTTP, só para o dono autenticado, ao que os blocos
+  001–003 produzem — sem isso, métricas/ alertas/ backup existem como
+  biblioteca, mas a operação não os enxerga. Três rotas novas, no padrão
+  exato de netlify/functions/budget.ts (safeHandler + requireSession):
+  * GET  /api/v1/operations/metrics?startMs&endMs — resumo do
+    F09OP-001 (janela padrão: últimas 24h);
+  * GET  /api/v1/operations/alerts?startMs&endMs — candidatos do
+    F09OP-002 sobre sinais vivos (readPostgresBudget + coletor +
+    incertezas), com os thresholds da configuração;
+  * POST /api/v1/operations/snapshots {snapshotId, sourceSiteId} —
+    gatilho MANUAL do snapshot do F09OP-003 (ownerId = usuário da
+    sessão; cutoff = agora; idempotente por snapshotId).
+- Sem pool durável (rt.authPool ausente), as três rotas respondem 503
+  DEPENDENCY_UNAVAILABLE — nenhum número é fabricado a partir de stores
+  em memória, na mesma disciplina do budget.ts.
+- Os candidatos de alerta são AVALIAÇÃO, não dispatch: a resposta não
+  grava nem envia alerta nenhum (registro/dispatch seguem atrás do
+  reviewProactivePreview e da admissão da Fase 04).
+- O idle audit entra como null e a resposta declara
+  idleAuditEvaluated:false — o feed de auditoria de dispatch pertence à
+  Fase 04 e não tem exportação nesta base; fingir avaliação seria
+  fabricar evidência.
+
+2) SHA DE BASE + ARQUIVOS AFETADOS + DEPENDÊNCIAS
+-------------------------------------------------
+- SHA de base: 2c55588464e7627436768bb4ee4aad18c55c55e9
+- Arquivos NOVOS (nenhum arquivo existente é alterado):
+  * netlify/functions/operations-metrics.ts
+  * netlify/functions/operations-alerts.ts
+  * netlify/functions/operations-snapshots.ts
+- Dependências: F09OP-001, F09OP-002 e F09OP-003 (aplicar antes);
+  handler.ts/requireSession e readPostgresBudget sem alteração;
+  netlifyIndependentJournal (blob-journal.ts) como journal do snapshot.
+  Fora dos arquivos do T11/T12. NENHUMA dependência nova de pacote.
+
+3) CÓDIGO (git diff — aplicar só este bloco)
+--------------------------------------------
+diff --git a/netlify/functions/operations-alerts.ts b/netlify/functions/operations-alerts.ts
+new file mode 100644
+index 0000000..533af26
+--- /dev/null
++++ b/netlify/functions/operations-alerts.ts
+@@ -0,0 +1,59 @@
++import type { Config } from "@netlify/functions";
++import { readPostgresBudget } from "../../src/server/budget/postgres-snapshot.js";
++import {
++  fail,
++  newRequestId,
++  ok,
++  requireSession,
++  safeHandler,
++} from "../../src/server/http/handler.js";
++import { evaluateOpsAlerts, opsThresholdsFromConfig } from "../../src/server/operations/alert-rules.js";
++import {
++  collectMissionMetrics,
++  collectUncertainAttempts,
++} from "../../src/server/operations/metrics-collection.js";
++
++const DAY_MS = 24 * 60 * 60 * 1000;
++
++/** GET /api/v1/operations/alerts?startMs&endMs — owner-only evaluation of
++ * the Fase 09 operational alert rules over live durable signals (budget
++ * snapshot, mission metrics, uncertain attempts). Candidates are
++ * evaluations, not dispatched alerts: recording/dispatch stays behind
++ * the proactive preview gate. The idle audit is reported as not evaluated
++ * until the Fase 04 dispatch-audit feed exists. */
++export default safeHandler("/api/v1/operations/alerts", async (req: Request): Promise<Response> => {
++  const requestId = newRequestId();
++  if (req.method !== "GET") {
++    return fail(405, "METHOD_NOT_ALLOWED", "GET required", false, requestId);
++  }
++  const auth = await requireSession(req, requestId);
++  if ("response" in auth) return auth.response;
++  const { rt, principal } = auth.authed;
++  if (!rt.authPool) {
++    return fail(503, "DEPENDENCY_UNAVAILABLE", "durable operational store unavailable", true, requestId);
++  }
++  const url = new URL(req.url);
++  const now = Date.now();
++  const startMs = Number(url.searchParams.get("startMs") ?? now - DAY_MS);
++  const endMs = Number(url.searchParams.get("endMs") ?? now);
++  if (!Number.isSafeInteger(startMs) || !Number.isSafeInteger(endMs) ||
++      startMs < 0 || endMs <= startMs) {
++    return fail(400, "INVALID_WINDOW", "startMs/endMs must form a valid window", false, requestId);
++  }
++  const [budget, metrics, journal] = await Promise.all([
++    readPostgresBudget(rt.authPool, principal.userId, rt.config.budget, now),
++    collectMissionMetrics(rt.authPool, principal.userId, { startMs, endMs }),
++    collectUncertainAttempts(rt.authPool, principal.userId, now),
++  ]);
++  const evaluation = evaluateOpsAlerts({
++    nowMs: now,
++    metrics,
++    budget,
++    journal,
++    idleAudit: null,
++    thresholds: opsThresholdsFromConfig(rt.config),
++  });
++  return ok({ ...evaluation, idleAuditEvaluated: false }, requestId);
++});
++
++export const config: Config = { path: "/api/v1/operations/alerts" };
+diff --git a/netlify/functions/operations-metrics.ts b/netlify/functions/operations-metrics.ts
+new file mode 100644
+index 0000000..6d6df01
+--- /dev/null
++++ b/netlify/functions/operations-metrics.ts
+@@ -0,0 +1,41 @@
++import type { Config } from "@netlify/functions";
++import {
++  fail,
++  newRequestId,
++  ok,
++  requireSession,
++  safeHandler,
++} from "../../src/server/http/handler.js";
++import { collectMissionMetrics } from "../../src/server/operations/metrics-collection.js";
++
++const DAY_MS = 24 * 60 * 60 * 1000;
++
++/** GET /api/v1/operations/metrics?startMs&endMs — owner-only operational
++ * mission metrics over the durable store (Fase 09). Defaults to the last
++ * 24 hours. Without the durable pool there is no honest source for these
++ * numbers, so the route answers DEPENDENCY_UNAVAILABLE instead of
++ * fabricating an in-memory summary. */
++export default safeHandler("/api/v1/operations/metrics", async (req: Request): Promise<Response> => {
++  const requestId = newRequestId();
++  if (req.method !== "GET") {
++    return fail(405, "METHOD_NOT_ALLOWED", "GET required", false, requestId);
++  }
++  const auth = await requireSession(req, requestId);
++  if ("response" in auth) return auth.response;
++  const { rt, principal } = auth.authed;
++  if (!rt.authPool) {
++    return fail(503, "DEPENDENCY_UNAVAILABLE", "durable operational store unavailable", true, requestId);
++  }
++  const url = new URL(req.url);
++  const now = Date.now();
++  const startMs = Number(url.searchParams.get("startMs") ?? now - DAY_MS);
++  const endMs = Number(url.searchParams.get("endMs") ?? now);
++  if (!Number.isSafeInteger(startMs) || !Number.isSafeInteger(endMs) ||
++      startMs < 0 || endMs <= startMs) {
++    return fail(400, "INVALID_WINDOW", "startMs/endMs must form a valid window", false, requestId);
++  }
++  const summary = await collectMissionMetrics(rt.authPool, principal.userId, { startMs, endMs });
++  return ok(summary, requestId);
++});
++
++export const config: Config = { path: "/api/v1/operations/metrics" };
+diff --git a/netlify/functions/operations-snapshots.ts b/netlify/functions/operations-snapshots.ts
+new file mode 100644
+index 0000000..21460d4
+--- /dev/null
++++ b/netlify/functions/operations-snapshots.ts
+@@ -0,0 +1,70 @@
++import type { Config } from "@netlify/functions";
++import { z } from "zod";
++import {
++  fail,
++  newRequestId,
++  ok,
++  requireSession,
++  safeHandler,
++} from "../../src/server/http/handler.js";
++import { netlifyIndependentJournal } from "../../src/server/journal/blob-journal.js";
++import {
++  SNAPSHOT_BLOB_STORES,
++  createSnapshot,
++  netlifyBackupStore,
++  netlifySnapshotBlobSource,
++} from "../../src/server/operations/snapshot.js";
++
++const key = z.string().min(1).max(96).regex(/^[A-Za-z0-9_-]+$/);
++const body = z.object({ snapshotId: key, sourceSiteId: key }).strict();
++
++/** POST /api/v1/operations/snapshots — owner-triggered coordinated
++ * snapshot (Postgres + Blobs + journal) into the private backup store
++ * (Fase 09). Manual trigger only: scheduling and retention are a separate
++ * decision (see the Fase 09 operation blocks). The snapshot id is
++ * idempotent — re-posting the same id returns the existing snapshot. */
++export default safeHandler("/api/v1/operations/snapshots", async (req: Request): Promise<Response> => {
++  const requestId = newRequestId();
++  if (req.method !== "POST") {
++    return fail(405, "METHOD_NOT_ALLOWED", "POST required", false, requestId);
++  }
++  const auth = await requireSession(req, requestId);
++  if ("response" in auth) return auth.response;
++  const { rt, principal } = auth.authed;
++  if (!rt.authPool) {
++    return fail(503, "DEPENDENCY_UNAVAILABLE", "durable operational store unavailable", true, requestId);
++  }
++  const parsed = body.safeParse(await req.json().catch(() => null));
++  if (!parsed.success) {
++    return fail(400, "INVALID_SNAPSHOT_REQUEST", "snapshotId and sourceSiteId are required", false, requestId);
++  }
++  const blobSources: Record<string, ReturnType<typeof netlifySnapshotBlobSource>> = {};
++  for (const storeName of SNAPSHOT_BLOB_STORES) {
++    blobSources[storeName] = netlifySnapshotBlobSource(storeName);
++  }
++  const result = await createSnapshot(
++    {
++      sql: rt.authPool,
++      journal: netlifyIndependentJournal(),
++      backup: netlifyBackupStore(),
++      blobSources,
++    },
++    {
++      snapshotId: parsed.data.snapshotId,
++      ownerId: principal.userId,
++      sourceSiteId: parsed.data.sourceSiteId,
++      cutoffMs: Date.now(),
++    },
++  );
++  return ok({
++    snapshotId: result.manifest.snapshotId,
++    manifestSha256: result.manifestSha256,
++    reused: result.reused,
++    tables: result.tables,
++    rows: result.rows,
++    blobs: result.blobs,
++    journalEntries: result.journalEntries,
++  }, requestId);
++});
++
++export const config: Config = { path: "/api/v1/operations/snapshots" };
+
+4) VALIDAÇÃO
+------------
+- Executado (local, árvore espelho): tsc --strict --noEmit limpo sobre a
+  cadeia COMPLETA de imports do servidor (handler, runtime, auth,
+  budget, journal, operations), incluindo os 3 endpoints novos e
+  netlify/functions/budget.ts como controle (o arquivo pré-existente
+  tipa junto, provando que a cadeia do espelho é a real). Os serviços
+  chamados pelos endpoints estão cobertos pelos testes dos blocos
+  001–003.
+- NÃO TESTADO: comportamento HTTP de ponta a ponta (não há runtime
+  Netlify nem Postgres no espelho); npm run check/lint/build na árvore
+  completa; prova hospedada. A lógica de sessão/503 segue o budget.ts,
+  mas isso é paridade de padrão, não teste executado destas rotas.
+
+5) RISCOS E REVERSÃO + O QUE DEPENDE DO FELIPE
+----------------------------------------------
+- Risco: o POST de snapshots escreve SOMENTE no store de backup
+  (onlyIfNew) e exige sessão do dono; snapshotId/sourceSiteId vêm do
+  chamador e são validados pelo mesmo padrão de chave da revisão.
+- Reversão: apagar os 3 arquivos. Nenhuma rota existente muda.
+- Depende do Felipe: habilitar o pool durável no ambiente
+  (AION_AUTH_DB_ENABLED + DATABASE_URL etc. — a mesma pendência já
+  conhecida das Fases 01/02) para as rotas saírem do 503; e o site id
+  oficial da instalação (hoje quem chama informa o sourceSiteId).
+
+====================================================================
+BLOCO F09OP-006 — Ponto 09 — Automação agendada do backup, retenção e prova hospedada — BLOQUEADO
+====================================================================
+
+1) TAREFA + O QUE FALTA HOJE
+----------------------------
+- Tarefa: fechar a palavra "automatizar" do backlog — backup em cadência
+  automática, retenção/expurgo de snapshots antigos e a prova hospedada
+  de ponta a ponta (snapshot -> restauração isolada -> veredito).
+- Status: BLOQUEADO, sem diff. O gatilho manual já existe (F09OP-005) e
+  toda a maquinaria (F09OP-003/F09OP-004) está proposta nos blocos
+  anteriores; o que falta não é código de backup, é decisão e prova.
+
+2) SHA DE BASE + ARQUIVOS AFETADOS + DEPENDÊNCIAS
+-------------------------------------------------
+- SHA de base: 2c55588464e7627436768bb4ee4aad18c55c55e9
+- Arquivos afetados quando destravar: um gatilho novo (a definir o dono,
+  abaixo) + política de retenção no chamador de createSnapshot. Nenhum
+  arquivo do T11/T12 é editado por este bloco em nenhuma hipótese.
+
+3) CÓDIGO
+---------
+- Sem diff (bloco de status, conforme a regra: tarefa bloqueada por
+  decisão/homologação vira bloco BLOQUEADO documentando a destrava).
+
+4) VALIDAÇÃO
+------------
+- NÃO TESTADO por definição: nenhuma automação foi criada nem rodada.
+
+5) RISCOS E REVERSÃO + O QUE DEPENDE DO FELIPE — O QUE DESTRAVA
+---------------------------------------------------------------
+Três destravas, todas do Felipe/Fase 00:
+(a) DONO DO AGENDAMENTO: (i) uma Netlify scheduled function nova, ou
+    (ii) o scheduler nativo T11/T12 da Fase 04. O roadmap-phase-gaps
+    coloca como precedência nº 1 "entregar T11 e T12 pelo
+    scheduler/queue nativos (F04)" — criar um segundo agendador por
+    fora conflitaria com essa decisão. Se a escolha for T11/T12, a
+    frente da Fase 04 entrega o gatilho chamando createSnapshot
+    (F09OP-003); este bloco não toca nos arquivos dela.
+(b) CADÊNCIA E RETENÇÃO: de quanto em quanto tempo snapshotar e
+    quantos snapshots manter / por quanto tempo. O expurgo é
+    DESTRUTIVO (apaga pacotes do store de backup) — a política é
+    decisão do dono, não default de código.
+(c) PROVA HOSPEDADA (Fase 00): rodar snapshot + restauração isolada no
+    ambiente privado, com âncora registrada em armazenamento
+    autorizado, e arquivar a evidência. Sem isso, backup/restauração
+    seguem como código testado localmente — não como capacidade
+    verificada da plataforma.
+- Risco de NÃO fazer: sem cadência, o backup depende de alguém lembrar
+  do gatilho manual; sem retenção, o store cresce sem teto (os limites
+  do F09OP-003 são por snapshot, não agregados).
