@@ -22,3 +22,10 @@ Provas locais: `tests/contracts/proactive-guard.test.ts`,
 auditoria A-02/A-03/A-05) e `tests/contracts/operational-alerts.test.ts`.
 Prova hospedada, scheduler real e restauração executada seguem NÃO
 TESTADOS — ver `phase-09-briefing-restore.md` e o serviço de backup.
+
+
+### Optional Web Push (consented device)
+
+The normal owner maintenance sweep can send a single generic inbox prompt to an explicitly registered device, using existing in-app notifications. It never sends notification title, body, link, user identifier or category to the push service and does not consume the in-app result. Each notification/device delivery is durably claimed once. A crash, timeout or uncertain provider response is not retried; accepted means provider HTTP acceptance, not user receipt. Device registration is tied to the active authenticated session, revocable, and expires; logout or identity rotation stops delivery. Existing in-app preferences continue to determine which notifications are created.
+
+Rollout stays off. Requires separately authorized VAPID P-256 signing credentials and encrypted endpoint key, configured HTTPS/PWA and service worker. Only the exact FCM and Apple Web Push origin/path forms are permitted; other endpoints fail closed. No credential generation is done by the application. No service/provider has been tested live; prove supported-browser permission, generic payload-free delivery, expiration and revocation before release. See [RFC 8292](https://www.rfc-editor.org/rfc/rfc8292) and [Apple Web Push documentation](https://developer.apple.com/documentation/usernotifications/sending-web-push-notifications-in-web-apps-and-browsers).

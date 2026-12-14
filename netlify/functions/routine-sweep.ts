@@ -76,6 +76,13 @@ export default async function routineSweep(){
       if((await runHostedCoreTurn(rt))?.failed)throw Error("CORE_DISPATCH_PARTIAL");
     }
   });
+  if(config.appEnv==="production"&&process.env.AION_WEB_PUSH_ENABLED==="1")lanes.push({
+    id:"WEB_PUSH",run:async()=>{
+      const {configuredWebPush,sweepWebPush}=await import("../../src/server/notifications/web-push.js");
+      const push=configuredWebPush();
+      if(push)await sweepWebPush(authPool,ownerSub,push);
+    }
+  });
   await runMaintenanceLanes(lanes,now);
 }
 export const config:Config={schedule:"*/15 * * * *"};

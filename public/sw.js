@@ -73,3 +73,22 @@ self.addEventListener("fetch", (event) => {
     }),
   );
 });
+
+
+// Push carries no notification payload or URL. Show one generic prompt, and
+// only open the same-origin app. The authenticated inbox contains the details.
+self.addEventListener("push", (event) => {
+  event.waitUntil(self.registration.showNotification("A.I.O.N.",{
+    body:"Abra o app para consultar suas notificações.",
+    icon:"/icons/icon.svg",
+    tag:"aion-inbox",
+  }));
+});
+self.addEventListener("notificationclick", (event) => {
+  if(event.notification.tag!=="aion-inbox")return;
+  event.notification.close();
+  event.waitUntil(self.clients.matchAll({type:"window",includeUncontrolled:true}).then((windows) => {
+    const current=windows.find((client) => new URL(client.url).origin===self.location.origin);
+    return current?current.focus():self.clients.openWindow(new URL("/",self.location.origin).href);
+  }));
+});

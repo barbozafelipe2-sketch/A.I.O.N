@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { z } from "zod";
+import {WebPushConsent} from "./WebPushConsent.js";
 
 /**
  * Painel de notificações in-app (Fases 08/09). Lê /api/v1/notifications e
- * marca como lida via POST /:id/read. Web Push não existe aqui: sem a
- * decisão de VAPID do Felipe (F08-009), nada finge entrega fora do app.
+ * marca como lida via POST /:id/read. Web Push é uma opção separada,
+ * consentida por dispositivo e desligada por padrão.
  */
 
 const notificationSchema = z.object({
@@ -79,6 +80,7 @@ export function NotificationsPane({ csrfToken }: { csrfToken: string }) {
       <h2 id="notifications-heading" className="text-lg font-semibold">
         Notificações{unread > 0 ? ` (${unread} não lidas)` : ""}
       </h2>
+      <WebPushConsent csrfToken={csrfToken}/>
       {status === "loading" && <p role="status">Carregando notificações…</p>}
       {status === "unavailable" && (
         <>
