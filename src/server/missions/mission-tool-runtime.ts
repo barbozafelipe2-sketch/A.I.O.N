@@ -335,7 +335,7 @@ export async function executeMissionTool(rt:Runtime,user:string,wake:MissionTool
         if(!await authorize())throw Error("MISSION_TOOL_DENIED");
         if(!await live(pool,c,p,true)||preflight(p,env)!==quote)throw Error("MISSION_TOOL_DENIED");
         const deadline=Math.min(p.approval.expiresAt,Date.now()+90000);
-        const bytes=await renderImage({kind:"image",owner:user,operation:p.operationId,deadline,ceiling:quote,slot:p.spec.slot,prompt:p.spec.prompt},slot,AbortSignal.timeout(90000));
+        const bytes=await renderImage({kind:"image",owner:user,operation:p.operationId,deadline,ceiling:quote,slot:p.spec.slot,prompt:p.spec.prompt,...(p.spec.original?{original:p.spec.original}:{})},slot,AbortSignal.timeout(90000));
         const entry=await persistImageArtifact(pool,user,{id:p.operationId,taskRef:task,nameStem:p.spec.nameStem,bytes,projectId:c.project_id??null});
         const verified=await verifyImageReceipt(pool,user,task,p);
         if(!verified||verified.sha256!==entry.sha256)throw Error("IMAGE_PROOF");

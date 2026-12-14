@@ -8,7 +8,7 @@ export const missionTool=z.discriminatedUnion("kind",[
   z.object({kind:z.literal("artifact"),format:artifactFormat,name:z.string().trim().min(1).max(120),instruction:z.string().trim().min(1).max(2000)}).strict(),
   z.object({kind:z.literal("workspace_write"),input:workspaceWriteInput}).strict(),
   z.object({kind:z.literal("runner"),request:runnerRequest}).strict(),
-  z.object({kind:z.literal("image"),nameStem:z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/),prompt:z.string().trim().min(1).max(8000),slot:z.string().min(1).max(120),ceiling:z.number().int().positive().safe()}).strict(),
+  z.object({kind:z.literal("image"),nameStem:z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/),prompt:z.string().trim().min(1).max(8000),slot:z.string().min(1).max(120),ceiling:z.number().int().positive().safe(),original:z.string().regex(/^[a-f0-9]{64}$/).optional()}).strict(),
 ]);
 export type MissionTool=z.infer<typeof missionTool>;
 

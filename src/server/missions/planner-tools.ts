@@ -21,7 +21,7 @@ function slots(tools:readonly MissionTool[]){
  * write content/IDs. Arguments never originate in model output. */
 export function planningCatalog(tools:readonly MissionTool[]){
   return [...slots(tools)].map(([key,{toolId,schemaVersion,spec}])=>({key,toolId,schemaVersion,
-    ...(spec.kind==="artifact"?{format:spec.format}:spec.kind==="workspace_write"?{action:spec.input.action}:spec.kind==="image"?{capability:"generate private image"}:{})}));
+    ...(spec.kind==="artifact"?{format:spec.format}:spec.kind==="workspace_write"?{action:spec.input.action}:spec.kind==="image"?{capability:spec.original?"edit private image":"generate private image"}:{})}));
 }
 
 export function resolvePlanningPage(steps:z.infer<typeof plannerOutput>["steps"],tools:readonly MissionTool[],page:string,dynamic:boolean){

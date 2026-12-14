@@ -120,8 +120,10 @@ export function CognitiveMissionDesk({csrfToken}:{csrfToken:string}){
     if(tool==="image"){
       const quote=catalog.tools.image;
       const nameStem=String(form.get("imageName")??"").trim(),prompt=String(form.get("imagePrompt")??"").trim();
+      const original=String(form.get("imageOriginal")??"").trim().toLowerCase();
       if(!quote||!prompt||!/^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/.test(nameStem)){setNotice("Confira o nome e o prompt da imagem.");return;}
-      tools.push({kind:"image",nameStem,prompt,...quote});
+      if(original&&!/^[a-f0-9]{64}$/.test(original)){setNotice("O SHA-256 da imagem original precisa ter 64 caracteres hexadecimais.");return;}
+      tools.push({kind:"image",nameStem,prompt,...quote,...(original?{original}:{})});
     }
     if(tool==="gmail"||tool==="calendar"||tool==="github"){
       if(!catalog.tools[tool]){setNotice("Capacidade indisponível.");return;}
@@ -190,7 +192,7 @@ export function CognitiveMissionDesk({csrfToken}:{csrfToken:string}){
         <label className="block">Objetivo<textarea className={field} rows={3} maxLength={2000} name="objective" required/></label>
         <label className="block">Critérios de entrega, um por linha<textarea className={field} rows={3} maxLength={8016} name="criteria" required/></label>
         {(catalog.tools.artifact||catalog.tools.docs||catalog.tools.gmail||catalog.tools.calendar||catalog.tools.github||catalog.tools.image)&&<label className="block">Capacidade opcional<select className={field} value={tool} onChange={e=>setTool(e.target.value)}>
-          <option value="none">Apenas texto e análise</option>{catalog.tools.artifact&&<option value="artifact">Gerar arquivo privado</option>}{catalog.tools.docs&&<option value="docs">Acrescentar texto a um Google Doc</option>}{catalog.tools.gmail&&<option value="gmail">Enviar e-mail</option>}{catalog.tools.calendar&&<option value="calendar">Criar evento privado</option>}{catalog.tools.github&&<option value="github">Criar issue no GitHub</option>}{catalog.tools.image&&<option value="image">Gerar imagem privada</option>}
+          <option value="none">Apenas texto e análise</option>{catalog.tools.artifact&&<option value="artifact">Gerar arquivo privado</option>}{catalog.tools.docs&&<option value="docs">Acrescentar texto a um Google Doc</option>}{catalog.tools.gmail&&<option value="gmail">Enviar e-mail</option>}{catalog.tools.calendar&&<option value="calendar">Criar evento privado</option>}{catalog.tools.github&&<option value="github">Criar issue no GitHub</option>}{catalog.tools.image&&<option value="image">Gerar ou editar imagem privada</option>}
         </select></label>}
         {catalog.tools&&tool==="artifact"&&<div className="space-y-2">
           <label className="block">Formato<select className={field} name="format">{["pdf","docx","pptx","xlsx","zip","csv","json"].map(f=><option key={f}>{f}</option>)}</select></label>
@@ -202,7 +204,7 @@ export function CognitiveMissionDesk({csrfToken}:{csrfToken:string}){
           <label className="block">Texto exato a acrescentar<textarea className={field} name="appendText" maxLength={20000} required/></label>
           <p className="text-sm text-slate-300">Nenhuma escrita é autorizada pela criação. Revise a solicitação se ela for proposta.</p>
         </div>}
-        {tool==="image"&&catalog.tools.image&&<div className="space-y-2"><label className="block">Nome da imagem<input className={field} name="imageName" maxLength={100} required/></label><label className="block">Prompt exato<textarea className={field} name="imagePrompt" maxLength={8000} required/></label><p className="text-sm">Cotação estimada: {catalog.tools.image.ceiling} microdólares. Aprovação posterior obrigatória.</p></div>}
+        {tool==="image"&&catalog.tools.image&&<div className="space-y-2"><label className="block">Nome da imagem<input className={field} name="imageName" maxLength={100} required/></label><label className="block">Prompt exato<textarea className={field} name="imagePrompt" maxLength={8000} required/></label><label className="block">SHA-256 da imagem existente (opcional; preencher transforma em edição)<input className={field} name="imageOriginal" maxLength={64}/></label><p className="text-sm">Cotação estimada: {catalog.tools.image.ceiling} microdólares. Aprovação posterior obrigatória.</p></div>}
         {(tool==="gmail"||tool==="calendar"||tool==="github")&&<div className="space-y-2">
           <label className="block">Dados exatos da operação (JSON)<textarea key={tool} className={field} name="externalInput" rows={6} maxLength={30000} required placeholder={tool==="gmail"?'{"action":"gmail.send","message":{"to":"name@example.com","subject":"Assunto","text":"Mensagem"}}':tool==="calendar"?'{"action":"calendar.create","event":{"summary":"Evento","start":"2026-12-20T14:00:00.000Z","end":"2026-12-20T15:00:00.000Z"}}':'{"action":"github.createIssue","repo":"owner/repo","issue":{"title":"Título","body":"Descrição"}}'}/></label>
           <p className="text-sm text-slate-300">Revise os dados. O efeito requer uma aprovação específica posterior.</p>
