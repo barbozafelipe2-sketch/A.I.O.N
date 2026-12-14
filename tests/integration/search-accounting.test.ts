@@ -1,0 +1,73 @@
+import {planSearch,reserveSearch,recordSearchCost} from "../../src/server/integrations/search/accounting.js";
+import {randomUUID} from "node:crypto";
+import {createRequire} from "node:module";
+import {afterAll,beforeAll,describe,expect,it} from "vitest";
+import type {AuthPool} from "../../src/server/auth/identity.js";
+import {BlobJournal} from "../../src/server/journal/blob-journal.js";
+import {PostgresControls} from "../../src/server/budget/postgres-controls.js";
+import {DurableDispatch} from "../../src/server/budget/durable-dispatch.js";
+const enabled=process.env.AION_AUTH_DB_TEST==="1",url=process.env.DATABASE_URL;
+if(enabled&&url!=="postgres://postgres:ci-password@localhost:5432/aion_ci")throw Error("DISPOSABLE_DB_REQUIRED");
+type Pool=AuthPool&{end():Promise<void>};
+const {Pool:Pg}=createRequire(import.meta.url)("pg") as {Pool:new(o:{connectionString:string})=>Pool};
+let db:Pool;
+const owner=randomUUID();
+const limits={dailyLimitMicrousd:1000,monthlyLimitMicrousd:1000,missionLimitMicrousd:1000};
+const lease={worker:"fixture-paid-proof",taskFence:1,stepFence:1};
+const data=new Map<string,string>();
+const driver={get:async(k:string)=>data.get(k)??null,set:async(k:string,v:string)=>{if(data.has(k))return {modified:false};data.set(k,v);return {modified:true};},list:async()=>({blobs:[...data.keys()].map(key=>({key}))})};
+const journal=new BlobJournal(driver);
+async function fixture(hash:string){
+  const {rows:[t]}=await db.query<{id:string}>("INSERT INTO tasks(user_id,kind,title,objective,acceptance,status,lease_owner,lease_until,fence) VALUES($1,'CHAT','Fixture','Test','{}','RUNNING',$2,clock_timestamp()+interval '10 minutes',1) RETURNING id",[owner,lease.worker]);
+  const {rows:[p]}=await db.query<{id:string}>("INSERT INTO plan_versions(user_id,task_id,version_no,objective,expected_result,criteria,dependencies,constraints,hypotheses,strategy,alternatives,estimated_cost_microusd,review_condition,reason) VALUES($1,$2,1,'test','test','[]','[]','[]','[]','test','[]',100,'test','test') RETURNING id",[owner,t!.id]);
+  const {rows:[s]}=await db.query<{id:string}>("INSERT INTO steps(user_id,task_id,plan_version_id,step_key,kind,status,lease_owner,lease_until,fence) VALUES($1,$2,$3,'brain','SEARCH','RUNNING',$4,clock_timestamp()+interval '10 minutes',1) RETURNING id",[owner,t!.id,p!.id,lease.worker]);
+  const {rows:[o]}=await db.query<{id:string}>("INSERT INTO operations(user_id,task_id,step_id,tool_id,tool_version,params_hash,risk,status,correlation_key) VALUES($1,$2,$3,'gateway.web_search',1,$5,'LOW','PREPARED',$4) RETURNING id",[owner,t!.id,s!.id,randomUUID(),hash]);
+  return {operationId:o!.id,userId:owner,expectedEpoch:1,lease};
+}
+describe.runIf(enabled)("Search accounting, no provider network",()=>{
+  beforeAll(async()=>{db=new Pg({connectionString:url!});
+    await db.query("INSERT INTO users(id,google_issuer,google_sub,display_name,status) VALUES($1,'https://accounts.google.com',$2,'Fixture','ACTIVE')",[owner,owner]);
+    await db.query("INSERT INTO system_controls(user_id,dispatch_enabled,control_epoch,changed_by) VALUES($1,true,1,'fixture')",[owner]);
+  });
+  afterAll(async()=>{if(db)await db.end();});
+
+  it("binds the public query, enforces budget and settles once across concurrent retries",async()=>{
+    const plan={modelId:"fixture",slotVersion:"local",maxToolCalls:1,maxOutputTokens:100};
+    const tariff={...plan,pricingVersion:"search-v1",maxInitialInputTokens:5000,maxInputTokensPerToolCall:2000,
+      inputMicrousdPerMillion:1000,outputMicrousdPerMillion:10000,toolFeeMicrousdPerCall:50};
+    const query="public fixture search";
+    const prepared=planSearch(query,plan,tariff);
+    if(prepared.status!=="PREPARED")throw Error("BAD_FIXTURE");
+    const input=await fixture(prepared.paramsHash);
+    const controls=new PostgresControls(db,limits);
+    await expect(reserveSearch(db,journal,controls,input,"changed",plan,tariff)).rejects.toThrow("SEARCH_SCOPE_MISMATCH");
+    const low=new PostgresControls(db,{...limits,dailyLimitMicrousd:57});
+    await expect(reserveSearch(db,journal,low,input,query,plan,tariff)).rejects.toThrow("INSUFFICIENT_BUDGET");
+    const start=()=>reserveSearch(db,journal,controls,input,query,plan,tariff);
+    const race=await Promise.allSettled([start(),start()]);
+    const winners=race.filter(r=>r.status==="fulfilled");
+    expect(winners).toHaveLength(1);
+    const {ref}=winners[0]!.value;
+    expect((await journal.getIntent(ref.operationId,1))?.maxCostMicrousd).toBe(58);
+    await expect(recordSearchCost(db,journal,{...ref,userId:randomUUID()},30)).rejects.toThrow("SEARCH_SCOPE_MISMATCH");
+    const settle=()=>recordSearchCost(db,journal,ref,30);
+    const results=await Promise.all([settle(),settle()]);
+    expect(results.filter(r=>r.status==="SETTLED"&&!r.duplicate)).toHaveLength(1);
+    await expect(recordSearchCost(db,journal,ref,31)).rejects.toThrow("JOURNAL_CONFLICT");
+    expect((await db.query("SELECT category,amount_microusd::int AS amount FROM cost_ledger WHERE user_id=$1",[owner])).rows)
+      .toEqual([{category:"SEARCH",amount:30}]);
+    expect([...data.values()].join("")).not.toContain(query);
+    await expect(new DurableDispatch(db,journal).settle(ref)).rejects.toThrow("OPERATION_NOT_SUPPORTED");
+    const second=await reserveSearch(db,journal,controls,await fixture(prepared.paramsHash),query,plan,tariff);
+    expect(await recordSearchCost(db,journal,second.ref,null)).toEqual({status:"UNCERTAIN"});
+    expect((await db.query("SELECT status FROM budget_reservations WHERE id=$1",[second.ref.reservationId])).rows)
+      .toEqual([{status:"UNCERTAIN"}]);
+    await expect(recordSearchCost(db,journal,second.ref,20)).rejects.toThrow("LATE_SEARCH_EVIDENCE_REQUIRED");
+    const late=()=>recordSearchCost(db,journal,second.ref,20,"a".repeat(64));
+    expect(await late()).toMatchObject({status:"SETTLED",duplicate:false});
+    expect(await late()).toMatchObject({status:"SETTLED",duplicate:true});
+    expect((await db.query("SELECT spent_microusd::int AS spent,reserved_microusd::int AS held FROM budget_buckets WHERE user_id=$1",[owner])).rows)
+      .toEqual([{spent:50,held:0},{spent:50,held:0}]);
+  });
+});
+

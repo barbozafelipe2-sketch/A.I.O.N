@@ -3,29 +3,33 @@ import {validLateReceipt,verifyEntryHash,type DurableJournal,type JournalEntry} 
 type Journal=DurableJournal&{getReceipt(operationId:string,attemptNo:number):Promise<JournalEntry|null>};
 type Ref={userId:string;operationId:string;attemptNo:number;reservationId:string};
 type Lease={worker:string;taskFence:number;stepFence:number};
-type Row={id:string;task_id:string;step_id:string;tool_id:string;risk:string;status:string;approval_id:string|null};
+type Row={params_hash:string;id:string;task_id:string;step_id:string;tool_id:string;risk:string;status:string;approval_id:string|null};
 type Held={id:string;amount_microusd:string;pricing_version:string;status:string;attempt_no:number};
 type Attempt={id:string;status:string;dispatch_authorized_epoch:number;dispatch_started_at:Date|null};
 async function tx<T>(pool:AuthPool,fn:(db:AuthClient)=>Promise<T>):Promise<T>{
   const db=await pool.connect();try{await db.query("BEGIN");const r=await fn(db);await db.query("COMMIT");return r;}
   catch(e){await db.query("ROLLBACK").catch(()=>undefined);throw e;}finally{db.release();}
 }
-async function lock(db:AuthClient,ref:Ref){
+async function lock(db:AuthClient,ref:Ref,searchHash?:string){
   const {rows:[control]}=await db.query<{dispatch_enabled:boolean;control_epoch:number}>("SELECT dispatch_enabled,control_epoch FROM system_controls WHERE user_id=$1 FOR UPDATE",[ref.userId]);
   if(!control)throw Error("CONTROL_MISSING");
   // One logical brain globally. An expired lease never proves an external call ended.
   await db.query("INSERT INTO execution_locks(lock_name) VALUES('brain') ON CONFLICT(lock_name) DO NOTHING");
   const {rows:[brain]}=await db.query<{owner:string|null;fence:number}>("SELECT owner,fence FROM execution_locks WHERE lock_name='brain' FOR UPDATE");
-  const {rows:[op]}=await db.query<Row>("SELECT id,task_id,step_id,tool_id,risk,status,approval_id FROM operations WHERE user_id=$1 AND id=$2",[ref.userId,ref.operationId]);
+  const {rows:[op]}=await db.query<Row>("SELECT id,task_id,step_id,params_hash,tool_id,risk,status,approval_id FROM operations WHERE user_id=$1 AND id=$2",[ref.userId,ref.operationId]);
   if(!brain||!op)throw Error("OPERATION_MISSING");
   const {rows:[task]}=await db.query<{status:string;lease_owner:string|null;fence:number;valid:boolean;allowed:boolean}>(
     "SELECT status,lease_owner,fence,COALESCE(lease_until>clock_timestamp(),false) AS valid,(pause_requested_at IS NULL AND cancel_requested_at IS NULL) AS allowed FROM tasks WHERE user_id=$1 AND id=$2 FOR UPDATE",[ref.userId,op.task_id]);
   const {rows:[step]}=await db.query<{status:string;kind:string;lease_owner:string|null;fence:number;valid:boolean}>(
     "SELECT status,kind,lease_owner,fence,COALESCE(lease_until>clock_timestamp(),false) AS valid FROM steps WHERE user_id=$1 AND id=$2 AND task_id=$3 FOR UPDATE",[ref.userId,op.step_id,op.task_id]);
-  const {rows:[lockedOp]}=await db.query<Row>("SELECT id,task_id,step_id,tool_id,risk,status,approval_id FROM operations WHERE user_id=$1 AND id=$2 FOR UPDATE",[ref.userId,ref.operationId]);
+  const {rows:[lockedOp]}=await db.query<Row>("SELECT id,task_id,step_id,params_hash,tool_id,risk,status,approval_id FROM operations WHERE user_id=$1 AND id=$2 FOR UPDATE",[ref.userId,ref.operationId]);
   if(!task||!step||!lockedOp||lockedOp.task_id!==op.task_id||lockedOp.step_id!==op.step_id)throw Error("OPERATION_SCOPE_CHANGED");
-  // No approval-bearing or external tool is supported in this vertical slice.
-  if(lockedOp.tool_id!=="brain.generate"||lockedOp.risk!=="LOW"||lockedOp.approval_id!==null||step.kind!=="COGNITIVE")throw Error("OPERATION_NOT_SUPPORTED");
+  // Default callers remain restricted to brain.generate. Only a matching
+  // internally prepared public search can use the separate accounting path.
+  const supported=searchHash===undefined ? lockedOp.tool_id==="brain.generate" && step.kind==="COGNITIVE"
+    : lockedOp.tool_id==="gateway.web_search" && step.kind==="SEARCH" &&
+      /^[a-f0-9]{64}$/.test(searchHash) && lockedOp.params_hash===searchHash;
+  if(!supported||lockedOp.risk!=="LOW"||lockedOp.approval_id!==null)throw Error("OPERATION_NOT_SUPPORTED");
   return {control,brain,op:lockedOp,task,step};
 }
 async function reservation(db:AuthClient,ref:Ref){
@@ -48,12 +52,12 @@ async function audit(db:AuthClient,ref:Ref,event:string,metadata:object){
  * A permit is consumed by a single durable RESERVED -> DISPATCHING transition.
  */
 export class DurableDispatch{
-  constructor(private readonly pool:AuthPool,private readonly journal:Journal){}
+  constructor(private readonly pool:AuthPool,private readonly journal:Journal,private readonly searchHash?:string){}
   async authorize(ref:Ref,lease:Lease,quote:number,pricingVersion:string):Promise<boolean>{
     const intent=assertEvidence(await this.journal.getIntent(ref.operationId,ref.attemptNo),ref,"INTENT");
     if(intent.state!=="RECORDED"||intent.maxCostMicrousd!==quote||intent.metadata.pricingVersion!==pricingVersion)return false;
     return tx(this.pool,async db=>{
-      const {control,brain,op,task,step}=await lock(db,ref);
+      const {control,brain,op,task,step}=await lock(db,ref,this.searchHash);
       if(!control.dispatch_enabled||brain.owner!==null||!["PREPARED","NOT_EXECUTED"].includes(op.status)||
         task.status!=="RUNNING"||step.status!=="RUNNING"||!task.valid||!step.valid||!task.allowed||
         task.lease_owner!==lease.worker||step.lease_owner!==lease.worker||task.fence!==lease.taskFence||step.fence!==lease.stepFence)return false;
@@ -70,7 +74,7 @@ export class DurableDispatch{
   /** Never releases money or the brain lock on ambiguous provider state. */
   async markUncertain(ref:Ref):Promise<void>{
     await tx(this.pool,async db=>{
-      const {brain,op}=await lock(db,ref);
+      const {brain,op}=await lock(db,ref,this.searchHash);
       const {r,a}=await reservation(db,ref);
       if(r.status==="UNCERTAIN"&&a.status==="UNCERTAIN")return;
       if(brain.owner!==op.id||op.status!=="DISPATCHING"||r.status!=="HELD"||a.status!=="DISPATCHING")throw Error("NOT_IN_FLIGHT");
@@ -100,7 +104,7 @@ export class DurableDispatch{
     if(receipt.state!=="CONFIRMED"||typeof actual!=="number"||!Number.isSafeInteger(actual)||actual<0||
       (accuracy!=="REPORTED"&&accuracy!=="VERIFIED"&&accuracy!=="ESTIMATED"))throw Error("CONFIRMED_COST_REQUIRED");
     return tx(this.pool,async db=>{
-      const {brain,op}=await lock(db,ref);
+      const {brain,op}=await lock(db,ref,this.searchHash);
       const eventKey="settle:"+ref.operationId+":"+ref.attemptNo;
       const {rows:[prior]}=await db.query<{reservation_id:string;amount_microusd:string;accuracy:string}>("SELECT reservation_id,amount_microusd,accuracy FROM cost_ledger WHERE user_id=$1 AND event_key=$2",[ref.userId,eventKey]);
       if(prior){
@@ -122,7 +126,7 @@ export class DurableDispatch{
         const {rows}=await db.query("UPDATE budget_buckets SET reserved_microusd=reserved_microusd-$3,spent_microusd=spent_microusd+$4,version=version+1 WHERE user_id=$1 AND id=$2 AND reserved_microusd>=$3 RETURNING id",[ref.userId,id,r.amount_microusd,actual]);
         if(rows.length!==1)throw Error("BUCKET_MISMATCH");
       }
-      await db.query("INSERT INTO cost_ledger(user_id,reservation_id,operation_id,attempt_id,category,amount_microusd,entry_type,accuracy,pricing_version,occurred_at,event_key) VALUES($1,$2,$3,$4,'BRAIN',$5,'CHARGE',$6,$7,clock_timestamp(),$8)",[ref.userId,r.id,op.id,a.id,actual,accuracy,r.pricing_version,eventKey]);
+      await db.query("INSERT INTO cost_ledger(user_id,reservation_id,operation_id,attempt_id,category,amount_microusd,entry_type,accuracy,pricing_version,occurred_at,event_key) VALUES($1,$2,$3,$4,$9,$5,'CHARGE',$6,$7,clock_timestamp(),$8)",[ref.userId,r.id,op.id,a.id,actual,accuracy,r.pricing_version,eventKey,this.searchHash===undefined?"BRAIN":"SEARCH"]);
       await db.query("UPDATE budget_reservations SET status='SETTLED',settled_at=clock_timestamp() WHERE id=$1",[r.id]);
       await db.query("UPDATE operation_attempts SET status='CONFIRMED',finished_at=clock_timestamp() WHERE id=$1",[a.id]);
       await db.query("UPDATE operations SET status='CONFIRMED',version=version+1 WHERE id=$1",[op.id]);
@@ -134,3 +138,4 @@ export class DurableDispatch{
     });
   }
 }
+
