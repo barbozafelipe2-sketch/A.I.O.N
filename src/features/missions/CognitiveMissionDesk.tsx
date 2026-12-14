@@ -10,6 +10,7 @@ const listSchema=z.object({canQueue:z.boolean(),recentReauth:z.boolean(),tools:z
   runner:z.object({provider:z.literal("NETLIFY_AGENT_RUNNER"),agent:z.literal("CLAUDE_CODE"),state:z.literal("BLOCKED"),
     reason:z.enum(["RUNTIME_CONTRACT_NOT_VERIFIED","AUTONOMOUS_DISPATCH_PROHIBITED"]),
     operatorLaunch:z.literal("EXPLICIT_PER_TASK").optional(),automatedObservation:z.literal("READ_ONLY_KNOWN_AUTHORIZED_RUN").optional(),supportedOperatorSurfaces:z.tuple([z.literal("NETLIFY_DASHBOARD"),z.literal("NETLIFY_CLI")])}).optional(),
+  runnerOperator:z.object({repo:z.string(),model:z.string()}).nullish(),
   items:z.array(z.object({id,title:z.string(),status:z.string()})).max(20)});
 const common=z.object({required:z.boolean(),input:z.unknown(),paramsHash:digest,id:id.optional(),nonce:digest.optional(),
   version:z.literal(1).optional(),expiresAt:z.number().optional(),maxCostMicrousd:z.number().nonnegative().optional()});
@@ -56,7 +57,7 @@ export function CognitiveMissionDesk({csrfToken}:{csrfToken:string}){
   const [detail,setDetail]=useState<z.infer<typeof detailSchema>>();
   const [chosen,select]=useState(""),[lookup,setLookup]=useState(""),[revision,refresh]=useState(0);
   const [notice,setNotice]=useState(""),[busy,setBusy]=useState(false),[tool,setTool]=useState("none");
-  const requestId=useRef<string|undefined>(undefined),mutating=useRef(false);
+  const requestId=useRef<string|undefined>(undefined),operatorId=useRef<string|undefined>(undefined),mutating=useRef(false);
   const active=detail?.id===chosen?detail:undefined;
   useEffect(()=>{
     const controller=new AbortController();
@@ -122,6 +123,22 @@ export function CognitiveMissionDesk({csrfToken}:{csrfToken:string}){
       open(taskId);requestId.current=undefined;setNotice("Missão registrada. Acompanhe o estado abaixo.");
     });
   }
+  function exportRunnerPlan(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();
+    if(!catalog?.runnerOperator||!catalog.recentReauth)return;
+    const form=new FormData(event.currentTarget),read=(key:string)=>String(form.get(key)??"").trim();
+    operatorId.current??=crypto.randomUUID();
+    void send(base+"/operator-plan",{operation:operatorId.current,branch:read("branch"),baseSha:read("baseSha"),
+      files:read("files").split("\n").map(file=>file.trim()).filter(Boolean),
+      prompt:read("prompt"),referenceCredits:Number(read("referenceCredits"))},data=>{
+      const {plan}=z.object({plan:z.object({operation:id}).passthrough()}).parse(data);
+      const url=URL.createObjectURL(new Blob([JSON.stringify(plan,null,2)],{type:"application/json"}));
+      const link=document.createElement("a");
+      link.href=url;link.download="aion-runner-"+plan.operation+".json";
+      document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+      setNotice("Plano baixado. Nenhum trabalho foi iniciado nem cobrado. Na estação do operador, rode o comando de revisão indicado abaixo.");
+    });
+  }
   return <section aria-labelledby="cognitive-missions" className="space-y-4 rounded-xl border border-blue-900/80 bg-slate-950/70 p-4">
     <h3 className="font-semibold text-blue-100" id="cognitive-missions">Missões por objetivo</h3>
     <p className="text-sm text-slate-300">Defina um resultado e como conferir a entrega. Escritas externas exigem uma segunda decisão para os parâmetros exatos.</p>
@@ -131,8 +148,23 @@ export function CognitiveMissionDesk({csrfToken}:{csrfToken:string}){
     <button className={control} type="button" disabled={busy} onClick={()=>{setNotice("");refresh(n=>n+1);}}>Atualizar missões por objetivo</button>
     {catalog&&!catalog.canQueue&&<p role="status" className="text-amber-300">Execução desativada neste ambiente. Apenas consulta e controles permitidos estão disponíveis.</p>}
     {catalog?.runner?.state==="BLOCKED"&&<div className="rounded-lg border border-blue-900 bg-slate-900 p-3 text-sm">
-      <p className="font-medium text-blue-100">Programação: Agent Runner não inicia trabalhos pelo AION</p>
-      <p className="text-slate-300">Claude Code está disponível nas ferramentas de operação da Netlify, mas o AION não inicia esses trabalhos. O vínculo de permissões, orçamento e recibos ainda não foi comprovado.</p>
+      <p className="font-medium text-blue-100">Netlify Agent Runner · execução assistida</p>
+      <p className="text-slate-300">O AION prepara o plano. A Netlify só inicia o trabalho depois de aprovação explícita do operador na CLI. O resultado é conferido fora do app.</p>
+      {!catalog.runnerOperator&&<p role="status" className="text-slate-300">Nenhum projeto isolado do Runner configurado neste ambiente.</p>}
+      {catalog.runnerOperator&&<form className="my-3 space-y-2" onChange={()=>{operatorId.current=undefined;}} onSubmit={exportRunnerPlan}>
+        <fieldset disabled={busy||!catalog.recentReauth} className="space-y-2">
+          <legend>Plano para {catalog.runnerOperator.repo} · {catalog.runnerOperator.model}</legend>
+          <p className="text-slate-300">Não inclua segredos nem dados pessoais. Use apenas uma branch de teste já enviada ao GitHub.</p>
+          <label className="block">Branch-base<input className={field} name="branch" placeholder="aion-pilot/minha-tarefa" maxLength={91} required/></label>
+          <label className="block">SHA completo da base<input className={field} name="baseSha" minLength={40} maxLength={40} required/></label>
+          <label className="block">Arquivos permitidos (um por linha)<textarea className={field} name="files" rows={3} maxLength={12400} required/></label>
+          <label className="block">Instrução exata<textarea className={field} name="prompt" rows={4} maxLength={10000} required/></label>
+          <label className="block">Créditos de referência (não é teto)<input className={field} name="referenceCredits" type="number" min="0.01" step="0.01" required/></label>
+          <button className={control} type="submit">Baixar plano do Runner</button>
+        </fieldset>
+        <p className="text-slate-300">Revisão local, sem iniciar: <code>node scripts/agent-runner-operator.mjs plan CAMINHO_DO_JSON</code></p>
+        {!catalog.recentReauth&&<p className="text-slate-300">Entre novamente com o Google para preparar o plano.</p>}
+      </form>}
       <a className="text-blue-300 underline" href="https://docs.netlify.com/build/build-with-ai/agent-runners/overview/" target="_blank" rel="noopener noreferrer">Consultar a documentação da Netlify</a>
     </div>}
     {catalog&&!catalog.recentReauth&&<p className="text-sm text-slate-300">Para iniciar uma missão ou decidir uma aprovação pendente, <a className="text-blue-300 underline" href="/api/auth/google/start">entre novamente com o Google</a>.</p>}

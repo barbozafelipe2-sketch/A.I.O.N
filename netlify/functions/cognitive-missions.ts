@@ -1,3 +1,4 @@
+import {prepareRunnerOperatorPlan,readRunnerOperatorTarget} from "../../src/server/coding/operator-plan.js";
 import {createHmac,timingSafeEqual} from "node:crypto";
 import {cognitiveCancelStates,cognitiveMissionHoldTransition} from "../../src/shared/mission-controls.js";
 import {netlifyRunnerCapability,netlifyRunnerUnavailable} from "../../src/server/coding/netlify-runner.js";
@@ -25,6 +26,7 @@ export default safeHandler(base,async req=>{
   const auth=await requireSession(req,rid);if("response" in auth)return auth.response;
   const {rt,principal,session}=auth.authed,pool=rt.authPool,user=principal.userId;
   if(!pool||!rt.config.sessionSecret)return deny(503,"MISSION_STORAGE_UNAVAILABLE");
+  const operator=readRunnerOperatorTarget();
   const match=/^\/api\/v1\/missions\/cognitive\/([0-9a-f-]{36})(\/cancel|\/approve-tool|\/pause|\/resume)?$/i.exec(url.pathname);
   const target=z.string().uuid().safeParse(match?.[1]);
   const approvalRoute=z.string().uuid().safeParse(/^\/api\/v1\/approvals\/([0-9a-f-]{36})\/decision$/i.exec(url.pathname)?.[1]);
@@ -35,7 +37,7 @@ export default safeHandler(base,async req=>{
     const canQueue=paidExecutionEnabled()&&sharedCoreDispatchEnabled(rt.config.appEnv,process.env)&&
       process.env.AION_HOSTED_CHAT_RECOVERY_ENABLED==="1"&&process.env.AION_ROUTINE_SWEEP_ENABLED==="1";
     const toolGate=canQueue&&missionToolsEnabled();
-    return ok({items,canQueue,runner:netlifyRunnerCapability,recentReauth:hasRecentReauth(session,Date.now()),
+    return ok({items,canQueue,runner:netlifyRunnerCapability,runnerOperator:operator?{repo:operator.repo,model:operator.model}:null,recentReauth:hasRecentReauth(session,Date.now()),
       tools:{artifact:toolGate&&process.env.AION_F07_ARTIFACTS_ENABLED==="1"&&Number(process.versions.node.split(".")[0])>=24,
         docs:toolGate&&process.env.AION_INTEGRATION_WRITES_ENABLED==="1"&&process.env.AION_MISSION_WORKSPACE_ZERO_COST_HOMOLOGATED==="1"}},rid,{"cache-control":"private, no-store"});
   }
@@ -53,6 +55,14 @@ export default safeHandler(base,async req=>{
   }
   if(req.method!=="POST")return deny(405,"METHOD_NOT_ALLOWED");
   if(req.headers.get("origin")!==rt.config.appOrigin||!verifyCsrfToken(rt.config.sessionSecret,session.id,req.headers.get("x-csrf-token")))return deny(403,"CSRF_INVALID");
+  if(url.pathname===base+"/operator-plan"){
+    if(!operator)return deny(404,"NOT_FOUND");
+    if(!hasRecentReauth(session,Date.now()))return deny(403,"REAUTH_REQUIRED");
+    let raw:unknown;try{raw=await readProjectJson(req,65000);}catch{return deny(400,"INVALID_RUNNER_PLAN");}
+    const plan=prepareRunnerOperatorPlan(operator,raw);
+    if(!plan)return deny(400,"INVALID_RUNNER_PLAN");
+    return ok({plan},rid,{"cache-control":"private, no-store"});
+  }
   if(approvalRoute.success||(target.success&&match?.[2]==="/approve-tool")){
     if(!missionToolsEnabled()||!hasRecentReauth(session,Date.now())||session.reauthenticatedAt===null)return deny(403,"REAUTH_REQUIRED");
     const binding=z.object({stepId:z.string().uuid(),paramsHash:z.string().regex(/^[a-f0-9]{64}$/),nonce:z.string().regex(/^[a-f0-9]{64}$/)}).strict();
@@ -121,4 +131,4 @@ export default safeHandler(base,async req=>{
   await publishHostedQueue(rt,user).catch(()=>undefined);
   return ok({taskId:id,status:"QUEUED"},rid);
 });
-export const config:Config={path:["/api/v1/missions/cognitive","/api/v1/missions/cognitive/:id","/api/v1/missions/cognitive/:id/cancel","/api/v1/missions/cognitive/:id/pause","/api/v1/missions/cognitive/:id/resume","/api/v1/missions/cognitive/:id/approve-tool","/api/v1/approvals/:approvalId/decision"]};
+export const config:Config={path:["/api/v1/missions/cognitive","/api/v1/missions/cognitive/operator-plan","/api/v1/missions/cognitive/:id","/api/v1/missions/cognitive/:id/cancel","/api/v1/missions/cognitive/:id/pause","/api/v1/missions/cognitive/:id/resume","/api/v1/missions/cognitive/:id/approve-tool","/api/v1/approvals/:approvalId/decision"]};
