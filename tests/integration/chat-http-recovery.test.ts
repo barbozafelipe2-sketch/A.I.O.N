@@ -14,18 +14,18 @@ const enabled=process.env.AION_AUTH_DB_TEST==="1";
 if(enabled&&env!=="postgres://postgres:ci-password@localhost:5432/aion_ci")throw Error("DISPOSABLE_DB_REQUIRED");
 type Pool=AuthPool&{end():Promise<void>};
 const {Pool:Pg}=createRequire(import.meta.url)("pg") as {Pool:new(o:{connectionString:string})=>Pool};
-const fixture=vi.hoisted(()=>({pool:null as unknown,owner:"",other:"",session:"http-fixture-session",secret:"synthetic-key-for-http-only",wakes:0}));
+const fixture=vi.hoisted(()=>({pool:null as unknown,owner:"",other:"",session:"http-fixture-session",secret:"synthetic-key-for-http-only",wakes:0,runtimeReady:true}));
 vi.mock("../../src/server/http/handler.js",async original=>{
   const actual=await original<typeof import("../../src/server/http/handler.js")>();
   return {...actual,requireSession:async(req:Request)=>{
     const user=req.headers.get("x-fixture-auth");
     if(user!=="owner"&&user!=="other")
       return {response:actual.fail(401,"UNAUTHENTICATED","fixture auth missing",false,actual.newRequestId())};
-    return {authed:{rt:{authPool:fixture.pool,config:{sessionSecret:fixture.secret}},
+    return {authed:{rt:{authPool:fixture.pool,config:{sessionSecret:fixture.secret,appEnv:"production",modelBrainId:"gpt-6.1-terra"}},
       principal:{userId:user==="owner"?fixture.owner:fixture.other},session:{id:fixture.session}}};
   }};
 });
-vi.mock("../../src/server/queue/platform-executor.js",()=>({paidExecutionEnabled:()=>true}));
+vi.mock("../../src/server/queue/platform-executor.js",()=>({paidExecutionEnabled:()=>true,readPlatformExecutorConfig:()=>fixture.runtimeReady?{}:null}));
 vi.mock("../../src/server/queue/hosted-queue.js",()=>({publishHostedQueue:async()=>{fixture.wakes++;}}));
 
 function input(user:string|null,method:string,path:string,body?:object,withCsrf=true){
@@ -52,6 +52,12 @@ describe.runIf(enabled)("Phase 02 HTTP admission through recovered durable recei
     const path="/api/v1/chat/messages",body={clientMessageId:randomUUID(),text:"HTTP recovery fixture"};
     expect((await http(input(null,"POST",path,body))).status).toBe(401);
     expect((await http(input("owner","POST",path,body,false))).status).toBe(403);
+    fixture.runtimeReady=false;
+    try{
+      const blocked=await http(input("owner","POST",path,body));
+      expect(blocked.status).toBe(503);
+      expect(await blocked.json()).toMatchObject({error:{code:"CHAT_RUNTIME_PENDING"}});
+    }finally{fixture.runtimeReady=true;}
     const resp=await Promise.all([http(input("owner","POST",path,body)),http(input("owner","POST",path,body))]);
     expect(resp.map(r=>r.status)).toEqual([202,202]);
     const values=await Promise.all(resp.map(r=>r.json() as Promise<{data:{taskId:string,messageId:string}}>));
@@ -100,11 +106,15 @@ describe.runIf(enabled)("Phase 02 HTTP admission through recovered durable recei
     }finally{fixture.pool=db;await reopened.end();}
   });
   it("returns only public task reasons from history and task status",async()=>{
-    const http=(req:Request)=>handler(req,{waitUntil:()=>{}} as unknown as Parameters<typeof handler>[1]);
+    const pending:Promise<unknown>[]=[];
+    const http=(req:Request)=>handler(req,{waitUntil:(p:Promise<unknown>)=>{pending.push(p);}} as Parameters<typeof handler>[1]);
     const history="/api/v1/chat/messages";
-    const {rows:[task]}=await db.query<{id:string}>("SELECT id FROM tasks WHERE user_id=$1 AND kind='CHAT' LIMIT 1",[fixture.owner]);
-    const taskPath="/api/v1/tasks/"+task!.id;
-    const setReason=(reason:string)=>db.query("UPDATE tasks SET reason_code=$3 WHERE user_id=$1 AND id=$2",[fixture.owner,task!.id,reason]);
+    const accepted=await http(input("owner","POST",history,{clientMessageId:randomUUID(),text:"HTTP public reason fixture"}));
+    expect(accepted.status).toBe(202);
+    const {data:{taskId}}=await accepted.json() as {data:{taskId:string}};
+    await Promise.all(pending);
+    const taskPath="/api/v1/tasks/"+taskId;
+    const setReason=(reason:string)=>db.query("UPDATE tasks SET reason_code=$3 WHERE user_id=$1 AND id=$2",[fixture.owner,taskId,reason]);
     await setReason("Private fixture diagnostic: never return this");
     for(const path of [history,taskPath]){
       const result=await http(input("owner","GET",path));

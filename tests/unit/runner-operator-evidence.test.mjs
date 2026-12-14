@@ -1,3 +1,4 @@
+import {Buffer} from "node:buffer";
 import {describe,expect,it} from "vitest";
 import {operatorTaskState,verifyOperatorBase,verifyOperatorResult} from "../../scripts/agent-runner-evidence.mjs";
 
