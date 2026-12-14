@@ -29,3 +29,8 @@ carregamento do corpo das skills, artefatos, ferramentas de rede ou UI nova.
 Validação futura: aprovação/revogação concorrentes, versão antiga,
 outro dono, integridade da oferta, orçamento existente, recibo único após
 recuperação e resposta honesta sem resultados.
+
+
+### Uso explícito do dono sem chamada ao modelo
+
+No mesmo endpoint e sob a mesma flag, `POST {action:"READ_STATUS",requestId,taskId,expectedVersion}` consulta exatamente uma missão existente do chat principal do dono, sem incluir projetos, mensagens, artefatos ou dados de terceiros. A skill precisa já estar aprovada para a própria conta no pin e versão atuais, com `tasks:read` e trilha de aprovação. A invocação não aprova skills nem se oferece ao modelo. O estado e a razão pública são atestados pelo digest de saída, versão efetiva da tarefa, pin, versão de aprovação e identificador do adaptador. O recibo persistido é um registro local da consulta, não uma prova de conclusão. O mesmo identificador só recupera o recibo com o mesmo alvo e autorização ainda válidos; revogar ou trocar a aprovação impede nova execução ou recuperação desta rota. Nada é ativado pelo catálogo e o custo incremental permanece zero.
