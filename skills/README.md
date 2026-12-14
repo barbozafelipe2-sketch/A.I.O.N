@@ -1,11 +1,23 @@
-# Catálogo AION (F06, somente metadados)
+# Fase 06 — catálogo e revisão de skills
 
-A referência é o capítulo 14 do [Blueprint Core 1.0](https://docs.google.com/document/d/10cX74komZwznyKc2EQlDMCnwbUymMzvAv-N8TSDjpfY/edit). O manifesto conserva 30 entradas do núcleo e as 48 complementares distintas. Dos complementos, 40 carregam a marca TESTED e 8 DOCUMENTED do catálogo Olympus, conforme o Blueprint. O registro deixa o status de origem dos registros do núcleo como UNVERIFIED, pois o Blueprint não prova uma classificação individual ali. Nenhum desses rótulos é homologação do AION.
+O [Blueprint, capítulo 14](https://docs.google.com/document/d/10cX74komZwznyKc2EQlDMCnwbUymMzvAv-N8TSDjpfY/edit) define 30 skills centrais. O manifesto acrescenta 48 complementares. Os rótulos TESTED e DOCUMENTED pertencem ao Olympus. Todas as 78 permanecem PENDING no AION, sem concessão de permissões.
 
-As sete essenciais têm trilha de origem no repositório Olympus: revisão Git imutável, caminho, hash do blob e SHA-256 conferidos contra os bytes do arquivo naquela revisão. O campo de versão editorial permanece nulo quando não confirmado; o SHA da revisão identifica a versão exata do conteúdo. As demais entradas ainda não têm arquivo de origem verificado. As referências não incluem nem executam o conteúdo das skills.
+## Origem e seleção
 
-O registro em `src/server/skills/registry.ts` enumera metadados e busca IDs exatos. Rejeita entradas duplicadas, fontes não fixadas e chaves de ativação/permissão. Cada entrada fica sem permissões, com homologação pendente e execução desligada. Alterar um rótulo de origem ou conferir um hash não concede nenhuma permissão. Não há conexão GitHub em tempo de execução, instalação, execução de script, alteração dos controles determinísticos, segundo motor VIGIA ou nova rota.
+Os 78 arquivos foram conferidos na [revisão Olympus](https://github.com/barbozafelipe2-sketch/skill/tree/476233bafba23c575e2043508d53ce64a9d2eaf0). Cada entrada fixa caminho, revisão, identificador do blob Git e SHA-256. Uma versão editorial desconhecida permanece nula.
 
-Para completar a fase: registrar evidência de origem/licença, permissões pretendidas, gatilhos e compatibilidade por skill; revisar e homologar cada essencial individualmente no AION; projetar o loader seletivo, acesso somente leitura e cache versionado; medir seleção, conflitos, regressões e custo. Este recorte não implementa esses fluxos nem modifica o estado de produção.
+O módulo selection sugere candidatos por tipo de tarefa, com até 12 IDs distintos e sem execução. As complementares exigem pedido explícito. Pesquisa rápida e profunda são mutuamente exclusivas. A seleção não substitui controles nativos nem cria outro executor VIGIA.
 
-`src/server/skills/review-evidence.ts` oferece a seleção de até 12 IDs explícitos, sem carregar conteúdo. O avaliador mantém pendente qualquer pacote sem vínculo com o hash e a revisão de origem, parecer de licença aplicável à leitura ou teste AION da revisão exata. Um pacote completo fica **pronto para revisão humana**, sem homologação ou ativação automática. A função não autentica o revisor nem verifica o conteúdo dos laudos citados.
+O módulo source-review lê apenas a revisão fixa e devolve metadados. O adaptador público não envia credenciais. O leitor privado usa a API GitHub com credencial de servidor restrita a Contents read, sem redirecionamento. Não há integração automática ao chat. O cache local retém apenas provas de integridade, compartilha leituras simultâneas e descarta falhas. Os contadores medem leituras e bytes, sem estimar o custo de inferência.
+
+## Verificação reproduzível
+
+Execute `npm exec -- vitest run tests/skills`. Para verificar também as origens, use uma cópia local da revisão acima em `AION_OLYMPUS_CHECKOUT` e execute `npm exec -- vitest run tests/integration/skill-sources.test.ts`. A verificação de 13/12/2026 leu 673.642 bytes na primeira passagem, zero na segunda e recusou 78 cópias adulteradas.
+
+## Homologação
+
+O módulo essential-review lista três cenários por essencial. Cada chave é formada pelo ID da skill, uma barra e o nome do cenário. O avaliador exige referência de licença e resultado para a revisão exata. Os testes do avaliador usam exemplos sintéticos. Um revisor precisa autenticar e conferir os relatórios e a licença antes de qualquer decisão. O módulo não altera o manifesto nem ativa skills.
+
+VIGIA deve usar a fila nativa. ÂNCORA exige isolamento por projeto. Automatizador Seguro só pode auditar. Orçamento deve usar o ledger AION em lugar das tabelas Zeus. A defesa contra injeção deve tratar o conteúdo como dados. Guardião de Segredo exige varredura local. Prova de Execução só pode verificar evidências.
+
+Faltam os relatórios funcionais individuais, pareceres de licença, adaptação das outras 23 centrais, medição de utilidade e custo em uso real e homologação antes da ativação. O leitor privado ainda não foi validado em produção.

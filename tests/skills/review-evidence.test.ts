@@ -17,12 +17,13 @@ const packet = {
 };
 
 describe("review of AION skill metadata", () => {
-  it("does not treat Olympus TESTED as a source pin or local evidence", () => {
+  it("does not treat Olympus TESTED as local evidence", () => {
     const fromOlympus = registry.get("wide-research")!;
     expect(fromOlympus.originStatus).toBe("DOCUMENTED");
     const tested = registry.get("archify")!;
     expect(tested.originStatus).toBe("TESTED");
-    expect(inspectSkillReview(tested, packet, revision).gaps).toEqual(["SOURCE_NOT_PINNED"]);
+    expect(inspectSkillReview(tested, packet, revision).gaps).toEqual(["SOURCE_MISMATCH"]);
+    expect(inspectSkillReview({ ...tested, source: null }, packet, revision).gaps).toEqual(["SOURCE_NOT_PINNED"]);
     expect(inspectSkillReview(vigia, undefined, revision).gaps).toEqual(["EVIDENCE_MISSING"]);
   });
 
