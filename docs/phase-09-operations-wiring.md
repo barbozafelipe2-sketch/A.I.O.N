@@ -50,3 +50,23 @@ a durable permit/fence store and journal reconciliation still require actual
 provider wiring and explicit proof. No retention policy, scheduler, keys,
 hosted archive or restore was activated. The old metadata-only HTTP route now
 fails closed rather than returning inventories as successful backups.
+
+### Hosted adapter for an isolated recovery drill
+
+scripts/private-recovery.mjs uses the existing encrypted capsule. Run from the repository with installed dependencies and Node 24. Use a dedicated operator host, restrictive umask and an absolute, private, durable volume outside the application. No HTTP endpoint. Do not schedule against a live writer.
+
+**Capture**
+
+- Set AION_DR_ARCHIVE to the private mount and AION_DR_KEY_HEX to an independently escrowed random 32-byte hex key. Set AION_DR_DATABASE_URL to a direct TLS PostgreSQL URL without query parameters (trusted CA), AION_DR_SITE and AION_DR_OWNER to source UUIDs and AION_DR_TOKEN to the source Netlify credential. Never include secrets in argv or logs.
+- Drain all writers including external workers, uploads and journal producers first. Only then set AION_DR_FREEZE=WRITERS_DRAINED. The operator attests this freeze. The script takes SHARE locks on the selected tables NOWAIT, blocking writes during two complete comparisons. There is no distributed transaction with Blobs. Use a maintenance window and a dedicated single-owner site. Require full owner visibility without RLS filtering.
+- Run `node --experimental-transform-types scripts/private-recovery.mjs capture`. Save successful stdout separately as a protected trusted anchor. Failed captures are invalid. Preserve the archive on independent immutable storage. Restore normal operations after closing the freeze.
+- Scope is owner rows in projects, conversations, messages, message_segments, memories, memory_sources, artifacts, artifact_versions, operations, operation_attempts and cost_ledger. Object bytes come from the owner prefix, including unreferenced parts. Journal records are hash-verified and normalized to JSON. An operation outside the export aborts the entire capture. Limit 16 MiB including framing. This is not a cluster dump. No DDL, credentials, sessions, executable queue, application configuration, object metadata or automatic retention.
+
+**Restore**
+
+- Create a disposable, private Netlify site with no deployment, workers or readers. Create an empty separate PostgreSQL database named aion_dr_ followed by the lower-case destination site UUID without hyphens. Use credentials limited to those destinations. Replace AION_DR_TOKEN and AION_DR_DATABASE_URL, set AION_DR_ISOLATED_SITE to the target UUID. Keep archive and key unchanged. No source write access.
+- Copy the trusted anchor to plan.json, adding targetId (destination UUID) and expiresMs (epoch milliseconds within the next hour). Run `node --experimental-transform-types scripts/private-recovery.mjs plan plan.json`. Independently verify owner, source, cutoff, anchor, isolated destination and digest. Only after approval, the authorized custodian creates an exclusive empty file under AION_DR_ARCHIVE/permits named exactly that digest. Revoke by removing the unconsumed file. Protect permits and spent records on a single filesystem with atomic rename and exclusive create.
+- Run `node --experimental-transform-types scripts/private-recovery.mjs restore plan.json DIGEST` replacing DIGEST with the approved hash. A failed restore may consume the permit. Never clear spent records. Inspect quarantine.receipt before deciding whether a lost commit response succeeded. Inspect isolated stores for orphan bytes after crashes or failed cleanup. No automatic retry or production promotion.
+- The quarantine schema retains each source row as PostgreSQL JSON keyed by its original UUID. The isolated stores aion-dr-files-SNAPSHOT and aion-dr-journal-SNAPSHOT preserve the object keys. Compare inventory hashes and operation IDs. Manually reconcile outstanding intents, late receipts and costs before any future conversion to live tables. No replay or live database replacement.
+
+**Pending drills** — empty stores, malformed journal, foreign owner, concurrent mutation, oversize capsule, corrupted archive, wrong key, expired/revoked/duplicate approval, nonempty target, dropped connection during commit, missing blob, restored byte comparison and zero external dispatch. No hosted run or production promotion established by this change.
