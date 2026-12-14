@@ -1,3 +1,4 @@
+import {missionApprovalCeiling,missionImageQuote} from "../../src/server/missions/mission-tool-contract.js";
 import {prepareRunnerOperatorPlan,readRunnerOperatorTarget} from "../../src/server/coding/operator-plan.js";
 import {createHmac,timingSafeEqual} from "node:crypto";
 import {cognitiveCancelStates,cognitiveMissionHoldTransition} from "../../src/shared/mission-controls.js";
@@ -37,8 +38,9 @@ export default safeHandler(base,async req=>{
     const canQueue=paidExecutionEnabled()&&sharedCoreDispatchEnabled(rt.config.appEnv,process.env)&&
       process.env.AION_HOSTED_CHAT_RECOVERY_ENABLED==="1"&&process.env.AION_ROUTINE_SWEEP_ENABLED==="1";
     const toolGate=canQueue&&missionToolsEnabled();
+    const imageQuote=toolGate?missionImageQuote(process.env,rt.config.modelImageId??undefined):null;
     return ok({items,canQueue,runner:netlifyRunnerCapability,runnerOperator:operator?{repo:operator.repo,model:operator.model}:null,recentReauth:hasRecentReauth(session,Date.now()),
-      tools:{artifact:toolGate&&process.env.AION_F07_ARTIFACTS_ENABLED==="1"&&Number(process.versions.node.split(".")[0])>=24,
+      tools:{image:imageQuote&&imageQuote.ceiling<=rt.config.budget.missionLimitMicrousd?imageQuote:null,artifact:toolGate&&process.env.AION_F07_ARTIFACTS_ENABLED==="1"&&Number(process.versions.node.split(".")[0])>=24,
         docs:toolGate&&process.env.AION_INTEGRATION_WRITES_ENABLED==="1"&&process.env.AION_MISSION_WORKSPACE_ZERO_COST_HOMOLOGATED==="1",
         gmail:toolGate&&process.env.AION_INTEGRATION_WRITES_ENABLED==="1"&&process.env.AION_MISSION_WORKSPACE_ZERO_COST_HOMOLOGATED==="1"&&process.env.AION_MISSION_GMAIL_WRITE_ENABLED==="1",
         calendar:toolGate&&process.env.AION_INTEGRATION_WRITES_ENABLED==="1"&&process.env.AION_MISSION_WORKSPACE_ZERO_COST_HOMOLOGATED==="1"&&process.env.AION_MISSION_CALENDAR_WRITE_ENABLED==="1",
@@ -50,9 +52,9 @@ export default safeHandler(base,async req=>{
     const expiresAt=session.reauthenticatedAt===null?0:session.reauthenticatedAt+REAUTH_WINDOW_MS;
     const secret=rt.config.sessionSecret;
     const steps=view.steps.map(step=>{
-      if(!step.approval?.required||step.approval.input.kind!=="workspace_write"||expiresAt<=Date.now())return step;
+      if(!step.approval?.required||(step.approval.input.kind!=="workspace_write"&&step.approval.input.kind!=="image")||expiresAt<=Date.now())return step;
       const nonce=approvalNonce(secret,user,session.id,target.data,step.id,step.approval.paramsHash,expiresAt);
-      return {...step,approval:{...step.approval,id:approvalId(nonce),version:1,maxCostMicrousd:1,expiresAt,nonce}};
+      return {...step,approval:{...step.approval,id:approvalId(nonce),version:1,maxCostMicrousd:missionApprovalCeiling(step.approval.input),expiresAt,nonce}};
     });
     return ok({...view,steps},rid,{"cache-control":"private, no-store"});
   }

@@ -36,6 +36,7 @@ export type ImageArtifactInput = Readonly<{
   /** File-name stem; the canonical extension for the detected kind is appended. */
   nameStem: string;
   bytes: Uint8Array;
+  projectId?: string|null;
 }>;
 
 type ImageStore = Pick<PrivateObjectStore, "put">;
@@ -51,11 +52,12 @@ async function transaction<T>(pool: AuthPool, action: (db: AuthClient) => Promis
   finally { db.release(); }
 }
 
-async function allowed(db: AuthClient, user: string, task: string) {
+async function allowed(db: AuthClient, user: string, task: string, projectId:string|null) {
   const result = await db.query(`SELECT t.id FROM tasks t JOIN users u ON u.id=t.user_id
-    WHERE t.user_id=$1 AND t.id=$2 AND t.project_id IS NULL AND u.status='ACTIVE'
+    WHERE t.user_id=$1 AND t.id=$2 AND t.project_id IS NOT DISTINCT FROM $3::uuid AND u.status='ACTIVE'
+      AND (t.project_id IS NULL OR EXISTS(SELECT 1 FROM projects p WHERE p.user_id=t.user_id AND p.id=t.project_id AND p.status='ACTIVE'))
       AND t.cancel_requested_at IS NULL AND t.pause_requested_at IS NULL
-      AND t.status IN ('RUNNING','COMPLETED') FOR SHARE OF t,u`, [user, task]);
+      AND t.status IN ('RUNNING','COMPLETED') FOR SHARE OF t,u`, [user, task,projectId]);
   if (!result.rows.length) throw Error("TASK_UNAVAILABLE");
 }
 
@@ -84,15 +86,17 @@ export async function persistImageArtifact(
   }
   const fingerprint = "F07:" + kind + ":" + sha256;
   const scope = { userId: user, objectId: input.id, partNo: 1 };
+  const projectId=input.projectId??null;
+  await transaction(pool,db=>allowed(db,user,input.taskRef,projectId));
   const saved = await store.put(scope, bytes);
   if (saved.sha256 !== sha256) throw Error("OBJECT_INTEGRITY");
   await transaction(pool, async (db) => {
-    await allowed(db, user, input.taskRef);
-    await db.query(`INSERT INTO artifacts(id,user_id,task_id,kind,display_name,status)
-      VALUES($1,$2,$3,$4,$5,'STAGING') ON CONFLICT(id) DO NOTHING`,
-      [input.id, user, input.taskRef, fingerprint, entry.name]);
+    await allowed(db, user, input.taskRef,projectId);
+    await db.query(`INSERT INTO artifacts(id,user_id,task_id,kind,display_name,status,project_id)
+      VALUES($1,$2,$3,$4,$5,'STAGING',$6) ON CONFLICT(id) DO NOTHING`,
+      [input.id, user, input.taskRef, fingerprint, entry.name,projectId]);
     const { rows: [row] } = await db.query<{ kind: string; status: string }>(
-      "SELECT kind,status FROM artifacts WHERE user_id=$1 AND id=$2 FOR UPDATE", [user, input.id]);
+      "SELECT kind,status FROM artifacts WHERE user_id=$1 AND id=$2 AND task_id=$3 AND project_id IS NOT DISTINCT FROM $4::uuid AND display_name=$5 FOR UPDATE", [user, input.id,input.taskRef,projectId,entry.name]);
     if (!row || row.kind !== fingerprint) throw Error("CONFLICT");
     if (row.status === "READY") return;
     const { rows: [existing] } = await db.query<{ id: string }>(

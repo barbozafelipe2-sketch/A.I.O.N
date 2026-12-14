@@ -11,8 +11,11 @@ import {netlifyIndependentJournal} from "../journal/blob-journal.js";
 import {produce,readPrivate,submission} from "../artifacts/delivery.js";
 import {executeWorkspaceWrite,prepareWorkspaceWrite,missionWriteEnabled} from "../integrations/workspace/hosted-write.js";
 import {grant,oauthServices,settings} from "../integrations/workspace/oauth.js";
+import {composeImageSlot} from "../media/gateway-image.js";
+import {renderImage} from "../media/image.js";
+import {persistImageArtifact} from "../artifacts/image-artifact.js";
 import {netlifyRunnerUnavailable} from "../coding/netlify-runner.js";
-import {missionStepInput,missionToolReceipt,needsApproval,effectKind,toolParams,type PreparedTool,type MissionToolReceipt} from "./mission-tool-contract.js";
+import {missionStepInput,missionToolReceipt,needsApproval,effectKind,toolParams,missionApprovalCeiling,missionImageQuote,type PreparedTool,type MissionToolReceipt} from "./mission-tool-contract.js";
 
 const scope=JSON.stringify({objectiveExecutor:"COGNITIVE_MISSION_V1",effect:"NONE"});
 const hash=(s:string)=>createHash("sha256").update(s,"utf8").digest("hex");
@@ -20,7 +23,6 @@ export const missionToolHash=(p:PreparedTool)=>hash(JSON.stringify(toolParams(p)
 export const missionApprovalHash=(p:PreparedTool)=>canonicalParamsHash(toolParams(p));
 const approvalAction=(p:PreparedTool)=>effectKind(p.spec)+":v1";
 const approvalResource=(step:string,session:string)=>JSON.stringify({stepId:step,sessionId:session});
-const workspaceMaxCost=1;
 export const missionToolsEnabled=(env:Record<string,string|undefined>=process.env)=>env.AION_MISSION_TOOLS_ENABLED==="1";
 const pricingVersion="mission-tool-v1";
 const workerPrefix="aion-mission-tool-";
@@ -46,13 +48,13 @@ async function approvalLive(db:Pick<AuthPool,"query">,user:string,task:string,st
       AND a.max_cost_microusd=$10 AND a.consumed_dispatches=CASE WHEN $9='CONSUMED' THEN 1 ELSE 0 END
       AND ($9<>'CONSUMED' OR EXISTS(SELECT 1 FROM approval_dispatches d JOIN operations o ON o.id=d.operation_id AND o.user_id=a.user_id
           WHERE d.approval_id=a.id AND d.operation_id=a.operation_id AND d.attempt_no=1 AND o.approval_id=a.id AND o.status='DISPATCHING'))
-  `,[a.approvalId,user,task,p.operationId,approvalAction(p),a.paramsHash,a.sessionId,approvalResource(step,a.sessionId),consumed?"CONSUMED":"APPROVED",workspaceMaxCost]);
+  `,[a.approvalId,user,task,p.operationId,approvalAction(p),a.paramsHash,a.sessionId,approvalResource(step,a.sessionId),consumed?"CONSUMED":"APPROVED",missionApprovalCeiling(p.spec)]);
   return rows.length===1;
 }
 async function consumeMissionApproval(db:AuthClient,c:Row,p:PreparedTool,approvalId:string|null,attemptNo:number,quote:number){
   if(!needsApproval(p.spec))return approvalId===null;
   const a=p.approval;
-  if(!a?.approvalId||a.approvalId!==approvalId||attemptNo!==1||quote>workspaceMaxCost)return false;
+  if(!a?.approvalId||a.approvalId!==approvalId||attemptNo!==1||quote>missionApprovalCeiling(p.spec))return false;
   const {rows:[consumed]}=await db.query(`UPDATE approvals SET status='CONSUMED',consumed_dispatches=1,consumed_cost_microusd=$8,consumed_at=clock_timestamp(),version=version+1
     WHERE id=$1 AND user_id=$2 AND task_id=$3 AND operation_id=$4 AND action=$5 AND params_hash=$6 AND resource=$7
       AND status='APPROVED' AND expires_at>clock_timestamp() AND max_dispatches=1 AND consumed_dispatches=0 AND consumed_cost_microusd=0
@@ -73,13 +75,13 @@ export async function approveMissionTool(pool:AuthPool,user:string,task:string,s
     `,[user,task,scope,step]);
     if(!row)return false;
     const input=missionStepInput.parse(JSON.parse(row.input_ref)),p=prepared(row.input_ref);
-    if(p.spec.kind!=="workspace_write"||missionApprovalHash(p)!==paramsHash||expiresAt<=Date.now())return false;
+    if((p.spec.kind!=="workspace_write"&&p.spec.kind!=="image")||missionApprovalHash(p)!==paramsHash||expiresAt<=Date.now())return false;
     const resource=approvalResource(step,sessionId);
     const {rows:[pending]}=await db.query(`INSERT INTO approvals(id,user_id,task_id,operation_id,action,resource,params_hash,max_cost_microusd,
       max_dispatches,consumed_cost_microusd,nonce_hash,status,expires_at)
       SELECT $1,$2,$3,$4,$5,$6,$7,$8,1,0,$9,'PENDING',to_timestamp($10::double precision/1000)
       FROM sessions WHERE user_id=$2 AND id=$11 AND revoked_at IS NULL AND expires_at>clock_timestamp()
-      ON CONFLICT (nonce_hash) DO NOTHING RETURNING id`,[approvalId,user,task,p.operationId,approvalAction(p),resource,paramsHash,workspaceMaxCost,hash(nonce),expiresAt,sessionId]);
+      ON CONFLICT (nonce_hash) DO NOTHING RETURNING id`,[approvalId,user,task,p.operationId,approvalAction(p),resource,paramsHash,missionApprovalCeiling(p.spec),hash(nonce),expiresAt,sessionId]);
     if(!pending)return false;
     const {rows:[approved]}=await db.query("UPDATE approvals SET status=$3,approved_at=CASE WHEN $3='APPROVED' THEN clock_timestamp() ELSE NULL END,decided_by=$2,version=version+1 WHERE id=$1 AND version=1 AND status='PENDING' AND expires_at>clock_timestamp() RETURNING id",[approvalId,user,decision==="approve"?"APPROVED":"DENIED"]);
     if(!approved)throw Error("MISSION_APPROVAL_EXPIRED");
@@ -151,7 +153,12 @@ function preflight(p:PreparedTool,env:Record<string,string|undefined>){
   }
   if(p.spec.kind==="workspace_write"){
     if(!missionWriteEnabled(p.spec.input,env))throw Error("WORKSPACE_WRITE_DISABLED");
-    return workspaceMaxCost;
+    return missionApprovalCeiling(p.spec);
+  }
+  if(p.spec.kind==="image"){
+    const quote=missionImageQuote(env,p.spec.slot);
+    if(!quote||quote.ceiling!==p.spec.ceiling)throw Error("IMAGE_QUOTE_CHANGED");
+    return quote.ceiling;
   }
   throw Error(netlifyRunnerUnavailable);
 }
@@ -273,6 +280,24 @@ async function verifyArtifactReceipt(pool:AuthPool,user:string,task:string,p:Pre
   return found?.entry.id===p.operationId&&found.entry.taskRef===task&&found.entry.kind===p.spec.format&&
     found.entry.name===p.spec.name&&createHash("sha256").update(found.bytes).digest("hex")===found.entry.sha256?found.entry:null;
 }
+async function verifyImageReceipt(pool:AuthPool,user:string,task:string,p:PreparedTool){
+  if(p.spec.kind!=="image")return null;
+  const {rows:[bound]}=await pool.query<{project_id:string|null;sha256:string}>(`SELECT a.project_id,v.sha256 FROM artifacts a
+    JOIN tasks t ON t.user_id=a.user_id AND t.id=a.task_id AND t.project_id IS NOT DISTINCT FROM a.project_id
+    JOIN artifact_versions v ON v.user_id=a.user_id AND v.artifact_id=a.id AND v.id=a.current_version_id AND v.status='READY'
+    JOIN operations o ON o.user_id=a.user_id AND o.task_id=t.id AND o.id=a.id AND o.params_hash=$4
+    WHERE a.user_id=$1 AND a.task_id=$2 AND a.id=$3 AND a.status='READY'
+      AND a.kind IN ('F07:png:'||v.sha256,'F07:jpeg:'||v.sha256)
+      AND EXISTS(SELECT 1 FROM audit_events e WHERE e.user_id=a.user_id AND e.resource_id=a.id AND e.event_type='CAPABILITY_RECONCILED' AND e.safe_metadata->>'receiptHash'=v.sha256)`,
+    [user,task,p.operationId,missionToolHash(p)]);
+  if(!bound)return null;
+  const found=await readPrivate(pool,user,p.operationId,bound.project_id);
+  return found&&found.entry.taskRef===task&&found.entry.sha256===bound.sha256&&
+    ((found.entry.kind==="png"&&found.entry.name===p.spec.nameStem+".png")||(found.entry.kind==="jpeg"&&found.entry.name===p.spec.nameStem+".jpg"))?found.entry:null;
+}
+function costAccuracy(p:PreparedTool):"ESTIMATED"|"REPORTED"|"VERIFIED"{
+  return p.spec.kind==="image"?"ESTIMATED":p.spec.kind==="runner"?"REPORTED":"VERIFIED";
+}
 /** A wake is only a hint. All payloads, approval, owner and budget come from SQL. */
 export async function executeMissionTool(rt:Runtime,user:string,wake:MissionToolWake,env:Record<string,string|undefined>=process.env){
   const pool=rt.authPool;if(!pool||!missionToolsEnabled(env))return false;
@@ -283,6 +308,7 @@ export async function executeMissionTool(rt:Runtime,user:string,wake:MissionTool
   let reservationId:string|undefined,quoteAmount:number|undefined,authorized=false,stored=false;
   try{
     const quote=preflight(p,env);quoteAmount=quote;
+    if(p.spec.kind==="image"&&(p.spec.slot!==rt.config.modelImageId||quote>rt.config.budget.missionLimitMicrousd))throw Error("IMAGE_DISABLED");
     const hold=await controls.reserve({userId:user,operationId:p.operationId,attemptNo:1,quote,pricingVersion,expectedEpoch:c.epoch,lease});
     reservationId=hold.id;
     const ref={userId:user,operationId:p.operationId,attemptNo:1,reservationId};
@@ -291,7 +317,7 @@ export async function executeMissionTool(rt:Runtime,user:string,wake:MissionTool
       if(!missionToolsEnabled(env))return false;
       authorized=await dispatch.authorize(ref,lease,quote,pricingVersion,db=>live(db,c,p),(db,approvalId)=>consumeMissionApproval(db,c,p,approvalId,ref.attemptNo,quote));return authorized;
     };
-    let value:unknown;const actualMicrousd=0;
+    let value:unknown;const actualMicrousd=p.spec.kind==="image"?p.spec.ceiling:0;
     let proofKind:"PRIVATE_ARTIFACT_DIGEST"|"AUTHENTICATED_WORKSPACE_RECEIPT"|undefined;
     await dispatchRegisteredTool({toolId:tool.id,schemaVersion:toolSchemaVersion,args:p.spec},{userId:user,taskId:task,channel:"MISSION_STEP"},{
     "mission.artifact":async()=>{
@@ -300,6 +326,19 @@ export async function executeMissionTool(rt:Runtime,user:string,wake:MissionTool
         const entry=await produce(pool,user,submission.parse({id:p.operationId,taskRef:task,name:p.spec.name,kind:p.spec.format,source:"generate",value:p.value}),c.project_id??null);
         const verified=await verifyArtifactReceipt(pool,user,task,p);
         if(!verified||verified.sha256!==entry.sha256)throw Error("ARTIFACT_PROOF");
+        value=verified;proofKind="PRIVATE_ARTIFACT_DIGEST";
+    },
+    "mission.image":async()=>{
+        if(p.spec.kind!=="image")throw Error("MISSION_TOOL_SCOPE");
+        const slot=composeImageSlot(rt,env);
+        if(!slot||slot.approvedSlot!==p.spec.slot||!p.approval)throw Error("IMAGE_DISABLED");
+        if(!await authorize())throw Error("MISSION_TOOL_DENIED");
+        if(!await live(pool,c,p,true)||preflight(p,env)!==quote)throw Error("MISSION_TOOL_DENIED");
+        const deadline=Math.min(p.approval.expiresAt,Date.now()+90000);
+        const bytes=await renderImage({kind:"image",owner:user,operation:p.operationId,deadline,ceiling:quote,slot:p.spec.slot,prompt:p.spec.prompt},slot,AbortSignal.timeout(90000));
+        const entry=await persistImageArtifact(pool,user,{id:p.operationId,taskRef:task,nameStem:p.spec.nameStem,bytes,projectId:c.project_id??null});
+        const verified=await verifyImageReceipt(pool,user,task,p);
+        if(!verified||verified.sha256!==entry.sha256)throw Error("IMAGE_PROOF");
         value=verified;proofKind="PRIVATE_ARTIFACT_DIGEST";
     },
     "mission.workspace_write":async()=>{
@@ -326,7 +365,7 @@ export async function executeMissionTool(rt:Runtime,user:string,wake:MissionTool
     if(Buffer.byteLength(manifest,"utf8")>16000)throw Error("MISSION_RECEIPT_LIMIT");
     stored=await stageLiveReceipt(pool,c,p,manifest);
     if(!stored)throw Error("MISSION_TOOL_FENCE_LOST");
-    await journal.appendReceipt({operationId:p.operationId,attemptNo:1,state:"CONFIRMED",recordedAt:Date.now(),metadata:{reservationId,pricingVersion,actualMicrousd,accuracy:p.spec.kind==="runner"?"REPORTED":"VERIFIED",resultHash:hash(JSON.stringify(receipt))}});
+    await journal.appendReceipt({operationId:p.operationId,attemptNo:1,state:"CONFIRMED",recordedAt:Date.now(),metadata:{reservationId,pricingVersion,actualMicrousd,accuracy:costAccuracy(p),resultHash:hash(JSON.stringify(receipt))}});
     await dispatch.settle(ref);
     return project(pool,user,task,c.step_id,record);
   }catch(error){
@@ -366,13 +405,16 @@ export async function recoverMissionTool(rt:Runtime,user:string,task:string){
   // A provider receipt or final artifact can exist even if the outer
   // checkpoint response was lost. Rebuild only from exact immutable evidence.
   if(!manifest&&row.reservation_id&&["DISPATCHING","UNCERTAIN"].includes(row.status)){
-    let value:unknown;const actualMicrousd=0;
+    let value:unknown;const actualMicrousd=p.spec.kind==="image"?p.spec.ceiling:0;
     let proofKind:"PRIVATE_ARTIFACT_DIGEST"|"AUTHENTICATED_WORKSPACE_RECEIPT"|undefined;
     if(p.spec.kind==="workspace_write"){
       value=(await verifyWorkspaceReceipt(pool,user,p))??undefined;
       if(value!==undefined)proofKind="AUTHENTICATED_WORKSPACE_RECEIPT";
     }else if(p.spec.kind==="artifact"){
       value=(await verifyArtifactReceipt(pool,user,task,p))??undefined;
+      if(value!==undefined)proofKind="PRIVATE_ARTIFACT_DIGEST";
+    }else if(p.spec.kind==="image"){
+      value=(await verifyImageReceipt(pool,user,task,p))??undefined;
       if(value!==undefined)proofKind="PRIVATE_ARTIFACT_DIGEST";
     }
     // No external status lookup from the retired bridge. A locally staged
@@ -402,7 +444,7 @@ export async function recoverMissionTool(rt:Runtime,user:string,task:string){
   if(manifest&&row.reservation_id){
     const record=staged.parse(JSON.parse(manifest)),receipt=record.receipt;
     if(receipt.kind!==p.spec.kind||row.operation_id!==p.operationId||record.reservationId!==row.reservation_id||receipt.paramsHash!==paramsHash||receipt.operationId!==p.operationId)throw Error("MISSION_TOOL_RECOVERY_SCOPE");
-    const metadata={reservationId:record.reservationId,pricingVersion,actualMicrousd:receipt.actualMicrousd,accuracy:(p.spec.kind==="runner"?"REPORTED":"VERIFIED") as "REPORTED"|"VERIFIED",resultHash:hash(JSON.stringify(receipt))};
+    const metadata={reservationId:record.reservationId,pricingVersion,actualMicrousd:receipt.actualMicrousd,accuracy:costAccuracy(p),resultHash:hash(JSON.stringify(receipt))};
     const prior=await journal.getReceipt(p.operationId,1);
     if(prior?.state==="UNCERTAIN")await journal.appendLateReceipt({operationId:p.operationId,attemptNo:1,recordedAt:Date.now(),...metadata});
     else await journal.appendReceipt({operationId:p.operationId,attemptNo:1,state:"CONFIRMED",recordedAt:Date.now(),metadata});

@@ -8,12 +8,13 @@ export const missionTool=z.discriminatedUnion("kind",[
   z.object({kind:z.literal("artifact"),format:artifactFormat,name:z.string().trim().min(1).max(120),instruction:z.string().trim().min(1).max(2000)}).strict(),
   z.object({kind:z.literal("workspace_write"),input:workspaceWriteInput}).strict(),
   z.object({kind:z.literal("runner"),request:runnerRequest}).strict(),
+  z.object({kind:z.literal("image"),nameStem:z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/),prompt:z.string().trim().min(1).max(8000),slot:z.string().min(1).max(120),ceiling:z.number().int().positive().safe()}).strict(),
 ]);
 export type MissionTool=z.infer<typeof missionTool>;
 
 export const toolSchemaVersion="1" as const;
 export const chatToolIds=["aion_recent_chat_status","aion_recent_mission_status","aion_skill_task_status","aion_approved_external_read"] as const;
-export const missionToolIds={artifact:"mission.artifact",runner:"mission.runner",workspace_write:"mission.workspace_write"} as const;
+export const missionToolIds={artifact:"mission.artifact",runner:"mission.runner",workspace_write:"mission.workspace_write",image:"mission.image"} as const;
 const empty=z.object({}).strict();
 const registry={
   [chatToolIds[0]]:{channel:"BRAIN_PROPOSAL",risk:"READ_ONLY",args:empty},
@@ -25,6 +26,7 @@ const registry={
   [missionToolIds.artifact]:{channel:"MISSION_STEP",risk:"INTERNAL_REVERSIBLE",args:missionTool.options[0]},
   [missionToolIds.workspace_write]:{channel:"MISSION_STEP",risk:"EXTERNAL_WRITE",args:missionTool.options[1]},
   [missionToolIds.runner]:{channel:"MISSION_STEP",risk:"EXTERNAL_WRITE",args:missionTool.options[2]},
+  [missionToolIds.image]:{channel:"MISSION_STEP",risk:"EXTERNAL_WRITE",args:missionTool.options[3]},
 } as const;
 export type ToolId=keyof typeof registry;
 export type ToolChannel=typeof registry[ToolId]["channel"];

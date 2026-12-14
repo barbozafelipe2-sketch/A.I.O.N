@@ -72,3 +72,15 @@ it("checks the persisted mission-tool approval before journaling, reserving or r
   expect(effects.workspaceWrite).not.toHaveBeenCalled();
   expect(effects.produce).not.toHaveBeenCalled();
 });
+
+import {missionTool,missionApprovalCeiling,missionImageQuote,needsApproval} from "../../src/server/missions/mission-tool-contract.js";
+it("binds image approval to the exact prompt, slot and positive ceiling",()=>{
+  const spec=missionTool.parse({kind:"image",nameStem:"poster",prompt:"Synthetic poster",slot:"approved-image",ceiling:45000});
+  const operationId="00000000-0000-4000-8000-000000000004";
+  expect(needsApproval(spec)).toBe(true);
+  expect(missionApprovalCeiling(spec)).toBe(45000);
+  expect(missionApprovalHash({spec,operationId})).not.toBe(missionApprovalHash({spec:missionTool.parse({...spec,ceiling:46000}),operationId}));
+  expect(missionApprovalHash({spec,operationId})).not.toBe(missionApprovalHash({spec:missionTool.parse({...spec,prompt:"other"}),operationId}));
+  expect(missionImageQuote({AION_FIXED_IMAGE_MICROUSD:"45000"},"approved-image")).toBeNull();
+  expect(missionImageQuote({AION_FIXED_IMAGE_MICROUSD:"45000",AION_MISSION_IMAGE_ENABLED:"1",AION_IMAGE_HOMOLOGATED:"1",AION_F07_ARTIFACTS_ENABLED:"1"},"approved-image")).toEqual({slot:"approved-image",ceiling:45000});
+});

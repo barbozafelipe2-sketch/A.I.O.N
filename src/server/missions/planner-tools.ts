@@ -21,7 +21,7 @@ function slots(tools:readonly MissionTool[]){
  * write content/IDs. Arguments never originate in model output. */
 export function planningCatalog(tools:readonly MissionTool[]){
   return [...slots(tools)].map(([key,{toolId,schemaVersion,spec}])=>({key,toolId,schemaVersion,
-    ...(spec.kind==="artifact"?{format:spec.format}:spec.kind==="workspace_write"?{action:spec.input.action}:{})}));
+    ...(spec.kind==="artifact"?{format:spec.format}:spec.kind==="workspace_write"?{action:spec.input.action}:spec.kind==="image"?{capability:"generate private image"}:{})}));
 }
 
 export function resolvePlanningPage(steps:z.infer<typeof plannerOutput>["steps"],tools:readonly MissionTool[],page:string,dynamic:boolean){
@@ -40,8 +40,8 @@ export function resolvePlanningPage(steps:z.infer<typeof plannerOutput>["steps"]
       const draft="draft_"+step.key;
       out.push({key:draft,kind:"COGNITIVE",dependsOn:deps,instruction:artifactDraft(spec)});
       out.push({key:step.key,kind:"TOOL",dependsOn:[draft],instruction:"Render authorized private artifact",tool:spec});
-    }else if(spec.kind==="workspace_write"){
-      out.push({key:step.key,kind:"TOOL",dependsOn:deps,instruction:"Await exact owner approval, then execute authorized Workspace write",tool:spec});
+    }else if(spec.kind==="workspace_write"||spec.kind==="image"){
+      out.push({key:step.key,kind:"TOOL",dependsOn:deps,instruction:"Await exact owner approval, then execute authorized "+spec.kind,tool:spec});
     }else return null;
   }
   return out;

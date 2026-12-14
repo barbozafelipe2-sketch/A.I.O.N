@@ -6,7 +6,7 @@ const base="/api/v1/missions/cognitive";
 const control="rounded-lg border border-slate-600 bg-slate-950 px-3 py-2 text-sm text-white disabled:opacity-50";
 const field=control+" block w-full";
 const id=z.string().uuid(),digest=z.string().regex(/^[a-f0-9]{64}$/);
-const listSchema=z.object({canQueue:z.boolean(),recentReauth:z.boolean(),tools:z.object({artifact:z.boolean(),docs:z.boolean(),gmail:z.boolean().optional(),calendar:z.boolean().optional(),github:z.boolean().optional()}),
+const listSchema=z.object({canQueue:z.boolean(),recentReauth:z.boolean(),tools:z.object({artifact:z.boolean(),docs:z.boolean(),gmail:z.boolean().optional(),calendar:z.boolean().optional(),github:z.boolean().optional(),image:z.object({slot:z.string(),ceiling:z.number().int().positive()}).nullish()}),
   runner:z.object({provider:z.literal("NETLIFY_AGENT_RUNNER"),agent:z.literal("CLAUDE_CODE"),state:z.literal("BLOCKED"),
     reason:z.enum(["RUNTIME_CONTRACT_NOT_VERIFIED","AUTONOMOUS_DISPATCH_PROHIBITED"]),
     operatorLaunch:z.literal("EXPLICIT_PER_TASK").optional(),automatedObservation:z.literal("READ_ONLY_KNOWN_AUTHORIZED_RUN").optional(),supportedOperatorSurfaces:z.tuple([z.literal("NETLIFY_DASHBOARD"),z.literal("NETLIFY_CLI")])}).optional(),
@@ -18,7 +18,7 @@ const detailSchema=z.object({id,title:z.string(),status:z.string(),reason_code:z
   active_plan_version:z.number(),result_ref:z.string().nullable(),steps:z.array(z.object({
     id,step_key:z.string(),kind:z.string(),status:z.string(),output_ref:z.string().nullable(),approval:common.optional()
   }))});
-const proofSchema=z.object({kind:z.enum(["artifact","workspace_write","runner"]),operationId:id,paramsHash:digest,
+const proofSchema=z.object({kind:z.enum(["artifact","workspace_write","runner","image"]),operationId:id,paramsHash:digest,
   proofKind:z.enum(["PRIVATE_ARTIFACT_DIGEST","AUTHENTICATED_WORKSPACE_RECEIPT"]).optional(),
   value:z.object({id:id.optional(),name:z.string().optional(),fileId:z.string().optional(),responseHash:digest.optional(),sha256:digest.optional()})});
 const labels:Record<string,string>={QUEUED:"Na fila",RUNNING:"Em execução",WAITING_USER:"Aguardando você",WAITING_APPROVAL:"Aguardando aprovação",
@@ -117,6 +117,12 @@ export function CognitiveMissionDesk({csrfToken}:{csrfToken:string}){
       if(!/^[A-Za-z0-9_-]{1,200}$/.test(fileId)||!text.trim()){setNotice("Informe o ID do Google Doc e o texto exato.");return;}
       tools.push({kind:"workspace_write",input:{action:"docs.appendText",fileId,text}});
     }
+    if(tool==="image"){
+      const quote=catalog.tools.image;
+      const nameStem=String(form.get("imageName")??"").trim(),prompt=String(form.get("imagePrompt")??"").trim();
+      if(!quote||!prompt||!/^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/.test(nameStem)){setNotice("Confira o nome e o prompt da imagem.");return;}
+      tools.push({kind:"image",nameStem,prompt,...quote});
+    }
     if(tool==="gmail"||tool==="calendar"||tool==="github"){
       if(!catalog.tools[tool]){setNotice("Capacidade indisponível.");return;}
       try{
@@ -183,8 +189,8 @@ export function CognitiveMissionDesk({csrfToken}:{csrfToken:string}){
         <label className="block">Título<input className={field} maxLength={200} name="title" required/></label>
         <label className="block">Objetivo<textarea className={field} rows={3} maxLength={2000} name="objective" required/></label>
         <label className="block">Critérios de entrega, um por linha<textarea className={field} rows={3} maxLength={8016} name="criteria" required/></label>
-        {(catalog.tools.artifact||catalog.tools.docs||catalog.tools.gmail||catalog.tools.calendar||catalog.tools.github)&&<label className="block">Capacidade opcional<select className={field} value={tool} onChange={e=>setTool(e.target.value)}>
-          <option value="none">Apenas texto e análise</option>{catalog.tools.artifact&&<option value="artifact">Gerar arquivo privado</option>}{catalog.tools.docs&&<option value="docs">Acrescentar texto a um Google Doc</option>}{catalog.tools.gmail&&<option value="gmail">Enviar e-mail</option>}{catalog.tools.calendar&&<option value="calendar">Criar evento privado</option>}{catalog.tools.github&&<option value="github">Criar issue no GitHub</option>}
+        {(catalog.tools.artifact||catalog.tools.docs||catalog.tools.gmail||catalog.tools.calendar||catalog.tools.github||catalog.tools.image)&&<label className="block">Capacidade opcional<select className={field} value={tool} onChange={e=>setTool(e.target.value)}>
+          <option value="none">Apenas texto e análise</option>{catalog.tools.artifact&&<option value="artifact">Gerar arquivo privado</option>}{catalog.tools.docs&&<option value="docs">Acrescentar texto a um Google Doc</option>}{catalog.tools.gmail&&<option value="gmail">Enviar e-mail</option>}{catalog.tools.calendar&&<option value="calendar">Criar evento privado</option>}{catalog.tools.github&&<option value="github">Criar issue no GitHub</option>}{catalog.tools.image&&<option value="image">Gerar imagem privada</option>}
         </select></label>}
         {catalog.tools&&tool==="artifact"&&<div className="space-y-2">
           <label className="block">Formato<select className={field} name="format">{["pdf","docx","pptx","xlsx","zip","csv","json"].map(f=><option key={f}>{f}</option>)}</select></label>
@@ -196,6 +202,7 @@ export function CognitiveMissionDesk({csrfToken}:{csrfToken:string}){
           <label className="block">Texto exato a acrescentar<textarea className={field} name="appendText" maxLength={20000} required/></label>
           <p className="text-sm text-slate-300">Nenhuma escrita é autorizada pela criação. Revise a solicitação se ela for proposta.</p>
         </div>}
+        {tool==="image"&&catalog.tools.image&&<div className="space-y-2"><label className="block">Nome da imagem<input className={field} name="imageName" maxLength={100} required/></label><label className="block">Prompt exato<textarea className={field} name="imagePrompt" maxLength={8000} required/></label><p className="text-sm">Cotação estimada: {catalog.tools.image.ceiling} microdólares. Aprovação posterior obrigatória.</p></div>}
         {(tool==="gmail"||tool==="calendar"||tool==="github")&&<div className="space-y-2">
           <label className="block">Dados exatos da operação (JSON)<textarea key={tool} className={field} name="externalInput" rows={6} maxLength={30000} required placeholder={tool==="gmail"?'{"action":"gmail.send","message":{"to":"name@example.com","subject":"Assunto","text":"Mensagem"}}':tool==="calendar"?'{"action":"calendar.create","event":{"summary":"Evento","start":"2026-12-20T14:00:00.000Z","end":"2026-12-20T15:00:00.000Z"}}':'{"action":"github.createIssue","repo":"owner/repo","issue":{"title":"Título","body":"Descrição"}}'}/></label>
           <p className="text-sm text-slate-300">Revise os dados. O efeito requer uma aprovação específica posterior.</p>

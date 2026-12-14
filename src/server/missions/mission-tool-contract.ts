@@ -9,7 +9,7 @@ export type PreparedTool=z.infer<typeof preparedTool>;
 const contextFragment=z.object({key:z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/),offset:z.number().int().nonnegative().safe(),bytes:z.number().int().positive().safe()}).strict();
 export type ContextFragment=z.infer<typeof contextFragment>;
 export const missionStepInput=z.object({instruction:z.string().min(1).max(24000),childId:uuid.optional(),tool:missionTool.optional(),prepared:preparedTool.optional(),contextFragments:z.array(contextFragment).min(1).max(64).optional()}).strict();
-export const missionToolReceipt=z.object({operationId:uuid,kind:z.enum(["artifact","workspace_write","runner"]),paramsHash:z.string().regex(/^[a-f0-9]{64}$/),actualMicrousd:z.number().int().nonnegative().safe(),proofKind:z.enum(["PRIVATE_ARTIFACT_DIGEST","AUTHENTICATED_WORKSPACE_RECEIPT"]).optional(),value:z.unknown()}).strict();
+export const missionToolReceipt=z.object({operationId:uuid,kind:z.enum(["artifact","workspace_write","runner","image"]),paramsHash:z.string().regex(/^[a-f0-9]{64}$/),actualMicrousd:z.number().int().nonnegative().safe(),proofKind:z.enum(["PRIVATE_ARTIFACT_DIGEST","AUTHENTICATED_WORKSPACE_RECEIPT"]).optional(),value:z.unknown()}).strict();
 export type MissionToolReceipt=z.infer<typeof missionToolReceipt>;
 export function artifactDraft(spec:Extract<MissionTool,{kind:"artifact"}>){
   const shape=spec.format==="csv"?'{"columns":["column"],"rows":[["value"]]}':spec.format==="zip"?'[{"name":"file.txt","text":"content"}]':spec.format==="xlsx"?'[["header"],["value"]]':spec.format==="json"?'any valid JSON value':'["paragraph or slide text","next paragraph"]';
@@ -18,3 +18,11 @@ export function artifactDraft(spec:Extract<MissionTool,{kind:"artifact"}>){
 export function effectKind(spec:MissionTool){return missionToolIds[spec.kind];}
 export function needsApproval(spec:MissionTool){return resolveRegisteredTool({toolId:effectKind(spec),schemaVersion:toolSchemaVersion,args:spec},"MISSION_STEP")?.risk!=="INTERNAL_REVERSIBLE";}
 export function toolParams(p:PreparedTool){return {spec:p.spec,operationId:p.operationId,...(p.value===undefined?{}:{value:p.value})};}
+
+/** Cost is part of the owner-supplied immutable spec, hence also the approval hash. */
+export function missionApprovalCeiling(spec:MissionTool){return spec.kind==="image"?spec.ceiling:1;}
+export function missionImageQuote(env:Record<string,string|undefined>,slot:string|undefined){
+  const cost=Number(env.AION_FIXED_IMAGE_MICROUSD);
+  return env.AION_MISSION_IMAGE_ENABLED==="1"&&env.AION_IMAGE_HOMOLOGATED==="1"&&env.AION_F07_ARTIFACTS_ENABLED==="1"&&
+    !!slot&&Number.isSafeInteger(cost)&&cost>0?{slot,ceiling:cost}:null;
+}
