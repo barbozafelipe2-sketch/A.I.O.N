@@ -1,10 +1,11 @@
+import {privateRoutinePilotReady} from "../../src/server/routines/private-pilot.js";
 import type {Config} from "@netlify/functions";
 import {z} from "zod";
 import {hasRecentReauth,verifyCsrfToken} from "../../src/server/auth/session.js";
 import {fail,newRequestId,ok,requireSession,safeHandler} from "../../src/server/http/handler.js";
 import {manageRoutine,RoutineInputError} from "../../src/server/routines/manage.js";
 
-export const routineAuthoringHandler=(options:{localConditions?:true;localConditionActivation?:true;localCoalescing?:true;localCoalescingActivation?:true}={})=>safeHandler("/api/v1/routines",async req=>{
+export const routineAuthoringHandler=(localOptions:{localConditions?:true;localConditionActivation?:true;localCoalescing?:true;localCoalescingActivation?:true}={},evaluatePrivatePilot=false)=>safeHandler("/api/v1/routines",async req=>{
   const requestId=newRequestId();
   const deny=(status:number,code:string)=>fail(status,code,"Routine request rejected",status>=500,requestId);
   const match=/^\/api\/v1\/routines(?:\/([^/]+)(\/approve)?)?$/.exec(new URL(req.url).pathname);
@@ -17,6 +18,9 @@ export const routineAuthoringHandler=(options:{localConditions?:true;localCondit
   if("response" in auth) return auth.response;
   const {rt,session,principal}=auth.authed;
   if(!rt.authPool || !rt.config.sessionSecret) return deny(503,"DEPENDENCY_UNAVAILABLE");
+  const options=evaluatePrivatePilot&&await privateRoutinePilotReady(rt.authPool,rt.config.ownerGoogleSub)
+    ?{localConditions:true as const,localCoalescing:true as const,
+     localConditionActivation:true as const,localCoalescingActivation:true as const}:localOptions;
   if(read){
     const {rows}=await rt.authPool.query(`SELECT r.id,r.name,r.version,r.enabled,r.next_due_at AS "nextDueAt",
       r.schedule_version AS "scheduleVersion",jsonb_strip_nulls(jsonb_build_object(
@@ -51,6 +55,6 @@ export const routineAuthoringHandler=(options:{localConditions?:true;localCondit
     throw e;
   }
 });
-// The routed handler never opts into private condition authoring.
-export default routineAuthoringHandler();
+// The hosted route stays off unless the staging site and database independently match.
+export default routineAuthoringHandler({},true);
 export const config:Config={path:["/api/v1/routines","/api/v1/routines/:id","/api/v1/routines/:id/approve"]};
