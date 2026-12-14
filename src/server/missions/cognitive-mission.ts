@@ -1,3 +1,4 @@
+import {plannerOutput,planningCatalog,resolvePlanningPage} from "./planner-tools.js";
 import {missionTools,missionStepInput,artifactDraft,needsApproval,type MissionTool,type PreparedTool} from "./mission-tool-contract.js";
 import {missionApprovalHash,verifiedMissionToolText} from "./mission-tool-runtime.js";
 import {createHash,randomUUID} from "node:crypto";
@@ -14,9 +15,7 @@ const text=z.string().trim().min(1).max(2000);
 export const freeMissionRequest=z.object({clientRequestId:uuid,title:z.string().trim().min(1).max(200),objective:text,
   criteria:z.array(z.string().trim().min(1).max(500)).min(1).max(16),approve:z.literal(true),
   maxRevisions:z.number().int().nonnegative().safe().optional(),deadlineAt:z.string().datetime().optional(),priority:z.number().int().min(1).max(5).default(3),tools:missionTools.optional()}).strict();
-const missionSettings=z.object({criteria:z.array(z.string()).min(1).max(16),maxRevisions:z.number().int().nonnegative().safe().optional(),metCriteria:z.array(z.number().int().nonnegative()).optional(),revision:z.number().int().nonnegative(),tools:missionTools.optional()}).strict();
-const plannerOutput=z.object({steps:z.array(z.object({key:z.string().regex(/^work_[a-z0-9_]{1,40}$/),instruction:text,
-  dependsOn:z.array(z.string().regex(/^work_[a-z0-9_]{1,40}$/))}).strict()).min(1),hasMore:z.boolean().default(false)}).strict();
+const missionSettings=z.object({criteria:z.array(z.string()).min(1).max(16),maxRevisions:z.number().int().nonnegative().safe().optional(),metCriteria:z.array(z.number().int().nonnegative()).optional(),dynamicTools:z.literal(true).optional(),revision:z.number().int().nonnegative(),tools:missionTools.optional()}).strict();
 const verification=z.object({pass:z.boolean(),criteria:z.array(z.object({index:z.number().int().nonnegative(),met:z.boolean(),evidence:z.string().trim().min(1).max(500)}).strict()).min(1).max(16),
   gaps:z.array(z.string().trim().min(1).max(500)).max(16)}).strict();
 const inputSchema=missionStepInput;
@@ -57,10 +56,10 @@ export async function createCognitiveMission(pool:AuthPool,userId:string,raw:unk
     if(!c)throw Error("MISSION_CONVERSATION_MISSING");
     const {rows:[prior]}=await db.query<{payload_hash:string;response_ref:string}>("SELECT payload_hash,response_ref FROM api_idempotency WHERE user_id=$1 AND route_key=$2 AND request_id=$3",[userId,route,data.clientRequestId]);
     if(prior)return (prior.payload_hash===fingerprint||prior.payload_hash===legacyFingerprint)?prior.response_ref:null;
-    const id=randomUUID(),settings={criteria:data.criteria,...(data.maxRevisions===undefined?{}:{maxRevisions:data.maxRevisions}),revision:0,...(data.tools?{tools:data.tools}:{})};
+    const id=randomUUID(),settings={criteria:data.criteria,...(data.maxRevisions===undefined?{}:{maxRevisions:data.maxRevisions}),dynamicTools:true,revision:0,...(data.tools?{tools:data.tools}:{})};
     await db.query("INSERT INTO tasks(id,user_id,conversation_id,kind,title,objective,acceptance,authorized_scope,status,priority,active_plan_version,eligible_wait_since,deadline_at) VALUES($1,$2,$3,'MISSION',$4,$5,$6::jsonb,$7::jsonb,'QUEUED',$8,1,clock_timestamp(),$9)",[id,userId,c.id,data.title,data.objective,JSON.stringify(settings),scope,data.priority,data.deadlineAt??null]);
     const h:Head={id,user_id:userId,conversation_id:c.id,objective:data.objective,acceptance:settings,active_plan_version:1,version:1,fence:0,priority:data.priority,status:"QUEUED",cancel_requested_at:null,pause_requested_at:null};
-    await savePlan(db,h,1,null,[{key:"plan",kind:"COGNITIVE",dependsOn:[],instruction:"Return only JSON {\"steps\":[{\"key\":\"work_example\",\"instruction\":\"specific cognitive work\",\"dependsOn\":[]}]}. Plan the objective into a dependency DAG of feasible text/analysis steps. Use work_ keys, no external actions, no claims of execution. Do not include synthesis or verification; runtime adds those. Return a complete JSON page within one response. Set hasMore to true if another planning page is needed; otherwise false."}],new Map(),"OWNER_APPROVED");
+    await savePlan(db,h,1,null,[{key:"plan",kind:"COGNITIVE",dependsOn:[],instruction:"Return only JSON {\"steps\":[{\"key\":\"work_example\",\"instruction\":\"specific cognitive work\",\"dependsOn\":[]}]}. Plan the objective into a dependency DAG of feasible text/analysis steps. Use work_ keys, no external actions, no claims of execution. Do not include synthesis or verification; runtime adds those. Return a complete JSON page within one response. Set hasMore to true if another planning page is needed; otherwise false. "+plannerToolPrompt(data.tools??[])}],new Map(),"OWNER_APPROVED");
     await db.query("INSERT INTO api_idempotency(user_id,route_key,request_id,payload_hash,status,response_ref) VALUES($1,$2,$3,$4,'COMPLETE',$5)",[userId,route,data.clientRequestId,fingerprint,id]);
     await event(db,userId,id,null,"QUEUED","OWNER_APPROVED",null);
     return id;
@@ -82,6 +81,9 @@ async function stepText(db:AuthClient,h:Head,s:Step){
   if(s.kind==="TOOL")return verifiedMissionToolText(db,h.user_id,h.id,s.output_ref);
   if(!input.childId)throw Error("MISSION_DEPENDENCY_MISSING");
   return childText(db,h,input.childId,s.output_ref);
+}
+function plannerToolPrompt(tools:readonly MissionTool[]){
+  return "You may propose an authorized tool between cognitive steps by using an exact catalog handle {key,toolId,schemaVersion,dependsOn} with no arguments. Use each handle at most once and only when useful. The runtime verifies arguments and owner approvals. Catalog: "+JSON.stringify(planningCatalog(tools));
 }
 function jsonOnly(s:string){return JSON.parse(s.trim()) as unknown;}
 async function enqueueChild(db:AuthClient,h:Head,s:Step,prompt:string){
@@ -144,7 +146,8 @@ export async function advanceCognitiveMission(pool:AuthPool,ownerSub:string,task
       if(k==="plan"||/^plan_page_[0-9]+$/.test(k)){
         let planned:z.infer<typeof plannerOutput>;
         try{planned=plannerOutput.parse(jsonOnly(output));}catch{return finish("PARTIAL","MISSION_PLAN_REVIEW",child.result_ref);}
-        const work:GraphStep[]=planned.steps.map(x=>({key:x.key,kind:"COGNITIVE",dependsOn:[k,...x.dependsOn],instruction:x.instruction}));
+        const work=resolvePlanningPage(planned.steps,settings.tools??[],k,settings.dynamicTools===true);
+        if(!work)return finish("PARTIAL","MISSION_PLANNED_TOOL_DENIED",child.result_ref);
         const priorWork=existing.filter(x=>x.key.startsWith("work_"));
         if(k!=="plan"){
           const stepSignature=(x:GraphStep)=>JSON.stringify([x.instruction.trim().replace(/\s+/g," ").toLowerCase(),x.dependsOn.filter(d=>d.startsWith("work_")).slice().sort()]);
@@ -152,14 +155,14 @@ export async function advanceCognitiveMission(pool:AuthPool,ownerSub:string,task
           if(work.every(x=>prior.has(stepSignature(x))))return finish("PARTIAL","MISSION_NO_PLAN_PROGRESS",child.result_ref);
         }
         const allWork=[...priorWork,...work];
-        const workKeys=allWork.map(x=>x.key);
+        const workKeys=allWork.filter(x=>x.key.startsWith("work_")).map(x=>x.key);
         if(planned.hasMore){
-          const instruction="Continue the planning DAG, adding distinct necessary work. Existing work keys (never redefine; may reference in dependsOn): "+JSON.stringify(workKeys)+". Return only JSON {steps:[{key,instruction,dependsOn}],hasMore:boolean}, using work_ keys. Do not repeat a prior subgoal or return an empty page.";
+          const instruction="Continue the planning DAG, adding distinct necessary work. Existing work keys (never redefine; may reference in dependsOn): "+JSON.stringify(workKeys)+". Return only JSON {steps:[{key,instruction,dependsOn}],hasMore:boolean}, using work_ keys. Do not repeat a prior subgoal or return an empty page. "+(settings.dynamicTools?plannerToolPrompt(settings.tools??[]):"");
           if(Buffer.byteLength(instruction,"utf8")>14000)return finish("PARTIAL","MISSION_PLAN_CONTEXT_LIMIT",child.result_ref);
           return replan([...existing,...work,{key:"plan_page_"+(version+1),kind:"COGNITIVE",priority:5,dependsOn:[k],instruction}],settings.revision,"MISSION_PLAN_PAGE_CONFIRMED");
         }
-        const extras:GraphStep[]=[],effectKeys:string[]=[];
-        for(const [i,tool] of (settings.tools??[]).entries()){
+        const extras:GraphStep[]=[],effectKeys:string[]=allWork.filter(x=>x.kind==="TOOL").map(x=>x.key);
+        for(const [i,tool] of (settings.dynamicTools?[]:settings.tools??[]).entries()){
           const k="tool_"+i,previous=effectKeys.at(-1);
           const deps=previous?[...workKeys,previous]:workKeys.slice();
           if(tool.kind==="artifact"){
@@ -170,7 +173,7 @@ export async function advanceCognitiveMission(pool:AuthPool,ownerSub:string,task
           effectKeys.push(k);
         }
         const graph:GraphStep[]=[...existing,...work,...extras,
-          {key:"synthesize",kind:"COGNITIVE",dependsOn:[...workKeys,...effectKeys],instruction:"Produce the final deliverable using the dependency outputs. Include only confirmed tool receipts, identify generated artifact IDs, separate evidence and unresolved gaps."},
+          {key:"synthesize",kind:"COGNITIVE",dependsOn:[...new Set([...workKeys,...effectKeys])],instruction:"Produce the final deliverable using the dependency outputs. Include only confirmed tool receipts, identify generated artifact IDs, separate evidence and unresolved gaps."},
           {key:"verify",kind:"VERIFY",dependsOn:["synthesize",...effectKeys],instruction:"Review the deliverable against every criterion. Return only JSON {\"pass\":true,\"criteria\":[{\"index\":0,\"met\":true,\"evidence\":\"quote or precise supporting observation\"}],\"gaps\":[]}. Include each zero-based criterion once. Do not claim external facts are verified."}];
         if(validateObjectivePlan({schemaVersion:1,steps:graph.map(({instruction:_,tool:__,...x})=>x)}).kind!=="VALID")return finish("PARTIAL","MISSION_PLAN_GRAPH_REVIEW",child.result_ref);
         return replan(graph,settings.revision,"MISSION_PLAN_ACCEPTED");

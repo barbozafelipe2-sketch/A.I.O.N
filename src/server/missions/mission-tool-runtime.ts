@@ -9,7 +9,7 @@ import {PostgresControls} from "../budget/postgres-controls.js";
 import {DurableDispatch} from "../budget/durable-dispatch.js";
 import {netlifyIndependentJournal} from "../journal/blob-journal.js";
 import {produce,readPrivate,submission} from "../artifacts/delivery.js";
-import {executeWorkspaceWrite,prepareWorkspaceWrite,writeStatus} from "../integrations/workspace/hosted-write.js";
+import {executeWorkspaceWrite,prepareWorkspaceWrite} from "../integrations/workspace/hosted-write.js";
 import {grant,services,settings} from "../integrations/workspace/oauth.js";
 import {netlifyRunnerUnavailable} from "../coding/netlify-runner.js";
 import {missionStepInput,missionToolReceipt,needsApproval,effectKind,toolParams,type PreparedTool,type MissionToolReceipt} from "./mission-tool-contract.js";
@@ -229,6 +229,32 @@ export async function resumeMissionToolBudget(rt:Runtime,user:string,task:string
     return true;
   });
 }
+
+const workspaceEvidence=z.object({state:z.literal("CONFIRMED"),fileId:z.string().regex(/^[A-Za-z0-9_-]{1,200}$/),
+  providerRef:z.string().min(1).max(1000),responseHash:z.string().regex(/^[a-f0-9]{64}$/)}).strict();
+
+async function verifyWorkspaceReceipt(pool:AuthPool,user:string,p:PreparedTool){
+  if(p.spec.kind!=="workspace_write")return null;
+  const input=p.spec.input;
+  const {rows:[row]}=await pool.query<{response_ref:string}>(`SELECT response_ref FROM api_idempotency WHERE user_id=$1
+    AND route_key='POST /api/v1/integrations/write' AND request_id=$2 AND payload_hash=$3 AND status='CONFIRMED'`,
+    [user,p.operationId,hash(JSON.stringify(input))]);
+  if(!row?.response_ref)return null;
+  const checked=workspaceEvidence.safeParse(JSON.parse(row.response_ref));
+  if(!checked.success||("fileId" in input&&checked.data.fileId!==input.fileId))return null;
+  return {operationId:p.operationId,...checked.data};
+}
+
+async function verifyArtifactReceipt(pool:AuthPool,user:string,task:string,p:PreparedTool){
+  if(p.spec.kind!=="artifact")return null;
+  const input=submission.parse({id:p.operationId,taskRef:task,name:p.spec.name,kind:p.spec.format,source:"generate",value:p.value});
+  const {rows:[bound]}=await pool.query("SELECT id FROM artifacts WHERE user_id=$1 AND id=$2 AND task_id=$3 AND kind=$4 AND status='READY'",
+    [user,p.operationId,task,"F07:"+p.spec.format+":"+hash(JSON.stringify(input))]);
+  if(!bound)return null;
+  const found=await readPrivate(pool,user,p.operationId);
+  return found?.entry.id===p.operationId&&found.entry.taskRef===task&&found.entry.kind===p.spec.format&&
+    found.entry.name===p.spec.name&&hash(found.bytes)===found.entry.sha256?found.entry:null;
+}
 /** A wake is only a hint. All payloads, approval, owner and budget come from SQL. */
 export async function executeMissionTool(rt:Runtime,user:string,wake:MissionToolWake,env:Record<string,string|undefined>=process.env){
   const pool=rt.authPool;if(!pool||!missionToolsEnabled(env))return false;
@@ -248,14 +274,15 @@ export async function executeMissionTool(rt:Runtime,user:string,wake:MissionTool
       authorized=await dispatch.authorize(ref,lease,quote,pricingVersion,db=>live(db,c,p),(db,approvalId)=>consumeMissionApproval(db,c,p,approvalId,ref.attemptNo,quote));return authorized;
     };
     let value:unknown;const actualMicrousd=0;
+    let proofKind:"PRIVATE_ARTIFACT_DIGEST"|"AUTHENTICATED_WORKSPACE_RECEIPT"|undefined;
     await dispatchRegisteredTool({toolId:tool.id,schemaVersion:toolSchemaVersion,args:p.spec},{userId:user,taskId:task,channel:"MISSION_STEP"},{
     "mission.artifact":async()=>{
         if(p.spec.kind!=="artifact")throw Error("MISSION_TOOL_SCOPE");
         if(!await authorize())throw Error("MISSION_TOOL_DENIED");
         const entry=await produce(pool,user,submission.parse({id:p.operationId,taskRef:task,name:p.spec.name,kind:p.spec.format,source:"generate",value:p.value}));
-        const verified=await readPrivate(pool,user,entry.id);
-        if(!verified||verified.entry.sha256!==entry.sha256||verified.entry.taskRef!==task)throw Error("ARTIFACT_PROOF");
-        value=entry;
+        const verified=await verifyArtifactReceipt(pool,user,task,p);
+        if(!verified||verified.sha256!==entry.sha256)throw Error("ARTIFACT_PROOF");
+        value=verified;proofKind="PRIVATE_ARTIFACT_DIGEST";
     },
     "mission.workspace_write":async()=>{
         if(p.spec.kind!=="workspace_write")throw Error("MISSION_TOOL_SCOPE");
@@ -269,9 +296,11 @@ export async function executeMissionTool(rt:Runtime,user:string,wake:MissionTool
         const oauth=grant(pool,user,ownerGoogleSub,p.approval.sessionId,sessionSecret,cfg);
         const result=await executeWorkspaceWrite(pool,writeScope,consent,()=>oauth.access(),()=>live(pool,c,p,true));
         if(result?.state!=="CONFIRMED"||!result.receipt)throw Error("WORKSPACE_RECEIPT_UNCONFIRMED");
-        value={operationId:consent.operationId,...result.receipt};
+        const confirmed=await verifyWorkspaceReceipt(pool,user,p);
+        if(!confirmed||confirmed.responseHash!==result.receipt.responseHash||confirmed.fileId!==result.receipt.fileId||confirmed.providerRef!==result.receipt.providerRef)throw Error("WORKSPACE_RECEIPT_MISMATCH");
+        value=confirmed;proofKind="AUTHENTICATED_WORKSPACE_RECEIPT";
     }});
-    const receipt=missionToolReceipt.parse({operationId:p.operationId,kind:p.spec.kind,paramsHash,actualMicrousd,value});
+    const receipt=missionToolReceipt.parse({operationId:p.operationId,kind:p.spec.kind,paramsHash,actualMicrousd,value,proofKind});
     const record=staged.parse({receipt,reservationId});
     const manifest=JSON.stringify(record);
     if(Buffer.byteLength(manifest,"utf8")>16000)throw Error("MISSION_RECEIPT_LIMIT");
@@ -313,23 +342,18 @@ export async function recoverMissionTool(rt:Runtime,user:string,task:string){
   // checkpoint response was lost. Rebuild only from exact immutable evidence.
   if(!manifest&&row.reservation_id&&["DISPATCHING","UNCERTAIN"].includes(row.status)){
     let value:unknown;const actualMicrousd=0;
+    let proofKind:"PRIVATE_ARTIFACT_DIGEST"|"AUTHENTICATED_WORKSPACE_RECEIPT"|undefined;
     if(p.spec.kind==="workspace_write"){
-      const {rows:[bound]}=await pool.query("SELECT request_id FROM api_idempotency WHERE user_id=$1 AND route_key='POST /api/v1/integrations/write' AND request_id=$2 AND payload_hash=$3 AND status='CONFIRMED'",[user,p.operationId,hash(JSON.stringify(p.spec.input))]);
-      if(bound){
-        const found=await writeStatus(pool,user,p.operationId);
-        if(found?.state==="CONFIRMED"&&found.receipt)value={operationId:p.operationId,...found.receipt};
-      }
+      value=(await verifyWorkspaceReceipt(pool,user,p))??undefined;
+      if(value!==undefined)proofKind="AUTHENTICATED_WORKSPACE_RECEIPT";
     }else if(p.spec.kind==="artifact"){
-      const input=submission.parse({id:p.operationId,taskRef:task,name:p.spec.name,kind:p.spec.format,source:"generate",value:p.value});
-      const {rows:[bound]}=await pool.query("SELECT id FROM artifacts WHERE user_id=$1 AND id=$2 AND task_id=$3 AND kind=$4 AND status='READY'",[user,p.operationId,task,"F07:"+p.spec.format+":"+hash(JSON.stringify(input))]);
-      if(bound){
-        const found=await readPrivate(pool,user,p.operationId);if(found?.entry.taskRef===task)value=found.entry;
-      }
+      value=(await verifyArtifactReceipt(pool,user,task,p))??undefined;
+      if(value!==undefined)proofKind="PRIVATE_ARTIFACT_DIGEST";
     }
     // No external status lookup from the retired bridge. A locally staged
     // receipt can still settle below; otherwise keep the outcome uncertain.
     if(value!==undefined){
-      const record=staged.parse({reservationId:row.reservation_id,receipt:{operationId:p.operationId,kind:p.spec.kind,paramsHash,actualMicrousd,value}});
+      const record=staged.parse({reservationId:row.reservation_id,receipt:{operationId:p.operationId,kind:p.spec.kind,paramsHash,actualMicrousd,value,proofKind}});
       manifest=JSON.stringify(record);
       await pool.query("INSERT INTO checkpoints(user_id,task_id,step_id,plan_version_id,fence,checkpoint_no,manifest_ref) VALUES($1,$2,$3,$4,$5,1,$6) ON CONFLICT(step_id,checkpoint_no) DO NOTHING",[user,task,row.step_id,row.plan_id,row.step_fence,manifest]);
       const {rows:[saved]}=await pool.query<{manifest_ref:string}>("SELECT manifest_ref FROM checkpoints WHERE user_id=$1 AND task_id=$2 AND step_id=$3 AND checkpoint_no=1",[user,task,row.step_id]);
