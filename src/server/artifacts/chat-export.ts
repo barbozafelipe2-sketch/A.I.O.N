@@ -4,7 +4,8 @@ import { z } from "zod";
 import type { AuthPool } from "../auth/identity.js";
 import { GOOGLE_ISSUER } from "../auth/oidc.js";
 import { readChatSegments } from "../chat/segments.js";
-import { produce } from "./delivery.js";
+import { CHAT_EXPORT_TEXT_LIMIT } from "./text-generation.js";
+import { produce, produceChatJsonExport } from "./delivery.js";
 
 export const exportKind=z.enum(["docx","pdf","json","xlsx","csv","pptx","zip"]);
 type Format=z.infer<typeof exportKind>;
@@ -130,16 +131,17 @@ export async function consumeChatExport(pool:AuthPool,ownerSub:string){
       const page=await readChatSegments(pool,{userId:user,messageId:m.id,generationId:m.generation_id,after,limit:16,projectId});
       if(page.kind!=="PAGE"||page.status!=="COMPLETE"||page.after<=after)throw Error("INCOMPLETE");
       text+=page.segments.map(s=>s.text).join("");
-      if(text.length>450000)throw Error("EXPORT_LIMIT");
+      if(text.length>CHAT_EXPORT_TEXT_LIMIT)throw Error("EXPORT_LIMIT");
       if(!page.hasMore)break;
       after=page.after;
     }
-    const value=exportValue(kind,m.id,text);
     const current=await pool.query(origin+` AND m.version=$4 AND m.generation_id=$5 AND EXISTS
       (SELECT 1 FROM system_controls c WHERE c.user_id=m.user_id AND c.dispatch_enabled)`,
       [user,m.id,projectId,m.version,m.generation_id]);
     if(!current.rows.length)throw Error("STALE");
-    await produce(pool,user,{id,taskRef:m.task_id,name:"AION-"+m.id+"."+kind,kind,source:"generate",value},projectId);
+    const identity={id,taskRef:m.task_id,name:"AION-"+m.id+"."+kind};
+    if(kind==="json")await produceChatJsonExport(pool,user,identity,{messageId:m.id,text},projectId);
+    else await produce(pool,user,{...identity,kind,source:"generate",value:exportValue(kind,m.id,text)},projectId);
     await pool.query(`UPDATE outbox SET claimed_until=NULL,published_at=now(),last_error=NULL
       WHERE id=$1 AND user_id=$2 AND delivery_count=$3`,[claim.id,user,attempt]);
   }catch{

@@ -5,7 +5,7 @@ import { netlifyPrivateObjects, privateObjectKey } from "../storage/private-obje
 import { codec, fileLimit } from "../files/codec.js";
 import { sniffMime } from "../files/mime-sniff.js";
 import { ARTIFACT_MIME, verifyArtifactBytes, projectArtifactManifest, type ArtifactManifestEntry } from "./manifest.js";
-import { generateCsvArtifact, generateJsonArtifact } from "./text-generation.js";
+import { generateCsvArtifact, generateJsonArtifact, generateChatJsonArtifact } from "./text-generation.js";
 import { planProduction, type ProductionReceipt, type ProductionStep } from "./production-plan.js";
 
 const formats=z.enum(["pdf","docx","pptx","xlsx","zip","csv","json"]);
@@ -115,7 +115,7 @@ export type ProductionAdvance=Readonly<{status:"DONE";entry:ArtifactManifestEntr
 // bounded caller (the production queue) executes a few steps, returns PENDING
 // and lets a later invocation resume from the persisted receipts — the plan
 // and checkpoints were always durable; only the driver loop was unbounded.
-async function runProduction(pool:AuthPool,user:string,input:Input,stepBudget:number,projectId:string|null):Promise<ProductionAdvance>{
+async function runProduction(pool:AuthPool,user:string,input:Input,stepBudget:number,projectId:string|null,renderInput=render):Promise<ProductionAdvance>{
   const {id,taskRef,name,kind}=input;
   if(input.value===undefined)throw Error("INVALID_OUTPUT");
   const inputHash=hash(JSON.stringify(input));
@@ -180,7 +180,7 @@ async function runProduction(pool:AuthPool,user:string,input:Input,stepBudget:nu
         if(!buffer)throw Error("MISSING_OBJECT");
         restored.push(...z.array(z.string()).parse(JSON.parse(Buffer.from(buffer).toString("utf8"))));
       }
-      const bytes=await render(sections.length?{...input,value:restored}:input);
+      const bytes=await renderInput(sections.length?{...input,value:restored}:input);
       if(!bytes.length||bytes.length>fileLimit)throw Error("FILE_LIMIT");
       await verify({...draft,sizeBytes:bytes.length,sha256:hash(bytes)},bytes);
       outputHash=(await store.put(scope,bytes)).sha256;
@@ -214,6 +214,20 @@ async function runProduction(pool:AuthPool,user:string,input:Input,stepBudget:nu
  * Behaviour is unchanged from the original single-loop implementation. */
 export async function produce(pool:AuthPool,user:string,input:Input,projectId:string|null=null){
   const result=await runProduction(pool,user,input,Number.POSITIVE_INFINITY,projectId);
+  if(result.status!=="DONE")throw Error("CONFLICT");
+  return result.entry;
+}
+
+/** Only the chat export consumer supplies this envelope after verifying every
+ * source segment. The canonical input fingerprint and final manifest are unchanged. */
+export async function produceChatJsonExport(pool:AuthPool,user:string,
+  identity:Pick<Input,"id"|"taskRef"|"name">,value:{messageId:string;text:string},projectId:string|null){
+  const input:Input={id:identity.id,taskRef:identity.taskRef,name:identity.name,kind:"json",source:"generate",value};
+  const result=await runProduction(pool,user,input,Number.POSITIVE_INFINITY,projectId,async()=>{
+    const built=generateChatJsonArtifact({...identity,messageId:value.messageId,text:value.text});
+    if(!built.ok)throw Error("INVALID_OUTPUT");
+    return Buffer.from(built.artifact.content);
+  });
   if(result.status!=="DONE")throw Error("CONFLICT");
   return result.entry;
 }

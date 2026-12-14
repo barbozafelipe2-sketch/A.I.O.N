@@ -142,3 +142,21 @@ export function generateJsonArtifact(input: Identity & { value: unknown }): Resu
     out.append("\n");
   });
 }
+
+export const CHAT_EXPORT_TEXT_LIMIT = 450_000;
+
+/** This flat, trusted chat-export envelope is not the general JSON API.
+ * The final text must also fit the verifier's extracted-text ceiling. */
+export function generateChatJsonArtifact(input: Identity & {
+  messageId: string;
+  text: string;
+}): Result {
+  return build("json", input, out => {
+    if (typeof input.messageId !== "string" || input.messageId.length > 64 ||
+        typeof input.text !== "string" || input.text.length > CHAT_EXPORT_TEXT_LIMIT)
+      throw new BuildFailure("CHAT_EXPORT_LIMIT");
+    const content = JSON.stringify({messageId: input.messageId, text: input.text}) + "\n";
+    if (content.length > 500_000) throw new BuildFailure("CHAT_EXPORT_LIMIT");
+    out.append(content);
+  });
+}

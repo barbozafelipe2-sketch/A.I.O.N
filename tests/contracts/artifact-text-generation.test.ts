@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { codec } from "../../src/server/files/codec.js";
 import { verifyArtifactBytes } from "../../src/server/artifacts/manifest.js";
-import { generateCsvArtifact, generateJsonArtifact } from "../../src/server/artifacts/text-generation.js";
+import { generateCsvArtifact, generateJsonArtifact, generateChatJsonArtifact } from "../../src/server/artifacts/text-generation.js";
 
 const id = { id: "test-output", taskRef: "test-task", name: "test-output.csv" };
 const json = { ...id, name: "test-output.json" };
@@ -63,5 +64,26 @@ describe("native artifact generation", () => {
   it("withholds output when the manifest disallows the artifact metadata", () => {
     expect(generateJsonArtifact({ ...id, value: { ok: true } }))
       .toEqual({ ok: false, reasons: ["MANIFEST_REJECTED"] });
+  });
+});
+
+describe("bounded JSON chat export", () => {
+  it("round-trips long Unicode and escape sequences without relaxing the generic cap", async () => {
+    const value = { messageId: "test-message", text: ('ação 🦉 "linha"\\\n').repeat(2400) };
+    expect(value.text.length).toBeGreaterThan(32_768);
+    expect(generateJsonArtifact({...json,value})).toEqual({ok:false,reasons:["JSON_STRING_EXCEEDED"]});
+    const result = generateChatJsonArtifact({...json,...value});
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const observation=await codec("json",{bytes:Buffer.from(result.artifact.content)});
+    expect(JSON.parse(observation.text)).toEqual(value);
+    expect(verifyArtifactBytes(result.artifact.entry,Buffer.from(result.artifact.content),"application/json").verified).toBe(true);
+  });
+  it("preserves short export bytes and refuses both source and escape-expanded overflow", () => {
+    const value = {messageId:"test-message",text:"short"};
+    expect(generateChatJsonArtifact({...json,...value})).toEqual(generateJsonArtifact({...json,value}));
+    for(const text of ["x".repeat(450_001), String.fromCharCode(1).repeat(90_000)])
+      expect(generateChatJsonArtifact({...json,messageId:value.messageId,text}))
+        .toEqual({ok:false,reasons:["CHAT_EXPORT_LIMIT"]});
   });
 });
