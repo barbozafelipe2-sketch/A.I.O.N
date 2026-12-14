@@ -72,3 +72,38 @@ export function classifyLateOccurrenceWindow({
   }
   return result;
 }
+
+/** Project at most one job over a complete recovery window for this routine.
+ * A future caller must revalidate usefulness/authorization under its routine lock
+ * and persist coverage and job atomically. This helper does neither. */
+export function planCoalescedOccurrence({after, now, occurrences, maxLatenessSeconds, recoveryAuthorized}: {
+  after: string;
+  now: string;
+  occurrences: readonly NominalOccurrence[];
+  maxLatenessSeconds: number;
+  recoveryAuthorized: boolean;
+}) {
+  const decisions = classifyLateOccurrenceWindow({
+    after, now, occurrences, policy: {kind: 'SKIP', maxLatenessSeconds},
+  });
+  const eligible = decisions.filter(slot => slot.disposition === 'ELIGIBLE');
+  const first = eligible[0];
+  const last = eligible.at(-1);
+  if (recoveryAuthorized !== true || !first || !last) return {decisions, occurrence: null};
+  // Only actual nominal slots define the key. A retry at a different clock
+  // tick with the same covered slots must not get a different identity.
+  const coveredWindow = {
+    firstScheduledFor: first.scheduledFor,
+    lastScheduledFor: last.scheduledFor,
+    count: eligible.length,
+  };
+  return {
+    decisions,
+    occurrence: {
+      scheduledFor: last.scheduledFor,
+      timeIdentity: `window:${first.scheduledFor}:${last.scheduledFor}`,
+      kind: 'COALESCED' as const,
+      coveredWindow,
+    },
+  };
+}

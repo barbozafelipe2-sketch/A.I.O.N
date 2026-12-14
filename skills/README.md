@@ -1,0 +1,9 @@
+# Catálogo AION (F06, somente metadados)
+
+A referência é o capítulo 14 do [Blueprint Core 1.0](https://docs.google.com/document/d/10cX74komZwznyKc2EQlDMCnwbUymMzvAv-N8TSDjpfY/edit). O manifesto conserva 30 entradas do núcleo e as 48 complementares distintas. Dos complementos, 40 carregam a marca TESTED e 8 DOCUMENTED do catálogo Olympus, conforme o Blueprint. O registro deixa o status de origem dos registros do núcleo como UNVERIFIED, pois o Blueprint não prova uma classificação individual ali. Nenhum desses rótulos é homologação do AION.
+
+As sete essenciais têm trilha de origem no repositório Olympus: revisão Git imutável, caminho, hash do blob e SHA-256 conferidos contra os bytes do arquivo naquela revisão. O campo de versão editorial permanece nulo quando não confirmado; o SHA da revisão identifica a versão exata do conteúdo. As demais entradas ainda não têm arquivo de origem verificado. As referências não incluem nem executam o conteúdo das skills.
+
+O registro em `src/server/skills/registry.ts` enumera metadados e busca IDs exatos. Rejeita entradas duplicadas, fontes não fixadas e chaves de ativação/permissão. Cada entrada fica sem permissões, com homologação pendente e execução desligada. Alterar um rótulo de origem ou conferir um hash não concede nenhuma permissão. Não há conexão GitHub em tempo de execução, instalação, execução de script, alteração dos controles determinísticos, segundo motor VIGIA ou nova rota.
+
+Para completar a fase: registrar evidência de origem/licença, permissões pretendidas, gatilhos e compatibilidade por skill; revisar e homologar cada essencial individualmente no AION; projetar o loader seletivo, acesso somente leitura e cache versionado; medir seleção, conflitos, regressões e custo. Este recorte não implementa esses fluxos nem modifica o estado de produção.
