@@ -19,14 +19,27 @@ export function paidExecutionEnabled(env:Record<string,string|undefined>=process
   return platformExecutorEnabled(env)&&env.AION_PAID_DISPATCH_HOMOLOGATED==="1"&&env.AION_CHAT_ADMISSION_ENABLED==="1";
 }
 
+/** Keep deployment pins when present. Without one, bind the OpenAI URL to
+ * the origin independently injected by Netlify; never attach the key to
+ * an unrelated OPENAI_BASE_URL from team or project settings. */
+export function platformOpenAiGatewayUrl(env:Record<string,string|undefined>){
+  const candidate=env.OPENAI_BASE_URL;
+  const trusted=env.AION_HOMOLOGATED_GATEWAY_URL??env.NETLIFY_AI_GATEWAY_URL;
+  if(!candidate||!trusted)return null;
+  try{
+    const url=new URL(candidate), authority=new URL(trusted);
+    if([url,authority].some(value=>value.protocol!=="https:"||value.username||value.password||value.search||value.hash))return null;
+    if(env.AION_HOMOLOGATED_GATEWAY_URL ? candidate!==trusted : url.origin!==authority.origin)return null;
+    return candidate;
+  }catch{return null;}
+}
+
 /** Trusted server-side composition; flags remain disabled until actual homologation. */
 export async function composePlatformExecutor(rt:Runtime,ownerId:string,env:Record<string,string|undefined>=process.env){
   if(!platformExecutorEnabled(env)||!rt.authPool||rt.config.appEnv!=="production")return null;
   if(!await lookupOwner(rt.authPool,ownerId,rt.config.ownerGoogleSub??""))return null;
-  const key=env.NETLIFY_AI_GATEWAY_KEY,baseUrl=env.OPENAI_BASE_URL,apiKey=env.AWL_API_KEY;
+  const key=env.NETLIFY_AI_GATEWAY_KEY,baseUrl=platformOpenAiGatewayUrl(env),apiKey=env.AWL_API_KEY;
   if(!key||!baseUrl||!apiKey||rt.config.modelBrainId!=="gpt-6.1-terra"||!env.AION_PRICE_VERSION)return null;
-  // Refuse overridden provider base URLs. An explicit homologated URL is required.
-  if(baseUrl!==env.AION_HOMOLOGATED_GATEWAY_URL)return null;
   const parse=(name:string)=>{
     const raw=env[name];if(!raw||!/^\d+$/.test(raw)||!Number.isSafeInteger(Number(raw))||Number(raw)<=0)throw Error("EXECUTOR_PRICE_CONFIG_REQUIRED");
     return Number(raw);
