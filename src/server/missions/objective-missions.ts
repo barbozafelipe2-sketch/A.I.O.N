@@ -11,6 +11,11 @@ import {validateObjectivePlan,selectObjectiveSteps,buildReplan,type ObjectivePla
 // the existing queue machinery — this module owns admission, replanning and
 // the resume view only.
 
+const canonicalInstant=z.string().refine(value=>{
+  if(!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(value))return false;
+  const epoch=Date.parse(value);
+  return Number.isFinite(epoch)&&new Date(epoch).toISOString()===value;
+},"Expected a canonical UTC instant");
 const createRequest=z.object({
   clientRequestId:z.string().uuid(),
   title:z.string().trim().min(1).max(200),
@@ -18,7 +23,7 @@ const createRequest=z.object({
   acceptance:z.array(z.string().trim().min(1).max(500)).min(1).max(32),
   plan:z.unknown(),
   priority:z.number().int().min(1).max(5).optional(),
-  deadlineAt:z.string().optional(),
+  deadlineAt:canonicalInstant.optional(),
 }).strict();
 const replanRequest=z.object({
   clientRequestId:z.string().uuid(),
@@ -108,31 +113,24 @@ export async function createObjectiveMission(pool:AuthPool,user:string,raw:unkno
   });
 }
 
-type PersistedStep={step_key:string;kind:string;status:string;output_ref:string|null;checkpoint_ref:string|null;depends_on:string[]};
-async function loadActivePlan(db:AuthClient,user:string,task:string){
+type PersistedStep={step_key:string;kind:string;status:string;output_ref:string|null;checkpoint_ref:string|null};
+async function loadActivePlan(db:AuthClient,user:string,task:string,lock:boolean){
   const {rows:[head]}=await db.query<{id:string;status:string;active_plan_version:number;version:number}>(
-    `SELECT id,status,active_plan_version,version FROM tasks WHERE user_id=$1 AND id=$2 AND kind='MISSION' FOR UPDATE`,[user,task]);
+    `SELECT id,status,active_plan_version,version FROM tasks WHERE user_id=$1 AND id=$2 AND kind='MISSION'${lock?" FOR UPDATE":""}`,[user,task]);
   if(!head) return null;
   const version=head.active_plan_version;
   const {rows:[pv]}=await db.query<{id:string;planned_steps:ObjectivePlan["steps"]}>(
     `SELECT id,planned_steps FROM plan_versions WHERE user_id=$1 AND task_id=$2 AND version_no=$3`,[user,task,version]);
   if(!pv) return null;
   const {rows:steps}=await db.query<PersistedStep>(
-    `SELECT s.step_key,s.kind,s.status,s.output_ref,s.checkpoint_ref,
-       coalesce(array_agg(d.depends_on_step_id) FILTER (WHERE d.depends_on_step_id IS NOT NULL),'{}') AS dep_ids
-     FROM steps s LEFT JOIN step_dependencies d ON d.user_id=s.user_id AND d.task_id=s.task_id AND d.step_id=s.id
-     WHERE s.user_id=$1 AND s.task_id=$2 AND s.plan_version_id=$3 GROUP BY s.id ORDER BY s.created_at`,[user,task,pv.id]);
-  const idByStep=new Map<string,string>();
-  const {rows:idRows}=await db.query<{id:string;step_key:string}>(
-    `SELECT id,step_key FROM steps WHERE user_id=$1 AND task_id=$2 AND plan_version_id=$3`,[user,task,pv.id]);
-  for(const r of idRows) idByStep.set(r.id,r.step_key);
+    `SELECT step_key,kind,status,output_ref,checkpoint_ref FROM steps
+     WHERE user_id=$1 AND task_id=$2 AND plan_version_id=$3 ORDER BY created_at`,[user,task,pv.id]);
   const keyOf=(stepKey:string)=>unprefix(version,stepKey);
   const planSteps=pv.planned_steps;
   const completedKeys=steps.filter(s=>s.status==="DONE"||s.status==="COMPLETED").map(s=>keyOf(s.step_key));
   const refs=new Map<string,{outputRef:string|null;checkpointRef:string|null}>();
   for(const s of steps) if(s.status==="DONE"||s.status==="COMPLETED")
     refs.set(keyOf(s.step_key),{outputRef:s.output_ref,checkpointRef:s.checkpoint_ref});
-  void idByStep;
   return {head,version,planId:pv.id,planSteps,completedKeys,refs};
 }
 
@@ -141,7 +139,7 @@ export async function replanObjectiveMission(pool:AuthPool,user:string,taskId:st
   if(!parsed.success) throw new InvalidObjectiveMission();
   const data=parsed.data;
   return tx(pool,async db=>{
-    const loaded=await loadActivePlan(db,user,taskId);
+    const loaded=await loadActivePlan(db,user,taskId,true);
     if(!loaded) return null;
     if(!await admit(db,user,"MISSION_OBJECTIVE_REPLAN_V1",data.clientRequestId,{taskId,replacement:data.replacement},taskId))
       return priorRef(db,user,"MISSION_OBJECTIVE_REPLAN_V1",data.clientRequestId,{taskId,replacement:data.replacement});
@@ -173,7 +171,7 @@ export type ObjectiveMissionView={
 export async function resumeObjectiveMission(pool:AuthPool,user:string,taskId:string):Promise<ObjectiveMissionView|null>{
   const db=await pool.connect();
   try{
-    const loaded=await loadActivePlan(db,user,taskId);
+    const loaded=await loadActivePlan(db,user,taskId,false);
     if(!loaded) return null;
     const plan:ObjectivePlan={schemaVersion:1,steps:loaded.planSteps};
     const selection=selectObjectiveSteps(plan,loaded.completedKeys);
