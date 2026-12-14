@@ -1,7 +1,8 @@
 import {projectChatEnabled} from "./project-execution.js";
 import {publicChatTaskReason} from "./public-task-reason.js";
 import { createHmac } from "node:crypto";
-import { verifyCsrfToken } from "../auth/session.js";
+import { verifyCsrfToken,hasRecentReauth,REAUTH_WINDOW_MS } from "../auth/session.js";
+import {externalChatReadsEnabled} from "../queue/approved-external-read.js";
 import { fail, jsonResponse, newRequestId, ok, requireSession } from "../http/handler.js";
 import { successBody } from "../../shared/contracts/api.js";
 import { makeChatAdmission } from "./admission.js";
@@ -45,7 +46,8 @@ export async function chatHttp(req: Request, waitUntil?: (work:Promise<unknown>)
     }
     // Admission can only be enabled after real executor/provider homologation.
     if (!paidExecutionEnabled()) return fail(503,"CHAT_NOT_HOMOLOGATED","chat execution is not enabled",true,requestId);
-    const deps={pool,allowProjectChat:projectChatEnabled(),...(revision||projectId?{expectedProjectId:projectId}:{}),allowStoredText:process.env.AION_STORED_TEXT_ENABLED==="1"&&Boolean(uploadService(rt)),authenticate:async()=>({userId,csrfValid:true})};
+    const externalReadSession=externalChatReadsEnabled()&&!projectId&&!revision&&req.headers.get('origin')===rt.config.appOrigin&&hasRecentReauth(session,Date.now())&&session.reauthenticatedAt!==null?{id:session.id,expiresAt:session.reauthenticatedAt+REAUTH_WINDOW_MS}:undefined;
+    const deps={pool,externalReadSession,allowProjectChat:projectChatEnabled(),...(revision||projectId?{expectedProjectId:projectId}:{}),allowStoredText:process.env.AION_STORED_TEXT_ENABLED==="1"&&Boolean(uploadService(rt)),authenticate:async()=>({userId,csrfValid:true})};
     const response=revision?await makeChatRevision(deps)(req,revision[1]!,revision[2]==="revisions"?"EDIT":"REGENERATE"):await makeChatAdmission(deps)(req);
     const data = await response.json() as {code?:string};
     if(response.status===202){

@@ -1,3 +1,4 @@
+import {readExternalConsent,type ExternalChatRuntime} from "./approved-external-read.js";
 import {createHash,randomUUID} from "node:crypto";
 import {z} from "zod";
 import type {AuthClient,AuthPool} from "../auth/identity.js";
@@ -24,7 +25,7 @@ export const wakeSchema=z.object({schemaVersion:z.literal(1),eventId:z.string().
 type Journal=DurableJournal&{getReceipt(operationId:string,attemptNo:number):Promise<JournalEntry|null>};
 type Price={version:string;inputPerMillionMicros:number;outputPerMillionMicros:number};
 type Permit=(request:{operationId:string;maxCostMicrousd:number;pricingVersion:string})=>Promise<boolean>;
-type Config={environment:Wake["environment"];ownerId:string;slotVersion:string;outputBudget:number;timeoutMs:number;
+type Config={externalReads?:ExternalChatRuntime;environment:Wake["environment"];ownerId:string;slotVersion:string;outputBudget:number;timeoutMs:number;
   price:Price;limits:BudgetLimits;homologated:boolean;allowDispatch?:()=>boolean;contextBytes?:number;autoContinue?:boolean;autoChunk?:boolean;internalReadTools?:boolean;nativeSkills?:boolean;projectChat?:boolean;personalRecall?:boolean;linkedPersonalRecall?:boolean;summaryRecall?:boolean;openText?:OpenText;openRange?:OpenRange;openProjectText?:(userId:string,projectId:string,id:string)=>ReturnType<OpenText>;openProjectRange?:(userId:string,projectId:string,id:string,offset:number,length:number,hash:string)=>Promise<Uint8Array>};
 type Claim={userId:string;conversationId:string;projectId:string|null;taskId:string;sourceId:string;stepId:string;planId:string;
   operationId:string;taskFence:number;stepFence:number;worker:string;eventKey:string;text:string|null;contentRef:string|null;sourceSeq:number;historyBeforeSeq:number;planVersion:number;resultRef:string|null;hasToolReceipt:boolean;epoch:number};
@@ -179,6 +180,15 @@ export class ChatExecutor{
       const openRange:OpenRange|undefined=projectId?(this.cfg.openProjectRange?(user,id,offset,length,hash)=>this.cfg.openProjectRange!(user,projectId,id,offset,length,hash):undefined):this.cfg.openRange;
       const context=await prepareExecutionContext(this.pool,{...c,maxBytes:this.cfg.contextBytes??24000,outputBudget:this.cfg.outputBudget,autoChunk:this.cfg.autoChunk===true,openText:this.cfg.openText,openProjectText,openRange,
         personalRecall:!projectId&&this.cfg.personalRecall===true,linkedPersonalRecall:!!projectId&&this.cfg.linkedPersonalRecall===true,summaryRecall:this.cfg.summaryRecall===true});
+      const externalConsent=await readExternalConsent(this.pool,c.userId,c.taskId);
+      if(externalConsent&&(!this.cfg.externalReads||context.kind!=="READY"||c.projectId!==null)){
+        await this.block(c,"EXTERNAL_READ_REVIEW_REQUIRED");return "BLOCKED" as const;
+      }
+      let external:Awaited<ReturnType<ExternalChatRuntime["execute"]>>|null=null;
+      if(externalConsent&&this.cfg.externalReads){
+        try{external=await this.cfg.externalReads.execute(c,externalConsent);}
+        catch{await this.block(c,"EXTERNAL_READ_REVIEW_REQUIRED");return "BLOCKED" as const;}
+      }
       const receipts=c.hasToolReceipt&&this.cfg.internalReadTools===true?await readChatToolContexts(this.pool,c.userId,c.taskId,c.conversationId,c.planVersion):[];
       if(c.hasToolReceipt&&(!receipts.length||context.kind!=="READY"||(!c.resultRef&&receipts.length!==c.planVersion-1))){
         await this.block(c,"CHAT_TOOL_CONTEXT_UNAVAILABLE");return "BLOCKED" as const;
@@ -191,14 +201,14 @@ export class ChatExecutor{
       const tools=canOffer?(skillApproval?chatSkillTools:chatReadTools).filter(t=>!receipts.some(r=>r.toolId===t.toolId)):[];
       const offered=tools.length>0;
       const messages:BrainStepInput["inputMessages"]=context.kind==="READY"?
-        [...context.messages,...receipts.map(r=>({role:"TOOL" as const,text:r.text}))]:[];
-      if(context.kind==="READY"&&(offered||receipts.length>0)&&Buffer.byteLength(JSON.stringify({messages,tools}),"utf8")>(this.cfg.contextBytes??24000)){
+        [...context.messages,...(external?[{role:"TOOL" as const,text:external.text}]:[]),...receipts.map(r=>({role:"TOOL" as const,text:r.text}))]:[];
+      if(context.kind==="READY"&&(offered||receipts.length>0||external!==null)&&Buffer.byteLength(JSON.stringify({messages,tools}),"utf8")>(this.cfg.contextBytes??24000)){
         await this.block(c,"CHAT_TOOL_CONTEXT_UNAVAILABLE");return "BLOCKED" as const;
       }
       const inputRef={...context.inputRef,...(offered?{chatReadToolsVersion:skillApproval?nativeSkillCatalogVersion:chatReadCatalogVersion,offeredToolIds:tools.map(t=>t.toolId)}:{}),
         ...(skillApproval&&offered?{nativeSkillApproval:skillApproval}:{}),
-        ...(receipts.length?{toolResultHashes:receipts.map(r=>sha(r.text))}:{})};
-      const contextHash=context.kind==="READY"?(offered||receipts.length?sha(JSON.stringify({messages,tools,...(skillApproval&&offered?{skillApproval}:{})})):context.contextHash):null;
+        ...(receipts.length?{toolResultHashes:receipts.map(r=>sha(r.text))}:{}),...(external?{externalReadHash:external.hash}:{})};
+      const contextHash=context.kind==="READY"?(offered||receipts.length||external?sha(JSON.stringify({messages,tools,...(skillApproval&&offered?{skillApproval}:{})})):context.contextHash):null;
       await tx(this.pool,async db=>{
         const {rows:[t]}=await db.query("SELECT id FROM tasks WHERE user_id=$1 AND id=$2 AND status='RUNNING' AND lease_owner=$3 AND fence=$4 AND lease_until>clock_timestamp() FOR UPDATE",[c.userId,c.taskId,c.worker,c.taskFence]);
         if(!t)throw Error("CONTEXT_LEASE_LOST");
@@ -212,7 +222,8 @@ export class ChatExecutor{
       const brain=this.makeBrain(async request=>{
         if(this.cfg.allowDispatch?.()===false||!ref||request.operationId!==c.operationId||request.pricingVersion!==this.cfg.price.version)return false;
         const granted=await this.dispatch.authorize(ref,c,request.maxCostMicrousd,request.pricingVersion,
-          personal.length||summaries.length?async db=>{
+          (personal.length||summaries.length||external)?async db=>{
+            if(external&&(!this.cfg.externalReads||!await this.cfg.externalReads.authorize(db,c,external)))return false;
             if(!await verifySummaryRecall(db,{userId:c.userId,conversationId:c.conversationId,projectId},summaries))return false;
             if(!personal.length)return true;
             if(projectId){

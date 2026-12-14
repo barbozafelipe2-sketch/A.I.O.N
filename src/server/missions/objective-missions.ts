@@ -154,6 +154,17 @@ export async function replanObjectiveMission(pool:AuthPool,user:string,taskId:st
   return tx(pool,async db=>{
     const loaded=await loadActivePlan(db,user,taskId,true);
     if(!loaded||typeof loaded.head.authorized_scope?.objectiveExecutor==="string") return null;
+    // A new plan is not authority to abandon an in-flight or uncertain effect.
+    // The task row is already locked, so cooperating workers cannot claim it
+    // between this inspection and the version transition.
+    if(!["QUEUED","PAUSED","BLOCKED"].includes(loaded.head.status))throw new InvalidObjectiveMission("REPLAN_REQUIRES_QUIESCENT_TASK");
+    const {rows:[busy]}=await db.query<{busy:boolean}>(`
+      SELECT EXISTS(SELECT 1 FROM tasks WHERE user_id=$1 AND id=$2 AND lease_owner IS NOT NULL)
+      OR EXISTS(SELECT 1 FROM steps WHERE user_id=$1 AND task_id=$2 AND status IN ('RUNNING','RECONCILING'))
+      OR EXISTS(SELECT 1 FROM operations WHERE user_id=$1 AND task_id=$2 AND status IN ('DISPATCHING','UNCERTAIN'))
+      OR EXISTS(SELECT 1 FROM operations o JOIN budget_reservations b ON b.user_id=o.user_id AND b.operation_id=o.id WHERE o.user_id=$1 AND o.task_id=$2 AND b.status IN ('HELD','UNCERTAIN')) AS busy
+    `,[user,taskId]);
+    if(!busy||busy.busy)throw new InvalidObjectiveMission("REPLAN_EFFECT_PENDING");
     if(!await admit(db,user,"MISSION_OBJECTIVE_REPLAN_V1",data.clientRequestId,{taskId,replacement:data.replacement},taskId))
       return priorRef(db,user,"MISSION_OBJECTIVE_REPLAN_V1",data.clientRequestId,{taskId,replacement:data.replacement});
     const previous:ObjectivePlan={schemaVersion:1,steps:loaded.planSteps};

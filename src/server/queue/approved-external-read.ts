@@ -1,0 +1,102 @@
+import {createHash} from "node:crypto";
+import {z} from "zod";
+import type {AuthPool,AuthClient} from "../auth/identity.js";
+import {integrationReadInput,executeGoogleRead,executeGitHubRead,githubReadConfig} from "../integrations/hosted-read.js";
+import {grant,oauthServices,settings} from "../integrations/workspace/oauth.js";
+
+export const externalReadConsent=z.object({input:integrationReadInput,allowModelAccess:z.literal(true)}).strict();
+export const storedExternalConsent=externalReadConsent.extend({sessionId:z.string().uuid(),expiresAt:z.number().int().positive()}).strict();
+type Consent=z.infer<typeof storedExternalConsent>;
+type Lease={userId:string;taskId:string;worker:string;taskFence:number;projectId:string|null};
+type Receipt={text:string;hash:string;consent:Consent;credentialHash:string};
+type Options={ownerSub:string;origin:string;secret:string;keys?:string;env:Record<string,string|undefined>};
+const route="CORE_APPROVED_EXTERNAL_READ_V1";
+const hash=(s:string)=>createHash("sha256").update(s,"utf8").digest("hex");
+export function externalChatReadsEnabled(env:Record<string,string|undefined>=process.env){
+  return env.AION_CHAT_EXTERNAL_READS_ENABLED==="1"&&env.AION_INTEGRATION_READS_ENABLED==="1";
+}
+async function tx<T>(pool:AuthPool,work:(db:AuthClient)=>Promise<T>){
+  const db=await pool.connect();
+  try{await db.query("BEGIN");const result=await work(db);await db.query("COMMIT");return result;}
+  catch(e){await db.query("ROLLBACK").catch(()=>undefined);throw e;}finally{db.release();}
+}
+export async function readExternalConsent(db:Pick<AuthPool,"query">,userId:string,taskId:string){
+  const {rows:[row]}=await db.query<{value:unknown}>("SELECT acceptance->'externalRead' AS value FROM tasks WHERE user_id=$1 AND id=$2 AND kind='CHAT'",[userId,taskId]);
+  if(!row||row.value===null||row.value===undefined)return null;
+  return storedExternalConsent.parse(row.value);
+}
+async function credential(db:Pick<AuthPool,"query">,userId:string,c:Consent,o:Options,lock=false){
+  if(!externalChatReadsEnabled(o.env)||c.expiresAt<=Date.now())return null;
+  const {rows:[session]}=await db.query("SELECT id FROM sessions WHERE id=$1 AND user_id=$2 AND revoked_at IS NULL AND expires_at>clock_timestamp()"+(lock?" FOR SHARE":""),[c.sessionId,userId]);
+  if(!session)return null;
+  if(c.input.action.startsWith("github.")){
+    const cfg=githubReadConfig(o.env);
+    return cfg?hash(JSON.stringify([cfg.appId,cfg.installation,cfg.repos,cfg.pem])):null;
+  }
+  const service=oauthServices.parse(c.input.action.split(".")[0]);
+  const cfg=settings(service,o.origin,o.keys);if(!cfg)return null;
+  const {rows:[row]}=await db.query<{ciphertext:string}>("SELECT ciphertext FROM oauth_credentials WHERE user_id=$1 AND provider='google' AND service=$2 AND subject=$3 AND revoked_at IS NULL"+(lock?" FOR SHARE":""),[userId,service,o.ownerSub]);
+  return row?hash(row.ciphertext):null;
+}
+export function makeExternalChatRuntime(pool:AuthPool,o:Options){
+  async function authorize(db:Pick<AuthPool,"query">,lease:Lease,receipt:Receipt){
+    const live=await readExternalConsent(db,lease.userId,lease.taskId);
+    return !!live&&hash(JSON.stringify(live))===hash(JSON.stringify(receipt.consent))&&
+      await credential(db,lease.userId,live,o,true)===receipt.credentialHash;
+  }
+  async function execute(lease:Lease,c:Consent):Promise<Receipt>{
+    if(lease.projectId!==null||!externalChatReadsEnabled(o.env))throw Error("EXTERNAL_READ_NOT_AUTHORIZED");
+    const paramsHash=hash(JSON.stringify(c));
+    const claim=await tx(pool,async db=>{
+      const {rows:[control]}=await db.query<{dispatch_enabled:boolean}>("SELECT dispatch_enabled FROM system_controls WHERE user_id=$1 FOR UPDATE",[lease.userId]);
+      if(!control?.dispatch_enabled)throw Error("EXTERNAL_READ_NOT_AUTHORIZED");
+      const {rows:[task]}=await db.query<{value:unknown}>("SELECT acceptance->'externalRead' AS value FROM tasks WHERE user_id=$1 AND id=$2 AND kind='CHAT' AND project_id IS NULL AND status='RUNNING' AND lease_owner=$3 AND fence=$4 AND lease_until>clock_timestamp() AND cancel_requested_at IS NULL AND pause_requested_at IS NULL FOR UPDATE",[lease.userId,lease.taskId,lease.worker,lease.taskFence]);
+      if(!task||hash(JSON.stringify(storedExternalConsent.parse(task.value)))!==paramsHash)throw Error("EXTERNAL_READ_NOT_AUTHORIZED");
+      const credentialHash=await credential(db,lease.userId,c,o,true);
+      if(!credentialHash)throw Error("EXTERNAL_READ_NOT_AUTHORIZED");
+      const {rows:[prior]}=await db.query<{payload_hash:string;status:string;response_ref:string|null}>("SELECT payload_hash,status,response_ref FROM api_idempotency WHERE user_id=$1 AND route_key=$2 AND request_id=$3",[lease.userId,route,lease.taskId]);
+      if(prior){
+        if(prior.payload_hash!==paramsHash||prior.status!=="CONFIRMED"||!prior.response_ref)throw Error("EXTERNAL_READ_REVIEW_REQUIRED");
+        const saved=z.object({text:z.string().max(6000),hash:z.string().length(64),credentialHash:z.string().length(64)}).strict().parse(JSON.parse(prior.response_ref));
+        if(saved.credentialHash!==credentialHash||hash(saved.text)!==saved.hash)throw Error("EXTERNAL_READ_REVIEW_REQUIRED");
+        return {kind:"REPLAY" as const,receipt:{...saved,consent:c}};
+      }
+      const {rows:[count]}=await db.query<{n:number}>("SELECT count(*)::int AS n FROM api_idempotency WHERE user_id=$1 AND route_key=$2 AND created_at>clock_timestamp()-interval '1 minute'",[lease.userId,route]);
+      if(!count||count.n>=5)throw Error("EXTERNAL_READ_RATE_LIMIT");
+      await db.query("INSERT INTO api_idempotency(user_id,route_key,request_id,payload_hash,status,expires_at) VALUES($1,$2,$3,$4,'PENDING',to_timestamp($5::float8/1000))",[lease.userId,route,lease.taskId,paramsHash,c.expiresAt]);
+      return {kind:"CLAIMED" as const,credentialHash};
+    });
+    if(claim.kind==="REPLAY")return claim.receipt;
+    try{
+      if(await credential(pool,lease.userId,c,o)!==claim.credentialHash)throw Error("EXTERNAL_READ_NOT_AUTHORIZED");
+      const {rows:[allowed]}=await pool.query("SELECT t.id FROM tasks t JOIN system_controls c ON c.user_id=t.user_id AND c.dispatch_enabled WHERE t.user_id=$1 AND t.id=$2 AND t.status='RUNNING' AND t.lease_owner=$3 AND t.fence=$4 AND t.lease_until>clock_timestamp() AND t.cancel_requested_at IS NULL AND t.pause_requested_at IS NULL",[lease.userId,lease.taskId,lease.worker,lease.taskFence]);
+      if(!allowed)throw Error("EXTERNAL_READ_NOT_AUTHORIZED");
+      let result:unknown;
+      if(c.input.action.startsWith("github.")){
+        const cfg=githubReadConfig(o.env);if(!cfg)throw Error("DISABLED");
+        result=await executeGitHubRead(c.input,cfg);
+      }else{
+        const service=oauthServices.parse(c.input.action.split(".")[0]),cfg=settings(service,o.origin,o.keys);
+        if(!cfg)throw Error("DISABLED");
+        const oauth=grant(pool,lease.userId,o.ownerSub,c.sessionId,o.secret,cfg);
+        result=await executeGoogleRead(c.input,()=>oauth.access());
+      }
+      let text=JSON.stringify({action:c.input.action,trust:"UNTRUSTED_EXTERNAL_DATA",result});
+      if(Buffer.byteLength(text,"utf8")>6000)text=JSON.stringify({action:c.input.action,trust:"UNTRUSTED_EXTERNAL_DATA",error:"RESULT_LIMIT_EXCEEDED",hint:"Narrow the authorized read."});
+      const receipt={text,hash:hash(text),credentialHash:claim.credentialHash};
+      await tx(pool,async db=>{
+        const {rows:[task]}=await db.query("SELECT id FROM tasks WHERE user_id=$1 AND id=$2 AND status='RUNNING' AND lease_owner=$3 AND fence=$4 AND lease_until>clock_timestamp() AND cancel_requested_at IS NULL AND pause_requested_at IS NULL FOR UPDATE",[lease.userId,lease.taskId,lease.worker,lease.taskFence]);
+        if(!task||await credential(db,lease.userId,c,o,true)!==claim.credentialHash)throw Error("EXTERNAL_READ_REVIEW_REQUIRED");
+        const {rows}=await db.query("UPDATE api_idempotency SET status='CONFIRMED',response_ref=$5 WHERE user_id=$1 AND route_key=$2 AND request_id=$3 AND payload_hash=$4 AND status='PENDING' RETURNING request_id",[lease.userId,route,lease.taskId,paramsHash,JSON.stringify(receipt)]);
+        if(!rows.length)throw Error("EXTERNAL_READ_RECEIPT_CONFLICT");
+        await db.query("INSERT INTO audit_events(user_id,actor_type,event_type,resource_type,resource_id,safe_metadata,occurred_at) VALUES($1,'SYSTEM','EXTERNAL_CHAT_READ_CONFIRMED','TASK',$2,$3::jsonb,clock_timestamp())",[lease.userId,lease.taskId,JSON.stringify({action:c.input.action,paramsHash,resultHash:receipt.hash})]);
+      });
+      return {...receipt,consent:c};
+    }catch{
+      await pool.query("UPDATE api_idempotency SET status='UNCERTAIN' WHERE user_id=$1 AND route_key=$2 AND request_id=$3 AND status='PENDING'",[lease.userId,route,lease.taskId]).catch(()=>undefined);
+      throw Error("EXTERNAL_READ_REVIEW_REQUIRED");
+    }
+  }
+  return {execute,authorize};
+}
+export type ExternalChatRuntime=ReturnType<typeof makeExternalChatRuntime>;

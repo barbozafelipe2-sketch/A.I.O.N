@@ -1,6 +1,7 @@
 import {accountTextManifestSql, projectTextManifestSql} from "../storage/uploads.js";
 import { appendConversationEvent } from "./events.js";
 import { createHash } from "node:crypto";
+import {externalReadConsent,storedExternalConsent} from "../queue/approved-external-read.js";
 
 interface DbClient {
   query<T>(sql: string, params?: unknown[]): Promise<{ rows: T[] }>;
@@ -9,6 +10,7 @@ interface DbClient {
 interface AdmissionDependencies {
   pool: { connect(): Promise<DbClient> };
   allowStoredText?: boolean;
+  externalReadSession?:{id:string;expiresAt:number};
   allowProjectChat?:boolean;
   expectedProjectId?:string|null;
   authenticate(request: Request): Promise<{ userId: string; csrfValid: boolean } | null>;
@@ -26,7 +28,7 @@ interface Receipt {
 
 const route = "POST /api/v1/chat/messages";
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const allowed = new Set(["text", "clientMessageId", "attachmentIds", "contentRef", "projectId", "replyToId"]);
+const allowed = new Set(["text", "clientMessageId", "attachmentIds", "contentRef", "projectId", "replyToId", "externalRead"]);
 
 class AdmissionError extends Error {
   constructor(readonly status: number, readonly code: string) { super(code); }
@@ -84,14 +86,17 @@ async function readRequest(request: Request, allowStoredText: boolean) {
   if (contentRef ? value.text !== undefined : (typeof value.text !== "string" || !value.text.trim() || value.text.includes(String.fromCharCode(0)))) {
     throw new AdmissionError(400, "INVALID_MESSAGE");
   }
-  return { clientMessageId: value.clientMessageId.toLowerCase(), text: typeof value.text === "string" ? value.text : null, contentRef, projectId };
+  const external=value.externalRead===undefined?null:externalReadConsent.safeParse(value.externalRead);
+  if(external&&!external.success)throw new AdmissionError(400,"INVALID_EXTERNAL_READ");
+  if(external&&(projectId||contentRef))throw new AdmissionError(422,"EXTERNAL_READ_MAIN_ONLY");
+  return { clientMessageId: value.clientMessageId.toLowerCase(), text: typeof value.text === "string" ? value.text : null, contentRef, projectId,externalRead:external?.data??null };
 }
 
-async function accept(client: DbClient, userId: string, input: Awaited<ReturnType<typeof readRequest>>): Promise<Receipt> {
+async function accept(client: DbClient, userId: string, input: Awaited<ReturnType<typeof readRequest>>, externalSession?:AdmissionDependencies['externalReadSession']): Promise<Receipt> {
   const { clientMessageId, text, contentRef, projectId } = input;
   // The projectId occupies the fourth hash slot: for Main Chat it is null,
   // so Main payload hashes are identical to the pre-project contract.
-  const hash = createHash("sha256").update(JSON.stringify([text, [], contentRef, projectId, null])).digest("hex");
+  const hash = createHash("sha256").update(JSON.stringify([text, [], contentRef, projectId, input.externalRead])).digest("hex");
   await client.query("BEGIN");
   try {
     await client.query(`
@@ -140,7 +145,8 @@ async function accept(client: DbClient, userId: string, input: Awaited<ReturnTyp
     `, [userId, conversation.id, clientMessageId, text, contentRef, projectId]);
     if (!message) throw new Error("Missing message");
     const snapshot = { schemaVersion: 1, conversationId: conversation.id, throughSeq: message.seq,
-      ...(projectId ? { projectId } : {}) };
+      ...(projectId ? { projectId } : {}),
+      ...(input.externalRead&&externalSession?{externalRead:storedExternalConsent.parse({...input.externalRead,sessionId:externalSession.id,expiresAt:externalSession.expiresAt})}:{}) };
     const { rows: [task] } = await client.query<{ id: string }>(`
       INSERT INTO tasks(user_id,conversation_id,project_id,kind,title,objective,acceptance,authorized_scope,status,source_message_id,request_hash)
       VALUES ($1,$2,$3,'CHAT','Chat response','Answer accepted turn',$4::jsonb,$5::jsonb,'QUEUED',$6,$7)
@@ -185,9 +191,10 @@ export function makeChatAdmission(deps: AdmissionDependencies) {
       const input = await readRequest(request, deps.allowStoredText === true);
       if(input.projectId&&deps.allowProjectChat===false)throw new AdmissionError(503,"PROJECT_CHAT_NOT_ENABLED");
       if(deps.expectedProjectId!==undefined&&input.projectId!==deps.expectedProjectId)throw new AdmissionError(422,"PROJECT_SCOPE_MISMATCH");
+      if(input.externalRead&&(!deps.externalReadSession||deps.externalReadSession.expiresAt<=Date.now()))throw new AdmissionError(403,"EXTERNAL_READ_APPROVAL_REQUIRED");
       const client = await deps.pool.connect();
       try {
-        return response(await accept(client, principal.userId, input), 202);
+        return response(await accept(client, principal.userId, input,deps.externalReadSession), 202);
       } finally {
         client.release();
       }
