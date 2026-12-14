@@ -69,3 +69,1365 @@ Status: BLOQUEADO (parcialmente avancado: proveniencia verificada; homologacao p
    aprovar o teste AION na revisao exata e fazer a revisao humana final.
 
 ========================================================================
+BLOCO F06-002 — FASE 06 · skill essencial: ÂNCORA (id: ancora)
+Status: BLOQUEADO (parcialmente avancado: proveniencia verificada; homologacao pendente)
+
+1. TAREFA (Blueprint) E O QUE FALTA HOJE
+   Tarefa: revisao e homologacao individual da skill essencial "ÂNCORA"
+   no AION (skills/README.md: "revisar e homologar cada essencial
+   individualmente no AION"; roadmap F06: "homologar cada skill antes de
+   conceder escopos"). O manifesto ja traz o pin de origem; o registro segue
+   UNVERIFIED e a homologacao PENDING. Faltam: (a) parecer de licenca
+   aplicavel a leitura (gap LICENSE_REVIEW_MISSING), (b) teste AION na
+   revisao exata do AION com relatorio (gap AION_TEST_MISSING) e
+   (c) revisao humana do Felipe — inspectSkillReview nunca homologa sozinho.
+
+2. SHA DE BASE E ARQUIVOS
+   Base: 12aeebc1d854343f0335376aad5e4a69caed8495
+   Arquivos afetados por este bloco: NENHUM (sem diff; verificacao externa).
+   Arquivos de referencia: skills/manifest.json (pin existente),
+   src/server/skills/registry.ts, src/server/skills/review-evidence.ts.
+   Dependencias de outras fases: nenhuma para a proveniencia; o teste AION
+   (item b) depende do ambiente de homologacao da Fase 00 estar disponivel.
+
+3. CODIGO (git diff)
+   Nenhum — bloco de status/verificacao, sem alteracao de codigo proposta.
+
+4. VALIDACAO
+   Executado nesta frente (local, via API GitHub + hashlib):
+     fetch de skills/ia-e-agentes/memoria-e-contexto/ancora/SKILL.md
+     em barbozafelipe2-sketch/skill@476233ba e calculo de
+     git blob SHA-1 e SHA-256 sobre os bytes recebidos.
+   Resultado observado: bytes=11321; blobSha confere com o manifesto
+   (5c3c6039fcdacdbe623c3b28a2577af1f13eaa90); sha256 confere (98cbda989965e05a...). Equivalente ao
+   que matchesSkillSourceHash verificaria localmente.
+   NAO TESTADO: npm run check no repo A.I.O.N; teste AION da skill;
+   prova hospedada (nenhuma).
+
+5. RISCOS E REVERSAO
+   Risco: nenhum de codigo (sem diff). Registrar a proveniencia como
+   verificada NAO concede permissao nem execucao — o registry mantem
+   executionEnabled=false por construcao.
+   Reversao: nada a reverter.
+   Depende do Felipe: designar quem emite o parecer de licenca, rodar/
+   aprovar o teste AION na revisao exata e fazer a revisao humana final.
+
+========================================================================
+BLOCO F06-003 — FASE 06 · skill essencial: Automatizador Seguro (id: automatizador-seguro)
+Status: BLOQUEADO (parcialmente avancado: proveniencia verificada; homologacao pendente)
+
+1. TAREFA (Blueprint) E O QUE FALTA HOJE
+   Tarefa: revisao e homologacao individual da skill essencial "Automatizador Seguro"
+   no AION (skills/README.md: "revisar e homologar cada essencial
+   individualmente no AION"; roadmap F06: "homologar cada skill antes de
+   conceder escopos"). O manifesto ja traz o pin de origem; o registro segue
+   UNVERIFIED e a homologacao PENDING. Faltam: (a) parecer de licenca
+   aplicavel a leitura (gap LICENSE_REVIEW_MISSING), (b) teste AION na
+   revisao exata do AION com relatorio (gap AION_TEST_MISSING) e
+   (c) revisao humana do Felipe — inspectSkillReview nunca homologa sozinho.
+
+2. SHA DE BASE E ARQUIVOS
+   Base: 12aeebc1d854343f0335376aad5e4a69caed8495
+   Arquivos afetados por este bloco: NENHUM (sem diff; verificacao externa).
+   Arquivos de referencia: skills/manifest.json (pin existente),
+   src/server/skills/registry.ts, src/server/skills/review-evidence.ts.
+   Dependencias de outras fases: nenhuma para a proveniencia; o teste AION
+   (item b) depende do ambiente de homologacao da Fase 00 estar disponivel.
+
+3. CODIGO (git diff)
+   Nenhum — bloco de status/verificacao, sem alteracao de codigo proposta.
+
+4. VALIDACAO
+   Executado nesta frente (local, via API GitHub + hashlib):
+     fetch de skills/ia-e-agentes/automacao-e-workflows/automatizador-seguro/SKILL.md
+     em barbozafelipe2-sketch/skill@476233ba e calculo de
+     git blob SHA-1 e SHA-256 sobre os bytes recebidos.
+   Resultado observado: bytes=11958; blobSha confere com o manifesto
+   (9d352a29aab76b2e7629f19a57f5ec6a42f2784c); sha256 confere (6c9568a95fde85ab...). Equivalente ao
+   que matchesSkillSourceHash verificaria localmente.
+   NAO TESTADO: npm run check no repo A.I.O.N; teste AION da skill;
+   prova hospedada (nenhuma).
+
+5. RISCOS E REVERSAO
+   Risco: nenhum de codigo (sem diff). Registrar a proveniencia como
+   verificada NAO concede permissao nem execucao — o registry mantem
+   executionEnabled=false por construcao.
+   Reversao: nada a reverter.
+   Depende do Felipe: designar quem emite o parecer de licenca, rodar/
+   aprovar o teste AION na revisao exata e fazer a revisao humana final.
+
+========================================================================
+BLOCO F06-004 — FASE 06 · skill essencial: Proteção de Orçamento e Quotas (id: protecao-de-orcamento-e-quotas)
+Status: BLOQUEADO (parcialmente avancado: proveniencia verificada; homologacao pendente)
+
+1. TAREFA (Blueprint) E O QUE FALTA HOJE
+   Tarefa: revisao e homologacao individual da skill essencial "Proteção de Orçamento e Quotas"
+   no AION (skills/README.md: "revisar e homologar cada essencial
+   individualmente no AION"; roadmap F06: "homologar cada skill antes de
+   conceder escopos"). O manifesto ja traz o pin de origem; o registro segue
+   UNVERIFIED e a homologacao PENDING. Faltam: (a) parecer de licenca
+   aplicavel a leitura (gap LICENSE_REVIEW_MISSING), (b) teste AION na
+   revisao exata do AION com relatorio (gap AION_TEST_MISSING) e
+   (c) revisao humana do Felipe — inspectSkillReview nunca homologa sozinho.
+
+2. SHA DE BASE E ARQUIVOS
+   Base: 12aeebc1d854343f0335376aad5e4a69caed8495
+   Arquivos afetados por este bloco: NENHUM (sem diff; verificacao externa).
+   Arquivos de referencia: skills/manifest.json (pin existente),
+   src/server/skills/registry.ts, src/server/skills/review-evidence.ts.
+   Dependencias de outras fases: nenhuma para a proveniencia; o teste AION
+   (item b) depende do ambiente de homologacao da Fase 00 estar disponivel.
+
+3. CODIGO (git diff)
+   Nenhum — bloco de status/verificacao, sem alteracao de codigo proposta.
+
+4. VALIDACAO
+   Executado nesta frente (local, via API GitHub + hashlib):
+     fetch de skills/olympus-e-projetos/zeus-proxy/zeus-proxy-protecao-de-orcamento-e-quotas/SKILL.md
+     em barbozafelipe2-sketch/skill@476233ba e calculo de
+     git blob SHA-1 e SHA-256 sobre os bytes recebidos.
+   Resultado observado: bytes=8661; blobSha confere com o manifesto
+   (a59a08a76a72020b9be1d398664d912c8201024c); sha256 confere (85bd1d21c05f374a...). Equivalente ao
+   que matchesSkillSourceHash verificaria localmente.
+   NAO TESTADO: npm run check no repo A.I.O.N; teste AION da skill;
+   prova hospedada (nenhuma).
+
+5. RISCOS E REVERSAO
+   Risco: nenhum de codigo (sem diff). Registrar a proveniencia como
+   verificada NAO concede permissao nem execucao — o registry mantem
+   executionEnabled=false por construcao.
+   Reversao: nada a reverter.
+   Depende do Felipe: designar quem emite o parecer de licenca, rodar/
+   aprovar o teste AION na revisao exata e fazer a revisao humana final.
+
+========================================================================
+BLOCO F06-005 — FASE 06 · skill essencial: Prompt Injection Defense (id: prompt-injection-defense)
+Status: BLOQUEADO (parcialmente avancado: proveniencia verificada; homologacao pendente)
+
+1. TAREFA (Blueprint) E O QUE FALTA HOJE
+   Tarefa: revisao e homologacao individual da skill essencial "Prompt Injection Defense"
+   no AION (skills/README.md: "revisar e homologar cada essencial
+   individualmente no AION"; roadmap F06: "homologar cada skill antes de
+   conceder escopos"). O manifesto ja traz o pin de origem; o registro segue
+   UNVERIFIED e a homologacao PENDING. Faltam: (a) parecer de licenca
+   aplicavel a leitura (gap LICENSE_REVIEW_MISSING), (b) teste AION na
+   revisao exata do AION com relatorio (gap AION_TEST_MISSING) e
+   (c) revisao humana do Felipe — inspectSkillReview nunca homologa sozinho.
+
+2. SHA DE BASE E ARQUIVOS
+   Base: 12aeebc1d854343f0335376aad5e4a69caed8495
+   Arquivos afetados por este bloco: NENHUM (sem diff; verificacao externa).
+   Arquivos de referencia: skills/manifest.json (pin existente),
+   src/server/skills/registry.ts, src/server/skills/review-evidence.ts.
+   Dependencias de outras fases: nenhuma para a proveniencia; o teste AION
+   (item b) depende do ambiente de homologacao da Fase 00 estar disponivel.
+
+3. CODIGO (git diff)
+   Nenhum — bloco de status/verificacao, sem alteracao de codigo proposta.
+
+4. VALIDACAO
+   Executado nesta frente (local, via API GitHub + hashlib):
+     fetch de skills/engenharia-de-software/seguranca/prompt-injection-defense/SKILL.md
+     em barbozafelipe2-sketch/skill@476233ba e calculo de
+     git blob SHA-1 e SHA-256 sobre os bytes recebidos.
+   Resultado observado: bytes=3668; blobSha confere com o manifesto
+   (4070f5013eee5ecde10fff38c733d3e9381d0a38); sha256 confere (5513a246e84eb693...). Equivalente ao
+   que matchesSkillSourceHash verificaria localmente.
+   NAO TESTADO: npm run check no repo A.I.O.N; teste AION da skill;
+   prova hospedada (nenhuma).
+
+5. RISCOS E REVERSAO
+   Risco: nenhum de codigo (sem diff). Registrar a proveniencia como
+   verificada NAO concede permissao nem execucao — o registry mantem
+   executionEnabled=false por construcao.
+   Reversao: nada a reverter.
+   Depende do Felipe: designar quem emite o parecer de licenca, rodar/
+   aprovar o teste AION na revisao exata e fazer a revisao humana final.
+
+========================================================================
+BLOCO F06-006 — FASE 06 · skill essencial: Guardião de Segredo (id: guardiao-de-segredo)
+Status: BLOQUEADO (parcialmente avancado: proveniencia verificada; homologacao pendente)
+
+1. TAREFA (Blueprint) E O QUE FALTA HOJE
+   Tarefa: revisao e homologacao individual da skill essencial "Guardião de Segredo"
+   no AION (skills/README.md: "revisar e homologar cada essencial
+   individualmente no AION"; roadmap F06: "homologar cada skill antes de
+   conceder escopos"). O manifesto ja traz o pin de origem; o registro segue
+   UNVERIFIED e a homologacao PENDING. Faltam: (a) parecer de licenca
+   aplicavel a leitura (gap LICENSE_REVIEW_MISSING), (b) teste AION na
+   revisao exata do AION com relatorio (gap AION_TEST_MISSING) e
+   (c) revisao humana do Felipe — inspectSkillReview nunca homologa sozinho.
+
+2. SHA DE BASE E ARQUIVOS
+   Base: 12aeebc1d854343f0335376aad5e4a69caed8495
+   Arquivos afetados por este bloco: NENHUM (sem diff; verificacao externa).
+   Arquivos de referencia: skills/manifest.json (pin existente),
+   src/server/skills/registry.ts, src/server/skills/review-evidence.ts.
+   Dependencias de outras fases: nenhuma para a proveniencia; o teste AION
+   (item b) depende do ambiente de homologacao da Fase 00 estar disponivel.
+
+3. CODIGO (git diff)
+   Nenhum — bloco de status/verificacao, sem alteracao de codigo proposta.
+
+4. VALIDACAO
+   Executado nesta frente (local, via API GitHub + hashlib):
+     fetch de skills/engenharia-de-software/seguranca/guardiao-de-segredo/SKILL.md
+     em barbozafelipe2-sketch/skill@476233ba e calculo de
+     git blob SHA-1 e SHA-256 sobre os bytes recebidos.
+   Resultado observado: bytes=6447; blobSha confere com o manifesto
+   (da1182ee4db2887f5f89dfd6e048a842c1bf6312); sha256 confere (9df44ebcb6bd447f...). Equivalente ao
+   que matchesSkillSourceHash verificaria localmente.
+   NAO TESTADO: npm run check no repo A.I.O.N; teste AION da skill;
+   prova hospedada (nenhuma).
+
+5. RISCOS E REVERSAO
+   Risco: nenhum de codigo (sem diff). Registrar a proveniencia como
+   verificada NAO concede permissao nem execucao — o registry mantem
+   executionEnabled=false por construcao.
+   Reversao: nada a reverter.
+   Depende do Felipe: designar quem emite o parecer de licenca, rodar/
+   aprovar o teste AION na revisao exata e fazer a revisao humana final.
+
+========================================================================
+BLOCO F06-007 — FASE 06 · skill essencial: Prova de Execução (id: prova-de-execucao)
+Status: BLOQUEADO (parcialmente avancado: proveniencia verificada; homologacao pendente)
+
+1. TAREFA (Blueprint) E O QUE FALTA HOJE
+   Tarefa: revisao e homologacao individual da skill essencial "Prova de Execução"
+   no AION (skills/README.md: "revisar e homologar cada essencial
+   individualmente no AION"; roadmap F06: "homologar cada skill antes de
+   conceder escopos"). O manifesto ja traz o pin de origem; o registro segue
+   UNVERIFIED e a homologacao PENDING. Faltam: (a) parecer de licenca
+   aplicavel a leitura (gap LICENSE_REVIEW_MISSING), (b) teste AION na
+   revisao exata do AION com relatorio (gap AION_TEST_MISSING) e
+   (c) revisao humana do Felipe — inspectSkillReview nunca homologa sozinho.
+
+2. SHA DE BASE E ARQUIVOS
+   Base: 12aeebc1d854343f0335376aad5e4a69caed8495
+   Arquivos afetados por este bloco: NENHUM (sem diff; verificacao externa).
+   Arquivos de referencia: skills/manifest.json (pin existente),
+   src/server/skills/registry.ts, src/server/skills/review-evidence.ts.
+   Dependencias de outras fases: nenhuma para a proveniencia; o teste AION
+   (item b) depende do ambiente de homologacao da Fase 00 estar disponivel.
+
+3. CODIGO (git diff)
+   Nenhum — bloco de status/verificacao, sem alteracao de codigo proposta.
+
+4. VALIDACAO
+   Executado nesta frente (local, via API GitHub + hashlib):
+     fetch de skills/olympus-e-projetos/infraestrutura-de-skills/prova-de-execucao/SKILL.md
+     em barbozafelipe2-sketch/skill@476233ba e calculo de
+     git blob SHA-1 e SHA-256 sobre os bytes recebidos.
+   Resultado observado: bytes=10823; blobSha confere com o manifesto
+   (86677998023e4c5a87633de3c6368b11e54d512d); sha256 confere (2fc18c172ec5f483...). Equivalente ao
+   que matchesSkillSourceHash verificaria localmente.
+   NAO TESTADO: npm run check no repo A.I.O.N; teste AION da skill;
+   prova hospedada (nenhuma).
+
+5. RISCOS E REVERSAO
+   Risco: nenhum de codigo (sem diff). Registrar a proveniencia como
+   verificada NAO concede permissao nem execucao — o registry mantem
+   executionEnabled=false por construcao.
+   Reversao: nada a reverter.
+   Depende do Felipe: designar quem emite o parecer de licenca, rodar/
+   aprovar o teste AION na revisao exata e fazer a revisao humana final.
+
+========================================================================
+BLOCO F06-008 — FASE 06 · fixar proveniencia: Automação de Monitoramento (id: automacao-de-monitoramento)
+Status: PRONTO (diff verificado, para aplicacao seletiva pelo Felipe)
+
+1. TAREFA (Blueprint) E O QUE FALTA HOJE
+   Tarefa: completar a proveniencia do registro da skill "Automação de Monitoramento"
+   (roadmap F06: "Completar proveniencia dos registros sem fonte
+   confirmada"; skills/README.md: "registrar evidencia de origem/licenca
+   ... por skill"). Hoje a entrada esta com "source": null, e
+   inspectSkillReview devolve SOURCE_NOT_PINNED para ela. Este bloco fixa
+   a origem com hashes conferidos; licenca, teste AION e homologacao
+   continuam pendentes (gaps seguintes, nao fechados por este bloco).
+
+2. SHA DE BASE E ARQUIVOS
+   Base: 12aeebc1d854343f0335376aad5e4a69caed8495
+   Arquivo afetado: skills/manifest.json (1 linha).
+   Dependencias de outras fases: nenhuma. O pin segue o pinSchema de
+   src/server/skills/registry.ts (repository literal
+   "barbozafelipe2-sketch/skill", path skills/.../SKILL.md, blobSha e
+   sha256 em hex). Nenhuma dependencia nova de pacote.
+
+3. CODIGO (git diff)
+--- a/skills/manifest.json
++++ b/skills/manifest.json
+@@
+-    {"id": "automacao-de-monitoramento", "title": "Automação de Monitoramento", "group": "CORE", "essential": false, "originStatus": "UNVERIFIED", "source": null},
++    {"id": "automacao-de-monitoramento", "title": "Automação de Monitoramento", "group": "CORE", "essential": false, "originStatus": "UNVERIFIED", "source": {"repository": "barbozafelipe2-sketch/skill", "revision": "476233bafba23c575e2043508d53ce64a9d2eaf0", "path": "skills/ia-e-agentes/automacao-e-workflows/automacao-de-monitoramento/SKILL.md", "blobSha": "e62f818c1faa6732ccb734303884e049c1694aee", "sha256": "aff4d4f088a24519375be97686f0a12d61ad1a76215ecde53cea866be65ee786", "version": null}},
+
+4. VALIDACAO
+   Executado nesta frente (local, via API GitHub + hashlib): fetch de
+   skills/ia-e-agentes/automacao-e-workflows/automacao-de-monitoramento/SKILL.md em barbozafelipe2-sketch/skill@476233ba.
+   Resultado observado: bytes=5818; blobSha=e62f818c1faa6732ccb734303884e049c1694aee;
+   sha256=aff4d4f088a24519375be97686f0a12d61ad1a76215ecde53cea866be65ee786 — sao exatamente os valores do diff acima.
+   Apos aplicar, o esperado (leitura de review-evidence.ts, NAO execucao):
+   inspectSkillReview deixa de reportar SOURCE_NOT_PINNED e passa a
+   reportar LICENSE_REVIEW_MISSING + AION_TEST_MISSING.
+   NAO TESTADO: npm run typecheck/test/build no repo A.I.O.N apos aplicar
+   o diff; prova hospedada (nenhuma).
+
+5. RISCOS E REVERSAO
+   Risco: o pin referencia conteudo Olympus ainda nao homologado; efeito
+   contido a metadado — registry.ts mantem homologation=PENDING,
+   executionEnabled=false e grantedPermissions=[] mesmo com pin.
+   Reversao: restaurar "source": null na linha (git revert do commit de
+   aplicacao ou edicao da linha).
+   Depende do Felipe: aplicar ou nao o diff; depois, parecer de licenca,
+   teste AION na revisao exata e revisao humana.
+
+========================================================================
+BLOCO F06-009 — FASE 06 · fixar proveniencia: Self-Healing Automation (id: self-healing-automation)
+Status: PRONTO (diff verificado, para aplicacao seletiva pelo Felipe)
+
+1. TAREFA (Blueprint) E O QUE FALTA HOJE
+   Tarefa: completar a proveniencia do registro da skill "Self-Healing Automation"
+   (roadmap F06: "Completar proveniencia dos registros sem fonte
+   confirmada"; skills/README.md: "registrar evidencia de origem/licenca
+   ... por skill"). Hoje a entrada esta com "source": null, e
+   inspectSkillReview devolve SOURCE_NOT_PINNED para ela. Este bloco fixa
+   a origem com hashes conferidos; licenca, teste AION e homologacao
+   continuam pendentes (gaps seguintes, nao fechados por este bloco).
+
+2. SHA DE BASE E ARQUIVOS
+   Base: 12aeebc1d854343f0335376aad5e4a69caed8495
+   Arquivo afetado: skills/manifest.json (1 linha).
+   Dependencias de outras fases: nenhuma. O pin segue o pinSchema de
+   src/server/skills/registry.ts (repository literal
+   "barbozafelipe2-sketch/skill", path skills/.../SKILL.md, blobSha e
+   sha256 em hex). Nenhuma dependencia nova de pacote.
+
+3. CODIGO (git diff)
+--- a/skills/manifest.json
++++ b/skills/manifest.json
+@@
+-    {"id": "self-healing-automation", "title": "Self-Healing Automation", "group": "CORE", "essential": false, "originStatus": "UNVERIFIED", "source": null},
++    {"id": "self-healing-automation", "title": "Self-Healing Automation", "group": "CORE", "essential": false, "originStatus": "UNVERIFIED", "source": {"repository": "barbozafelipe2-sketch/skill", "revision": "476233bafba23c575e2043508d53ce64a9d2eaf0", "path": "skills/ia-e-agentes/automacao-e-workflows/self-healing-automation/SKILL.md", "blobSha": "bcb7ace23e51774c802eabf7870ed9e71bac8d90", "sha256": "f461ccc8d692f1e1e31ac548c33981df8c16725c9ee52ebc47f1a99b0b26000a", "version": null}},
+
+4. VALIDACAO
+   Executado nesta frente (local, via API GitHub + hashlib): fetch de
+   skills/ia-e-agentes/automacao-e-workflows/self-healing-automation/SKILL.md em barbozafelipe2-sketch/skill@476233ba.
+   Resultado observado: bytes=3442; blobSha=bcb7ace23e51774c802eabf7870ed9e71bac8d90;
+   sha256=f461ccc8d692f1e1e31ac548c33981df8c16725c9ee52ebc47f1a99b0b26000a — sao exatamente os valores do diff acima.
+   Apos aplicar, o esperado (leitura de review-evidence.ts, NAO execucao):
+   inspectSkillReview deixa de reportar SOURCE_NOT_PINNED e passa a
+   reportar LICENSE_REVIEW_MISSING + AION_TEST_MISSING.
+   NAO TESTADO: npm run typecheck/test/build no repo A.I.O.N apos aplicar
+   o diff; prova hospedada (nenhuma).
+
+5. RISCOS E REVERSAO
+   Risco: o pin referencia conteudo Olympus ainda nao homologado; efeito
+   contido a metadado — registry.ts mantem homologation=PENDING,
+   executionEnabled=false e grantedPermissions=[] mesmo com pin.
+   Reversao: restaurar "source": null na linha (git revert do commit de
+   aplicacao ou edicao da linha).
+   Depende do Felipe: aplicar ou nao o diff; depois, parecer de licenca,
+   teste AION na revisao exata e revisao humana.
+
+========================================================================
+BLOCO F06-010 — FASE 06 · fixar proveniencia: Find Skills (id: find-skills)
+Status: PRONTO (diff verificado, para aplicacao seletiva pelo Felipe)
+
+1. TAREFA (Blueprint) E O QUE FALTA HOJE
+   Tarefa: completar a proveniencia do registro da skill "Find Skills"
+   (roadmap F06: "Completar proveniencia dos registros sem fonte
+   confirmada"; skills/README.md: "registrar evidencia de origem/licenca
+   ... por skill"). Hoje a entrada esta com "source": null, e
+   inspectSkillReview devolve SOURCE_NOT_PINNED para ela. Este bloco fixa
+   a origem com hashes conferidos; licenca, teste AION e homologacao
+   continuam pendentes (gaps seguintes, nao fechados por este bloco).
+
+2. SHA DE BASE E ARQUIVOS
+   Base: 12aeebc1d854343f0335376aad5e4a69caed8495
+   Arquivo afetado: skills/manifest.json (1 linha).
+   Dependencias de outras fases: nenhuma. O pin segue o pinSchema de
+   src/server/skills/registry.ts (repository literal
+   "barbozafelipe2-sketch/skill", path skills/.../SKILL.md, blobSha e
+   sha256 em hex). Nenhuma dependencia nova de pacote.
+
+3. CODIGO (git diff)
+--- a/skills/manifest.json
++++ b/skills/manifest.json
+@@
+-    {"id": "find-skills", "title": "Find Skills", "group": "CORE", "essential": false, "originStatus": "UNVERIFIED", "source": null},
++    {"id": "find-skills", "title": "Find Skills", "group": "CORE", "essential": false, "originStatus": "UNVERIFIED", "source": {"repository": "barbozafelipe2-sketch/skill", "revision": "476233bafba23c575e2043508d53ce64a9d2eaf0", "path": "skills/olympus-e-projetos/infraestrutura-de-skills/find-skills/SKILL.md", "blobSha": "60d7b2176410af976628f670ddbcb162afa6f729", "sha256": "48905cdd6714f1ba0eeeb2cd8b56c7e2842d42464272975472b9271a4c32c3ab", "version": null}},
+
+4. VALIDACAO
+   Executado nesta frente (local, via API GitHub + hashlib): fetch de
+   skills/olympus-e-projetos/infraestrutura-de-skills/find-skills/SKILL.md em barbozafelipe2-sketch/skill@476233ba.
+   Resultado observado: bytes=9363; blobSha=60d7b2176410af976628f670ddbcb162afa6f729;
+   sha256=48905cdd6714f1ba0eeeb2cd8b56c7e2842d42464272975472b9271a4c32c3ab — sao exatamente os valores do diff acima.
+   Apos aplicar, o esperado (leitura de review-evidence.ts, NAO execucao):
+   inspectSkillReview deixa de reportar SOURCE_NOT_PINNED e passa a
+   reportar LICENSE_REVIEW_MISSING + AION_TEST_MISSING.
+   NAO TESTADO: npm run typecheck/test/build no repo A.I.O.N apos aplicar
+   o diff; prova hospedada (nenhuma).
+
+5. RISCOS E REVERSAO
+   Risco: o pin referencia conteudo Olympus ainda nao homologado; efeito
+   contido a metadado — registry.ts mantem homologation=PENDING,
+   executionEnabled=false e grantedPermissions=[] mesmo com pin.
+   Reversao: restaurar "source": null na linha (git revert do commit de
+   aplicacao ou edicao da linha).
+   Depende do Felipe: aplicar ou nao o diff; depois, parecer de licenca,
+   teste AION na revisao exata e revisao humana.
+
+========================================================================
+BLOCO F06-011 — FASE 06 · fixar proveniencia: Knowledge Retrieval (id: knowledge-retrieval)
+Status: PRONTO (diff verificado, para aplicacao seletiva pelo Felipe)
+
+1. TAREFA (Blueprint) E O QUE FALTA HOJE
+   Tarefa: completar a proveniencia do registro da skill "Knowledge Retrieval"
+   (roadmap F06: "Completar proveniencia dos registros sem fonte
+   confirmada"; skills/README.md: "registrar evidencia de origem/licenca
+   ... por skill"). Hoje a entrada esta com "source": null, e
+   inspectSkillReview devolve SOURCE_NOT_PINNED para ela. Este bloco fixa
+   a origem com hashes conferidos; licenca, teste AION e homologacao
+   continuam pendentes (gaps seguintes, nao fechados por este bloco).
+
+2. SHA DE BASE E ARQUIVOS
+   Base: 12aeebc1d854343f0335376aad5e4a69caed8495
+   Arquivo afetado: skills/manifest.json (1 linha).
+   Dependencias de outras fases: nenhuma. O pin segue o pinSchema de
+   src/server/skills/registry.ts (repository literal
+   "barbozafelipe2-sketch/skill", path skills/.../SKILL.md, blobSha e
+   sha256 em hex). Nenhuma dependencia nova de pacote.
+
+3. CODIGO (git diff)
+--- a/skills/manifest.json
++++ b/skills/manifest.json
+@@
+-    {"id": "knowledge-retrieval", "title": "Knowledge Retrieval", "group": "CORE", "essential": false, "originStatus": "UNVERIFIED", "source": null},
++    {"id": "knowledge-retrieval", "title": "Knowledge Retrieval", "group": "CORE", "essential": false, "originStatus": "UNVERIFIED", "source": {"repository": "barbozafelipe2-sketch/skill", "revision": "476233bafba23c575e2043508d53ce64a9d2eaf0", "path": "skills/ia-e-agentes/memoria-e-contexto/knowledge-retrieval/SKILL.md", "blobSha": "b3cc8b3ee3b859881f53acfad047877a335a4168", "sha256": "8c6c59e9e14ccbae49e7360b7690730c0e1df9614b6e5dad35c793269f5ef3d2", "version": null}},
+
+4. VALIDACAO
+   Executado nesta frente (local, via API GitHub + hashlib): fetch de
+   skills/ia-e-agentes/memoria-e-contexto/knowledge-retrieval/SKILL.md em barbozafelipe2-sketch/skill@476233ba.
+   Resultado observado: bytes=6930; blobSha=b3cc8b3ee3b859881f53acfad047877a335a4168;
+   sha256=8c6c59e9e14ccbae49e7360b7690730c0e1df9614b6e5dad35c793269f5ef3d2 — sao exatamente os valores do diff acima.
+   Apos aplicar, o esperado (leitura de review-evidence.ts, NAO execucao):
+   inspectSkillReview deixa de reportar SOURCE_NOT_PINNED e passa a
+   reportar LICENSE_REVIEW_MISSING + AION_TEST_MISSING.
+   NAO TESTADO: npm run typecheck/test/build no repo A.I.O.N apos aplicar
+   o diff; prova hospedada (nenhuma).
+
+5. RISCOS E REVERSAO
+   Risco: o pin referencia conteudo Olympus ainda nao homologado; efeito
+   contido a metadado — registry.ts mantem homologation=PENDING,
+   executionEnabled=false e grantedPermissions=[] mesmo com pin.
+   Reversao: restaurar "source": null na linha (git revert do commit de
+   aplicacao ou edicao da linha).
+   Depende do Felipe: aplicar ou nao o diff; depois, parecer de licenca,
+   teste AION na revisao exata e revisao humana.
+
+========================================================================
+BLOCO F06-012 — FASE 06 · fixar proveniencia: Auditoria de Entregável (id: auditoria-de-entregavel)
+Status: PRONTO (diff verificado, para aplicacao seletiva pelo Felipe)
+
+1. TAREFA (Blueprint) E O QUE FALTA HOJE
+   Tarefa: completar a proveniencia do registro da skill "Auditoria de Entregável"
+   (roadmap F06: "Completar proveniencia dos registros sem fonte
+   confirmada"; skills/README.md: "registrar evidencia de origem/licenca
+   ... por skill"). Hoje a entrada esta com "source": null, e
+   inspectSkillReview devolve SOURCE_NOT_PINNED para ela. Este bloco fixa
+   a origem com hashes conferidos; licenca, teste AION e homologacao
+   continuam pendentes (gaps seguintes, nao fechados por este bloco).
+
+2. SHA DE BASE E ARQUIVOS
+   Base: 12aeebc1d854343f0335376aad5e4a69caed8495
+   Arquivo afetado: skills/manifest.json (1 linha).
+   Dependencias de outras fases: nenhuma. O pin segue o pinSchema de
+   src/server/skills/registry.ts (repository literal
+   "barbozafelipe2-sketch/skill", path skills/.../SKILL.md, blobSha e
+   sha256 em hex). Nenhuma dependencia nova de pacote.
+
+3. CODIGO (git diff)
+--- a/skills/manifest.json
++++ b/skills/manifest.json
+@@
+-    {"id": "auditoria-de-entregavel", "title": "Auditoria de Entregável", "group": "CORE", "essential": false, "originStatus": "UNVERIFIED", "source": null},
++    {"id": "auditoria-de-entregavel", "title": "Auditoria de Entregável", "group": "CORE", "essential": false, "originStatus": "UNVERIFIED", "source": {"repository": "barbozafelipe2-sketch/skill", "revision": "476233bafba23c575e2043508d53ce64a9d2eaf0", "path": "skills/engenharia-de-software/testes-e-qualidade/auditoria-de-entregavel/SKILL.md", "blobSha": "7e06e09a15f4ec2cb4d7987d7e0d172e76878581", "sha256": "9f1e6c50bf1e246883e508bef54b7562fe7ba10561e79beeefdc5d38b8d405c4", "version": null}},
+
+4. VALIDACAO
+   Executado nesta frente (local, via API GitHub + hashlib): fetch de
+   skills/engenharia-de-software/testes-e-qualidade/auditoria-de-entregavel/SKILL.md em barbozafelipe2-sketch/skill@476233ba.
+   Resultado observado: bytes=6304; blobSha=7e06e09a15f4ec2cb4d7987d7e0d172e76878581;
+   sha256=9f1e6c50bf1e246883e508bef54b7562fe7ba10561e79beeefdc5d38b8d405c4 — sao exatamente os valores do diff acima.
+   Apos aplicar, o esperado (leitura de review-evidence.ts, NAO execucao):
+   inspectSkillReview deixa de reportar SOURCE_NOT_PINNED e passa a
+   reportar LICENSE_REVIEW_MISSING + AION_TEST_MISSING.
+   NAO TESTADO: npm run typecheck/test/build no repo A.I.O.N apos aplicar
+   o diff; prova hospedada (nenhuma).
+
+5. RISCOS E REVERSAO
+   Risco: o pin referencia conteudo Olympus ainda nao homologado; efeito
+   contido a metadado — registry.ts mantem homologation=PENDING,
+   executionEnabled=false e grantedPermissions=[] mesmo com pin.
+   Reversao: restaurar "source": null na linha (git revert do commit de
+   aplicacao ou edicao da linha).
+   Depende do Felipe: aplicar ou nao o diff; depois, parecer de licenca,
+   teste AION na revisao exata e revisao humana.
+
+========================================================================
+BLOCO F06-013 — FASE 06 · fixar proveniencia: Revisor Implacável (id: revisor-implacavel)
+Status: PRONTO (diff verificado, para aplicacao seletiva pelo Felipe)
+
+1. TAREFA (Blueprint) E O QUE FALTA HOJE
+   Tarefa: completar a proveniencia do registro da skill "Revisor Implacável"
+   (roadmap F06: "Completar proveniencia dos registros sem fonte
+   confirmada"; skills/README.md: "registrar evidencia de origem/licenca
+   ... por skill"). Hoje a entrada esta com "source": null, e
+   inspectSkillReview devolve SOURCE_NOT_PINNED para ela. Este bloco fixa
+   a origem com hashes conferidos; licenca, teste AION e homologacao
+   continuam pendentes (gaps seguintes, nao fechados por este bloco).
+
+2. SHA DE BASE E ARQUIVOS
+   Base: 12aeebc1d854343f0335376aad5e4a69caed8495
+   Arquivo afetado: skills/manifest.json (1 linha).
+   Dependencias de outras fases: nenhuma. O pin segue o pinSchema de
+   src/server/skills/registry.ts (repository literal
+   "barbozafelipe2-sketch/skill", path skills/.../SKILL.md, blobSha e
+   sha256 em hex). Nenhuma dependencia nova de pacote.
+
+3. CODIGO (git diff)
+--- a/skills/manifest.json
++++ b/skills/manifest.json
+@@
+-    {"id": "revisor-implacavel", "title": "Revisor Implacável", "group": "CORE", "essential": false, "originStatus": "UNVERIFIED", "source": null},
++    {"id": "revisor-implacavel", "title": "Revisor Implacável", "group": "CORE", "essential": false, "originStatus": "UNVERIFIED", "source": {"repository": "barbozafelipe2-sketch/skill", "revision": "476233bafba23c575e2043508d53ce64a9d2eaf0", "path": "skills/engenharia-de-software/testes-e-qualidade/revisor-implacavel/SKILL.md", "blobSha": "dacf785c91e27951b3a4157c6677729ab5e99113", "sha256": "c58f261a9156088455a1886eb7ec03da1b54f1c1627387b99a3a9c15223abb8c", "version": null}},
+
+4. VALIDACAO
+   Executado nesta frente (local, via API GitHub + hashlib): fetch de
+   skills/engenharia-de-software/testes-e-qualidade/revisor-implacavel/SKILL.md em barbozafelipe2-sketch/skill@476233ba.
+   Resultado observado: bytes=6304; blobSha=dacf785c91e27951b3a4157c6677729ab5e99113;
+   sha256=c58f261a9156088455a1886eb7ec03da1b54f1c1627387b99a3a9c15223abb8c — sao exatamente os valores do diff acima.
+   Apos aplicar, o esperado (leitura de review-evidence.ts, NAO execucao):
+   inspectSkillReview deixa de reportar SOURCE_NOT_PINNED e passa a
+   reportar LICENSE_REVIEW_MISSING + AION_TEST_MISSING.
+   NAO TESTADO: npm run typecheck/test/build no repo A.I.O.N apos aplicar
+   o diff; prova hospedada (nenhuma).
+
+5. RISCOS E REVERSAO
+   Risco: o pin referencia conteudo Olympus ainda nao homologado; efeito
+   contido a metadado — registry.ts mantem homologation=PENDING,
+   executionEnabled=false e grantedPermissions=[] mesmo com pin.
+   Reversao: restaurar "source": null na linha (git revert do commit de
+   aplicacao ou edicao da linha).
+   Depende do Felipe: aplicar ou nao o diff; depois, parecer de licenca,
+   teste AION na revisao exata e revisao humana.
+
+========================================================================
+BLOCO F06-014 — FASE 06 · fixar proveniencia: Pesquisa Rápida (id: pesquisa-rapida)
+Status: PRONTO (diff verificado, para aplicacao seletiva pelo Felipe)
+
+1. TAREFA (Blueprint) E O QUE FALTA HOJE
+   Tarefa: completar a proveniencia do registro da skill "Pesquisa Rápida"
+   (roadmap F06: "Completar proveniencia dos registros sem fonte
+   confirmada"; skills/README.md: "registrar evidencia de origem/licenca
+   ... por skill"). Hoje a entrada esta com "source": null, e
+   inspectSkillReview devolve SOURCE_NOT_PINNED para ela. Este bloco fixa
+   a origem com hashes conferidos; licenca, teste AION e homologacao
+   continuam pendentes (gaps seguintes, nao fechados por este bloco).
+
+2. SHA DE BASE E ARQUIVOS
+   Base: 12aeebc1d854343f0335376aad5e4a69caed8495
+   Arquivo afetado: skills/manifest.json (1 linha).
+   Dependencias de outras fases: nenhuma. O pin segue o pinSchema de
+   src/server/skills/registry.ts (repository literal
+   "barbozafelipe2-sketch/skill", path skills/.../SKILL.md, blobSha e
+   sha256 em hex). Nenhuma dependencia nova de pacote.
+
+3. CODIGO (git diff)
+--- a/skills/manifest.json
++++ b/skills/manifest.json
+@@
+-    {"id": "pesquisa-rapida", "title": "Pesquisa Rápida", "group": "CORE", "essential": false, "originStatus": "UNVERIFIED", "source": null},
++    {"id": "pesquisa-rapida", "title": "Pesquisa Rápida", "group": "CORE", "essential": false, "originStatus": "UNVERIFIED", "source": {"repository": "barbozafelipe2-sketch/skill", "revision": "476233bafba23c575e2043508d53ce64a9d2eaf0", "path": "skills/conhecimento-e-pesquisa/pesquisa-e-investigacao/pesquisa-rapida/SKILL.md", "blobSha": "40315d0c589d9d34ce589fd31ba14d160040bc46", "sha256": "ccafe09cc1537ba1afe456f7e2d735c231c300d347c9331295bea3f31fc9d904", "version": null}},
+
+4. VALIDACAO
+   Executado nesta frente (local, via API GitHub + hashlib): fetch de
+   skills/conhecimento-e-pesquisa/pesquisa-e-investigacao/pesquisa-rapida/SKILL.md em barbozafelipe2-sketch/skill@476233ba.
+   Resultado observado: bytes=2720; blobSha=40315d0c589d9d34ce589fd31ba14d160040bc46;
+   sha256=ccafe09cc1537ba1afe456f7e2d735c231c300d347c9331295bea3f31fc9d904 — sao exatamente os valores do diff acima.
+   Apos aplicar, o esperado (leitura de review-evidence.ts, NAO execucao):
+   inspectSkillReview deixa de reportar SOURCE_NOT_PINNED e passa a
+   reportar LICENSE_REVIEW_MISSING + AION_TEST_MISSING.
+   NAO TESTADO: npm run typecheck/test/build no repo A.I.O.N apos aplicar
+   o diff; prova hospedada (nenhuma).
+
+5. RISCOS E REVERSAO
+   Risco: o pin referencia conteudo Olympus ainda nao homologado; efeito
+   contido a metadado — registry.ts mantem homologation=PENDING,
+   executionEnabled=false e grantedPermissions=[] mesmo com pin.
+   Reversao: restaurar "source": null na linha (git revert do commit de
+   aplicacao ou edicao da linha).
+   Depende do Felipe: aplicar ou nao o diff; depois, parecer de licenca,
+   teste AION na revisao exata e revisao humana.
+
+========================================================================
+BLOCO F06-015 — FASE 06 · fixar proveniencia: Pesquisa Profunda (id: pesquisa-profunda)
+Status: PRONTO (diff verificado, para aplicacao seletiva pelo Felipe)
+
+1. TAREFA (Blueprint) E O QUE FALTA HOJE
+   Tarefa: completar a proveniencia do registro da skill "Pesquisa Profunda"
+   (roadmap F06: "Completar proveniencia dos registros sem fonte
+   confirmada"; skills/README.md: "registrar evidencia de origem/licenca
+   ... por skill"). Hoje a entrada esta com "source": null, e
+   inspectSkillReview devolve SOURCE_NOT_PINNED para ela. Este bloco fixa
+   a origem com hashes conferidos; licenca, teste AION e homologacao
+   continuam pendentes (gaps seguintes, nao fechados por este bloco).
+
+2. SHA DE BASE E ARQUIVOS
+   Base: 12aeebc1d854343f0335376aad5e4a69caed8495
+   Arquivo afetado: skills/manifest.json (1 linha).
+   Dependencias de outras fases: nenhuma. O pin segue o pinSchema de
+   src/server/skills/registry.ts (repository literal
+   "barbozafelipe2-sketch/skill", path skills/.../SKILL.md, blobSha e
+   sha256 em hex). Nenhuma dependencia nova de pacote.
+
+3. CODIGO (git diff)
+--- a/skills/manifest.json
++++ b/skills/manifest.json
+@@
+-    {"id": "pesquisa-profunda", "title": "Pesquisa Profunda", "group": "CORE", "essential": false, "originStatus": "UNVERIFIED", "source": null},
++    {"id": "pesquisa-profunda", "title": "Pesquisa Profunda", "group": "CORE", "essential": false, "originStatus": "UNVERIFIED", "source": {"repository": "barbozafelipe2-sketch/skill", "revision": "476233bafba23c575e2043508d53ce64a9d2eaf0", "path": "skills/conhecimento-e-pesquisa/pesquisa-e-investigacao/pesquisa-profunda/SKILL.md", "blobSha": "998ad1f1d57185bebb76fe4943dce570d93d6b2c", "sha256": "15b6b981d60f5c9bacf4e25efa79d9e646b86a043195ec6e4f12b42f0fbc0eea", "version": null}},
+
+4. VALIDACAO
+   Executado nesta frente (local, via API GitHub + hashlib): fetch de
+   skills/conhecimento-e-pesquisa/pesquisa-e-investigacao/pesquisa-profunda/SKILL.md em barbozafelipe2-sketch/skill@476233ba.
+   Resultado observado: bytes=3455; blobSha=998ad1f1d57185bebb76fe4943dce570d93d6b2c;
+   sha256=15b6b981d60f5c9bacf4e25efa79d9e646b86a043195ec6e4f12b42f0fbc0eea — sao exatamente os valores do diff acima.
+   Apos aplicar, o esperado (leitura de review-evidence.ts, NAO execucao):
+   inspectSkillReview deixa de reportar SOURCE_NOT_PINNED e passa a
+   reportar LICENSE_REVIEW_MISSING + AION_TEST_MISSING.
+   NAO TESTADO: npm run typecheck/test/build no repo A.I.O.N apos aplicar
+   o diff; prova hospedada (nenhuma).
+
+5. RISCOS E REVERSAO
+   Risco: o pin referencia conteudo Olympus ainda nao homologado; efeito
+   contido a metadado — registry.ts mantem homologation=PENDING,
+   executionEnabled=false e grantedPermissions=[] mesmo com pin.
+   Reversao: restaurar "source": null na linha (git revert do commit de
+   aplicacao ou edicao da linha).
+   Depende do Felipe: aplicar ou nao o diff; depois, parecer de licenca,
+   teste AION na revisao exata e revisao humana.
+
+========================================================================
+BLOCO F06-016 — FASE 06 · fixar proveniencia: Fonte Viva (id: fonte-viva)
+Status: PRONTO (diff verificado, para aplicacao seletiva pelo Felipe)
+
+1. TAREFA (Blueprint) E O QUE FALTA HOJE
+   Tarefa: completar a proveniencia do registro da skill "Fonte Viva"
+   (roadmap F06: "Completar proveniencia dos registros sem fonte
+   confirmada"; skills/README.md: "registrar evidencia de origem/licenca
+   ... por skill"). Hoje a entrada esta com "source": null, e
+   inspectSkillReview devolve SOURCE_NOT_PINNED para ela. Este bloco fixa
+   a origem com hashes conferidos; licenca, teste AION e homologacao
+   continuam pendentes (gaps seguintes, nao fechados por este bloco).
+
+2. SHA DE BASE E ARQUIVOS
+   Base: 12aeebc1d854343f0335376aad5e4a69caed8495
+   Arquivo afetado: skills/manifest.json (1 linha).
+   Dependencias de outras fases: nenhuma. O pin segue o pinSchema de
+   src/server/skills/registry.ts (repository literal
+   "barbozafelipe2-sketch/skill", path skills/.../SKILL.md, blobSha e
+   sha256 em hex). Nenhuma dependencia nova de pacote.
+
+3. CODIGO (git diff)
+--- a/skills/manifest.json
++++ b/skills/manifest.json
+@@
+-    {"id": "fonte-viva", "title": "Fonte Viva", "group": "CORE", "essential": false, "originStatus": "UNVERIFIED", "source": null},
++    {"id": "fonte-viva", "title": "Fonte Viva", "group": "CORE", "essential": false, "originStatus": "UNVERIFIED", "source": {"repository": "barbozafelipe2-sketch/skill", "revision": "476233bafba23c575e2043508d53ce64a9d2eaf0", "path": "skills/conhecimento-e-pesquisa/pesquisa-e-investigacao/fonte-viva/SKILL.md", "blobSha": "a8ac54de0e842c0c3d5e742ed69f627f16e5d965", "sha256": "d7127fbbfe87253ecf22b493c40bae0e6d31e83e1fe6c004c97fe80de3962b1f", "version": null}},
+
+4. VALIDACAO
+   Executado nesta frente (local, via API GitHub + hashlib): fetch de
+   skills/conhecimento-e-pesquisa/pesquisa-e-investigacao/fonte-viva/SKILL.md em barbozafelipe2-sketch/skill@476233ba.
+   Resultado observado: bytes=3743; blobSha=a8ac54de0e842c0c3d5e742ed69f627f16e5d965;
+   sha256=d7127fbbfe87253ecf22b493c40bae0e6d31e83e1fe6c004c97fe80de3962b1f — sao exatamente os valores do diff acima.
+   Apos aplicar, o esperado (leitura de review-evidence.ts, NAO execucao):
+   inspectSkillReview deixa de reportar SOURCE_NOT_PINNED e passa a
+   reportar LICENSE_REVIEW_MISSING + AION_TEST_MISSING.
+   NAO TESTADO: npm run typecheck/test/build no repo A.I.O.N apos aplicar
+   o diff; prova hospedada (nenhuma).
+
+5. RISCOS E REVERSAO
+   Risco: o pin referencia conteudo Olympus ainda nao homologado; efeito
+   contido a metadado — registry.ts mantem homologation=PENDING,
+   executionEnabled=false e grantedPermissions=[] mesmo com pin.
+   Reversao: restaurar "source": null na linha (git revert do commit de
+   aplicacao ou edicao da linha).
+   Depende do Felipe: aplicar ou nao o diff; depois, parecer de licenca,
+   teste AION na revisao exata e revisao humana.
+
+========================================================================
+BLOCO F06-017 — FASE 06 · fixar proveniencia: Source Verification & Fact-Checking (id: source-verification-fact-checking)
+Status: PRONTO (diff verificado, para aplicacao seletiva pelo Felipe)
+
+1. TAREFA (Blueprint) E O QUE FALTA HOJE
+   Tarefa: completar a proveniencia do registro da skill "Source Verification & Fact-Checking"
+   (roadmap F06: "Completar proveniencia dos registros sem fonte
+   confirmada"; skills/README.md: "registrar evidencia de origem/licenca
+   ... por skill"). Hoje a entrada esta com "source": null, e
+   inspectSkillReview devolve SOURCE_NOT_PINNED para ela. Este bloco fixa
+   a origem com hashes conferidos; licenca, teste AION e homologacao
+   continuam pendentes (gaps seguintes, nao fechados por este bloco).
+
+2. SHA DE BASE E ARQUIVOS
+   Base: 12aeebc1d854343f0335376aad5e4a69caed8495
+   Arquivo afetado: skills/manifest.json (1 linha).
+   Dependencias de outras fases: nenhuma. O pin segue o pinSchema de
+   src/server/skills/registry.ts (repository literal
+   "barbozafelipe2-sketch/skill", path skills/.../SKILL.md, blobSha e
+   sha256 em hex). Nenhuma dependencia nova de pacote.
+
+3. CODIGO (git diff)
+--- a/skills/manifest.json
++++ b/skills/manifest.json
+@@
+-    {"id": "source-verification-fact-checking", "title": "Source Verification & Fact-Checking", "group": "CORE", "essential": false, "originStatus": "UNVERIFIED", "source": null},
++    {"id": "source-verification-fact-checking", "title": "Source Verification & Fact-Checking", "group": "CORE", "essential": false, "originStatus": "UNVERIFIED", "source": {"repository": "barbozafelipe2-sketch/skill", "revision": "476233bafba23c575e2043508d53ce64a9d2eaf0", "path": "skills/conhecimento-e-pesquisa/pesquisa-e-investigacao/source-verification-fact-checking/SKILL.md", "blobSha": "99cd866fd144203a9a602811e409ddc8f732fcb0", "sha256": "3e9094c8372e7c9387b5ea48d51f0beff31a8302e28bda187c37754e1f710f33", "version": null}},
+
+4. VALIDACAO
+   Executado nesta frente (local, via API GitHub + hashlib): fetch de
+   skills/conhecimento-e-pesquisa/pesquisa-e-investigacao/source-verification-fact-checking/SKILL.md em barbozafelipe2-sketch/skill@476233ba.
+   Resultado observado: bytes=7470; blobSha=99cd866fd144203a9a602811e409ddc8f732fcb0;
+   sha256=3e9094c8372e7c9387b5ea48d51f0beff31a8302e28bda187c37754e1f710f33 — sao exatamente os valores do diff acima.
+   Apos aplicar, o esperado (leitura de review-evidence.ts, NAO execucao):
+   inspectSkillReview deixa de reportar SOURCE_NOT_PINNED e passa a
+   reportar LICENSE_REVIEW_MISSING + AION_TEST_MISSING.
+   NAO TESTADO: npm run typecheck/test/build no repo A.I.O.N apos aplicar
+   o diff; prova hospedada (nenhuma).
+
+5. RISCOS E REVERSAO
+   Risco: o pin referencia conteudo Olympus ainda nao homologado; efeito
+   contido a metadado — registry.ts mantem homologation=PENDING,
+   executionEnabled=false e grantedPermissions=[] mesmo com pin.
+   Reversao: restaurar "source": null na linha (git revert do commit de
+   aplicacao ou edicao da linha).
+   Depende do Felipe: aplicar ou nao o diff; depois, parecer de licenca,
+   teste AION na revisao exata e revisao humana.
+
+========================================================================
+BLOCO F06-018 — FASE 06 · fixar proveniencia: Data Analysis (id: data-analysis)
+Status: PRONTO (diff verificado, para aplicacao seletiva pelo Felipe)
+
+1. TAREFA (Blueprint) E O QUE FALTA HOJE
+   Tarefa: completar a proveniencia do registro da skill "Data Analysis"
+   (roadmap F06: "Completar proveniencia dos registros sem fonte
+   confirmada"; skills/README.md: "registrar evidencia de origem/licenca
+   ... por skill"). Hoje a entrada esta com "source": null, e
+   inspectSkillReview devolve SOURCE_NOT_PINNED para ela. Este bloco fixa
+   a origem com hashes conferidos; licenca, teste AION e homologacao
+   continuam pendentes (gaps seguintes, nao fechados por este bloco).
+
+2. SHA DE BASE E ARQUIVOS
+   Base: 12aeebc1d854343f0335376aad5e4a69caed8495
+   Arquivo afetado: skills/manifest.json (1 linha).
+   Dependencias de outras fases: nenhuma. O pin segue o pinSchema de
+   src/server/skills/registry.ts (repository literal
+   "barbozafelipe2-sketch/skill", path skills/.../SKILL.md, blobSha e
+   sha256 em hex). Nenhuma dependencia nova de pacote.
+
+3. CODIGO (git diff)
+--- a/skills/manifest.json
++++ b/skills/manifest.json
+@@
+-    {"id": "data-analysis", "title": "Data Analysis", "group": "CORE", "essential": false, "originStatus": "UNVERIFIED", "source": null},
++    {"id": "data-analysis", "title": "Data Analysis", "group": "CORE", "essential": false, "originStatus": "UNVERIFIED", "source": {"repository": "barbozafelipe2-sketch/skill", "revision": "476233bafba23c575e2043508d53ce64a9d2eaf0", "path": "skills/conhecimento-e-pesquisa/documentos-e-dados/data-analysis/SKILL.md", "blobSha": "f3df8ac87839cca52275a964c088cc34aa5541a9", "sha256": "d62911c0ced953b0e67ccc601e6a51ba8f50203e358967917f832b90c8d14abe", "version": null}},
+
+4. VALIDACAO
+   Executado nesta frente (local, via API GitHub + hashlib): fetch de
+   skills/conhecimento-e-pesquisa/documentos-e-dados/data-analysis/SKILL.md em barbozafelipe2-sketch/skill@476233ba.
+   Resultado observado: bytes=6593; blobSha=f3df8ac87839cca52275a964c088cc34aa5541a9;
+   sha256=d62911c0ced953b0e67ccc601e6a51ba8f50203e358967917f832b90c8d14abe — sao exatamente os valores do diff acima.
+   Apos aplicar, o esperado (leitura de review-evidence.ts, NAO execucao):
+   inspectSkillReview deixa de reportar SOURCE_NOT_PINNED e passa a
+   reportar LICENSE_REVIEW_MISSING + AION_TEST_MISSING.
+   NAO TESTADO: npm run typecheck/test/build no repo A.I.O.N apos aplicar
+   o diff; prova hospedada (nenhuma).
+
+5. RISCOS E REVERSAO
+   Risco: o pin referencia conteudo Olympus ainda nao homologado; efeito
+   contido a metadado — registry.ts mantem homologation=PENDING,
+   executionEnabled=false e grantedPermissions=[] mesmo com pin.
+   Reversao: restaurar "source": null na linha (git revert do commit de
+   aplicacao ou edicao da linha).
+   Depende do Felipe: aplicar ou nao o diff; depois, parecer de licenca,
+   teste AION na revisao exata e revisao humana.
+
+========================================================================
+BLOCO F06-019 — FASE 06 · fixar proveniencia: Dossiê de Decisão (id: dossie-de-decisao)
+Status: PRONTO (diff verificado, para aplicacao seletiva pelo Felipe)
+
+1. TAREFA (Blueprint) E O QUE FALTA HOJE
+   Tarefa: completar a proveniencia do registro da skill "Dossiê de Decisão"
+   (roadmap F06: "Completar proveniencia dos registros sem fonte
+   confirmada"; skills/README.md: "registrar evidencia de origem/licenca
+   ... por skill"). Hoje a entrada esta com "source": null, e
+   inspectSkillReview devolve SOURCE_NOT_PINNED para ela. Este bloco fixa
+   a origem com hashes conferidos; licenca, teste AION e homologacao
+   continuam pendentes (gaps seguintes, nao fechados por este bloco).
+
+2. SHA DE BASE E ARQUIVOS
+   Base: 12aeebc1d854343f0335376aad5e4a69caed8495
+   Arquivo afetado: skills/manifest.json (1 linha).
+   Dependencias de outras fases: nenhuma. O pin segue o pinSchema de
+   src/server/skills/registry.ts (repository literal
+   "barbozafelipe2-sketch/skill", path skills/.../SKILL.md, blobSha e
+   sha256 em hex). Nenhuma dependencia nova de pacote.
+
+3. CODIGO (git diff)
+--- a/skills/manifest.json
++++ b/skills/manifest.json
+@@
+-    {"id": "dossie-de-decisao", "title": "Dossiê de Decisão", "group": "CORE", "essential": false, "originStatus": "UNVERIFIED", "source": null},
++    {"id": "dossie-de-decisao", "title": "Dossiê de Decisão", "group": "CORE", "essential": false, "originStatus": "UNVERIFIED", "source": {"repository": "barbozafelipe2-sketch/skill", "revision": "476233bafba23c575e2043508d53ce64a9d2eaf0", "path": "skills/negocios-e-operacoes/operacoes-e-produtividade/dossie-de-decisao/SKILL.md", "blobSha": "5c8b6df3f2cd8ae10b0de18a4edba75b30e56cab", "sha256": "17b08051d389bd1f22d94271f7379fc02f6089e7aa3f254a7339b60c77c03680", "version": null}},
+
+4. VALIDACAO
+   Executado nesta frente (local, via API GitHub + hashlib): fetch de
+   skills/negocios-e-operacoes/operacoes-e-produtividade/dossie-de-decisao/SKILL.md em barbozafelipe2-sketch/skill@476233ba.
+   Resultado observado: bytes=10759; blobSha=5c8b6df3f2cd8ae10b0de18a4edba75b30e56cab;
+   sha256=17b08051d389bd1f22d94271f7379fc02f6089e7aa3f254a7339b60c77c03680 — sao exatamente os valores do diff acima.
+   Apos aplicar, o esperado (leitura de review-evidence.ts, NAO execucao):
+   inspectSkillReview deixa de reportar SOURCE_NOT_PINNED e passa a
+   reportar LICENSE_REVIEW_MISSING + AION_TEST_MISSING.
+   NAO TESTADO: npm run typecheck/test/build no repo A.I.O.N apos aplicar
+   o diff; prova hospedada (nenhuma).
+
+5. RISCOS E REVERSAO
+   Risco: o pin referencia conteudo Olympus ainda nao homologado; efeito
+   contido a metadado — registry.ts mantem homologation=PENDING,
+   executionEnabled=false e grantedPermissions=[] mesmo com pin.
+   Reversao: restaurar "source": null na linha (git revert do commit de
+   aplicacao ou edicao da linha).
+   Depende do Felipe: aplicar ou nao o diff; depois, parecer de licenca,
+   teste AION na revisao exata e revisao humana.
+
+========================================================================
+BLOCO F06-020 — FASE 06 · fixar proveniencia: Task Management (id: task-management)
+Status: PRONTO (diff verificado, para aplicacao seletiva pelo Felipe)
+
+1. TAREFA (Blueprint) E O QUE FALTA HOJE
+   Tarefa: completar a proveniencia do registro da skill "Task Management"
+   (roadmap F06: "Completar proveniencia dos registros sem fonte
+   confirmada"; skills/README.md: "registrar evidencia de origem/licenca
+   ... por skill"). Hoje a entrada esta com "source": null, e
+   inspectSkillReview devolve SOURCE_NOT_PINNED para ela. Este bloco fixa
+   a origem com hashes conferidos; licenca, teste AION e homologacao
+   continuam pendentes (gaps seguintes, nao fechados por este bloco).
+
+2. SHA DE BASE E ARQUIVOS
+   Base: 12aeebc1d854343f0335376aad5e4a69caed8495
+   Arquivo afetado: skills/manifest.json (1 linha).
+   Dependencias de outras fases: nenhuma. O pin segue o pinSchema de
+   src/server/skills/registry.ts (repository literal
+   "barbozafelipe2-sketch/skill", path skills/.../SKILL.md, blobSha e
+   sha256 em hex). Nenhuma dependencia nova de pacote.
+
+3. CODIGO (git diff)
+--- a/skills/manifest.json
++++ b/skills/manifest.json
+@@
+-    {"id": "task-management", "title": "Task Management", "group": "CORE", "essential": false, "originStatus": "UNVERIFIED", "source": null},
++    {"id": "task-management", "title": "Task Management", "group": "CORE", "essential": false, "originStatus": "UNVERIFIED", "source": {"repository": "barbozafelipe2-sketch/skill", "revision": "476233bafba23c575e2043508d53ce64a9d2eaf0", "path": "skills/negocios-e-operacoes/operacoes-e-produtividade/task-management/SKILL.md", "blobSha": "0227ee37c1ee8d0928361f746e9c816ce6a17f57", "sha256": "365a63e3960a056abce3ec7cf3b60b7920e14598fcd400e2b4a11197276df4ca", "version": null}},
+
+4. VALIDACAO
+   Executado nesta frente (local, via API GitHub + hashlib): fetch de
+   skills/negocios-e-operacoes/operacoes-e-produtividade/task-management/SKILL.md em barbozafelipe2-sketch/skill@476233ba.
+   Resultado observado: bytes=4807; blobSha=0227ee37c1ee8d0928361f746e9c816ce6a17f57;
+   sha256=365a63e3960a056abce3ec7cf3b60b7920e14598fcd400e2b4a11197276df4ca — sao exatamente os valores do diff acima.
+   Apos aplicar, o esperado (leitura de review-evidence.ts, NAO execucao):
+   inspectSkillReview deixa de reportar SOURCE_NOT_PINNED e passa a
+   reportar LICENSE_REVIEW_MISSING + AION_TEST_MISSING.
+   NAO TESTADO: npm run typecheck/test/build no repo A.I.O.N apos aplicar
+   o diff; prova hospedada (nenhuma).
+
+5. RISCOS E REVERSAO
+   Risco: o pin referencia conteudo Olympus ainda nao homologado; efeito
+   contido a metadado — registry.ts mantem homologation=PENDING,
+   executionEnabled=false e grantedPermissions=[] mesmo com pin.
+   Reversao: restaurar "source": null na linha (git revert do commit de
+   aplicacao ou edicao da linha).
+   Depende do Felipe: aplicar ou nao o diff; depois, parecer de licenca,
+   teste AION na revisao exata e revisao humana.
+
+========================================================================
+BLOCO F06-021 — FASE 06 · fixar proveniencia: Automação de Agenda (id: automacao-de-agenda)
+Status: PRONTO (diff verificado, para aplicacao seletiva pelo Felipe)
+
+1. TAREFA (Blueprint) E O QUE FALTA HOJE
+   Tarefa: completar a proveniencia do registro da skill "Automação de Agenda"
+   (roadmap F06: "Completar proveniencia dos registros sem fonte
+   confirmada"; skills/README.md: "registrar evidencia de origem/licenca
+   ... por skill"). Hoje a entrada esta com "source": null, e
+   inspectSkillReview devolve SOURCE_NOT_PINNED para ela. Este bloco fixa
+   a origem com hashes conferidos; licenca, teste AION e homologacao
+   continuam pendentes (gaps seguintes, nao fechados por este bloco).
+
+2. SHA DE BASE E ARQUIVOS
+   Base: 12aeebc1d854343f0335376aad5e4a69caed8495
+   Arquivo afetado: skills/manifest.json (1 linha).
+   Dependencias de outras fases: nenhuma. O pin segue o pinSchema de
+   src/server/skills/registry.ts (repository literal
+   "barbozafelipe2-sketch/skill", path skills/.../SKILL.md, blobSha e
+   sha256 em hex). Nenhuma dependencia nova de pacote.
+
+3. CODIGO (git diff)
+--- a/skills/manifest.json
++++ b/skills/manifest.json
+@@
+-    {"id": "automacao-de-agenda", "title": "Automação de Agenda", "group": "CORE", "essential": false, "originStatus": "UNVERIFIED", "source": null},
++    {"id": "automacao-de-agenda", "title": "Automação de Agenda", "group": "CORE", "essential": false, "originStatus": "UNVERIFIED", "source": {"repository": "barbozafelipe2-sketch/skill", "revision": "476233bafba23c575e2043508d53ce64a9d2eaf0", "path": "skills/ia-e-agentes/automacao-e-workflows/automacao-de-agenda/SKILL.md", "blobSha": "3e858ff62f55280d44a096bfd6cb4cf6cc8fc764", "sha256": "c3729e02d03f985d299663dac9dae7a0ca4516e3cfe2eca14bc267551afb5bac", "version": null}},
+
+4. VALIDACAO
+   Executado nesta frente (local, via API GitHub + hashlib): fetch de
+   skills/ia-e-agentes/automacao-e-workflows/automacao-de-agenda/SKILL.md em barbozafelipe2-sketch/skill@476233ba.
+   Resultado observado: bytes=6246; blobSha=3e858ff62f55280d44a096bfd6cb4cf6cc8fc764;
+   sha256=c3729e02d03f985d299663dac9dae7a0ca4516e3cfe2eca14bc267551afb5bac — sao exatamente os valores do diff acima.
+   Apos aplicar, o esperado (leitura de review-evidence.ts, NAO execucao):
+   inspectSkillReview deixa de reportar SOURCE_NOT_PINNED e passa a
+   reportar LICENSE_REVIEW_MISSING + AION_TEST_MISSING.
+   NAO TESTADO: npm run typecheck/test/build no repo A.I.O.N apos aplicar
+   o diff; prova hospedada (nenhuma).
+
+5. RISCOS E REVERSAO
+   Risco: o pin referencia conteudo Olympus ainda nao homologado; efeito
+   contido a metadado — registry.ts mantem homologation=PENDING,
+   executionEnabled=false e grantedPermissions=[] mesmo com pin.
+   Reversao: restaurar "source": null na linha (git revert do commit de
+   aplicacao ou edicao da linha).
+   Depende do Felipe: aplicar ou nao o diff; depois, parecer de licenca,
+   teste AION na revisao exata e revisao humana.
+
+========================================================================
+BLOCO F06-022 — FASE 06 · fixar proveniencia: Automação de E-mail (id: automacao-de-e-mail)
+Status: PRONTO (diff verificado, para aplicacao seletiva pelo Felipe)
+
+1. TAREFA (Blueprint) E O QUE FALTA HOJE
+   Tarefa: completar a proveniencia do registro da skill "Automação de E-mail"
+   (roadmap F06: "Completar proveniencia dos registros sem fonte
+   confirmada"; skills/README.md: "registrar evidencia de origem/licenca
+   ... por skill"). Hoje a entrada esta com "source": null, e
+   inspectSkillReview devolve SOURCE_NOT_PINNED para ela. Este bloco fixa
+   a origem com hashes conferidos; licenca, teste AION e homologacao
+   continuam pendentes (gaps seguintes, nao fechados por este bloco).
+
+2. SHA DE BASE E ARQUIVOS
+   Base: 12aeebc1d854343f0335376aad5e4a69caed8495
+   Arquivo afetado: skills/manifest.json (1 linha).
+   Dependencias de outras fases: nenhuma. O pin segue o pinSchema de
+   src/server/skills/registry.ts (repository literal
+   "barbozafelipe2-sketch/skill", path skills/.../SKILL.md, blobSha e
+   sha256 em hex). Nenhuma dependencia nova de pacote.
+
+3. CODIGO (git diff)
+--- a/skills/manifest.json
++++ b/skills/manifest.json
+@@
+-    {"id": "automacao-de-e-mail", "title": "Automação de E-mail", "group": "CORE", "essential": false, "originStatus": "UNVERIFIED", "source": null},
++    {"id": "automacao-de-e-mail", "title": "Automação de E-mail", "group": "CORE", "essential": false, "originStatus": "UNVERIFIED", "source": {"repository": "barbozafelipe2-sketch/skill", "revision": "476233bafba23c575e2043508d53ce64a9d2eaf0", "path": "skills/ia-e-agentes/automacao-e-workflows/automacao-de-email/SKILL.md", "blobSha": "7bb8bf38d496da69325bf3d709b81f965f28c7e7", "sha256": "40c0c1f0f76ac8ee2cf08f8f8dad5a20f364d28ac2c7999b5fa50f9ca04918ff", "version": null}},
+   NOTA DE IDENTIDADE: no repo de origem o slug e "automacao-de-email"
+   (sem hifen); o titulo do arquivo e "Automacao de E-mail"
+   (SKILL-HERMES-AUTO-006), o mesmo da entrada do manifesto. Confirmar a
+   identidade antes de aplicar o diff.
+
+4. VALIDACAO
+   Executado nesta frente (local, via API GitHub + hashlib): fetch de
+   skills/ia-e-agentes/automacao-e-workflows/automacao-de-email/SKILL.md em barbozafelipe2-sketch/skill@476233ba.
+   Resultado observado: bytes=6598; blobSha=7bb8bf38d496da69325bf3d709b81f965f28c7e7;
+   sha256=40c0c1f0f76ac8ee2cf08f8f8dad5a20f364d28ac2c7999b5fa50f9ca04918ff — sao exatamente os valores do diff acima.
+   Apos aplicar, o esperado (leitura de review-evidence.ts, NAO execucao):
+   inspectSkillReview deixa de reportar SOURCE_NOT_PINNED e passa a
+   reportar LICENSE_REVIEW_MISSING + AION_TEST_MISSING.
+   NAO TESTADO: npm run typecheck/test/build no repo A.I.O.N apos aplicar
+   o diff; prova hospedada (nenhuma).
+
+5. RISCOS E REVERSAO
+   Risco: o pin referencia conteudo Olympus ainda nao homologado; efeito
+   contido a metadado — registry.ts mantem homologation=PENDING,
+   executionEnabled=false e grantedPermissions=[] mesmo com pin.
+   Reversao: restaurar "source": null na linha (git revert do commit de
+   aplicacao ou edicao da linha).
+   Depende do Felipe: aplicar ou nao o diff; depois, parecer de licenca,
+   teste AION na revisao exata e revisao humana.
+
+========================================================================
+BLOCO F06-023 — FASE 06 · fixar proveniencia: Automação de Documentos (id: automacao-de-documentos)
+Status: PRONTO (diff verificado, para aplicacao seletiva pelo Felipe)
+
+1. TAREFA (Blueprint) E O QUE FALTA HOJE
+   Tarefa: completar a proveniencia do registro da skill "Automação de Documentos"
+   (roadmap F06: "Completar proveniencia dos registros sem fonte
+   confirmada"; skills/README.md: "registrar evidencia de origem/licenca
+   ... por skill"). Hoje a entrada esta com "source": null, e
+   inspectSkillReview devolve SOURCE_NOT_PINNED para ela. Este bloco fixa
+   a origem com hashes conferidos; licenca, teste AION e homologacao
+   continuam pendentes (gaps seguintes, nao fechados por este bloco).
+
+2. SHA DE BASE E ARQUIVOS
+   Base: 12aeebc1d854343f0335376aad5e4a69caed8495
+   Arquivo afetado: skills/manifest.json (1 linha).
+   Dependencias de outras fases: nenhuma. O pin segue o pinSchema de
+   src/server/skills/registry.ts (repository literal
+   "barbozafelipe2-sketch/skill", path skills/.../SKILL.md, blobSha e
+   sha256 em hex). Nenhuma dependencia nova de pacote.
+
+3. CODIGO (git diff)
+--- a/skills/manifest.json
++++ b/skills/manifest.json
+@@
+-    {"id": "automacao-de-documentos", "title": "Automação de Documentos", "group": "CORE", "essential": false, "originStatus": "UNVERIFIED", "source": null},
++    {"id": "automacao-de-documentos", "title": "Automação de Documentos", "group": "CORE", "essential": false, "originStatus": "UNVERIFIED", "source": {"repository": "barbozafelipe2-sketch/skill", "revision": "476233bafba23c575e2043508d53ce64a9d2eaf0", "path": "skills/ia-e-agentes/automacao-e-workflows/automacao-de-documentos/SKILL.md", "blobSha": "091c949e2b350bf81c662a10c9f751b832ddfd98", "sha256": "9db3ac7e8f04f811b85214a54a46eea04b581fe72b6e5df08c2ad1adfe27c9f5", "version": null}},
+
+4. VALIDACAO
+   Executado nesta frente (local, via API GitHub + hashlib): fetch de
+   skills/ia-e-agentes/automacao-e-workflows/automacao-de-documentos/SKILL.md em barbozafelipe2-sketch/skill@476233ba.
+   Resultado observado: bytes=5699; blobSha=091c949e2b350bf81c662a10c9f751b832ddfd98;
+   sha256=9db3ac7e8f04f811b85214a54a46eea04b581fe72b6e5df08c2ad1adfe27c9f5 — sao exatamente os valores do diff acima.
+   Apos aplicar, o esperado (leitura de review-evidence.ts, NAO execucao):
+   inspectSkillReview deixa de reportar SOURCE_NOT_PINNED e passa a
+   reportar LICENSE_REVIEW_MISSING + AION_TEST_MISSING.
+   NAO TESTADO: npm run typecheck/test/build no repo A.I.O.N apos aplicar
+   o diff; prova hospedada (nenhuma).
+
+5. RISCOS E REVERSAO
+   Risco: o pin referencia conteudo Olympus ainda nao homologado; efeito
+   contido a metadado — registry.ts mantem homologation=PENDING,
+   executionEnabled=false e grantedPermissions=[] mesmo com pin.
+   Reversao: restaurar "source": null na linha (git revert do commit de
+   aplicacao ou edicao da linha).
+   Depende do Felipe: aplicar ou nao o diff; depois, parecer de licenca,
+   teste AION na revisao exata e revisao humana.
+
+========================================================================
+BLOCO F06-024 — FASE 06 · fixar proveniencia: Escrita Universal v2 (id: escrita-universal-v2)
+Status: BLOQUEADO (identidade da fonte nao confirmada — sem diff)
+
+1. TAREFA (Blueprint) E O QUE FALTA HOJE
+   Tarefa: completar a proveniencia de "Escrita Universal v2" (source: null hoje;
+   gap SOURCE_NOT_PINNED). A busca no repo de origem encontrou apenas
+   "escrita-universal" (SKILL-HERMES-ESC-001, sem marcador v2):
+   skills/livros-e-publicacao/escrita-e-storytelling/escrita-universal/SKILL.md
+   Nao ha evidencia de que esse arquivo seja a "v2" do manifesto; fixar o
+   pin agora poderia registrar a fonte errada.
+
+2. SHA DE BASE E ARQUIVOS
+   Base: 12aeebc1d854343f0335376aad5e4a69caed8495
+   Arquivo que seria afetado: skills/manifest.json (1 linha).
+   Candidato registrado (NAO aplicado): revision 476233bafba23c575e2043508d53ce64a9d2eaf0,
+   blobSha 5be469c5f65bf18aae531b7e3f58bb9cf202aac3,
+   sha256 a3ccf6d3b08d82960a3ce7574baf2e01b5c44750b14060a3fe401b9650423adb,
+   bytes=26019 (hashes conferidos nesta frente via API GitHub + hashlib).
+
+3. CODIGO (git diff)
+   Nenhum — bloco de status. O diff so deve ser gerado apos a confirmacao
+   de identidade do item 5.
+
+4. VALIDACAO
+   Executado: busca por caminho no repo barbozafelipe2-sketch/skill e
+   fetch+hashes do candidato acima (resultado no item 2).
+   NAO TESTADO: qualquer aplicacao no manifesto.
+
+5. RISCOS E REVERSAO
+   Risco evitado: pin de fonte errada daria falsa proveniencia a uma
+   skill de escrita usada em frentes editoriais.
+   Reversao: nada aplicado.
+   Depende do Felipe (destrave exato): confirmar se "Escrita Universal
+   v2" e o arquivo escrita-universal do catalogo Olympus ou indicar onde
+   esta a fonte da v2; com a confirmacao, o bloco vira PRONTO com o diff
+   da linha usando os hashes ja registrados (se a fonte for o candidato).
+
+========================================================================
+BLOCO F06-025 — FASE 06 · fixar proveniencia: AI Image Direction & Character Consistency (id: ai-image-direction-character-consistency)
+Status: PRONTO (diff verificado, para aplicacao seletiva pelo Felipe)
+
+1. TAREFA (Blueprint) E O QUE FALTA HOJE
+   Tarefa: completar a proveniencia do registro da skill "AI Image Direction & Character Consistency"
+   (roadmap F06: "Completar proveniencia dos registros sem fonte
+   confirmada"; skills/README.md: "registrar evidencia de origem/licenca
+   ... por skill"). Hoje a entrada esta com "source": null, e
+   inspectSkillReview devolve SOURCE_NOT_PINNED para ela. Este bloco fixa
+   a origem com hashes conferidos; licenca, teste AION e homologacao
+   continuam pendentes (gaps seguintes, nao fechados por este bloco).
+
+2. SHA DE BASE E ARQUIVOS
+   Base: 12aeebc1d854343f0335376aad5e4a69caed8495
+   Arquivo afetado: skills/manifest.json (1 linha).
+   Dependencias de outras fases: nenhuma. O pin segue o pinSchema de
+   src/server/skills/registry.ts (repository literal
+   "barbozafelipe2-sketch/skill", path skills/.../SKILL.md, blobSha e
+   sha256 em hex). Nenhuma dependencia nova de pacote.
+
+3. CODIGO (git diff)
+--- a/skills/manifest.json
++++ b/skills/manifest.json
+@@
+-    {"id": "ai-image-direction-character-consistency", "title": "AI Image Direction & Character Consistency", "group": "CORE", "essential": false, "originStatus": "UNVERIFIED", "source": null},
++    {"id": "ai-image-direction-character-consistency", "title": "AI Image Direction & Character Consistency", "group": "CORE", "essential": false, "originStatus": "UNVERIFIED", "source": {"repository": "barbozafelipe2-sketch/skill", "revision": "476233bafba23c575e2043508d53ce64a9d2eaf0", "path": "skills/design-e-visual/imagem-e-direcao-visual/ai-image-direction-character-consistency/SKILL.md", "blobSha": "67256f97a886a59108c416a93621166357a14da5", "sha256": "c6fea4f52be42ffd31f6594194796cec57a004837ec460cb5bfd302360188f80", "version": null}},
+
+4. VALIDACAO
+   Executado nesta frente (local, via API GitHub + hashlib): fetch de
+   skills/design-e-visual/imagem-e-direcao-visual/ai-image-direction-character-consistency/SKILL.md em barbozafelipe2-sketch/skill@476233ba.
+   Resultado observado: bytes=10151; blobSha=67256f97a886a59108c416a93621166357a14da5;
+   sha256=c6fea4f52be42ffd31f6594194796cec57a004837ec460cb5bfd302360188f80 — sao exatamente os valores do diff acima.
+   Apos aplicar, o esperado (leitura de review-evidence.ts, NAO execucao):
+   inspectSkillReview deixa de reportar SOURCE_NOT_PINNED e passa a
+   reportar LICENSE_REVIEW_MISSING + AION_TEST_MISSING.
+   NAO TESTADO: npm run typecheck/test/build no repo A.I.O.N apos aplicar
+   o diff; prova hospedada (nenhuma).
+
+5. RISCOS E REVERSAO
+   Risco: o pin referencia conteudo Olympus ainda nao homologado; efeito
+   contido a metadado — registry.ts mantem homologation=PENDING,
+   executionEnabled=false e grantedPermissions=[] mesmo com pin.
+   Reversao: restaurar "source": null na linha (git revert do commit de
+   aplicacao ou edicao da linha).
+   Depende do Felipe: aplicar ou nao o diff; depois, parecer de licenca,
+   teste AION na revisao exata e revisao humana.
+
+========================================================================
+BLOCO F06-026 — FASE 06 · fixar proveniencia: TDD (id: tdd)
+Status: PRONTO (diff verificado, para aplicacao seletiva pelo Felipe)
+
+1. TAREFA (Blueprint) E O QUE FALTA HOJE
+   Tarefa: completar a proveniencia do registro da skill "TDD"
+   (roadmap F06: "Completar proveniencia dos registros sem fonte
+   confirmada"; skills/README.md: "registrar evidencia de origem/licenca
+   ... por skill"). Hoje a entrada esta com "source": null, e
+   inspectSkillReview devolve SOURCE_NOT_PINNED para ela. Este bloco fixa
+   a origem com hashes conferidos; licenca, teste AION e homologacao
+   continuam pendentes (gaps seguintes, nao fechados por este bloco).
+
+2. SHA DE BASE E ARQUIVOS
+   Base: 12aeebc1d854343f0335376aad5e4a69caed8495
+   Arquivo afetado: skills/manifest.json (1 linha).
+   Dependencias de outras fases: nenhuma. O pin segue o pinSchema de
+   src/server/skills/registry.ts (repository literal
+   "barbozafelipe2-sketch/skill", path skills/.../SKILL.md, blobSha e
+   sha256 em hex). Nenhuma dependencia nova de pacote.
+
+3. CODIGO (git diff)
+--- a/skills/manifest.json
++++ b/skills/manifest.json
+@@
+-    {"id": "tdd", "title": "TDD", "group": "CORE", "essential": false, "originStatus": "UNVERIFIED", "source": null},
++    {"id": "tdd", "title": "TDD", "group": "CORE", "essential": false, "originStatus": "UNVERIFIED", "source": {"repository": "barbozafelipe2-sketch/skill", "revision": "476233bafba23c575e2043508d53ce64a9d2eaf0", "path": "skills/engenharia-de-software/testes-e-qualidade/tdd/SKILL.md", "blobSha": "d4ee764aed6b9d91338e9b4bc1682f79bfa4edf8", "sha256": "1b8de4dd6126f423d48eb3e6246315ea774ec3390f2010e18676df7b168b450d", "version": null}},
+
+4. VALIDACAO
+   Executado nesta frente (local, via API GitHub + hashlib): fetch de
+   skills/engenharia-de-software/testes-e-qualidade/tdd/SKILL.md em barbozafelipe2-sketch/skill@476233ba.
+   Resultado observado: bytes=5111; blobSha=d4ee764aed6b9d91338e9b4bc1682f79bfa4edf8;
+   sha256=1b8de4dd6126f423d48eb3e6246315ea774ec3390f2010e18676df7b168b450d — sao exatamente os valores do diff acima.
+   Apos aplicar, o esperado (leitura de review-evidence.ts, NAO execucao):
+   inspectSkillReview deixa de reportar SOURCE_NOT_PINNED e passa a
+   reportar LICENSE_REVIEW_MISSING + AION_TEST_MISSING.
+   NAO TESTADO: npm run typecheck/test/build no repo A.I.O.N apos aplicar
+   o diff; prova hospedada (nenhuma).
+
+5. RISCOS E REVERSAO
+   Risco: o pin referencia conteudo Olympus ainda nao homologado; efeito
+   contido a metadado — registry.ts mantem homologation=PENDING,
+   executionEnabled=false e grantedPermissions=[] mesmo com pin.
+   Reversao: restaurar "source": null na linha (git revert do commit de
+   aplicacao ou edicao da linha).
+   Depende do Felipe: aplicar ou nao o diff; depois, parecer de licenca,
+   teste AION na revisao exata e revisao humana.
+
+========================================================================
+BLOCO F06-027 — FASE 06 · fixar proveniencia: Contrato Anti-Vagueza (id: contrato-anti-vagueza)
+Status: PRONTO (diff verificado, para aplicacao seletiva pelo Felipe)
+
+1. TAREFA (Blueprint) E O QUE FALTA HOJE
+   Tarefa: completar a proveniencia do registro da skill "Contrato Anti-Vagueza"
+   (roadmap F06: "Completar proveniencia dos registros sem fonte
+   confirmada"; skills/README.md: "registrar evidencia de origem/licenca
+   ... por skill"). Hoje a entrada esta com "source": null, e
+   inspectSkillReview devolve SOURCE_NOT_PINNED para ela. Este bloco fixa
+   a origem com hashes conferidos; licenca, teste AION e homologacao
+   continuam pendentes (gaps seguintes, nao fechados por este bloco).
+
+2. SHA DE BASE E ARQUIVOS
+   Base: 12aeebc1d854343f0335376aad5e4a69caed8495
+   Arquivo afetado: skills/manifest.json (1 linha).
+   Dependencias de outras fases: nenhuma. O pin segue o pinSchema de
+   src/server/skills/registry.ts (repository literal
+   "barbozafelipe2-sketch/skill", path skills/.../SKILL.md, blobSha e
+   sha256 em hex). Nenhuma dependencia nova de pacote.
+
+3. CODIGO (git diff)
+--- a/skills/manifest.json
++++ b/skills/manifest.json
+@@
+-    {"id": "contrato-anti-vagueza", "title": "Contrato Anti-Vagueza", "group": "CORE", "essential": false, "originStatus": "UNVERIFIED", "source": null},
++    {"id": "contrato-anti-vagueza", "title": "Contrato Anti-Vagueza", "group": "CORE", "essential": false, "originStatus": "UNVERIFIED", "source": {"repository": "barbozafelipe2-sketch/skill", "revision": "476233bafba23c575e2043508d53ce64a9d2eaf0", "path": "skills/ia-e-agentes/prompts-e-instrucoes/contrato-anti-vagueza/SKILL.md", "blobSha": "d7643ccdd7fdfbe221cf0df24e6dde3f8ba78312", "sha256": "9b7d1cd9ebe8e3f4b8d5d9ee83f31707ee8d37cd90e85312918c5b3fc75afe45", "version": null}},
+
+4. VALIDACAO
+   Executado nesta frente (local, via API GitHub + hashlib): fetch de
+   skills/ia-e-agentes/prompts-e-instrucoes/contrato-anti-vagueza/SKILL.md em barbozafelipe2-sketch/skill@476233ba.
+   Resultado observado: bytes=10174; blobSha=d7643ccdd7fdfbe221cf0df24e6dde3f8ba78312;
+   sha256=9b7d1cd9ebe8e3f4b8d5d9ee83f31707ee8d37cd90e85312918c5b3fc75afe45 — sao exatamente os valores do diff acima.
+   Apos aplicar, o esperado (leitura de review-evidence.ts, NAO execucao):
+   inspectSkillReview deixa de reportar SOURCE_NOT_PINNED e passa a
+   reportar LICENSE_REVIEW_MISSING + AION_TEST_MISSING.
+   NAO TESTADO: npm run typecheck/test/build no repo A.I.O.N apos aplicar
+   o diff; prova hospedada (nenhuma).
+
+5. RISCOS E REVERSAO
+   Risco: o pin referencia conteudo Olympus ainda nao homologado; efeito
+   contido a metadado — registry.ts mantem homologation=PENDING,
+   executionEnabled=false e grantedPermissions=[] mesmo com pin.
+   Reversao: restaurar "source": null na linha (git revert do commit de
+   aplicacao ou edicao da linha).
+   Depende do Felipe: aplicar ou nao o diff; depois, parecer de licenca,
+   teste AION na revisao exata e revisao humana.
+
+========================================================================
+BLOCO F06-028 — FASE 06 · fixar proveniencia: Adversário Interno (id: adversario-interno)
+Status: PRONTO (diff verificado, para aplicacao seletiva pelo Felipe)
+
+1. TAREFA (Blueprint) E O QUE FALTA HOJE
+   Tarefa: completar a proveniencia do registro da skill "Adversário Interno"
+   (roadmap F06: "Completar proveniencia dos registros sem fonte
+   confirmada"; skills/README.md: "registrar evidencia de origem/licenca
+   ... por skill"). Hoje a entrada esta com "source": null, e
+   inspectSkillReview devolve SOURCE_NOT_PINNED para ela. Este bloco fixa
+   a origem com hashes conferidos; licenca, teste AION e homologacao
+   continuam pendentes (gaps seguintes, nao fechados por este bloco).
+
+2. SHA DE BASE E ARQUIVOS
+   Base: 12aeebc1d854343f0335376aad5e4a69caed8495
+   Arquivo afetado: skills/manifest.json (1 linha).
+   Dependencias de outras fases: nenhuma. O pin segue o pinSchema de
+   src/server/skills/registry.ts (repository literal
+   "barbozafelipe2-sketch/skill", path skills/.../SKILL.md, blobSha e
+   sha256 em hex). Nenhuma dependencia nova de pacote.
+
+3. CODIGO (git diff)
+--- a/skills/manifest.json
++++ b/skills/manifest.json
+@@
+-    {"id": "adversario-interno", "title": "Adversário Interno", "group": "CORE", "essential": false, "originStatus": "UNVERIFIED", "source": null},
++    {"id": "adversario-interno", "title": "Adversário Interno", "group": "CORE", "essential": false, "originStatus": "UNVERIFIED", "source": {"repository": "barbozafelipe2-sketch/skill", "revision": "476233bafba23c575e2043508d53ce64a9d2eaf0", "path": "skills/engenharia-de-software/seguranca/adversario-interno/SKILL.md", "blobSha": "84b1014de30f89f2b14f62147df9b0cb10e17bc1", "sha256": "b08fec371746469eb7ff285271e5cbff89fb0c1cb04ce2c4d08a4cf778e43cbf", "version": null}},
+
+4. VALIDACAO
+   Executado nesta frente (local, via API GitHub + hashlib): fetch de
+   skills/engenharia-de-software/seguranca/adversario-interno/SKILL.md em barbozafelipe2-sketch/skill@476233ba.
+   Resultado observado: bytes=10126; blobSha=84b1014de30f89f2b14f62147df9b0cb10e17bc1;
+   sha256=b08fec371746469eb7ff285271e5cbff89fb0c1cb04ce2c4d08a4cf778e43cbf — sao exatamente os valores do diff acima.
+   Apos aplicar, o esperado (leitura de review-evidence.ts, NAO execucao):
+   inspectSkillReview deixa de reportar SOURCE_NOT_PINNED e passa a
+   reportar LICENSE_REVIEW_MISSING + AION_TEST_MISSING.
+   NAO TESTADO: npm run typecheck/test/build no repo A.I.O.N apos aplicar
+   o diff; prova hospedada (nenhuma).
+
+5. RISCOS E REVERSAO
+   Risco: o pin referencia conteudo Olympus ainda nao homologado; efeito
+   contido a metadado — registry.ts mantem homologation=PENDING,
+   executionEnabled=false e grantedPermissions=[] mesmo com pin.
+   Reversao: restaurar "source": null na linha (git revert do commit de
+   aplicacao ou edicao da linha).
+   Depende do Felipe: aplicar ou nao o diff; depois, parecer de licenca,
+   teste AION na revisao exata e revisao humana.
+
+========================================================================
+BLOCO F06-029 — FASE 06 · fixar proveniencia: Herdeiro Silencioso (id: herdeiro-silencioso)
+Status: PRONTO (diff verificado, para aplicacao seletiva pelo Felipe)
+
+1. TAREFA (Blueprint) E O QUE FALTA HOJE
+   Tarefa: completar a proveniencia do registro da skill "Herdeiro Silencioso"
+   (roadmap F06: "Completar proveniencia dos registros sem fonte
+   confirmada"; skills/README.md: "registrar evidencia de origem/licenca
+   ... por skill"). Hoje a entrada esta com "source": null, e
+   inspectSkillReview devolve SOURCE_NOT_PINNED para ela. Este bloco fixa
+   a origem com hashes conferidos; licenca, teste AION e homologacao
+   continuam pendentes (gaps seguintes, nao fechados por este bloco).
+
+2. SHA DE BASE E ARQUIVOS
+   Base: 12aeebc1d854343f0335376aad5e4a69caed8495
+   Arquivo afetado: skills/manifest.json (1 linha).
+   Dependencias de outras fases: nenhuma. O pin segue o pinSchema de
+   src/server/skills/registry.ts (repository literal
+   "barbozafelipe2-sketch/skill", path skills/.../SKILL.md, blobSha e
+   sha256 em hex). Nenhuma dependencia nova de pacote.
+
+3. CODIGO (git diff)
+--- a/skills/manifest.json
++++ b/skills/manifest.json
+@@
+-    {"id": "herdeiro-silencioso", "title": "Herdeiro Silencioso", "group": "CORE", "essential": false, "originStatus": "UNVERIFIED", "source": null},
++    {"id": "herdeiro-silencioso", "title": "Herdeiro Silencioso", "group": "CORE", "essential": false, "originStatus": "UNVERIFIED", "source": {"repository": "barbozafelipe2-sketch/skill", "revision": "476233bafba23c575e2043508d53ce64a9d2eaf0", "path": "skills/ia-e-agentes/memoria-e-contexto/herdeiro-silencioso/SKILL.md", "blobSha": "422cf0d0767777f5a047c750c2d81c30b42e4a5b", "sha256": "78804dce3066e272da617b63121804f95131c8c700e264c3a167b90180bf67f0", "version": null}},
+
+4. VALIDACAO
+   Executado nesta frente (local, via API GitHub + hashlib): fetch de
+   skills/ia-e-agentes/memoria-e-contexto/herdeiro-silencioso/SKILL.md em barbozafelipe2-sketch/skill@476233ba.
+   Resultado observado: bytes=11384; blobSha=422cf0d0767777f5a047c750c2d81c30b42e4a5b;
+   sha256=78804dce3066e272da617b63121804f95131c8c700e264c3a167b90180bf67f0 — sao exatamente os valores do diff acima.
+   Apos aplicar, o esperado (leitura de review-evidence.ts, NAO execucao):
+   inspectSkillReview deixa de reportar SOURCE_NOT_PINNED e passa a
+   reportar LICENSE_REVIEW_MISSING + AION_TEST_MISSING.
+   NAO TESTADO: npm run typecheck/test/build no repo A.I.O.N apos aplicar
+   o diff; prova hospedada (nenhuma).
+
+5. RISCOS E REVERSAO
+   Risco: o pin referencia conteudo Olympus ainda nao homologado; efeito
+   contido a metadado — registry.ts mantem homologation=PENDING,
+   executionEnabled=false e grantedPermissions=[] mesmo com pin.
+   Reversao: restaurar "source": null na linha (git revert do commit de
+   aplicacao ou edicao da linha).
+   Depende do Felipe: aplicar ou nao o diff; depois, parecer de licenca,
+   teste AION na revisao exata e revisao humana.
+
+========================================================================
+BLOCO F06-030 — FASE 06 · fixar proveniencia: Sandbox de Execução (id: sandbox-de-execucao)
+Status: PRONTO (diff verificado, para aplicacao seletiva pelo Felipe)
+
+1. TAREFA (Blueprint) E O QUE FALTA HOJE
+   Tarefa: completar a proveniencia do registro da skill "Sandbox de Execução"
+   (roadmap F06: "Completar proveniencia dos registros sem fonte
+   confirmada"; skills/README.md: "registrar evidencia de origem/licenca
+   ... por skill"). Hoje a entrada esta com "source": null, e
+   inspectSkillReview devolve SOURCE_NOT_PINNED para ela. Este bloco fixa
+   a origem com hashes conferidos; licenca, teste AION e homologacao
+   continuam pendentes (gaps seguintes, nao fechados por este bloco).
+
+2. SHA DE BASE E ARQUIVOS
+   Base: 12aeebc1d854343f0335376aad5e4a69caed8495
+   Arquivo afetado: skills/manifest.json (1 linha).
+   Dependencias de outras fases: nenhuma. O pin segue o pinSchema de
+   src/server/skills/registry.ts (repository literal
+   "barbozafelipe2-sketch/skill", path skills/.../SKILL.md, blobSha e
+   sha256 em hex). Nenhuma dependencia nova de pacote.
+
+3. CODIGO (git diff)
+--- a/skills/manifest.json
++++ b/skills/manifest.json
+@@
+-    {"id": "sandbox-de-execucao", "title": "Sandbox de Execução", "group": "CORE", "essential": false, "originStatus": "UNVERIFIED", "source": null},
++    {"id": "sandbox-de-execucao", "title": "Sandbox de Execução", "group": "CORE", "essential": false, "originStatus": "UNVERIFIED", "source": {"repository": "barbozafelipe2-sketch/skill", "revision": "476233bafba23c575e2043508d53ce64a9d2eaf0", "path": "skills/engenharia-de-software/seguranca/sandbox-de-execucao/SKILL.md", "blobSha": "08b00cd64ea2460451b1b5b5263ba672e0760fe5", "sha256": "ceb45e96052057b64cb85bb211381a2340b479e36a24b88dd34afbda74178856", "version": null}},
+
+4. VALIDACAO
+   Executado nesta frente (local, via API GitHub + hashlib): fetch de
+   skills/engenharia-de-software/seguranca/sandbox-de-execucao/SKILL.md em barbozafelipe2-sketch/skill@476233ba.
+   Resultado observado: bytes=13361; blobSha=08b00cd64ea2460451b1b5b5263ba672e0760fe5;
+   sha256=ceb45e96052057b64cb85bb211381a2340b479e36a24b88dd34afbda74178856 — sao exatamente os valores do diff acima.
+   Apos aplicar, o esperado (leitura de review-evidence.ts, NAO execucao):
+   inspectSkillReview deixa de reportar SOURCE_NOT_PINNED e passa a
+   reportar LICENSE_REVIEW_MISSING + AION_TEST_MISSING.
+   NAO TESTADO: npm run typecheck/test/build no repo A.I.O.N apos aplicar
+   o diff; prova hospedada (nenhuma).
+
+5. RISCOS E REVERSAO
+   Risco: o pin referencia conteudo Olympus ainda nao homologado; efeito
+   contido a metadado — registry.ts mantem homologation=PENDING,
+   executionEnabled=false e grantedPermissions=[] mesmo com pin.
+   Reversao: restaurar "source": null na linha (git revert do commit de
+   aplicacao ou edicao da linha).
+   Depende do Felipe: aplicar ou nao o diff; depois, parecer de licenca,
+   teste AION na revisao exata e revisao humana.
+
+========================================================================
