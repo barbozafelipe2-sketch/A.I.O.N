@@ -21,7 +21,7 @@ const job = {
 function fakeTransport(overrides: Partial<RunnerTransport> = {}) {
   const calls: string[] = [];
   const transport: RunnerTransport = {
-    createRun: async () => { calls.push("create"); return { pullRequest: 7 }; },
+    createRun: async () => { calls.push("create"); return { jobId: "netlify-job-7", pullRequest: 7 }; },
     cancelRun: async () => { calls.push("cancel"); },
     inspectPullRequest: async () => ({
       repo: "dono/repo", branch: "aion/corrige-teste", baseSha, merged: false,
@@ -44,7 +44,7 @@ describe("transport runner adapter (Fase 07)", () => {
   it("runs the full prepareCodeReview flow: create, inspect, review", async () => {
     const { transport, calls } = fakeTransport();
     const result = await prepareCodeReview(job, adapter(transport), new AbortController().signal);
-    expect(result).toMatchObject({ pr: 7, sha, checks: "PASSED", review: "APPROVED" });
+    expect(result).toMatchObject({ jobId: "netlify-job-7", pr: 7, sha, checks: "PASSED", review: "APPROVED" });
     expect(calls).toEqual(["create"]);
   });
 
@@ -56,6 +56,26 @@ describe("transport runner adapter (Fase 07)", () => {
       }),
     });
     await expect(prepareCodeReview(job, adapter(transport), new AbortController().signal)).rejects.toThrow("RUNNER_SCOPE");
+  });
+
+  it("leaves the job pending without reconciling a verified receipt when create returns only jobId", async () => {
+    const reconciles: Array<string | null> = [];
+    const gate: Gate = {
+      authorizeOnce: async () => true,
+      reconcile: async (_op, receipt) => { reconciles.push(receipt); },
+    };
+    const { transport, calls } = fakeTransport({
+      createRun: async () => { calls.push("create"); return { jobId: "netlify-job-pending-only" }; },
+    });
+    const pendingAdapter = new TransportRunner(
+      { repository: "dono/repo", allowedFiles: ["src/a.ts"], isolated: true, temporaryCredentials: true, restrictedNetwork: true },
+      gate, transport,
+    );
+    await expect(prepareCodeReview(job, pendingAdapter, new AbortController().signal))
+      .rejects.toMatchObject({ message: "RUNNER_JOB_PENDING", jobId: "netlify-job-pending-only" });
+    expect(calls).toEqual(["create"]);
+    // runBound finally reconciles null → pending, never a verified receipt hash
+    expect(reconciles).toEqual([null]);
   });
 
   it("rejects jobs for another repository or outside the allowed files before any transport call", async () => {
@@ -75,12 +95,9 @@ describe("transport runner adapter (Fase 07)", () => {
       AION_RUNNER_ALLOWED_FILES: JSON.stringify(["src/a.ts"]), AION_RUNNER_ISOLATED: "1",
       AION_RUNNER_TEMPORARY_CREDENTIALS: "1", AION_RUNNER_RESTRICTED_NETWORK: "1",
     };
-    // flag off: the historical fail-closed posture, whatever else is set
     expect(composeCodeRunner(rt, { ...full, AION_RUNNER_HOMOLOGATED: "0" }, transport)).toBeNull();
     expect(composeCodeRunner(rt, {})).toBeNull();
-    // no transport bound by the trusted hosted layer: nothing to dispatch to
     expect(composeCodeRunner(rt, full)).toBeNull();
-    // scope incomplete or invalid: no composition
     expect(composeCodeRunner(rt, { ...full, AION_RUNNER_REPOSITORY: "not-a-repo" }, transport)).toBeNull();
     expect(composeCodeRunner(rt, { ...full, AION_RUNNER_ALLOWED_FILES: "[]" }, transport)).toBeNull();
     expect(composeCodeRunner(rt, { ...full, AION_RUNNER_ALLOWED_FILES: "not-json" }, transport)).toBeNull();
@@ -88,7 +105,6 @@ describe("transport runner adapter (Fase 07)", () => {
     expect(composeCodeRunner(rt, { ...full, AION_RUNNER_ISOLATED: "0" }, transport)).toBeNull();
     expect(composeCodeRunner(rt, { ...full, AION_RUNNER_TEMPORARY_CREDENTIALS: "0" }, transport)).toBeNull();
     expect(composeCodeRunner(rt, { ...full, AION_RUNNER_RESTRICTED_NETWORK: "0" }, transport)).toBeNull();
-    // no auth pool: the durable gate cannot be built, so no composition
     expect(composeCodeRunner({ config: {} } as unknown as Runtime, full, transport)).toBeNull();
     expect(netlifyRunnerCapability.state).toBe("BLOCKED");
     expect(netlifyRunnerCapability.reason).toBe("RUNTIME_CONTRACT_NOT_VERIFIED");
@@ -107,11 +123,10 @@ describe("transport runner adapter (Fase 07)", () => {
     expect(composed.repository).toBe("dono/repo");
     expect(composed.productionSecrets).toBe(false);
     const result = await prepareCodeReview(job, composed, new AbortController().signal);
-    expect(result).toMatchObject({ pr: 7, sha, checks: "PASSED", review: "APPROVED" });
+    expect(result).toMatchObject({ jobId: "netlify-job-7", pr: 7, sha, checks: "PASSED", review: "APPROVED" });
     expect(calls).toEqual(["create"]);
     expect(gate.authorized.size).toBe(1);
     expect(gate.appended.map((event) => event.eventType)).toEqual(["CAPABILITY_RECONCILED"]);
-    // One-use authorization: the same operation can never dispatch twice.
     await expect(prepareCodeReview(job, composed, new AbortController().signal)).rejects.toThrow("CAPABILITY_DENIED");
     expect(calls).toEqual(["create"]);
   });
