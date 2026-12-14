@@ -6,6 +6,11 @@
 
 Para preparar rollback, obtenha os dados verificados do deploy ativo e de um anterior conhecido e use `rollbackPlanDigest`. Registre aprovação explícita do dono para esse hash, com prazo e revogação. `reviewRollback` bloqueia prazo vencido, autorização divergente, mudança de produção ou migrações diferentes. Antes de qualquer restauração manual, revalide estado e autorização e mantenha o despacho desligado. Não reverta ou restaure dados junto com a troca de versão. Se houver alteração de schema, revise compatibilidade separadamente; sem prova, não avance. Depois da troca, confira o selo publicado e os testes de fumaça. Nenhuma função deste módulo executa a troca, consulta o provedor ou consome autorização.
 
+
+### Conferência de artefatos locais
+
+`npm run release:review -- SELO SITE DEPLOY PROVEDOR.json ASSETS [FUNCTIONS SELO_FUNCTIONS]` confere os bytes exportados do candidato publicado **offline**. O JSON independente do provedor deve conter `siteId`, `deployId`, `context: "production"` e `commitSha` realmente observados. Use valores de site/ID e selos aceitos por fonte separada. O diretório ASSETS deve conter o arquivo público `aion-release.json`. Se o pacote Functions publicado e seu selo independente estiverem disponíveis, passe os dois; sem eles a saída é somente estática. Não use a declaração pública para gerar seu selo esperado. Uma saída que combine os bytes de evidência local **não** comprova que o provider ainda serve o deploy, nem a autoria da evidência coletada; registro do operador, prova de serviço e aprovação de publicação continuam separados. A ferramenta não faz deploy, rollback, requisições ou mudança de flags.
+
 ## Histórico — Fase 01
 
 ## Princípio

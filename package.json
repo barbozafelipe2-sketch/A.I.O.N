@@ -48,6 +48,7 @@
     "dev": "vite",
     "lint": "eslint .",
     "release:candidate": "node scripts/stamp-release.mjs",
+    "release:review": "node scripts/review-release.mjs",
     "test": "vitest run tests/unit tests/contracts tests/skills",
     "test:e2e": "vitest run tests/e2e",
     "test:integration": "vitest run tests/integration",
