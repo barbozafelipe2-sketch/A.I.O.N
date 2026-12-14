@@ -1,3 +1,5 @@
+import {AsyncWorkloadsClient} from "@netlify/async-workloads";
+import {executeMissionTool,recoverMissionTool,missionToolWake,missionToolsEnabled} from "../missions/mission-tool-runtime.js";
 import type {AuthPool} from "../auth/identity.js";
 import {GOOGLE_ISSUER} from "../auth/oidc.js";
 import {getRuntime,type Runtime} from "../http/runtime.js";
@@ -41,19 +43,28 @@ async function publishChatWake(rt:Runtime,ownerId:string,env:Record<string,strin
   if(!state?.dispatch_enabled||state.busy)return "DEFERRED";
   return services.outbox.publishOne(ownerId,services.send,taskId);
 }
+async function publishToolWake(rt:Runtime,user:string,env:Record<string,string|undefined>,task:string){
+  if(!missionToolsEnabled(env)||!paidExecutionEnabled(env)||!rt.authPool||!env.AWL_API_KEY)return "DISABLED" as const;
+  const {rows:[row]}=await rt.authPool.query<{step_id:string;operation_id:string}>(`SELECT s.id AS step_id,s.input_ref::jsonb->'prepared'->>'operationId' AS operation_id FROM tasks t JOIN plan_versions p ON p.user_id=t.user_id AND p.task_id=t.id AND p.version_no=t.active_plan_version JOIN steps s ON s.user_id=t.user_id AND s.task_id=t.id AND s.plan_version_id=p.id WHERE t.user_id=$1 AND t.id=$2 AND t.kind='MISSION' AND t.status='QUEUED' AND t.cancel_requested_at IS NULL AND t.pause_requested_at IS NULL AND s.kind='TOOL' AND s.status='WAITING' AND s.input_ref::jsonb ? 'prepared' LIMIT 1`,[user,task]);
+  if(!row)return "EMPTY" as const;
+  const data=missionToolWake.parse({schemaVersion:1,taskId:task,stepId:row.step_id,operationId:row.operation_id});
+  const client=new AsyncWorkloadsClient({baseUrl:rt.config.appOrigin,apiKey:env.AWL_API_KEY});
+  const sent=await client.send("aion.mission.tool.v1",{data});
+  return sent.sendStatus==="succeeded"?"PUBLISHED" as const:"REDELIVERY_POSSIBLE" as const;
+}
 export async function publishHostedQueue(rt:Runtime,ownerId:string,env:Record<string,string|undefined>=process.env){
   if(!sharedCoreDispatchEnabled(rt.config.appEnv,env))return publishChatWake(rt,ownerId,env);
   const owner=await resolve(rt,env);
   if(!owner||owner.ownerId!==ownerId||!paidExecutionEnabled(env))return "DISABLED";
   const result=await dispatchCoreTurn({pool:owner.pool,ownerSub:rt.config.ownerGoogleSub!,env,
-    publishChat:id=>publishChatWake(rt,ownerId,env,id)});
+    publishChat:id=>publishChatWake(rt,ownerId,env,id),publishMissionTool:id=>publishToolWake(rt,ownerId,env,id)});
   return result.wake;
 }
 export async function runHostedCoreTurn(rt:Runtime,env:Record<string,string|undefined>=process.env){
   if(!sharedCoreDispatchEnabled(rt.config.appEnv,env)||!rt.authPool||!rt.config.ownerGoogleSub)return null;
   const svc=env.AION_HOSTED_CHAT_RECOVERY_ENABLED==="1"&&paidExecutionEnabled(env)?await resolve(rt,env):null;
   return dispatchCoreTurn({pool:rt.authPool,ownerSub:rt.config.ownerGoogleSub,env,
-    ...(svc?{publishChat:(id:string)=>publishChatWake(rt,svc.ownerId,env,id)}:{})});
+    ...(svc?{publishChat:(id:string)=>publishChatWake(rt,svc.ownerId,env,id),publishMissionTool:(id:string)=>publishToolWake(rt,svc.ownerId,env,id)}:{})});
 }
 type Services=NonNullable<Awaited<ReturnType<typeof resolve>>>;
 type RecoveryServices=Pick<Services,"pool"|"ownerId"|"limits">&{executor:Pick<Services["executor"],"recover">};
@@ -88,6 +99,8 @@ export async function recoverHostedChat(rt:Runtime,env:Record<string,string|unde
   const s=await resolve(rt,env);
   if(!s)return "DISABLED";
   const recovered=await sweepHostedQueue(s);
+  const {rows:effects}=await s.pool.query<{id:string}>(`SELECT id FROM tasks WHERE user_id=$1 AND kind='MISSION' AND authorized_scope='{"objectiveExecutor":"COGNITIVE_MISSION_V1","effect":"NONE"}'::jsonb AND (status='RECONCILING' OR (status='RUNNING' AND lease_owner LIKE 'aion-mission-tool-%' AND lease_until<=clock_timestamp())) ORDER BY updated_at LIMIT 4`,[s.ownerId]);
+  for(const effect of effects){try{await recoverMissionTool(rt,s.ownerId,effect.id);}catch{recovered.failed++;}}
   const published=publish?await publishHostedQueue(rt,s.ownerId,env):"EMPTY";
   return recovered.failed?"RECOVERY_PARTIAL":published;
 }
@@ -97,7 +110,8 @@ export async function recoverHostedChat(rt:Runtime,env:Record<string,string|unde
 export async function handleHostedEvent(name:string,data:unknown,env:Record<string,string|undefined>=process.env){
   if(!platformExecutorEnabled(env))return "DISABLED";
   const isWake=name==="aion.chat.wake.v1",isSweep=name==="aion.chat.recover.v1";
-  if(!isWake&&!isSweep)return "INVALID_EVENT";
+  const isTool=name==="aion.mission.tool.v1";
+  if(!isWake&&!isSweep&&!isTool)return "INVALID_EVENT";
   const wake=wakeSchema.safeParse(data);
   if(isWake&&(!wake.success||wake.data.environment!=="production"))return "INVALID_EVENT";
   if(isSweep&&data!==null&&data!==undefined&&(typeof data!=="object"||Object.keys(data).length!==0))return "INVALID_EVENT";
@@ -105,6 +119,13 @@ export async function handleHostedEvent(name:string,data:unknown,env:Record<stri
   if(isSweep)return recoverHostedChat(rt,env);
   const s=await resolve(rt,env);
   if(!s)return "DISABLED";
+  if(isTool){
+    const tool=missionToolWake.safeParse(data);
+    if(!tool.success||!missionToolsEnabled(env)||!paidExecutionEnabled(env)||env.AION_COGNITIVE_MISSIONS_ENABLED!=="1"||!sharedCoreDispatchEnabled(rt.config.appEnv,env))return "DISABLED";
+    const done=await executeMissionTool(rt,s.ownerId,tool.data,env);
+    if(done){const next=await publishHostedQueue(rt,s.ownerId,env);if(next==="EMPTY")await publishHostedQueue(rt,s.ownerId,env);}
+    return done?"MISSION_TOOL_COMPLETED":"MISSION_TOOL_PENDING_OR_REVIEW";
+  }
   if(!wake.success)return "INVALID_EVENT";
   if(!paidExecutionEnabled(env))return "DISABLED";
   const outcome=await s.executor.consume(wake.data);

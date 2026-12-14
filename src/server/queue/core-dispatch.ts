@@ -1,3 +1,4 @@
+import {missionToolsEnabled} from "../missions/mission-tool-runtime.js";
 import {advanceCognitiveMission,cognitiveMissionEnabled,cognitiveMissionScope} from "../missions/cognitive-mission.js";
 import {projectChatEnabled} from "../chat/project-execution.js";
 import type {AuthPool} from "../auth/identity.js";
@@ -9,7 +10,7 @@ import {objectives} from "../missions/planner.js";
 import {claimHistory,finishHistory} from "../routines/vigia.js";
 
 type Env=Record<string,string|undefined>;
-type Lane="CHAT"|"OBJECTIVE"|"HISTORY"|"ROUTINE"|"COGNITIVE_MISSION";
+type Lane="CHAT"|"OBJECTIVE"|"HISTORY"|"ROUTINE"|"COGNITIVE_MISSION"|"MISSION_TOOL";
 type WakeResult="EMPTY"|"PUBLISHED"|"REDELIVERY_POSSIBLE"|"DEFERRED"|"DISABLED";
 type Candidate={id:string;lane:Lane};
 const maxRounds=4;
@@ -27,9 +28,9 @@ export function sharedCoreDispatchEnabled(appEnv:string,env:Env){
  * projection is not a claim: each exact-ID handler rechecks all of the
  * underlying approval, scope, lease and version conditions. */
 export async function dispatchCoreTurn(input:{
-  pool:AuthPool;ownerSub:string;env:Env;publishChat?:(id:string)=>Promise<WakeResult>;
+  pool:AuthPool;ownerSub:string;env:Env;publishChat?:(id:string)=>Promise<WakeResult>;publishMissionTool?:(id:string)=>Promise<WakeResult>;
 }) {
-  const {pool,ownerSub,env,publishChat}=input;
+  const {pool,ownerSub,env,publishChat,publishMissionTool}=input;
   const useLocal=env.AION_ROUTINE_SWEEP_ENABLED==="1";
   const {rows}=await pool.query<Candidate>(`
     WITH eligible AS (
@@ -58,6 +59,10 @@ export async function dispatchCoreTurn(input:{
           WHEN $4 AND t.kind='MISSION' AND t.status='QUEUED' AND t.lease_owner IS NULL
             AND t.authorized_scope=ANY($7::jsonb[]) AND t.conversation_id IS NOT NULL
             THEN 'OBJECTIVE'
+          WHEN $13 AND t.kind='MISSION' AND t.status='QUEUED' AND t.lease_owner IS NULL AND t.authorized_scope=$12::jsonb
+            AND EXISTS(SELECT 1 FROM plan_versions pv JOIN steps s ON s.user_id=pv.user_id AND s.task_id=pv.task_id AND s.plan_version_id=pv.id
+              WHERE pv.user_id=t.user_id AND pv.task_id=t.id AND pv.version_no=t.active_plan_version AND s.kind='TOOL' AND s.status='WAITING' AND s.input_ref::jsonb ? 'prepared')
+            THEN 'MISSION_TOOL'
           WHEN $11 AND t.kind='MISSION' AND t.status='QUEUED' AND t.lease_owner IS NULL
             AND t.authorized_scope=$12::jsonb AND t.conversation_id IS NOT NULL
             AND NOT EXISTS(SELECT 1 FROM tasks child WHERE child.user_id=t.user_id AND child.root_task_id=t.id
@@ -100,8 +105,8 @@ export async function dispatchCoreTurn(input:{
     useLocal&&env.AION_OBJECTIVE_MISSIONS_ENABLED==="1",
     useLocal&&env.AION_HISTORY_MISSIONS_ENABLED==="1",
     useLocal&&env.AION_ROUTINE_WORKER_ENABLED==="1",
-    internalObjectiveScopes.map(scope=>JSON.stringify(scope)),objectives,maxCandidates,projectChatEnabled(env),!!publishChat&&cognitiveMissionEnabled(env),JSON.stringify(cognitiveMissionScope)]);
-  let advanced=0,failed=0,wake:WakeResult="EMPTY",attemptedChat=false;
+    internalObjectiveScopes.map(scope=>JSON.stringify(scope)),objectives,maxCandidates,projectChatEnabled(env),!!publishChat&&cognitiveMissionEnabled(env),JSON.stringify(cognitiveMissionScope),!!publishMissionTool&&cognitiveMissionEnabled(env)&&missionToolsEnabled(env)]);
+  let advanced=0,failed=0,wake:WakeResult="EMPTY",attemptedChat=false,attemptedTool=false;
   for(const row of rows){
     if(advanced>=maxRounds)break;
     try{
@@ -111,6 +116,12 @@ export async function dispatchCoreTurn(input:{
           wake=await publishChat(row.id);
           if(wake!=="EMPTY"){attemptedChat=true;if(wake!=="DEFERRED"&&wake!=="DISABLED")advanced++;}
           break;
+        case "MISSION_TOOL":{
+          if(!publishMissionTool||attemptedTool)break;
+          attemptedTool=true;const published=await publishMissionTool(row.id);
+          if(published==="PUBLISHED"){wake=published;advanced++;}
+          break;
+        }
         case "COGNITIVE_MISSION":
           if(await advanceCognitiveMission(pool,ownerSub,row.id))advanced++;
           break;

@@ -4,4 +4,4 @@ export default asyncWorkloadFn(async(event:AsyncWorkloadEvent)=>{
   try{await handleHostedEvent(event.eventName,event.eventData);}
   catch{throw new Error("AION_WORKLOAD_FAILED");}
 });
-export const asyncWorkloadConfig:AsyncWorkloadConfig={events:["aion.chat.wake.v1","aion.chat.recover.v1"],maxRetries:3};
+export const asyncWorkloadConfig:AsyncWorkloadConfig={events:["aion.chat.wake.v1","aion.chat.recover.v1","aion.mission.tool.v1"],maxRetries:3};

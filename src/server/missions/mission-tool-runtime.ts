@@ -1,0 +1,284 @@
+import {createHash,randomUUID} from "node:crypto";
+import {z} from "zod";
+import type {AuthPool,AuthClient} from "../auth/identity.js";
+import type {Runtime} from "../http/runtime.js";
+import {PostgresControls} from "../budget/postgres-controls.js";
+import {DurableDispatch} from "../budget/durable-dispatch.js";
+import {netlifyIndependentJournal} from "../journal/blob-journal.js";
+import {produce,readPrivate,submission} from "../artifacts/delivery.js";
+import {executeWorkspaceWrite,prepareWorkspaceWrite,writeStatus} from "../integrations/workspace/hosted-write.js";
+import {grant,services,settings} from "../integrations/workspace/oauth.js";
+import {executeHostedRunner,recoverHostedRunner,runnerConfig} from "../coding/hosted-runner.js";
+import {missionStepInput,missionToolReceipt,needsApproval,effectKind,toolParams,type PreparedTool,type MissionToolReceipt} from "./mission-tool-contract.js";
+
+const scope=JSON.stringify({objectiveExecutor:"COGNITIVE_MISSION_V1",effect:"NONE"});
+const hash=(s:string)=>createHash("sha256").update(s,"utf8").digest("hex");
+export const missionToolHash=(p:PreparedTool)=>hash(JSON.stringify(toolParams(p)));
+export const missionToolsEnabled=(env:Record<string,string|undefined>=process.env)=>env.AION_MISSION_TOOLS_ENABLED==="1";
+const pricingVersion="mission-tool-v1";
+const workerPrefix="aion-mission-tool-";
+type Row={id:string;user_id:string;step_id:string;plan_id:string;input_ref:string;fence:number;step_fence:number;worker:string;epoch:number};
+type Stored={receipt:MissionToolReceipt;reservationId:string};
+const staged=z.object({receipt:missionToolReceipt,reservationId:z.string().uuid()}).strict();
+async function tx<T>(pool:AuthPool,fn:(db:AuthClient)=>Promise<T>){
+  const db=await pool.connect();try{await db.query("BEGIN");const result=await fn(db);await db.query("COMMIT");return result;}
+  catch(e){await db.query("ROLLBACK").catch(()=>undefined);throw e;}finally{db.release();}
+}
+async function event(db:AuthClient,user:string,task:string,from:string,to:string,reason:string,ref:string|null){
+  await db.query("INSERT INTO task_events(user_id,task_id,event_seq,event_type,from_status,to_status,actor_type,reason_code,evidence_ref) SELECT $1,$2,COALESCE(MAX(event_seq),0)+1,'MISSION_TRANSITION',$3,$4,'SYSTEM',$5,$6 FROM task_events WHERE user_id=$1 AND task_id=$2",[user,task,from,to,reason,ref]);
+}
+function prepared(raw:string){const v=missionStepInput.parse(JSON.parse(raw));if(!v.prepared||!v.tool||JSON.stringify(v.tool)!==JSON.stringify(v.prepared.spec))throw Error("MISSION_TOOL_SCOPE");return v.prepared;}
+async function approvalLive(db:Pick<AuthPool,"query">,user:string,p:PreparedTool){
+  if(!needsApproval(p.spec))return true;
+  const a=p.approval;
+  if(!a||a.expiresAt<=Date.now()||a.paramsHash!==missionToolHash(p))return false;
+  const {rows}=await db.query("SELECT id FROM sessions WHERE user_id=$1 AND id=$2 AND revoked_at IS NULL AND expires_at>clock_timestamp()",[user,a.sessionId]);
+  return rows.length===1;
+}
+export async function approveMissionTool(pool:AuthPool,user:string,task:string,step:string,paramsHash:string,sessionId:string,expiresAt:number){
+  return tx(pool,async db=>{
+    await db.query("SELECT user_id FROM system_controls WHERE user_id=$1 FOR UPDATE",[user]);
+    const {rows:[row]}=await db.query<{input_ref:string}>(`
+      SELECT s.input_ref FROM tasks t JOIN plan_versions p ON p.user_id=t.user_id AND p.task_id=t.id AND p.version_no=t.active_plan_version
+      JOIN steps s ON s.user_id=t.user_id AND s.task_id=t.id AND s.plan_version_id=p.id
+      WHERE t.user_id=$1 AND t.id=$2 AND t.authorized_scope=$3::jsonb AND t.status='WAITING_APPROVAL'
+        AND t.cancel_requested_at IS NULL AND t.pause_requested_at IS NULL AND s.id=$4 AND s.kind='TOOL' AND s.status='WAITING' FOR UPDATE OF t,s
+    `,[user,task,scope,step]);
+    if(!row)return false;
+    const input=missionStepInput.parse(JSON.parse(row.input_ref)),p=prepared(row.input_ref);
+    if(!needsApproval(p.spec)||missionToolHash(p)!==paramsHash)return false;
+    const next={...p,approval:{sessionId,expiresAt,paramsHash}};
+    if(!await approvalLive(db,user,next))return false;
+    await db.query("UPDATE steps SET input_ref=$3,version=version+1 WHERE user_id=$1 AND id=$2",[user,step,JSON.stringify({...input,prepared:next})]);
+    await db.query("UPDATE tasks SET status='QUEUED',reason_code='MISSION_TOOL_APPROVED',version=version+1 WHERE user_id=$1 AND id=$2",[user,task]);
+    await event(db,user,task,"WAITING_APPROVAL","QUEUED","MISSION_TOOL_APPROVED",p.operationId);
+    return true;
+  });
+}
+export const missionToolWake=z.object({schemaVersion:z.literal(1),taskId:z.string().uuid(),stepId:z.string().uuid(),operationId:z.string().uuid()}).strict();
+export type MissionToolWake=z.infer<typeof missionToolWake>;
+async function claim(pool:AuthPool,user:string,wake:MissionToolWake){
+  const task=wake.taskId;
+  return tx(pool,async db=>{
+    const {rows:[control]}=await db.query<{control_epoch:number}>("SELECT c.control_epoch FROM system_controls c JOIN users u ON u.id=c.user_id AND u.status='ACTIVE' WHERE c.user_id=$1 AND c.dispatch_enabled FOR UPDATE OF c",[user]);
+    if(!control)return null;
+    const {rows:[row]}=await db.query<{id:string;step_id:string;plan_id:string;input_ref:string}>(`
+      SELECT t.id,s.id AS step_id,p.id AS plan_id,s.input_ref FROM tasks t
+      JOIN plan_versions p ON p.user_id=t.user_id AND p.task_id=t.id AND p.version_no=t.active_plan_version
+      JOIN steps s ON s.user_id=t.user_id AND s.task_id=t.id AND s.plan_version_id=p.id
+      WHERE t.user_id=$1 AND t.id=$2 AND t.kind='MISSION' AND t.project_id IS NULL AND t.authorized_scope=$3::jsonb
+        AND t.status='QUEUED' AND t.lease_owner IS NULL AND t.cancel_requested_at IS NULL AND t.pause_requested_at IS NULL
+        AND s.kind='TOOL' AND s.status='WAITING' AND s.id=$4 AND s.input_ref::jsonb->'prepared'->>'operationId'=$5
+        AND NOT EXISTS(SELECT 1 FROM step_dependencies d JOIN steps dep ON dep.user_id=d.user_id AND dep.id=d.depends_on_step_id WHERE d.user_id=t.user_id AND d.step_id=s.id AND dep.status<>'DONE')
+      ORDER BY s.created_at LIMIT 1 FOR UPDATE OF t,s
+    `,[user,task,scope,wake.stepId,wake.operationId]);
+    if(!row)return null;
+    const p=prepared(row.input_ref);
+    if(!await approvalLive(db,user,p)){
+      await db.query("UPDATE tasks SET status='WAITING_APPROVAL',reason_code='MISSION_TOOL_APPROVAL_EXPIRED',version=version+1 WHERE user_id=$1 AND id=$2",[user,task]);
+      return null;
+    }
+    const worker=workerPrefix+randomUUID();
+    await db.query("INSERT INTO operations(id,user_id,task_id,step_id,tool_id,tool_version,params_hash,risk,status,correlation_key) VALUES($1,$2,$3,$4,$5,1,$6,$7,'PREPARED',$8)",[p.operationId,user,task,row.step_id,effectKind(p.spec),missionToolHash(p),needsApproval(p.spec)?"MEDIUM":"LOW","mission-tool:"+p.operationId]);
+    const {rows:[t]}=await db.query<{fence:number}>("UPDATE tasks SET status='RUNNING',lease_owner=$3,lease_until=clock_timestamp()+interval '240 seconds',fence=fence+1,version=version+1,last_served_at=clock_timestamp() WHERE user_id=$1 AND id=$2 RETURNING fence",[user,task,worker]);
+    const {rows:[s]}=await db.query<{fence:number}>("UPDATE steps SET status='RUNNING',lease_owner=$3,lease_until=clock_timestamp()+interval '240 seconds',fence=fence+1,version=version+1 WHERE user_id=$1 AND id=$2 RETURNING fence",[user,row.step_id,worker]);
+    if(!t||!s)throw Error("MISSION_TOOL_CLAIM_FAILED");
+    return {...row,user_id:user,fence:t.fence,step_fence:s.fence,worker,epoch:control.control_epoch};
+  });
+}
+async function live(db:Pick<AuthPool,"query">,c:Row,p:PreparedTool){
+  const {rows:[row]}=await db.query<{input_ref:string}>(`
+    SELECT s.input_ref FROM tasks t JOIN system_controls ctl ON ctl.user_id=t.user_id AND ctl.dispatch_enabled
+    JOIN steps s ON s.user_id=t.user_id AND s.task_id=t.id AND s.id=$3
+    JOIN plan_versions pv ON pv.user_id=t.user_id AND pv.task_id=t.id AND pv.id=s.plan_version_id AND pv.version_no=t.active_plan_version
+    WHERE t.user_id=$1 AND t.id=$2 AND t.authorized_scope=$4::jsonb AND t.status='RUNNING' AND s.status='RUNNING'
+      AND t.lease_owner=$5 AND s.lease_owner=$5 AND t.fence=$6 AND s.fence=$7 AND t.lease_until>clock_timestamp() AND s.lease_until>clock_timestamp()
+      AND t.cancel_requested_at IS NULL AND t.pause_requested_at IS NULL AND ctl.control_epoch=$8
+  `,[c.user_id,c.id,c.step_id,scope,c.worker,c.fence,c.step_fence,c.epoch]);
+  return !!row&&missionToolHash(prepared(row.input_ref))===missionToolHash(p)&&await approvalLive(db,c.user_id,p);
+}
+function preflight(p:PreparedTool,env:Record<string,string|undefined>){
+  if(p.spec.kind==="artifact"){
+    if(env.AION_F07_ARTIFACTS_ENABLED!=="1"||Number(process.versions.node.split(".")[0])<24||p.value===undefined)throw Error("ARTIFACT_DISABLED");
+    submission.parse({id:p.operationId,taskRef:p.operationId,name:p.spec.name,kind:p.spec.format,source:"generate",value:p.value});
+    return 1; // no additional paid provider call; reserve minimum positive unit
+  }
+  if(p.spec.kind==="workspace_write"){
+    if(env.AION_INTEGRATION_WRITES_ENABLED!=="1"||env.AION_MISSION_WORKSPACE_ZERO_COST_HOMOLOGATED!=="1")throw Error("WORKSPACE_WRITE_DISABLED");
+    return 1;
+  }
+  const cfg=runnerConfig(env);
+  if(!cfg||p.spec.request.repo!==cfg.repo||p.spec.request.ceiling<1||p.spec.request.ceiling>cfg.max||!p.spec.request.files.every(f=>cfg.files.has(f)))throw Error("RUNNER_DISABLED");
+  return p.spec.request.ceiling;
+}
+async function project(pool:AuthPool,user:string,task:string,step:string,record:Stored){
+  return tx(pool,async db=>{
+    const {rows:[h]}=await db.query<{status:string;cancel_requested_at:Date|null}>("SELECT status,cancel_requested_at FROM tasks WHERE user_id=$1 AND id=$2 FOR UPDATE",[user,task]);
+    const {rows:[s]}=await db.query<{status:string;output_ref:string|null}>("SELECT status,output_ref FROM steps WHERE user_id=$1 AND task_id=$2 AND id=$3 FOR UPDATE",[user,task,step]);
+    const {rows:[proof]}=await db.query("SELECT o.id FROM operations o JOIN budget_reservations r ON r.user_id=o.user_id AND r.operation_id=o.id AND r.status='SETTLED' WHERE o.user_id=$1 AND o.task_id=$2 AND o.step_id=$3 AND o.id=$4 AND o.params_hash=$5 AND o.status='CONFIRMED' AND r.id=$6",[user,task,step,record.receipt.operationId,record.receipt.paramsHash,record.reservationId]);
+    if(!h||!s||!proof)throw Error("MISSION_TOOL_PROOF");
+    const output=JSON.stringify(record.receipt);
+    if(s.status==="DONE"){if(s.output_ref!==output)throw Error("MISSION_TOOL_PROJECTION_CONFLICT");return true;}
+    if(!["RUNNING","RECONCILING"].includes(s.status)||!["RUNNING","RECONCILING"].includes(h.status))throw Error("MISSION_TOOL_STEP_CHANGED");
+    const next=h.cancel_requested_at?"CANCELLED":"QUEUED";
+    await db.query("UPDATE steps SET status='DONE',output_ref=$3,lease_owner=NULL,lease_until=NULL,version=version+1 WHERE user_id=$1 AND id=$2",[user,step,output]);
+    await db.query("UPDATE tasks SET status=$3,reason_code='MISSION_TOOL_CONFIRMED',lease_owner=NULL,lease_until=NULL,version=version+1,last_served_at=clock_timestamp() WHERE user_id=$1 AND id=$2",[user,task,next]);
+    await event(db,user,task,h.status,next,"MISSION_TOOL_CONFIRMED",record.receipt.operationId);return true;
+  });
+}
+async function block(pool:AuthPool,c:Row,reason:string){
+  await tx(pool,async db=>{
+    await db.query("SELECT user_id FROM system_controls WHERE user_id=$1 FOR UPDATE",[c.user_id]);
+    const {rows:[row]}=await db.query("UPDATE tasks SET status=CASE WHEN cancel_requested_at IS NULL THEN 'BLOCKED' ELSE 'CANCELLED' END,reason_code=$5,lease_owner=NULL,lease_until=NULL,version=version+1 WHERE user_id=$1 AND id=$2 AND lease_owner=$3 AND fence=$4 AND status='RUNNING' RETURNING id",[c.user_id,c.id,c.worker,c.fence,reason]);
+    if(row){await db.query("UPDATE steps SET status='FAILED',lease_owner=NULL,lease_until=NULL,version=version+1 WHERE user_id=$1 AND id=$2 AND fence=$3",[c.user_id,c.step_id,c.step_fence]);
+      const {rows:[current]}=await db.query<{status:string}>("SELECT status FROM tasks WHERE user_id=$1 AND id=$2",[c.user_id,c.id]);
+      await event(db,c.user_id,c.id,"RUNNING",current?.status??"BLOCKED",reason,c.step_id);}
+  });
+}
+/** A wake is only a hint. All payloads, approval, owner and budget come from SQL. */
+export async function executeMissionTool(rt:Runtime,user:string,wake:MissionToolWake,env:Record<string,string|undefined>=process.env){
+  const pool=rt.authPool;if(!pool||!missionToolsEnabled(env))return false;
+  const task=wake.taskId,c=await claim(pool,user,wake);if(!c)return false;
+  const p=prepared(c.input_ref),paramsHash=missionToolHash(p),tool={id:effectKind(p.spec),paramsHash};
+  const journal=netlifyIndependentJournal(),controls=new PostgresControls(pool,rt.config.budget),dispatch=new DurableDispatch(pool,journal,undefined,tool);
+  const lease={worker:c.worker,taskFence:c.fence,stepFence:c.step_fence};
+  let reservationId:string|undefined,authorized=false,stored=false;
+  try{
+    const quote=preflight(p,env);
+    const hold=await controls.reserve({userId:user,operationId:p.operationId,attemptNo:1,quote,pricingVersion,expectedEpoch:c.epoch,lease});
+    reservationId=hold.id;
+    const ref={userId:user,operationId:p.operationId,attemptNo:1,reservationId};
+    await journal.appendIntent({operationId:p.operationId,attemptNo:1,maxCostMicrousd:quote,recordedAt:Date.now(),metadata:{reservationId,pricingVersion}});
+    const authorize=async()=>{
+      if(!missionToolsEnabled(env))return false;
+      authorized=await dispatch.authorize(ref,lease,quote,pricingVersion,db=>live(db,c,p));return authorized;
+    };
+    let value:unknown,actualMicrousd=0;
+    if(p.spec.kind==="runner"){
+      const cfg=runnerConfig(env);if(!cfg)throw Error("RUNNER_DISABLED");
+      const deadline=Date.now()+90000;
+      // Persist the server-selected deadline before the provider call so a
+      // later read-only status check can reconstruct the exact signed job.
+      await pool.query("INSERT INTO audit_events(user_id,actor_type,event_type,resource_type,resource_id,safe_metadata,occurred_at) VALUES($1,'SYSTEM','MISSION_RUNNER_REQUEST','OPERATION',$2,$3::jsonb,clock_timestamp())",[user,p.operationId,JSON.stringify({deadline,paramsHash})]);
+      const result=await executeHostedRunner({...p.spec.request,kind:"runner",owner:user,operation:p.operationId,deadline},cfg,AbortSignal.timeout(95000),authorize);
+      value=result.value;actualMicrousd=result.actualMicrousd;
+    }else{
+      if(!await authorize())throw Error("MISSION_TOOL_DENIED");
+      if(p.spec.kind==="artifact"){
+        const entry=await produce(pool,user,submission.parse({id:p.operationId,taskRef:task,name:p.spec.name,kind:p.spec.format,source:"generate",value:p.value}));
+        const verified=await readPrivate(pool,user,entry.id);
+        if(!verified||verified.entry.sha256!==entry.sha256||verified.entry.taskRef!==task)throw Error("ARTIFACT_PROOF");
+        value=entry;
+      }else{
+        const {sessionSecret,appOrigin,ownerGoogleSub,oauthEncryptionKeys}=rt.config;
+        if(!sessionSecret||!ownerGoogleSub||!p.approval)throw Error("WORKSPACE_CONFIG");
+        const service=services.parse(p.spec.input.action.split(".")[0]),cfg=settings(service,appOrigin,oauthEncryptionKeys);
+        if(!cfg)throw Error("WORKSPACE_CONFIG");
+        const writeScope={userId:user,sessionId:p.approval.sessionId,secret:sessionSecret};
+        const consent=prepareWorkspaceWrite(writeScope,p.spec.input,Date.now(),p.operationId);
+        const oauth=grant(pool,user,ownerGoogleSub,p.approval.sessionId,sessionSecret,cfg);
+        const result=await executeWorkspaceWrite(pool,writeScope,consent,()=>oauth.access(),()=>live(pool,c,p));
+        if(result?.state!=="CONFIRMED"||!result.receipt)throw Error("WORKSPACE_RECEIPT_UNCONFIRMED");
+        value={operationId:consent.operationId,...result.receipt};
+      }
+    }
+    const receipt=missionToolReceipt.parse({operationId:p.operationId,kind:p.spec.kind,paramsHash,actualMicrousd,value});
+    const record=staged.parse({receipt,reservationId});
+    const manifest=JSON.stringify(record);
+    if(Buffer.byteLength(manifest,"utf8")>16000)throw Error("MISSION_RECEIPT_LIMIT");
+    await pool.query("INSERT INTO checkpoints(user_id,task_id,step_id,plan_version_id,fence,checkpoint_no,manifest_ref) VALUES($1,$2,$3,$4,$5,1,$6)",[user,task,c.step_id,c.plan_id,c.step_fence,manifest]);stored=true;
+    await journal.appendReceipt({operationId:p.operationId,attemptNo:1,state:"CONFIRMED",recordedAt:Date.now(),metadata:{reservationId,pricingVersion,actualMicrousd,accuracy:p.spec.kind==="runner"?"REPORTED":"VERIFIED",resultHash:hash(JSON.stringify(receipt))}});
+    await dispatch.settle(ref);
+    return project(pool,user,task,c.step_id,record);
+  }catch{
+    // If a checkpoint may have committed, recovery checks SQL and the journal.
+    // A provider call is never repeated on a lost response.
+    if(stored)return false;
+    if(reservationId){
+      const ref={userId:user,operationId:p.operationId,attemptNo:1,reservationId};
+      if(authorized){await dispatch.markUncertain(ref).catch(()=>undefined);return false;}
+      try{await controls.releaseBeforeDispatch(user,reservationId);}catch{return false;}
+    }else{
+      const {rows}=await pool.query("SELECT id FROM budget_reservations WHERE user_id=$1 AND operation_id=$2",[user,p.operationId]);
+      if(rows.length)return false;
+    }
+    await block(pool,c,"MISSION_TOOL_REVIEW_REQUIRED");return false;
+  }
+}
+/** Recover only confirmed receipts, otherwise keep ambiguous effects fenced. */
+export async function recoverMissionTool(rt:Runtime,user:string,task:string){
+  const pool=rt.authPool;if(!pool)return false;
+  const {rows:[row]}=await pool.query<{step_id:string;input_ref:string;plan_id:string;operation_id:string;status:string;reservation_id:string|null;manifest_ref:string|null;task_fence:number;step_fence:number;worker:string|null;epoch:number}>(`
+    SELECT s.id AS step_id,s.input_ref,s.plan_version_id AS plan_id,o.id AS operation_id,o.status,r.id AS reservation_id,cp.manifest_ref,t.fence AS task_fence,s.fence AS step_fence,t.lease_owner AS worker,c.control_epoch AS epoch
+    FROM tasks t JOIN system_controls c ON c.user_id=t.user_id JOIN steps s ON s.user_id=t.user_id AND s.task_id=t.id AND s.kind='TOOL' AND s.status IN ('RUNNING','RECONCILING')
+    JOIN operations o ON o.user_id=t.user_id AND o.task_id=t.id AND o.step_id=s.id
+    LEFT JOIN budget_reservations r ON r.user_id=o.user_id AND r.operation_id=o.id AND r.attempt_no=1
+    LEFT JOIN checkpoints cp ON cp.user_id=s.user_id AND cp.step_id=s.id AND cp.checkpoint_no=1
+    WHERE t.user_id=$1 AND t.id=$2 AND t.authorized_scope=$3::jsonb AND (t.status='RECONCILING' OR (t.status='RUNNING' AND t.lease_owner LIKE 'aion-mission-tool-%' AND t.lease_until<=clock_timestamp()))
+    LIMIT 1
+  `,[user,task,scope]);
+  if(!row)return false;
+  const p=prepared(row.input_ref),paramsHash=missionToolHash(p),journal=netlifyIndependentJournal(),dispatch=new DurableDispatch(pool,journal,undefined,{id:effectKind(p.spec),paramsHash});
+  let manifest=row.manifest_ref;
+  // A provider receipt or final artifact can exist even if the outer
+  // checkpoint response was lost. Rebuild only from exact immutable evidence.
+  if(!manifest&&row.reservation_id&&["DISPATCHING","UNCERTAIN"].includes(row.status)){
+    let value:unknown,actualMicrousd=0;
+    if(p.spec.kind==="workspace_write"){
+      const {rows:[bound]}=await pool.query("SELECT request_id FROM api_idempotency WHERE user_id=$1 AND route_key='POST /api/v1/integrations/write' AND request_id=$2 AND payload_hash=$3 AND status='CONFIRMED'",[user,p.operationId,hash(JSON.stringify(p.spec.input))]);
+      if(bound){
+        const found=await writeStatus(pool,user,p.operationId);
+        if(found?.state==="CONFIRMED"&&found.receipt)value={operationId:p.operationId,...found.receipt};
+      }
+    }else if(p.spec.kind==="artifact"){
+      const input=submission.parse({id:p.operationId,taskRef:task,name:p.spec.name,kind:p.spec.format,source:"generate",value:p.value});
+      const {rows:[bound]}=await pool.query("SELECT id FROM artifacts WHERE user_id=$1 AND id=$2 AND task_id=$3 AND kind=$4 AND status='READY'",[user,p.operationId,task,"F07:"+p.spec.format+":"+hash(JSON.stringify(input))]);
+      if(bound){
+        const found=await readPrivate(pool,user,p.operationId);if(found?.entry.taskRef===task)value=found.entry;
+      }
+    }else if(p.spec.kind==="runner"){
+      const cfg=runnerConfig(process.env);
+      const {rows:[recorded]}=await pool.query<{safe_metadata:{deadline:number;paramsHash:string}}>("SELECT safe_metadata FROM audit_events WHERE user_id=$1 AND resource_id=$2 AND event_type='MISSION_RUNNER_REQUEST'",[user,p.operationId]);
+      if(cfg&&recorded?.safe_metadata.paramsHash===paramsHash){
+        const result=await recoverHostedRunner({...p.spec.request,kind:"runner",owner:user,operation:p.operationId,deadline:recorded.safe_metadata.deadline},cfg).catch(()=>null);
+        if(result){value=result.value;actualMicrousd=result.actualMicrousd;}
+      }
+    }
+    if(value!==undefined){
+      const record=staged.parse({reservationId:row.reservation_id,receipt:{operationId:p.operationId,kind:p.spec.kind,paramsHash,actualMicrousd,value}});
+      manifest=JSON.stringify(record);
+      await pool.query("INSERT INTO checkpoints(user_id,task_id,step_id,plan_version_id,fence,checkpoint_no,manifest_ref) VALUES($1,$2,$3,$4,$5,1,$6) ON CONFLICT(step_id,checkpoint_no) DO NOTHING",[user,task,row.step_id,row.plan_id,row.step_fence,manifest]);
+      const {rows:[saved]}=await pool.query<{manifest_ref:string}>("SELECT manifest_ref FROM checkpoints WHERE user_id=$1 AND task_id=$2 AND step_id=$3 AND checkpoint_no=1",[user,task,row.step_id]);
+      if(!saved||saved.manifest_ref!==manifest)throw Error("MISSION_TOOL_RECOVERY_CONFLICT");
+    }
+  }
+  if(manifest&&row.reservation_id){
+    const record=staged.parse(JSON.parse(manifest)),receipt=record.receipt;
+    if(record.reservationId!==row.reservation_id||receipt.paramsHash!==paramsHash||receipt.operationId!==p.operationId)throw Error("MISSION_TOOL_RECOVERY_SCOPE");
+    const metadata={reservationId:record.reservationId,pricingVersion,actualMicrousd:receipt.actualMicrousd,accuracy:(p.spec.kind==="runner"?"REPORTED":"VERIFIED") as "REPORTED"|"VERIFIED",resultHash:hash(JSON.stringify(receipt))};
+    const prior=await journal.getReceipt(p.operationId,1);
+    if(prior?.state==="UNCERTAIN")await journal.appendLateReceipt({operationId:p.operationId,attemptNo:1,recordedAt:Date.now(),...metadata});
+    else await journal.appendReceipt({operationId:p.operationId,attemptNo:1,state:"CONFIRMED",recordedAt:Date.now(),metadata});
+    await dispatch.settle({userId:user,operationId:p.operationId,attemptNo:1,reservationId:record.reservationId});
+    return project(pool,user,task,row.step_id,record);
+  }
+  if(row.reservation_id&&["DISPATCHING","UNCERTAIN"].includes(row.status)){
+    if(row.status==="DISPATCHING")await dispatch.markUncertain({userId:user,operationId:p.operationId,attemptNo:1,reservationId:row.reservation_id});
+    return false;
+  }
+  if(row.worker&&["PREPARED","NOT_EXECUTED"].includes(row.status)){
+    if(row.reservation_id)await new PostgresControls(pool,rt.config.budget).releaseBeforeDispatch(user,row.reservation_id);
+    await block(pool,{id:task,user_id:user,step_id:row.step_id,plan_id:row.plan_id,input_ref:row.input_ref,fence:row.task_fence,step_fence:row.step_fence,worker:row.worker,epoch:row.epoch},"MISSION_TOOL_INTERRUPTED");return true;
+  }
+  return false;
+}
+export async function verifiedMissionToolText(db:AuthClient,user:string,task:string,raw:string){
+  const receipt=missionToolReceipt.parse(JSON.parse(raw));
+  const {rows:[row]}=await db.query<{manifest_ref:string}>(`
+    SELECT cp.manifest_ref FROM operations o JOIN budget_reservations r ON r.user_id=o.user_id AND r.operation_id=o.id AND r.status='SETTLED'
+    JOIN checkpoints cp ON cp.user_id=o.user_id AND cp.step_id=o.step_id AND cp.task_id=o.task_id
+    WHERE o.user_id=$1 AND o.task_id=$2 AND o.id=$3 AND o.params_hash=$4 AND o.status='CONFIRMED'
+  `,[user,task,receipt.operationId,receipt.paramsHash]);
+  if(!row||JSON.stringify(staged.parse(JSON.parse(row.manifest_ref)).receipt)!==JSON.stringify(receipt))throw Error("MISSION_TOOL_RECEIPT_INTEGRITY");
+  return JSON.stringify(receipt);
+}

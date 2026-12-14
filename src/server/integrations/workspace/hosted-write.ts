@@ -19,8 +19,8 @@ export type WriteReceipt={state:"CONFIRMED";fileId:string;providerRef:string;res
 const route="POST /api/v1/integrations/write";
 const digest=(s:string)=>createHash("sha256").update(s,"utf8").digest("hex");
 const fingerprint=(input:WorkspaceWriteInput)=>digest(JSON.stringify(input));
-export function prepareWorkspaceWrite(scope:WriteScope,input:WorkspaceWriteInput,now=Date.now()){
-  const operationId=randomUUID(),expires=now+120000;
+export function prepareWorkspaceWrite(scope:WriteScope,input:WorkspaceWriteInput,now=Date.now(),operationId=randomUUID()){
+  const expires=now+120000;
   const signature=sign(scope,operationId,expires,input);
   return {operationId,expires,signature,input};
 }
@@ -78,7 +78,7 @@ const fileType={folder:"application/vnd.google-apps.folder",docs:"application/vn
 function receipt(fileId:string,providerRef:string,body:unknown):WriteReceipt{
   return {state:"CONFIRMED",fileId,providerRef,responseHash:digest(JSON.stringify(body))};
 }
-export async function executeWorkspaceWrite(pool:AuthPool,scope:WriteScope,approval:{operationId:string;expires:number;signature:string;input:WorkspaceWriteInput},access:()=>Promise<string>){
+export async function executeWorkspaceWrite(pool:AuthPool,scope:WriteScope,approval:{operationId:string;expires:number;signature:string;input:WorkspaceWriteInput},access:()=>Promise<string>,beforeEffect?:()=>Promise<boolean>){
   if(!verifyWorkspaceWrite(scope,approval))throw new IntegrationReadError("DENIED");
   const {operationId,input}=approval;
   const known=await writeStatus(pool,scope.userId,operationId);
@@ -109,6 +109,7 @@ export async function executeWorkspaceWrite(pool:AuthPool,scope:WriteScope,appro
       const info={name:input.name,mimeType:"text/plain",parents:[target],appProperties:{aionOperation:operationId}};
       const body="--"+boundary+"\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n"+JSON.stringify(info)+
         "\r\n--"+boundary+"\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n"+input.text+"\r\n--"+boundary+"--\r\n";
+      if(beforeEffect&&!await beforeEffect())throw new IntegrationReadError("DENIED");
       dispatched=true;
       const data=z.object({id,mimeType:z.literal("text/plain")}).parse(checked(await requestJson(buildUrl(drive,"upload/drive/v3/files",{uploadType:"multipart",fields:"id,mimeType"}),{
         method:"POST",headers:{...auth,"content-type":"multipart/related; boundary="+boundary},body})));
@@ -116,6 +117,7 @@ export async function executeWorkspaceWrite(pool:AuthPool,scope:WriteScope,appro
     }else if(input.action==="docs.appendText"){
       const current=z.object({documentId:id,revisionId:z.string().min(1).max(512)}).parse(await get(docs,"v1/documents/"+target,{fields:"documentId,revisionId"}));
       if(current.documentId!==target)throw new IntegrationReadError("DENIED");
+      if(beforeEffect&&!await beforeEffect())throw new IntegrationReadError("DENIED");
       dispatched=true;
       const data=z.object({documentId:id,replies:z.array(z.unknown()).length(1),writeControl:z.object({requiredRevisionId:z.string().optional()}).optional()})
         .parse(checked(await requestJson(buildUrl(docs,"v1/documents/"+target+":batchUpdate"),{method:"POST",
@@ -123,6 +125,7 @@ export async function executeWorkspaceWrite(pool:AuthPool,scope:WriteScope,appro
       if(data.documentId!==target)throw new IntegrationReadError("INVALID_RESPONSE");
       result=receipt(target,data.writeControl?.requiredRevisionId??target,data);
     }else{
+      if(beforeEffect&&!await beforeEffect())throw new IntegrationReadError("DENIED");
       dispatched=true;
       const data=z.object({spreadsheetId:id,updates:z.object({updatedRange:z.string().min(1).max(512),updatedRows:z.number().int().nonnegative(),updatedCells:z.number().int().nonnegative()})})
         .parse(checked(await requestJson(buildUrl(sheets,"v4/spreadsheets/"+target+"/values/"+encodeURIComponent(input.range)+":append",{valueInputOption:"RAW",insertDataOption:"INSERT_ROWS"}),{
