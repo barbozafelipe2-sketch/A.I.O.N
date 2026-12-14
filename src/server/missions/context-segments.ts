@@ -13,10 +13,7 @@
 
 /** Hard per-call prompt budget for one cognitive child, unchanged. */
 export const STEP_CONTEXT_BUDGET_BYTES = 20000;
-/** Payload budget for one digest pass. The digest prompt also carries the
- * mission objective (<=2000 chars), the criteria JSON and the digest
- * instruction, so the fragment payload keeps a conservative share of the
- * per-call budget and the assembled prompt stays inside it. */
+/** Maximum dependency payload for a digest pass, reduced by prompt overhead. */
 export const DIGEST_PASS_PAYLOAD_BYTES = 8000;
 /** A digest step is instructed to stay at or below this many bytes so a
  * reduce step can consume several digests inside one call. */
@@ -29,6 +26,11 @@ export const CHILD_OUTPUT_HARD_CAP_BYTES = 262144;
 
 export function utf8Bytes(text: string): number {
   return Buffer.byteLength(text, "utf8");
+}
+
+/** Space left for serialized dependencies after reserving the actual prompt prefix. */
+export function digestPayloadBudget(promptPrefix: string): number {
+  return Math.max(0, Math.min(DIGEST_PASS_PAYLOAD_BYTES, STEP_CONTEXT_BUDGET_BYTES - utf8Bytes(promptPrefix)));
 }
 
 /** Slice by UTF-8 byte offset/length without ever splitting a code point.

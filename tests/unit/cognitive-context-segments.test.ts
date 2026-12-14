@@ -8,6 +8,7 @@ import {
   fragmentLabel,
   planContextSegments,
   digestInstruction,
+  digestPayloadBudget,
   compactKeyList,
   type SegmentPass,
 } from "../../src/server/missions/context-segments.js";
@@ -137,5 +138,24 @@ describe("digest helpers", () => {
     const compact = compactKeyList(keys);
     expect(compact.split(",")).toHaveLength(300);
     expect(utf8Bytes(compact)).toBeLessThan(utf8Bytes(JSON.stringify(keys)));
+  });
+});
+
+
+describe("digest prompt overhead", () => {
+  it("subtracts the actual multibyte prefix before packing serialized fragments", () => {
+    const prefix = "á🪽".repeat(3000);
+    const source = ('"\\\n🪽').repeat(1600);
+    const sources = new Map([["work_a", source]]);
+    const budget = digestPayloadBudget(prefix);
+    expect(budget).toBe(2000);
+    const passes = planContextSegments([{key:"work_a", text:source}], budget);
+    expect(passes.length).toBeGreaterThan(1);
+    for(const pass of passes) expect(utf8Bytes(prefix)+payloadOf(pass,sources)).toBeLessThanOrEqual(STEP_CONTEXT_BUDGET_BYTES);
+    expect(reassemble(passes,"work_a",source)).toBe(source);
+  });
+  it("reports no available payload when fixed overhead exhausts the call", () => {
+    expect(digestPayloadBudget("x".repeat(STEP_CONTEXT_BUDGET_BYTES))).toBe(0);
+    expect(() => planContextSegments([{key:"work_a",text:"a"}], 0)).toThrow("CONTEXT_SEGMENT_BUDGET");
   });
 });
