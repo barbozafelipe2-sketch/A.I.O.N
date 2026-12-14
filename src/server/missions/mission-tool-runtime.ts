@@ -155,16 +155,34 @@ function preflight(p:PreparedTool,env:Record<string,string|undefined>){
   }
   throw Error(netlifyRunnerUnavailable);
 }
+async function stageLiveReceipt(pool:AuthPool,c:Row,p:PreparedTool,manifest:string){
+  return tx(pool,async db=>{
+    await db.query("SELECT user_id FROM system_controls WHERE user_id=$1 FOR UPDATE",[c.user_id]);
+    const {rows:[current]}=await db.query(`SELECT o.id FROM tasks t
+      JOIN plan_versions pv ON pv.user_id=t.user_id AND pv.task_id=t.id AND pv.version_no=t.active_plan_version
+      JOIN steps s ON s.user_id=t.user_id AND s.task_id=t.id AND s.plan_version_id=pv.id
+      JOIN operations o ON o.user_id=t.user_id AND o.task_id=t.id AND o.step_id=s.id
+      WHERE t.user_id=$1 AND t.id=$2 AND s.id=$3 AND pv.id=$4 AND t.authorized_scope=$5::jsonb
+        AND t.status='RUNNING' AND s.status='RUNNING' AND o.status='DISPATCHING' AND o.id=$6 AND o.params_hash=$7
+        AND t.lease_owner=$8 AND s.lease_owner=$8 AND t.fence=$9 AND s.fence=$10
+        AND t.lease_until>clock_timestamp() AND s.lease_until>clock_timestamp()
+      FOR UPDATE OF t,s,o`,[c.user_id,c.id,c.step_id,c.plan_id,scope,p.operationId,missionToolHash(p),c.worker,c.fence,c.step_fence]);
+    if(!current)return false;
+    await db.query("INSERT INTO checkpoints(user_id,task_id,step_id,plan_version_id,fence,checkpoint_no,manifest_ref) VALUES($1,$2,$3,$4,$5,1,$6)",[c.user_id,c.id,c.step_id,c.plan_id,c.step_fence,manifest]);
+    return true;
+  });
+}
 async function project(pool:AuthPool,user:string,task:string,step:string,record:Stored){
   return tx(pool,async db=>{
-    const {rows:[h]}=await db.query<{status:string;cancel_requested_at:Date|null}>("SELECT status,cancel_requested_at FROM tasks WHERE user_id=$1 AND id=$2 FOR UPDATE",[user,task]);
-    const {rows:[s]}=await db.query<{status:string;output_ref:string|null}>("SELECT status,output_ref FROM steps WHERE user_id=$1 AND task_id=$2 AND id=$3 FOR UPDATE",[user,task,step]);
+    await db.query("SELECT user_id FROM system_controls WHERE user_id=$1 FOR UPDATE",[user]);
+    const {rows:[h]}=await db.query<{status:string;cancel_requested_at:Date|null;pause_requested_at:Date|null}>("SELECT status,cancel_requested_at,pause_requested_at FROM tasks WHERE user_id=$1 AND id=$2 FOR UPDATE",[user,task]);
+    const {rows:[s]}=await db.query<{status:string;output_ref:string|null}>("SELECT s.status,s.output_ref FROM steps s JOIN tasks t ON t.id=s.task_id AND t.user_id=s.user_id JOIN plan_versions p ON p.id=s.plan_version_id AND p.user_id=s.user_id AND p.task_id=s.task_id AND p.version_no=t.active_plan_version WHERE s.user_id=$1 AND s.task_id=$2 AND s.id=$3 FOR UPDATE OF s",[user,task,step]);
     const {rows:[proof]}=await db.query("SELECT o.id FROM operations o JOIN budget_reservations r ON r.user_id=o.user_id AND r.operation_id=o.id AND r.status='SETTLED' WHERE o.user_id=$1 AND o.task_id=$2 AND o.step_id=$3 AND o.id=$4 AND o.params_hash=$5 AND o.status='CONFIRMED' AND r.id=$6",[user,task,step,record.receipt.operationId,record.receipt.paramsHash,record.reservationId]);
     if(!h||!s||!proof)throw Error("MISSION_TOOL_PROOF");
     const output=JSON.stringify(record.receipt);
     if(s.status==="DONE"){if(s.output_ref!==output)throw Error("MISSION_TOOL_PROJECTION_CONFLICT");return true;}
     if(!["RUNNING","RECONCILING"].includes(s.status)||!["RUNNING","RECONCILING"].includes(h.status))throw Error("MISSION_TOOL_STEP_CHANGED");
-    const next=h.cancel_requested_at?"CANCELLED":"QUEUED";
+    const next=h.cancel_requested_at?"CANCELLED":h.pause_requested_at?"PAUSED":"QUEUED";
     await db.query("UPDATE steps SET status='DONE',output_ref=$3,lease_owner=NULL,lease_until=NULL,version=version+1 WHERE user_id=$1 AND id=$2",[user,step,output]);
     await db.query("UPDATE tasks SET status=$3,reason_code='MISSION_TOOL_CONFIRMED',lease_owner=NULL,lease_until=NULL,version=version+1,last_served_at=clock_timestamp() WHERE user_id=$1 AND id=$2",[user,task,next]);
     await event(db,user,task,h.status,next,"MISSION_TOOL_CONFIRMED",record.receipt.operationId);return true;
@@ -304,7 +322,8 @@ export async function executeMissionTool(rt:Runtime,user:string,wake:MissionTool
     const record=staged.parse({receipt,reservationId});
     const manifest=JSON.stringify(record);
     if(Buffer.byteLength(manifest,"utf8")>16000)throw Error("MISSION_RECEIPT_LIMIT");
-    await pool.query("INSERT INTO checkpoints(user_id,task_id,step_id,plan_version_id,fence,checkpoint_no,manifest_ref) VALUES($1,$2,$3,$4,$5,1,$6)",[user,task,c.step_id,c.plan_id,c.step_fence,manifest]);stored=true;
+    stored=await stageLiveReceipt(pool,c,p,manifest);
+    if(!stored)throw Error("MISSION_TOOL_FENCE_LOST");
     await journal.appendReceipt({operationId:p.operationId,attemptNo:1,state:"CONFIRMED",recordedAt:Date.now(),metadata:{reservationId,pricingVersion,actualMicrousd,accuracy:p.spec.kind==="runner"?"REPORTED":"VERIFIED",resultHash:hash(JSON.stringify(receipt))}});
     await dispatch.settle(ref);
     return project(pool,user,task,c.step_id,record);
@@ -328,7 +347,8 @@ export async function recoverMissionTool(rt:Runtime,user:string,task:string){
   const pool=rt.authPool;if(!pool)return false;
   const {rows:[row]}=await pool.query<{step_id:string;input_ref:string;plan_id:string;operation_id:string;status:string;reservation_id:string|null;manifest_ref:string|null;task_fence:number;step_fence:number;worker:string|null;epoch:number}>(`
     SELECT s.id AS step_id,s.input_ref,s.plan_version_id AS plan_id,o.id AS operation_id,o.status,r.id AS reservation_id,cp.manifest_ref,t.fence AS task_fence,s.fence AS step_fence,t.lease_owner AS worker,c.control_epoch AS epoch
-    FROM tasks t JOIN system_controls c ON c.user_id=t.user_id JOIN steps s ON s.user_id=t.user_id AND s.task_id=t.id AND s.kind='TOOL' AND s.status IN ('RUNNING','RECONCILING')
+    FROM tasks t JOIN system_controls c ON c.user_id=t.user_id JOIN plan_versions pv ON pv.user_id=t.user_id AND pv.task_id=t.id AND pv.version_no=t.active_plan_version
+    JOIN steps s ON s.user_id=t.user_id AND s.task_id=t.id AND s.plan_version_id=pv.id AND s.kind='TOOL' AND s.status IN ('RUNNING','RECONCILING')
     JOIN operations o ON o.user_id=t.user_id AND o.task_id=t.id AND o.step_id=s.id
     LEFT JOIN budget_reservations r ON r.user_id=o.user_id AND r.operation_id=o.id AND r.attempt_no=1
     LEFT JOIN checkpoints cp ON cp.user_id=s.user_id AND cp.step_id=s.id AND cp.checkpoint_no=1
@@ -355,9 +375,23 @@ export async function recoverMissionTool(rt:Runtime,user:string,task:string){
     if(value!==undefined){
       const record=staged.parse({reservationId:row.reservation_id,receipt:{operationId:p.operationId,kind:p.spec.kind,paramsHash,actualMicrousd,value,proofKind}});
       manifest=JSON.stringify(record);
-      await pool.query("INSERT INTO checkpoints(user_id,task_id,step_id,plan_version_id,fence,checkpoint_no,manifest_ref) VALUES($1,$2,$3,$4,$5,1,$6) ON CONFLICT(step_id,checkpoint_no) DO NOTHING",[user,task,row.step_id,row.plan_id,row.step_fence,manifest]);
-      const {rows:[saved]}=await pool.query<{manifest_ref:string}>("SELECT manifest_ref FROM checkpoints WHERE user_id=$1 AND task_id=$2 AND step_id=$3 AND checkpoint_no=1",[user,task,row.step_id]);
-      if(!saved||saved.manifest_ref!==manifest)throw Error("MISSION_TOOL_RECOVERY_CONFLICT");
+      const valid=await tx(pool,async db=>{
+        await db.query("SELECT user_id FROM system_controls WHERE user_id=$1 FOR UPDATE",[user]);
+        const {rows:[current]}=await db.query(`SELECT s.fence FROM tasks t
+          JOIN plan_versions pv ON pv.user_id=t.user_id AND pv.task_id=t.id AND pv.version_no=t.active_plan_version
+          JOIN steps s ON s.user_id=t.user_id AND s.task_id=t.id AND s.plan_version_id=pv.id
+          JOIN operations o ON o.user_id=t.user_id AND o.task_id=t.id AND o.step_id=s.id
+          WHERE t.user_id=$1 AND t.id=$2 AND t.authorized_scope=$3::jsonb AND s.id=$4 AND pv.id=$5 AND o.id=$6 AND o.params_hash=$7
+            AND o.status IN ('DISPATCHING','UNCERTAIN') AND s.status IN ('RUNNING','RECONCILING') AND s.fence=$8
+            AND (t.status='RECONCILING' OR (t.status='RUNNING' AND t.lease_owner LIKE 'aion-mission-tool-%' AND t.lease_until<=clock_timestamp()))
+          FOR UPDATE OF t,s,o`,[user,task,scope,row.step_id,row.plan_id,p.operationId,paramsHash,row.step_fence]);
+        if(!current)return false;
+        await db.query("INSERT INTO checkpoints(user_id,task_id,step_id,plan_version_id,fence,checkpoint_no,manifest_ref) VALUES($1,$2,$3,$4,$5,1,$6) ON CONFLICT(step_id,checkpoint_no) DO NOTHING",[user,task,row.step_id,row.plan_id,row.step_fence,manifest]);
+        const {rows:[saved]}=await db.query<{manifest_ref:string}>("SELECT manifest_ref FROM checkpoints WHERE user_id=$1 AND task_id=$2 AND step_id=$3 AND checkpoint_no=1",[user,task,row.step_id]);
+        if(!saved||saved.manifest_ref!==manifest)throw Error("MISSION_TOOL_RECOVERY_CONFLICT");
+        return true;
+      });
+      if(!valid)return false;
     }
   }
   if(manifest&&row.reservation_id){
