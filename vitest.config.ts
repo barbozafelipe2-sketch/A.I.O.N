@@ -11,6 +11,6 @@ export default defineConfig({
   },
   test: {
     environment: "node",
-    include: ["tests/**/*.test.ts", "tests/contracts/pwa-registration-timing.test.tsx"],
+    include: ["tests/**/*.test.ts", "tests/contracts/pwa-registration-timing.test.tsx", "tests/contracts/release-contract.test.mjs"],
   },
 });
