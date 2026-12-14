@@ -27,10 +27,12 @@ export async function prepareCodeReview(input:unknown,adapter:Runner|null,signal
     const execute=async()=>{
       const started=await adapter.start(req,stop);
       const jobId=z.string().min(1).parse(started.jobId);
-      // Without jobId the caller must RECONCILE — never a second create.
+      // Accepted job without verified PR: do not return a receiptHash. Throw so
+      // runBound reconciles CAPABILITY_RECONCILE_PENDING (null receipt), never
+      // CAPABILITY_RECONCILED for a pending-only outcome. jobId is on the error
+      // for the caller to persist; never invent a second create.
       if(started.pullRequest===undefined){
-        return { value:{ jobId, pr:null as number|null, pending:true as const },
-          receiptHash:digest(JSON.stringify({ jobId, pending:true })) };
+        throw Object.assign(Error("RUNNER_JOB_PENDING"),{jobId});
       }
       const pr=z.number().int().positive().safe().parse(started.pullRequest);
       stop.throwIfAborted();
