@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { capabilityAuthorizationId, createPostgresCapabilityGate } from "../../src/server/artifacts/capability-gate";
 import type { AuthPool } from "../../src/server/auth/identity";
 
@@ -56,12 +56,22 @@ describe("postgres capability gate (Fase 07)", () => {
   });
 
   it("denies malformed bindings and expired or over-long deadlines", async () => {
-    const { pool } = fakePool();
+    const { pool, events } = fakePool();
     const gate = createPostgresCapabilityGate(pool);
-    await expect(gate.authorizeOnce({ ...binding(), paramsHash: "nope" })).resolves.toBe(false);
-    await expect(gate.authorizeOnce({ ...binding(), deadline: Date.now() - 1 })).resolves.toBe(false);
-    await expect(gate.authorizeOnce({ ...binding(), deadline: Date.now() + 3_600_001 })).resolves.toBe(false);
-    await expect(gate.authorizeOnce({ ...binding(), ceiling: -1 })).resolves.toBe(false);
+    const now = Date.UTC(2026, 0, 1);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    try {
+      await expect(gate.authorizeOnce({ ...binding(), paramsHash: "nope" })).resolves.toBe(false);
+      await expect(gate.authorizeOnce({ ...binding(), deadline: now - 1 })).resolves.toBe(false);
+      await expect(gate.authorizeOnce({ ...binding(), deadline: now })).resolves.toBe(false);
+      await expect(gate.authorizeOnce({ ...binding(), deadline: now + 3_600_001 })).resolves.toBe(false);
+      await expect(gate.authorizeOnce({ ...binding(), ceiling: -1 })).resolves.toBe(false);
+      expect(events.size).toBe(0);
+      await expect(gate.authorizeOnce({ ...binding(), deadline: now + 3_600_000 })).resolves.toBe(true);
+      expect(events.size).toBe(1);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it("records reconciliation with the owner and receipt, and pending when the receipt is null", async () => {
