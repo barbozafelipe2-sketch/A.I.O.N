@@ -2,7 +2,7 @@ import type { Config } from "@netlify/functions";
 import { safeHandler } from "../../src/server/http/handler.js";
 import { paidControlsPending } from "../../src/server/http/runtime.js";
 import {PostgresControls} from "../../src/server/budget/postgres-controls.js";
-import {composePlatformExecutor} from "../../src/server/queue/platform-executor.js";
+import {composePlatformExecutor,hostedChatEnabled} from "../../src/server/queue/platform-executor.js";
 import { z } from "zod";
 import {
   hasRecentReauth,
@@ -63,7 +63,7 @@ export default safeHandler("/api/v1/control/dispatch", async (req: Request): Pro
   if(rt.authPool){
     // Explicit environment approval is additional to the owner's reauth and
     // request; config flags alone never flip the durable control.
-    const permitted=parsed.data.enabled && process.env.AION_PAID_DISPATCH_HOMOLOGATED==="1" &&
+    const permitted=parsed.data.enabled && (process.env.AION_PAID_DISPATCH_HOMOLOGATED==="1"||hostedChatEnabled()) &&
       Boolean(await composePlatformExecutor(rt,principal.userId));
     if(parsed.data.enabled&&!permitted)return fail(503,"DISPATCH_ACTIVATION_BLOCKED","paid dispatch not homologated",false,requestId);
     try{

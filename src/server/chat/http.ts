@@ -1,5 +1,6 @@
 import {projectChatEnabled} from "./project-execution.js";
 import {publicChatTaskReason} from "./public-task-reason.js";
+import {lookupOwner} from "../auth/identity.js";
 import { createHmac } from "node:crypto";
 import { verifyCsrfToken,hasRecentReauth,REAUTH_WINDOW_MS } from "../auth/session.js";
 import {externalChatReadsEnabled} from "../queue/approved-external-read.js";
@@ -12,7 +13,7 @@ import { readConversationEvents } from "./events.js";
 import { readChatSegments } from "./segments.js";
 import { uploadService } from "../storage/upload-http.js";
 import {publishHostedQueue} from "../queue/hosted-queue.js";
-import {paidExecutionEnabled,platformExecutorConfigIssue} from "../queue/platform-executor.js";
+import {paidExecutionEnabled,ownerChatPilotEnabled,platformExecutorConfigIssue} from "../queue/platform-executor.js";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function numberParam(params: URLSearchParams, key: string, fallback: number, min: number, max: number) {
@@ -38,12 +39,14 @@ export async function chatHttp(req: Request, waitUntil?: (work:Promise<unknown>)
   const projectId=projectRaw?.toLowerCase()??null;
   if(projectId&&(process.env.AION_PROJECTS_ENABLED!=="1"||!(await pool.query("SELECT id FROM projects WHERE user_id=$1 AND id=$2 AND status='ACTIVE'",[userId,projectId])).rows.length))
     return fail(404,"NOT_FOUND","project unavailable",false,requestId);
+  const pilot=ownerChatPilotEnabled()&&!paidExecutionEnabled();
   const readAdmission=async()=>{
     if(projectId&&!projectChatEnabled())return {state:"PROJECT_CHAT_NOT_ENABLED" as const};
     if(rt.config.appEnv!=="production")return {state:"CHAT_RUNTIME_PENDING" as const,issue:"ENVIRONMENT" as const};
     const issue=platformExecutorConfigIssue(rt.config.modelBrainId);
     if(issue)return {state:"CHAT_RUNTIME_PENDING" as const,issue};
-    if(!paidExecutionEnabled())return {state:"CHAT_NOT_HOMOLOGATED" as const};
+    if(!paidExecutionEnabled()&&(!pilot||projectId||!await lookupOwner(pool,userId,rt.config.ownerGoogleSub??"")))
+      return {state:"CHAT_NOT_HOMOLOGATED" as const};
     try{
       const {rows:[control]}=await pool.query<{dispatch_enabled:boolean}>(
         "SELECT dispatch_enabled FROM system_controls WHERE user_id=$1",[userId]);
@@ -59,8 +62,8 @@ export async function chatHttp(req: Request, waitUntil?: (work:Promise<unknown>)
     // Refuse rather than accepting a message the configured worker cannot send.
     const {state:admission}=await readAdmission();
     if(admission!=="READY")return fail(503,admission,"chat execution is not enabled",true,requestId);
-    const externalReadSession=externalChatReadsEnabled()&&!projectId&&!revision&&req.headers.get('origin')===rt.config.appOrigin&&hasRecentReauth(session,Date.now())&&session.reauthenticatedAt!==null?{id:session.id,expiresAt:session.reauthenticatedAt+REAUTH_WINDOW_MS}:undefined;
-    const deps={pool,externalReadSession,allowProjectChat:projectChatEnabled(),...(revision||projectId?{expectedProjectId:projectId}:{}),allowStoredText:process.env.AION_STORED_TEXT_ENABLED==="1"&&Boolean(uploadService(rt)),authenticate:async()=>({userId,csrfValid:true})};
+    const externalReadSession=!pilot&&externalChatReadsEnabled()&&!projectId&&!revision&&req.headers.get('origin')===rt.config.appOrigin&&hasRecentReauth(session,Date.now())&&session.reauthenticatedAt!==null?{id:session.id,expiresAt:session.reauthenticatedAt+REAUTH_WINDOW_MS}:undefined;
+    const deps={pool,externalReadSession,allowProjectChat:projectChatEnabled(),...(revision||projectId?{expectedProjectId:projectId}:{}),allowStoredText:!pilot&&process.env.AION_STORED_TEXT_ENABLED==="1"&&Boolean(uploadService(rt)),authenticate:async()=>({userId,csrfValid:true})};
     const response=revision?await makeChatRevision(deps)(req,revision[1]!,revision[2]==="revisions"?"EDIT":"REGENERATE"):await makeChatAdmission(deps)(req);
     const data = await response.json() as {code?:string};
     if(response.status===202){
@@ -76,7 +79,7 @@ export async function chatHttp(req: Request, waitUntil?: (work:Promise<unknown>)
     const data = await response.json() as {code?:string};
     if (response.status!==200) return fail(response.status,data.code??"HISTORY_UNAVAILABLE","history unavailable",response.status>=500,requestId);
     const {state:admissionState,issue:admissionDiagnostic}=await readAdmission();
-    return ok({...data,admissionEnabled:admissionState==="READY",admissionState,...(admissionDiagnostic?{admissionDiagnostic}:{}),canActivateDispatch:!projectId&&admissionState==="DISPATCH_PAUSED"&&hasRecentReauth(session,Date.now()),storedTextEnabled:!projectId&&process.env.AION_STORED_TEXT_ENABLED==="1"&&Boolean(uploadService(rt))},requestId);
+    return ok({...data,admissionEnabled:admissionState==="READY",admissionState,...(admissionDiagnostic?{admissionDiagnostic}:{}),canActivateDispatch:!projectId&&admissionState==="DISPATCH_PAUSED"&&hasRecentReauth(session,Date.now()),storedTextEnabled:!pilot&&!projectId&&process.env.AION_STORED_TEXT_ENABLED==="1"&&Boolean(uploadService(rt))},requestId);
   }
   if (path === "/api/v1/chat/events") {
     const after=numberParam(url.searchParams,"after",0,0,2147483647);

@@ -3,7 +3,7 @@ import {executeMissionTool,recoverMissionTool,missionToolWake,missionToolsEnable
 import type {AuthPool} from "../auth/identity.js";
 import {GOOGLE_ISSUER} from "../auth/oidc.js";
 import {getRuntime,type Runtime} from "../http/runtime.js";
-import {composePlatformExecutor,platformExecutorEnabled,paidExecutionEnabled} from "./platform-executor.js";
+import {composePlatformExecutor,platformExecutorEnabled,paidExecutionEnabled,ownerChatPilotEnabled,hostedChatEnabled} from "./platform-executor.js";
 import {recoverExpiredChat} from "./outbox.js";
 import {resumePreEffect} from "./pre-effect-recovery.js";
 import {wakeSchema} from "./chat-executor.js";
@@ -35,7 +35,7 @@ async function resolve(rt:Runtime,env:Record<string,string|undefined>){
 /** Called after committed admission or from an explicit maintenance wake.
  * No idle polling, no provider call; a lost publication remains in SQL. */
 async function publishChatWake(rt:Runtime,ownerId:string,env:Record<string,string|undefined>,taskId?:string){
-  if(!paidExecutionEnabled(env))return "DISABLED";
+  if(!hostedChatEnabled(env))return "DISABLED";
   const services=await composePlatformExecutor(rt,ownerId,env);
   if(!services||!rt.authPool)return "DISABLED";
   const {rows:[state]}=await rt.authPool.query<{dispatch_enabled:boolean;busy:boolean}>(
@@ -53,7 +53,7 @@ async function publishToolWake(rt:Runtime,user:string,env:Record<string,string|u
   return sent.sendStatus==="succeeded"?"PUBLISHED" as const:"REDELIVERY_POSSIBLE" as const;
 }
 export async function publishHostedQueue(rt:Runtime,ownerId:string,env:Record<string,string|undefined>=process.env){
-  if(!sharedCoreDispatchEnabled(rt.config.appEnv,env))return publishChatWake(rt,ownerId,env);
+  if((ownerChatPilotEnabled(env)&&!paidExecutionEnabled(env))||!sharedCoreDispatchEnabled(rt.config.appEnv,env))return publishChatWake(rt,ownerId,env);
   const owner=await resolve(rt,env);
   if(!owner||owner.ownerId!==ownerId||!paidExecutionEnabled(env))return "DISABLED";
   const result=await dispatchCoreTurn({pool:owner.pool,ownerSub:rt.config.ownerGoogleSub!,env,
@@ -115,10 +115,11 @@ export async function recoverHostedChat(rt:Runtime,env:Record<string,string|unde
 /** No event-supplied owner or prompt is trusted. SDK performs transport
  * authentication; the executor checks the version and ownership in SQL. */
 export async function handleHostedEvent(name:string,data:unknown,env:Record<string,string|undefined>=process.env){
-  if(!platformExecutorEnabled(env))return "DISABLED";
+  if(!platformExecutorEnabled(env)&&!ownerChatPilotEnabled(env))return "DISABLED";
   const isWake=name==="aion.chat.wake.v1",isSweep=name==="aion.chat.recover.v1";
   const isTool=name==="aion.mission.tool.v1";
   if(!isWake&&!isSweep&&!isTool)return "INVALID_EVENT";
+  if(isTool&&!paidExecutionEnabled(env))return "DISABLED";
   const wake=wakeSchema.safeParse(data);
   if(isWake&&(!wake.success||wake.data.environment!=="production"))return "INVALID_EVENT";
   if(isSweep&&data!==null&&data!==undefined&&(typeof data!=="object"||Object.keys(data).length!==0))return "INVALID_EVENT";
