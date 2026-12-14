@@ -1,0 +1,29 @@
+# Phase 04 T11 — local condition admission proof
+
+`claimLocalCondition` is an internal database entry point only. It is not mounted on an
+HTTP route or scheduled function. The existing VIGIA worker does not execute CONDITION
+rows. No condition writer, activation UI, scheduler loop, paid request, or external
+event source is enabled by this slice.
+
+The deliberately narrow condition is a rising `GTE` threshold of one source routine's
+verified, completed, scheduled count results. The source is in the same active owner
+scope and cannot be project-scoped or paid. Each counted occurrence joins its completed
+task and its persisted result audit receipt; a client cannot submit observations.
+The read is bounded at 100001 observations and over-limit evidence fails closed. The
+first sample establishes a baseline without firing. Missing, duplicate, and regressed
+evidence do not write. The counter is an observed count, not a wall-clock version;
+retention that reduces the count blocks further advancement until a permitted new
+revision or enough valid evidence reestablishes the previous floor.
+
+Only an enabled zero-budget routine with the exact approved immutable revision, bounded
+read-only intent, and open owner dispatch can evaluate. A routine row lock serializes
+repeat attempts. State is keyed by owner/routine/revision. The state write, condition
+occurrence, task, task event, and normal routine outbox are atomic. The occurrence key
+includes the revision and transition; the task does not prove execution. No sample
+values or source routine identifiers are emitted in the outbox projection.
+
+The integration test uses synthetic owners and disposable PostgreSQL. It checks refusal
+of another owner, no update for an incomplete result, rollback on forced outbox failure,
+single admission across ten competing invocations, and no replay after evidence regresses.
+Remaining T11 gates include an approved owner-facing authoring and activation flow, scheduler
+integration, bounded recovery/retention semantics, and the hosted end-to-end test.

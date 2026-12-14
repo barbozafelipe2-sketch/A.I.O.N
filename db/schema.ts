@@ -1216,3 +1216,24 @@ export const pushSubscriptions = pgTable(
   },
   (t) => [uniqueIndex("push_subscriptions_unique").on(t.userId, t.endpointHash)],
 );
+
+export const routineConditionStates = pgTable(
+  "routine_condition_states",
+  {
+    userId: uuid("user_id").notNull(),
+    routineId: uuid("routine_id").notNull(),
+    routineVersionId: uuid("routine_version_id").notNull(),
+    sampleCount: integer("sample_count").notNull(),
+    matched: boolean("matched").notNull(),
+    transitionSeq: integer("transition_seq").notNull(),
+  },
+  (t) => [
+    primaryKey({ name: "routine_condition_states_pk", columns: [t.userId, t.routineId, t.routineVersionId] }),
+    foreignKey({
+      name: "routine_condition_states_revision_fk",
+      columns: [t.userId, t.routineId, t.routineVersionId],
+      foreignColumns: [routineVersions.userId, routineVersions.routineId, routineVersions.id],
+    }),
+    check("routine_condition_states_valid", sql`${t.sampleCount} BETWEEN 0 AND 100000 AND ${t.transitionSeq} BETWEEN 0 AND 1`),
+  ],
+);
