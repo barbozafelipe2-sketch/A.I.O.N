@@ -1,0 +1,92 @@
+import {randomUUID} from "node:crypto";
+import {createRequire} from "node:module";
+import {describe,expect,it,vi} from "vitest";
+import type {AuthPool} from "../../src/server/auth/identity.js";
+import {buildChatContext} from "../../src/server/chat/context.js";
+import {makeChatRevision} from "../../src/server/chat/revisions.js";
+import {consolidateConversation} from "../../src/server/memory/consolidation.js";
+import {selectSummaryRecall,verifySummaryRecall} from "../../src/server/memory/summary-recall.js";
+import {projectRepository} from "../../src/server/projects/repository.js";
+
+const enabled=process.env.AION_AUTH_DB_TEST==="1";
+const disposable="postgres://postgres:ci-password@localhost:5432/aion_ci";
+if(enabled&&process.env.DATABASE_URL!==disposable)throw Error("DISPOSABLE_DB_REQUIRED");
+type Pool=AuthPool&{end():Promise<void>};
+const {Pool:Pg}=createRequire(import.meta.url)("pg") as {Pool:new(x:{connectionString:string})=>Pool};
+const OLD="stale_amber_marker",CURRENT="corrected_cobalt_marker",OTHER="sibling_onyx_marker",FOREIGN="foreign_jasper_marker";
+
+async function owner(db:Pool){
+  const userId=randomUUID(),conversationId=randomUUID();
+  await db.query("INSERT INTO users(id,google_issuer,google_sub,display_name,status) VALUES($1,'fixture',$2,'Synthetic memory owner','ACTIVE')",[userId,userId]);
+  await db.query("INSERT INTO conversations(id,user_id,kind) VALUES($1,$2,'MAIN')",[conversationId,userId]);
+  return {userId,conversationId};
+}
+async function message(db:Pool,account:Awaited<ReturnType<typeof owner>>,project:string,seq:number,text:string){
+  const id=randomUUID();
+  await db.query("INSERT INTO messages(id,user_id,conversation_id,project_id,role,status,seq,content_text) VALUES($1,$2,$3,$4,'USER','RECEIVED',$5,$6)",
+    [id,account.userId,account.conversationId,project,seq,text]);
+  return id;
+}
+describe.runIf(enabled)("memory correction: actual composed chat context",()=>{
+  it("does not replay a superseded fact, its saved proof or another project's text",async()=>{
+    vi.stubEnv("AION_PROJECTS_ENABLED","1");
+    vi.stubEnv("AION_PROJECT_MEMORY_ENABLED","1");
+    const db=new Pg({connectionString:disposable});
+    try{
+      const a=await owner(db),other=await owner(db);
+      const repo=projectRepository(db,a.userId);
+      const p=(await repo.create({slug:"memory-correction",name:"Correction fixture"}))!;
+      const sibling=(await repo.create({slug:"memory-sibling",name:"Sibling fixture"}))!;
+      const foreign=(await projectRepository(db,other.userId).create({slug:"memory-foreign",name:"Foreign fixture"}))!;
+      const scoped={...a,projectId:p.id},siblingScope={...a,projectId:sibling.id};
+      const old=await message(db,a,p.id,1,"fixtureanchor "+OLD);
+      await message(db,a,sibling.id,2,"fixtureanchor "+OTHER);
+      await message(db,other,foreign.id,1,"fixtureanchor "+FOREIGN);
+      const summary=await consolidateConversation(db,a.userId,{conversationId:a.conversationId,projectId:p.id,throughSeq:1});
+      await consolidateConversation(db,a.userId,{conversationId:a.conversationId,projectId:sibling.id,throughSeq:2});
+      await consolidateConversation(db,other.userId,{conversationId:other.conversationId,projectId:foreign.id,throughSeq:1});
+      const memoryId=randomUUID();
+      await db.query("INSERT INTO memories(id,user_id,project_id,category,type,status,content,source_kind,sensitivity,valid_from,last_confirmed_at) VALUES($1,$2,$3,'WORK','DECISION','ACTIVE',$4,'MESSAGE','NORMAL',now(),now())",
+        [memoryId,a.userId,p.id,"confirmed "+OLD]);
+      await db.query("INSERT INTO memory_sources(user_id,memory_id,source_type,source_id,source_version) VALUES($1,$2,'MESSAGE',$3,'1')",[a.userId,memoryId,old]);
+      const q="fixtureanchor [[summary:"+summary.id+"]]";
+      const before=await message(db,a,p.id,3,q);
+      const first=await buildChatContext(db,{...scoped,sourceId:before,sourceSeq:3,text:q,contentRef:null,maxBytes:12000,summaryRecall:true});
+      expect(first.kind).toBe("READY");
+      if(first.kind!=="READY")throw Error("MISSING_INITIAL_CONTEXT");
+      expect(first.historyIds).toContain(old);
+      expect(first.memorySources.map(v=>v.id)).toContain(memoryId);
+      expect(first.summaryProofs.map(v=>v.id)).toEqual([summary.id]);
+      expect(JSON.stringify(first.messages)).not.toContain(OTHER);
+      expect(JSON.stringify(first.messages)).not.toContain(FOREIGN);
+      expect(await verifySummaryRecall(db,scoped,first.summaryProofs)).toBe(true);
+      expect(await verifySummaryRecall(db,siblingScope,first.summaryProofs)).toBe(false);
+
+      await db.query("INSERT INTO tasks(user_id,conversation_id,project_id,source_message_id,kind,title,objective,acceptance,status) VALUES($1,$2,$3,$4,'CHAT','Fixture','Fixture','{}','COMPLETED')",
+        [a.userId,a.conversationId,p.id,old]);
+      const edit=makeChatRevision({pool:db,allowProjectChat:true,expectedProjectId:p.id,authenticate:async()=>({userId:a.userId,csrfValid:true})});
+      const response=await edit(new Request("https://aion.test/api/v1/chat/messages/"+old+"/revisions",{
+        method:"POST",headers:{"content-type":"application/json"},
+        body:JSON.stringify({clientMessageId:randomUUID(),expectedVersion:1,text:"fixtureanchor "+CURRENT}),
+      }),old,"EDIT");
+      expect(response.status).toBe(202);
+      const later=await message(db,a,p.id,5,q);
+      const second=await buildChatContext(db,{...scoped,sourceId:later,sourceSeq:5,text:q,contentRef:null,maxBytes:12000,summaryRecall:true});
+      expect(second.kind).toBe("READY");
+      if(second.kind!=="READY")throw Error("MISSING_FINAL_CONTEXT");
+      const payload=JSON.stringify(second.messages);
+      expect(payload).toContain(CURRENT);
+      for(const excluded of [OLD,OTHER,FOREIGN])expect(payload).not.toContain(excluded);
+      expect(second.historyIds).not.toContain(old);
+      expect(second.memorySources.map(v=>v.id)).not.toContain(memoryId);
+      expect(second.summaryProofs).toEqual([]);
+      expect(await selectSummaryRecall(db,scoped,5,q)).toEqual([]);
+      expect(await verifySummaryRecall(db,scoped,first.summaryProofs)).toBe(false);
+      await expect(buildChatContext(db,{...siblingScope,sourceId:later,sourceSeq:5,text:q,contentRef:null,maxBytes:12000,summaryRecall:true}))
+        .rejects.toThrow("PROJECT_CONTEXT_NOT_FOUND");
+    }finally{
+      vi.unstubAllEnvs();
+      await db.end();
+    }
+  });
+});
