@@ -47,7 +47,7 @@
     "db:migrate": "drizzle-kit migrate",
     "dev": "vite",
     "lint": "eslint .",
-    "release:candidate": "npm run build && node scripts/stamp-release.mjs",
+    "release:candidate": "node scripts/stamp-release.mjs",
     "test": "vitest run tests/unit tests/contracts tests/skills",
     "test:e2e": "vitest run tests/e2e",
     "test:integration": "vitest run tests/integration",

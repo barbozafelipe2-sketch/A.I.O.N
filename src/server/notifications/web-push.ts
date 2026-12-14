@@ -126,8 +126,19 @@ export async function sweepWebPush(pool:AuthPool,ownerSub:string,config:Config){
     ORDER BY n.created_at,n.id,d.request_id LIMIT 1`,[GOOGLE_ISSUER,ownerSub,deviceRoute,deliveryRoute]);
   if(!candidate)return;
   const {user_id:user,device_id:device,notification_id:notification}=candidate;
-  const binding=stored.parse(JSON.parse(candidate.response_ref)),endpoint=open(config,binding.sealed,scopeKey(user,device,binding.sessionId));
-  if(!supportedPushEndpoint(endpoint)||digest(endpoint)!==candidate.payload_hash)throw Error("PUSH_ENDPOINT_INVALID");
+  let binding:Stored,endpoint:string;
+  try {
+    binding=stored.parse(JSON.parse(candidate.response_ref));
+    endpoint=open(config,binding.sealed,scopeKey(user,device,binding.sessionId));
+    if(!supportedPushEndpoint(endpoint)||digest(endpoint)!==candidate.payload_hash)throw Error("PUSH_ENDPOINT_INVALID");
+  } catch {
+    // Quarantine the exact unreadable binding, not a newly registered replacement.
+    // Otherwise a single expired key/corrupt envelope starves every future sweep.
+    await pool.query(`UPDATE api_idempotency SET status='REVOKED',response_ref=NULL,expires_at=clock_timestamp()
+      WHERE user_id=$1 AND route_key=$2 AND request_id=$3 AND response_ref=$4 AND payload_hash=$5 AND status='ACTIVE'`,
+      [user,deviceRoute,device,candidate.response_ref,candidate.payload_hash]);
+    return;
+  }
   const key=device+":"+notification;
   const {rows:[held]}=await pool.query(`INSERT INTO api_idempotency(user_id,route_key,request_id,payload_hash,status)
     SELECT d.user_id,$6,$7,d.payload_hash,'DISPATCHING'

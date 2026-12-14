@@ -121,7 +121,6 @@ export default safeHandler(base,async req=>{
   if(data.data.tools?.length&&!missionToolsEnabled())return deny(503,"MISSION_TOOLS_DISABLED");
   const id=await createCognitiveMission(pool,user,raw);if(!id)return deny(409,"MISSION_CONFLICT");
   await publishHostedQueue(rt,user).catch(()=>undefined);
-  await publishHostedQueue(rt,user).catch(()=>undefined);
   return ok({taskId:id,status:"QUEUED"},rid);
 });
 export const config:Config={path:["/api/v1/missions/cognitive","/api/v1/missions/cognitive/:id","/api/v1/missions/cognitive/:id/cancel","/api/v1/missions/cognitive/:id/pause","/api/v1/missions/cognitive/:id/resume","/api/v1/missions/cognitive/:id/approve-tool","/api/v1/approvals/:approvalId/decision"]};
