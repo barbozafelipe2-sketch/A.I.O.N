@@ -1,0 +1,23 @@
+const paths={
+ chat:"M5 4h14q3 0 3 3v8q0 3-3 3H9l-5 4v-4q-2 0-2-3V7q0-3 3-3Z",
+ missions:"M20 9a9 9 0 1 1-5-5M16 11a4.5 4.5 0 1 1-3-3M12 12l9-10m-4 4V2m0 4h5",
+ routines:"M3 5h18v16H3zM7 2v6m10-6v6M3 10h18M7 14h1m4 0h1m4 0h1M7 17h1m4 0h1",
+ projects:"M2 5h8l2 3h10v12H2z",
+ memory:"M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5",
+ settings:"M9 4l1-2h4l1 2 2 1 3-1 2 4-2 2v4l2 2-2 4-3-1-2 1-1 2h-4l-1-2-2-1-3 1-2-4 2-2v-4L2 8l2-4 3 1zM16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0",
+ help:"M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M9 9a3 3 0 1 1 5 2l-2 2v1m0 3v.2",
+ alerts:"M3 18h18c-5-4 0-12-8-14V2h-2v2C3 6 8 14 3 18M10 21q2 3 4 0",
+ mic:"M8 6a4 4 0 0 1 8 0v6a4 4 0 0 1-8 0zM4 11a8 8 0 0 0 16 0M12 19v4",
+ clip:"M20 12l-8 8A6 6 0 0 1 3.5 11.5l9-9a4 4 0 0 1 6 6l-9 9a2 2 0 0 1-3-3L15 6",
+ send:"M3 3l19 9-19 9 3-9zM6 12h15",menu:"M2 5h20M2 12h20M2 19h20",
+ sound:"M3 9h4l5-5v16l-5-5H3zM16 8q4 4 0 8M19 4q7 8 0 16"
+};
+export function Icon({name}:{name:keyof typeof paths}){
+ return <svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d={paths[name]}/></svg>
+}
+export function Mark(){
+ return <svg aria-hidden="true" className="mark" viewBox="0 0 64 56"><defs><linearGradient id="ice" x2="0" y2="1"><stop stopColor="white"/><stop offset=".6" stopColor="#54ffff"/><stop offset="1" stopColor="#008aff"/></linearGradient></defs><path fill="url(#ice)" d="M1 54 29 4Q32 0 35 4L63 54H52L32 19 12 54ZM19 51 24 42H40L45 51Z"/></svg>
+}
+export function Avatar({name}:{name?:string}){
+ return name?<span aria-hidden className="face">{name.slice(0,1).toUpperCase()}</span>:<span aria-hidden className="bot"><i/></span>
+}

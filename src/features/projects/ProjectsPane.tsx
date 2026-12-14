@@ -332,3 +332,22 @@ export function ProjectsPane({csrfToken}:{csrfToken:string}){
     {selected&&(state.status==="ready"||state.status==="loading")&&<ProjectMemories key={"memory:"+selected.id} projectId={selected.id} csrfToken={csrfToken}/>}
   </section>;
 }
+
+export function MemoryDesk({csrfToken}:{csrfToken:string}){
+  const {state,load}=usePage("/api/v1/projects?status=ACTIVE&limit=30",parseProjects);
+  const [id,select]=useState("");
+  return <section>
+    <label>Projeto
+      <select className="block mt-3 w-full rounded-lg bg-slate-900 p-3" value={id} onChange={e=>select(e.target.value)}>
+        <option value="">Escolha um projeto</option>
+        {state.items.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}
+      </select>
+    </label>
+    {state.status==="loading"&&<p>Consultando projetos…</p>}
+    {state.status==="disabled"&&<p>Projetos indisponíveis.</p>}
+    {state.status==="unavailable"&&<button onClick={()=>{select("");load(null)}}>Tentar novamente</button>}
+    {state.status==="ready"&&!state.items.length&&<p>Crie um projeto para começar.</p>}
+    {state.status==="ready"&&state.nextCursor&&<button onClick={()=>load(state.nextCursor)}>Mais projetos</button>}
+    {id&&state.items.some(p=>p.id===id)&&<ProjectMemories key={id} projectId={id} csrfToken={csrfToken}/>}
+  </section>
+}

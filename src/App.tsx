@@ -1,8 +1,11 @@
+import {Icon,Avatar,Mark} from "./Visual.js";
+import {Overview,useOverview} from "./Overview.js";
+import "./console.css";
 import { useEffect, useState } from "react";
 import { RoutineDesk } from "./features/routines/RoutineDesk.js";
 import { MissionDesk } from "./features/missions/MissionDesk.js";
 import { MissionProofPane } from "./features/missions/MissionProofPane.js";
-import { ProjectsPane } from "./features/projects/ProjectsPane.js";
+import { ProjectsPane,MemoryDesk } from "./features/projects/ProjectsPane.js";
 import { PersistentChat } from "./features/chat/PersistentChat.js";
 
 import { readSession, type SessionState } from "./features/session-state.js";
@@ -23,34 +26,58 @@ function useWideViewport():boolean{
   return wide;
 }
 
-function Workspace({userId,csrfToken,missionProofEnabled}:{userId:string;csrfToken:string;missionProofEnabled?:boolean}){
-  const [focus,setFocus]=useState<"chat"|"projects"|"missions"|"routines">("chat");
-  const inChat=focus==="chat";
-  const wide=useWideViewport();
-  return <div className="w-full space-y-4">
-    <nav aria-label="Área do A.I.O.N." className="flex flex-wrap justify-center gap-3">
-      <button type="button" aria-pressed={focus==="chat"} onClick={()=>setFocus("chat")}>Chat</button>
-      <button type="button" aria-pressed={focus==="projects"} onClick={()=>setFocus("projects")}>Projetos</button>
-      <button type="button" aria-pressed={focus==="missions"} onClick={()=>setFocus("missions")}>Missões</button>
-      <button type="button" aria-pressed={focus==="routines"} onClick={()=>setFocus("routines")}>Rotinas</button>
-    </nav>
-    {/* Referência oficial (cap. 9): no desktop, chat à esquerda e painel de
-        missões/rotinas à direita; no celular, o chat é a prioridade e os
-        painéis ficam recolhidos atrás da navegação acima (nem montam no
-        modo chat — montagem única, sem fetch duplicado). */}
-    <div className={inChat&&wide?"grid grid-cols-[minmax(0,1fr)_300px] items-start gap-4":undefined}>
-      <div hidden={!inChat}><PersistentChat userId={userId} csrfToken={csrfToken}/></div>
-      {inChat&&wide&&<aside aria-label="Painéis de missões e rotinas" className="space-y-4">
-        <MissionDesk csrfToken={csrfToken}/>
-        <RoutineDesk csrfToken={csrfToken}/>
-      </aside>}
-    </div>
-    {focus==="routines"&&<RoutineDesk csrfToken={csrfToken}/>}
-    {focus==="projects"&&<ProjectsPane csrfToken={csrfToken}/>}
-    {focus==="missions"&&<><MissionDesk csrfToken={csrfToken}/>{missionProofEnabled&&<MissionProofPane/>}</>}
-  </div>;
+const pages={chat:"Chat",missions:"Missões",routines:"Rotinas",memory:"Memória",projects:"Projetos",settings:"Configurações",help:"Ajuda",alerts:"Notificações"};
+type Page=keyof typeof pages;
+function Workspace({session}:{session:Extract<SessionState,{kind:"authenticated"}>}){
+ const {userId,csrfToken,missionProofEnabled,searchEnabled,exportEnabled}=session;
+ const [focus,setFocus]=useState<Page>("chat"),[open,toggle]=useState(false);
+ const key="aion.profile."+userId;
+ const [name,rename]=useState(()=>{try{return localStorage.getItem(key)||"Barboza"}catch{return "Barboza"}});
+ const [online,setOnline]=useState(navigator.onLine);
+ const wide=useWideViewport(),inChat=focus==="chat";
+ const data=useOverview((inChat&&wide)||focus==="alerts");
+ const running=data.jobs?.find(m=>m.status==="RUNNING"&&m.progress!==undefined);
+ const alerts=data.jobs?.filter(m=>m.status==="BLOCKED"||m.status==="PAUSED");
+ useEffect(()=>{
+  function sync(){setOnline(navigator.onLine)}
+  function close(e:KeyboardEvent){if(e.key==="Escape")toggle(false)}
+  window.addEventListener("online",sync);window.addEventListener("offline",sync);window.addEventListener("keydown",close);
+  return ()=>{window.removeEventListener("online",sync);window.removeEventListener("offline",sync);window.removeEventListener("keydown",close)}
+ },[]);
+ function go(p:Page){setFocus(p);toggle(false)}
+ function link(p:Page){return <button key={p} onClick={()=>go(p)} aria-pressed={focus===p}><Icon name={p}/>{pages[p]}{p==="missions"&&!!data.jobs?.length&&<b>{data.jobs.length}</b>}</button>}
+ return <main className="console">
+  <header>
+   <button aria-label="Menu" className="hamb" aria-expanded={open} onClick={()=>toggle(!open)}><Icon name="menu"/></button>
+   <button className="brand" onClick={()=>go("chat")}><Mark/><span>A.I.O.N.<small>Seu Agente Inteligente, Sempre ao Seu Lado</small></span></button>
+   <span className="presence"><i className={online?"live":"offline"}/>{online?"A.I.O.N. ativo":"Sem conexão"}</span>
+   <button className="profile" onClick={()=>go("settings")} aria-label="Perfil"><Avatar name={name}/><span>{name} ﹀</span></button>
+   <button aria-label="Notificações" className={alerts?.length?"notify":""} onClick={()=>go("alerts")}><Icon name="alerts"/></button>
+   <button aria-label="Configurações" onClick={()=>go("settings")}><Icon name="settings"/></button>
+  </header>
+  {open&&<button aria-label="Fechar menu" className="shade" onClick={()=>toggle(false)}/>}
+  <nav aria-label="Área do A.I.O.N." className={open?"opened":""}>
+   {link("chat")}{link("missions")}{link("routines")}{link("memory")}{link("projects")}
+   <div className="horizon"/>{link("settings")}{link("help")}
+   <div className="connection"><i className={online?"live":"offline"}/>{online?"Online":"Offline"}<small>Sessão privada</small></div>
+  </nav>
+  <div hidden={!inChat} className="chatArea">
+   <PersistentChat mission={wide&&running?{name:data.rows?.find(r=>r.id===running.routineId)?.name??"Missão "+running.id.slice(0,6),progress:running.progress!,open:()=>go("missions")}:undefined} userId={userId} csrfToken={csrfToken} preferredName={name} searchEnabled={searchEnabled} exportEnabled={exportEnabled}/>
+  </div>
+  {inChat&&wide&&<Overview data={data} go={go}/>}
+  {!inChat&&<div className="desk" key={focus}>
+   <button onClick={()=>go("chat")}>← Chat</button><h1>{pages[focus]}</h1>
+   {focus==="routines"&&<RoutineDesk csrfToken={csrfToken}/>}
+   {focus==="memory"&&<MemoryDesk csrfToken={csrfToken}/>}
+   {focus==="projects"&&<ProjectsPane csrfToken={csrfToken}/>}
+   {focus==="missions"&&<><MissionDesk csrfToken={csrfToken}/>{missionProofEnabled&&<MissionProofPane/>}</>}
+   {focus==="alerts"&&<><p>{alerts?alerts.length+" missões pausadas ou bloqueadas.":data.jobs===null?"Missões indisponíveis.":"Consultando…"}</p><Overview data={data} go={go}/></>}
+   {focus==="settings"&&<section><label>Nome neste dispositivo<input value={name} maxLength={32} onChange={e=>rename(e.target.value)}/></label>
+   <button onClick={()=>{const value=name.trim()||"Barboza";rename(value);try{localStorage.setItem(key,value)}catch{/* session only */}go("chat")}}>Salvar e voltar</button></section>}
+   {focus==="help"&&<section>Use o clipe para abrir seus arquivos privados. O microfone transcreve sua fala para revisão antes do envio. Em Missões, acompanhe as etapas e pause ou retome uma execução. Para revisar autorizações, abra Rotinas.</section>}
+  </div>}
+ </main>
 }
-
 export default function App() {
   const [session, setSession] = useState<SessionState>({ kind: "loading" });
   const [attempt, setAttempt] = useState(0);
@@ -73,14 +100,10 @@ export default function App() {
     return () => controller.abort();
   }, [attempt]);
 
+  if(session.kind==="authenticated")return <Workspace key={session.userId} session={session}/>;
   return (
     <main className="mx-auto flex min-h-screen w-full max-w-2xl flex-col items-center justify-center gap-6 px-6 text-center lg:max-w-6xl">
-      <div
-        aria-hidden
-        className="text-6xl font-bold text-sky-400 drop-shadow-[0_0_18px_rgba(56,189,248,0.65)]"
-      >
-        A
-      </div>
+      <Mark/>
       <h1 className="text-3xl font-semibold tracking-wide">A.I.O.N.</h1>
       <p className="text-sm text-slate-300">Seu Agente Inteligente, Sempre ao Seu Lado</p>
 
@@ -93,10 +116,6 @@ export default function App() {
         >
           Entrar com Google
         </a>
-      )}
-
-      {session.kind === "authenticated" && (
-        <Workspace key={session.userId} userId={session.userId} csrfToken={session.csrfToken} missionProofEnabled={session.missionProofEnabled} />
       )}
 
       {session.kind === "unavailable" && (
@@ -115,4 +134,3 @@ export default function App() {
     </main>
   );
 }
-
