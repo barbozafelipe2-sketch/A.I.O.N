@@ -14,13 +14,15 @@
  * No external service and no dependency: plain Node, so the scan runs
  * identically in CI and on a developer machine (`node scripts/secret-scan.mjs`).
  */
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readdirSync, readSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 
 const ROOT = process.cwd();
 const SKIP_DIRS = new Set(["node_modules", "dist", ".git"]);
 const SKIP_FILES = new Set(["package-lock.json", join("scripts", "secret-scan.mjs")]);
-const MAX_BYTES = 2 * 1024 * 1024;
+// Inspect ordinary large bundles without unbounded allocation. A file we
+// cannot inspect under this bound is a CI failure, never a clean result.
+const MAX_BYTES = 16 * 1024 * 1024;
 
 const TOKEN_PATTERNS = [
   ["private key block", /-----BEGIN (?:RSA |EC |OPENSSH |PGP )?PRIVATE KEY-----/],
@@ -39,17 +41,36 @@ const ALLOWED_VALUE = /fixture|fictional|example|placeholder|changeme|dummy|samp
 const findings = [];
 
 function scanFile(path) {
+  const rel = relative(ROOT, path);
+  let fd;
   let text;
   try {
-    const st = statSync(path);
-    if (!st.isFile() || st.size > MAX_BYTES) return;
-    const buf = readFileSync(path);
-    if (buf.includes(0)) return; // binary: not a place source secrets hide in this repo
-    text = buf.toString("utf8");
+    fd = openSync(path, "r");
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.size > MAX_BYTES) {
+      findings.push(`${rel}: file exceeds scan coverage or is not regular`);
+      return;
+    }
+    const buf = Buffer.allocUnsafe(st.size + 1);
+    let bytes = 0;
+    while (bytes < buf.length) {
+      const count = readSync(fd, buf, bytes, buf.length - bytes, null);
+      if (count === 0) break;
+      bytes += count;
+    }
+    if (bytes !== st.size) {
+      findings.push(`${rel}: file changed size during scan`);
+      return;
+    }
+    const content = buf.subarray(0, bytes);
+    if (content.includes(0)) return; // binary classification unchanged
+    text = content.toString("utf8");
   } catch {
+    findings.push(`${rel}: unable to scan file`);
     return;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
   }
-  const rel = relative(ROOT, path);
   for (const [label, pattern] of TOKEN_PATTERNS) {
     if (pattern.test(text)) findings.push(`${rel}: ${label}`);
   }
@@ -57,6 +78,7 @@ function scanFile(path) {
     const value = match[1] ?? "";
     if (!ALLOWED_VALUE.test(value)) {
       findings.push(`${rel}: suspicious credential assignment`);
+      break;
     }
   }
 }
