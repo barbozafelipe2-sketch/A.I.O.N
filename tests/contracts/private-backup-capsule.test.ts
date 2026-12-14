@@ -16,6 +16,8 @@ describe("private backup capsule", () => {
       },
     });
     expect(captured.chunkCount).toBe(3);
+    expect(await service.inspect(scope,captured.capsuleSha256)).toMatchObject({status:"ARCHIVE_VERIFIED",chunkCount:3,dispatchEnabled:false});
+    await expect(service.inspect({...scope,ownerId:"foreign"},captured.capsuleSha256)).rejects.toThrow();
     expect([...items.values()].some(x=>Buffer.from(x).includes("synthetic-"))).toBe(false);
     const plan = {...scope,targetId:"empty",expiresMs:9,capsuleSha256:captured.capsuleSha256};
     let reserved = 0, commits = 0, aborts = 0, canConsume = true, broken = false;
@@ -45,6 +47,7 @@ describe("private backup capsule", () => {
     const corrupted=Buffer.from(items.get(key)!);
     corrupted[15]=corrupted[15]!^1;
     items.set(key,corrupted);
+    await expect(service.inspect(scope,captured.capsuleSha256)).rejects.toThrow();
     await expect(service.restore(plan,permit,target,()=>2)).rejects.toThrow();
     await expect(service.restore({...plan,targetId:"source"},permit,target,()=>2)).rejects.toThrow("INVALID_RESTORE_PLAN");
     expect(reserved).toBe(3);

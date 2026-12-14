@@ -275,6 +275,7 @@ async function main(){
  const digest=restorePlanDigest(plan);
  check(plan.expiresMs>Date.now()&&plan.expiresMs<=Date.now()+3600000,"PLAN_WINDOW");
  if(mode==="plan")return {plan,digest};
+ if(mode==="verify")return capsule.inspect(plan,plan.capsuleSha256);
  check(mode==="restore"&&approval===digest&&env("ISOLATED_SITE")===plan.targetId,"ISOLATION_REQUIRED");
  return restore(plan,digest);
 }

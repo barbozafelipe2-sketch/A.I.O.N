@@ -70,3 +70,7 @@ scripts/private-recovery.mjs uses the existing encrypted capsule. Run from the r
 - The quarantine schema retains each source row as PostgreSQL JSON keyed by its original UUID. The isolated stores aion-dr-files-SNAPSHOT and aion-dr-journal-SNAPSHOT preserve the object keys. Compare inventory hashes and operation IDs. Manually reconcile outstanding intents, late receipts and costs before any future conversion to live tables. No replay or live database replacement.
 
 **Pending drills** — empty stores, malformed journal, foreign owner, concurrent mutation, oversize capsule, corrupted archive, wrong key, expired/revoked/duplicate approval, nonempty target, dropped connection during commit, missing blob, restored byte comparison and zero external dispatch. No hosted run or production promotion established by this change.
+
+### Verificação local sem restaurar
+
+Em Node 24, o operador pode usar `node scripts/private-recovery.mjs verify PLANO.json` com o arquivo privado da cápsula e a chave já autorizada. Essa opção lê apenas o arquivo local: compara a âncora confiável, autentica manifestos e todos os chunks, devolve contagens e digest, não aguarda permissão de restauração, não toca o alvo nem replaya o diário. A verificação não autoriza restaurar, não certifica o banco recuperado e não abre o despacho.

@@ -66,7 +66,38 @@ export function restorePlanDigest(plan: Plan): string {
 export function createPrivateBackupCapsule(archive: PrivateArchive, encryptionKey: Uint8Array) {
   if (encryptionKey.byteLength!==32) throw new Error("BACKUP_KEY_UNAVAILABLE");
   const key=Buffer.from(encryptionKey);
+  async function verifyArchive(p:Scope,anchor:string){
+    if(typeof anchor!=="string"||!DIGEST.test(anchor))throw new Error("RESTORE_ANCHOR_MISMATCH");
+    const name=prefix(p)+"/manifest";
+    const bytes=open(key,name,await archive.get(name));
+    if (sha(bytes)!==anchor) throw new Error("RESTORE_ANCHOR_MISMATCH");
+    const capsule=JSON.parse(bytes.toString("utf8")) as Capsule;
+    if (JSON.stringify(checkedScope(capsule))!==JSON.stringify(checkedScope(p)) ||
+        !Array.isArray(capsule.entries) || capsule.entries.length>MAX_CHUNKS) throw new Error("BACKUP_MANIFEST_INVALID");
+    const {manifest,problems}=buildBackupManifest(p.snapshotId,p.cutoffMs,capsule.entries);
+    if (problems.length || manifest.manifestHash!==capsule.manifestHash || manifest.totalBytes>MAX_TOTAL)
+      throw new Error("BACKUP_MANIFEST_INVALID");
+    const validated: Slice[]=[];
+    for (const e of capsule.entries) {
+      if (!STORES.includes(e.store) || !ID.test(e.ref) || e.bytes>MAX_CHUNK || e.capturedAt!==p.cutoffMs)
+        throw new Error("BACKUP_ENTRY_INVALID");
+      const name=path(p,e.store,e.ref);
+      const data=open(key,name,await archive.get(name));
+      if (data.length!==e.bytes || sha(data)!==e.hash) throw new Error("BACKUP_ENTRY_INVALID");
+      validated.push({store:e.store,ref:e.ref,bytes:data});
+    }
+
+    return {validated,manifest};
+  }
   return {
+    /** Local, read-only integrity evidence; no target, permit, journal replay or external call. */
+    async inspect(input:Scope,anchor:string) {
+      const scope=checkedScope(input);
+      const {manifest}=await verifyArchive(scope,anchor);
+      return {status:"ARCHIVE_VERIFIED" as const, snapshotId:scope.snapshotId,
+        capsuleSha256:anchor, totalBytes:manifest.totalBytes, chunkCount:manifest.entries.length,
+        dispatchEnabled:false as const};
+    },
     async capture(input: Scope, source: ApprovedSnapshotSource) {
       const scope=checkedScope(input);
       const entries: BackupEntry[]=[];
@@ -95,24 +126,7 @@ export function createPrivateBackupCapsule(archive: PrivateArchive, encryptionKe
       const p=Object.freeze({...plan,...checkedScope(plan)});
       const planSha256=restorePlanDigest(p);
       if (p.expiresMs<=clock()) throw new Error("RESTORE_PLAN_EXPIRED");
-      const name=prefix(p)+"/manifest";
-      const bytes=open(key,name,await archive.get(name));
-      if (sha(bytes)!==p.capsuleSha256) throw new Error("RESTORE_ANCHOR_MISMATCH");
-      const capsule=JSON.parse(bytes.toString("utf8")) as Capsule;
-      if (JSON.stringify(checkedScope(capsule))!==JSON.stringify(checkedScope(p)) ||
-          !Array.isArray(capsule.entries) || capsule.entries.length>MAX_CHUNKS) throw new Error("BACKUP_MANIFEST_INVALID");
-      const {manifest,problems}=buildBackupManifest(p.snapshotId,p.cutoffMs,capsule.entries);
-      if (problems.length || manifest.manifestHash!==capsule.manifestHash || manifest.totalBytes>MAX_TOTAL)
-        throw new Error("BACKUP_MANIFEST_INVALID");
-      const validated: Slice[]=[];
-      for (const e of capsule.entries) {
-        if (!STORES.includes(e.store) || !ID.test(e.ref) || e.bytes>MAX_CHUNK || e.capturedAt!==p.cutoffMs)
-          throw new Error("BACKUP_ENTRY_INVALID");
-        const name=path(p,e.store,e.ref);
-        const data=open(key,name,await archive.get(name));
-        if (data.length!==e.bytes || sha(data)!==e.hash) throw new Error("BACKUP_ENTRY_INVALID");
-        validated.push({store:e.store,ref:e.ref,bytes:data});
-      }
+      const {validated}=await verifyArchive(p,p.capsuleSha256);
       const stage=await target.beginEmptyQuarantine(p);
       if (!stage) throw new Error("TARGET_NOT_EMPTY_OR_ISOLATED");
       try {
