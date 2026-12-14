@@ -1,3 +1,4 @@
+import {netlifyRunnerUnavailable} from "../../src/server/coding/netlify-runner.js";
 import {approveMissionTool,missionToolsEnabled} from "../../src/server/missions/mission-tool-runtime.js";
 import type {Config} from "@netlify/functions";
 import {z} from "zod";
@@ -49,6 +50,7 @@ export default safeHandler(base,async req=>{
   if(!hasRecentReauth(session,Date.now()))return deny(403,"REAUTH_REQUIRED");
   let raw:unknown;try{raw=await readProjectJson(req,100000);}catch{return deny(400,"INVALID_MISSION");}
   const data=freeMissionRequest.safeParse(raw);if(!data.success)return deny(400,"INVALID_MISSION");
+  if(data.data.tools?.some(tool=>tool.kind==="runner"))return deny(503,netlifyRunnerUnavailable);
   if(data.data.tools?.length&&!missionToolsEnabled())return deny(503,"MISSION_TOOLS_DISABLED");
   const id=await createCognitiveMission(pool,user,data.data);if(!id)return deny(409,"MISSION_CONFLICT");
   await publishHostedQueue(rt,user).catch(()=>undefined);

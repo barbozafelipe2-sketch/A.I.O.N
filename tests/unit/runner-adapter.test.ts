@@ -67,7 +67,7 @@ describe("transport runner adapter (Fase 07)", () => {
     expect(calls).toEqual([]);
   });
 
-  it("stays uncomposed without homologation or a homologated URL binding", () => {
+  it("stays uncomposed even with retired bridge settings", () => {
     const rt = { authPool: {}, config: {} } as unknown as Runtime;
     expect(composeCodeRunner(rt, {})).toBeNull();
     const env = {
@@ -77,8 +77,6 @@ describe("transport runner adapter (Fase 07)", () => {
       AION_RUNNER_ALLOWED_FILES: JSON.stringify(["src/a.ts"]),
     };
     expect(composeCodeRunner(rt, env)).toBeNull();
-    const runner = composeCodeRunner(rt, { ...env, AION_RUNNER_API_URL: "https://runner.example" });
-    expect(runner?.repository).toBe("dono/repo");
-    expect(runner?.productionSecrets).toBe(false);
+    expect(composeCodeRunner(rt, { ...env, AION_RUNNER_API_URL: "https://runner.example" })).toBeNull();
   });
 });

@@ -9,7 +9,7 @@ import {netlifyIndependentJournal} from "../journal/blob-journal.js";
 import {produce,readPrivate,submission} from "../artifacts/delivery.js";
 import {executeWorkspaceWrite,prepareWorkspaceWrite,writeStatus} from "../integrations/workspace/hosted-write.js";
 import {grant,services,settings} from "../integrations/workspace/oauth.js";
-import {executeHostedRunner,recoverHostedRunner,runnerConfig} from "../coding/hosted-runner.js";
+import {netlifyRunnerUnavailable} from "../coding/netlify-runner.js";
 import {missionStepInput,missionToolReceipt,needsApproval,effectKind,toolParams,type PreparedTool,type MissionToolReceipt} from "./mission-tool-contract.js";
 
 const scope=JSON.stringify({objectiveExecutor:"COGNITIVE_MISSION_V1",effect:"NONE"});
@@ -47,7 +47,7 @@ export async function approveMissionTool(pool:AuthPool,user:string,task:string,s
     `,[user,task,scope,step]);
     if(!row)return false;
     const input=missionStepInput.parse(JSON.parse(row.input_ref)),p=prepared(row.input_ref);
-    if(!needsApproval(p.spec)||missionToolHash(p)!==paramsHash)return false;
+    if(p.spec.kind==="runner"||!needsApproval(p.spec)||missionToolHash(p)!==paramsHash)return false;
     const next={...p,approval:{sessionId,expiresAt,paramsHash}};
     if(!await approvalLive(db,user,next))return false;
     await db.query("UPDATE steps SET input_ref=$3,version=version+1 WHERE user_id=$1 AND id=$2",[user,step,JSON.stringify({...input,prepared:next})]);
@@ -75,6 +75,11 @@ async function claim(pool:AuthPool,user:string,wake:MissionToolWake){
     `,[user,task,scope,wake.stepId,wake.operationId]);
     if(!row)return null;
     const p=prepared(row.input_ref);
+    if(p.spec.kind==="runner"){
+      await db.query("UPDATE tasks SET status='BLOCKED',reason_code=$3,version=version+1 WHERE user_id=$1 AND id=$2",[user,task,netlifyRunnerUnavailable]);
+      await event(db,user,task,"QUEUED","BLOCKED",netlifyRunnerUnavailable,p.operationId);
+      return null;
+    }
     if(!await approvalLive(db,user,p)){
       await db.query("UPDATE tasks SET status='WAITING_APPROVAL',reason_code='MISSION_TOOL_APPROVAL_EXPIRED',version=version+1 WHERE user_id=$1 AND id=$2",[user,task]);
       return null;
@@ -108,9 +113,7 @@ function preflight(p:PreparedTool,env:Record<string,string|undefined>){
     if(env.AION_INTEGRATION_WRITES_ENABLED!=="1"||env.AION_MISSION_WORKSPACE_ZERO_COST_HOMOLOGATED!=="1")throw Error("WORKSPACE_WRITE_DISABLED");
     return 1;
   }
-  const cfg=runnerConfig(env);
-  if(!cfg||p.spec.request.repo!==cfg.repo||p.spec.request.ceiling<1||p.spec.request.ceiling>cfg.max||!p.spec.request.files.every(f=>cfg.files.has(f)))throw Error("RUNNER_DISABLED");
-  return p.spec.request.ceiling;
+  throw Error(netlifyRunnerUnavailable);
 }
 async function project(pool:AuthPool,user:string,task:string,step:string,record:Stored){
   return tx(pool,async db=>{
@@ -154,18 +157,8 @@ export async function executeMissionTool(rt:Runtime,user:string,wake:MissionTool
       if(!missionToolsEnabled(env))return false;
       authorized=await dispatch.authorize(ref,lease,quote,pricingVersion,db=>live(db,c,p));return authorized;
     };
-    let value:unknown,actualMicrousd=0;
+    let value:unknown;const actualMicrousd=0;
     await dispatchRegisteredTool({toolId:tool.id,schemaVersion:toolSchemaVersion,args:p.spec},{userId:user,taskId:task,channel:"MISSION_STEP"},{
-    "mission.runner":async()=>{
-      if(p.spec.kind!=="runner")throw Error("MISSION_TOOL_SCOPE");
-      const cfg=runnerConfig(env);if(!cfg)throw Error("RUNNER_DISABLED");
-      const deadline=Date.now()+90000;
-      // Persist the server-selected deadline before the provider call so a
-      // later read-only status check can reconstruct the exact signed job.
-      await pool.query("INSERT INTO audit_events(user_id,actor_type,event_type,resource_type,resource_id,safe_metadata,occurred_at) VALUES($1,'SYSTEM','MISSION_RUNNER_REQUEST','OPERATION',$2,$3::jsonb,clock_timestamp())",[user,p.operationId,JSON.stringify({deadline,paramsHash})]);
-      const result=await executeHostedRunner({...p.spec.request,kind:"runner",owner:user,operation:p.operationId,deadline},cfg,AbortSignal.timeout(95000),authorize);
-      value=result.value;actualMicrousd=result.actualMicrousd;
-    },
     "mission.artifact":async()=>{
         if(p.spec.kind!=="artifact")throw Error("MISSION_TOOL_SCOPE");
         if(!await authorize())throw Error("MISSION_TOOL_DENIED");
@@ -208,7 +201,7 @@ export async function executeMissionTool(rt:Runtime,user:string,wake:MissionTool
       const {rows}=await pool.query("SELECT id FROM budget_reservations WHERE user_id=$1 AND operation_id=$2",[user,p.operationId]);
       if(rows.length)return false;
     }
-    await block(pool,c,"MISSION_TOOL_REVIEW_REQUIRED");return false;
+    await block(pool,c,p.spec.kind==="runner"?netlifyRunnerUnavailable:"MISSION_TOOL_REVIEW_REQUIRED");return false;
   }
 }
 /** Recover only confirmed receipts, otherwise keep ambiguous effects fenced. */
@@ -229,7 +222,7 @@ export async function recoverMissionTool(rt:Runtime,user:string,task:string){
   // A provider receipt or final artifact can exist even if the outer
   // checkpoint response was lost. Rebuild only from exact immutable evidence.
   if(!manifest&&row.reservation_id&&["DISPATCHING","UNCERTAIN"].includes(row.status)){
-    let value:unknown,actualMicrousd=0;
+    let value:unknown;const actualMicrousd=0;
     if(p.spec.kind==="workspace_write"){
       const {rows:[bound]}=await pool.query("SELECT request_id FROM api_idempotency WHERE user_id=$1 AND route_key='POST /api/v1/integrations/write' AND request_id=$2 AND payload_hash=$3 AND status='CONFIRMED'",[user,p.operationId,hash(JSON.stringify(p.spec.input))]);
       if(bound){
@@ -242,14 +235,9 @@ export async function recoverMissionTool(rt:Runtime,user:string,task:string){
       if(bound){
         const found=await readPrivate(pool,user,p.operationId);if(found?.entry.taskRef===task)value=found.entry;
       }
-    }else if(p.spec.kind==="runner"){
-      const cfg=runnerConfig(process.env);
-      const {rows:[recorded]}=await pool.query<{safe_metadata:{deadline:number;paramsHash:string}}>("SELECT safe_metadata FROM audit_events WHERE user_id=$1 AND resource_id=$2 AND event_type='MISSION_RUNNER_REQUEST'",[user,p.operationId]);
-      if(cfg&&recorded?.safe_metadata.paramsHash===paramsHash){
-        const result=await recoverHostedRunner({...p.spec.request,kind:"runner",owner:user,operation:p.operationId,deadline:recorded.safe_metadata.deadline},cfg).catch(()=>null);
-        if(result){value=result.value;actualMicrousd=result.actualMicrousd;}
-      }
     }
+    // No external status lookup from the retired bridge. A locally staged
+    // receipt can still settle below; otherwise keep the outcome uncertain.
     if(value!==undefined){
       const record=staged.parse({reservationId:row.reservation_id,receipt:{operationId:p.operationId,kind:p.spec.kind,paramsHash,actualMicrousd,value}});
       manifest=JSON.stringify(record);
