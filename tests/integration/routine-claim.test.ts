@@ -28,7 +28,7 @@ const db=new Pool({connectionString:url});
 async function fixture(interval=false,civil=false,history=false,outage=false,coalesce=false){
   const owner=randomUUID(),id=randomUUID();
   const {rows:[clock]}=await db.query<{t:Date}>("SELECT clock_timestamp() AS t");
-  const startAt=new Date(civil ? Math.floor(clock!.t.getTime()/60000)*60000 :
+  const startAt=new Date(civil ? Math.floor((clock!.t.getTime()-(outage?30*86_400_000:0))/60000)*60000 :
     clock!.t.getTime()-(outage?30*86_400_000:interval?150000:1000)).toISOString();
   const timezone=civil?"Asia/Kolkata":"UTC";
   const localTime=new Date(Date.parse(startAt)+330*60000).toISOString().slice(11,16);
@@ -162,6 +162,21 @@ describe.runIf(enabled&&!processRole)("Transactional routine admission",()=>{
     const result=await occurrencePage(db,owner,id,null);
     expect(result.items.filter(item=>"kind" in item && item.kind==="COALESCED"))
       .toMatchObject([{status:"COMPLETED",count:"2"}]);
+  });
+  it("pages expired civil slots without renewing the bounded catch-up allowance",async()=>{
+    const {owner,id}=await fixture(false,true,true,true);
+    const next=async()=>(await db.query<{next_due_at:Date}>("SELECT next_due_at FROM routines WHERE id=$1",[id])).rows[0]!.next_due_at;
+    const first=await next();
+    const noJob=await claimDue(db,owner,id);
+    expect(noJob).toHaveLength(0);
+    expect((await next()).getTime()).toBeGreaterThan(first.getTime());
+    const jobs:string[]=[];
+    for(let i=0;i<4;i++) jobs.push(...await claimDue(db,owner,id));
+    expect(jobs).toHaveLength(1);
+    const {rows}=await db.query<{status:string;n:number}>(
+      "SELECT status,count(*)::int AS n FROM occurrences WHERE user_id=$1 AND routine_id=$2 GROUP BY status ORDER BY status",[owner,id]);
+    expect(rows).toEqual([{status:"QUEUED",n:1},{status:"SKIPPED_LATE",n:30}]);
+    expect((await db.query("SELECT id FROM outbox WHERE user_id=$1",[owner])).rows).toHaveLength(1);
   });
   it("admits 20 concurrent manual retries once without shifting the calendar",async()=>{
     const {owner,id}=await fixture(true,false,true);

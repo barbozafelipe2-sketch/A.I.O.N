@@ -16,11 +16,20 @@ export const civil=z.discriminatedUnion("kind",[
 
 // Reconstruct the nominal day from the persisted instant. Never add 24h
 // to a UTC cursor. Bound the expensive IANA projections while holding locks.
-export function civilWindow(input:unknown,due:Date,now:string){
+export function civilWindow(input:unknown,due:Date,now:string,maxLatenessSeconds?:number){
   const spec=civil.parse(input);
   let cursor=previousDay(spec.timezone,due);
   const window:LocalWallTimeProjection[]=[];
-  for(let i=0;i<12;i++){
+  if(maxLatenessSeconds!==undefined&&(!Number.isSafeInteger(maxLatenessSeconds)||maxLatenessSeconds<0))
+    throw Error("CIVIL_INVALID_LATENESS");
+  const nowMs=BigInt(Date.parse(instant.parse(now)));
+  const expired=(slot:LocalWallTimeProjection)=>maxLatenessSeconds!==undefined
+    && (nowMs-BigInt(Date.parse(slot.scheduledFor)))>BigInt(maxLatenessSeconds)*1000n;
+  const pageSize=12;
+  // One bounded look-ahead finds the actual next local slot across skipped
+  // DST times. Only the strictly expired prefix can be safely paged: slicing
+  // eligible slots would renew the per-window catch-up quota on each tick.
+  for(let i=0;i<(maxLatenessSeconds===undefined?pageSize:28);i++){
     const date=nextCivilDate(spec,cursor);
     if(!date) throw Error("CIVIL_RANGE_EXHAUSTED");
     cursor=date;
@@ -30,6 +39,12 @@ export function civilWindow(input:unknown,due:Date,now:string){
       (spec.endAt && slot.scheduledFor>=spec.endAt))) throw Error("OFF_SCHEDULE_CURSOR");
     if(spec.endAt && slot.scheduledFor>=spec.endAt) return {window,slot:null};
     if(slot.scheduledFor>now) return {window,slot};
+    if(window.length===pageSize){
+      const firstEligible=window.findIndex(candidate=>!expired(candidate));
+      if(firstEligible===0)throw Error("CIVIL_RECOVERY_WINDOW_TOO_LARGE");
+      if(firstEligible>0)return {window:window.slice(0,firstEligible),slot:window[firstEligible]!};
+      return {window,slot};
+    }
     window.push(slot);
   }
   throw Error("CIVIL_RECOVERY_WINDOW_TOO_LARGE");

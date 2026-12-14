@@ -156,7 +156,7 @@ function project(row:Locked){
       ? projectExpiredUtcPrefix(calendar,row.due.toISOString(),now,maxLatenessSeconds) : null;
     const expiredPrefix=prefix&&prefix.count>=MAX_LATE_POLICY_WINDOW_SIZE?prefix:null;
     const {window,slot} = calendar.kind==="ONCE" || calendar.kind==="INTERVAL"
-      ? utcWindow(calendar,after,row.due,now,expiredPrefix?.lastScheduledFor) : civilWindow(calendar,row.due,now);
+      ? utcWindow(calendar,after,row.due,now,expiredPrefix?.lastScheduledFor) : civilWindow(calendar,row.due,now,maxLatenessSeconds);
     const decisions = classifyLateOccurrenceWindow({after,now,occurrences:window,
       policy:latePolicy!=="CATCH_UP_BOUNDED" ? {kind:"SKIP",maxLatenessSeconds}
         : {kind:latePolicy,maxLatenessSeconds,maxCatchUp:maxCatchUp ?? 0}});
