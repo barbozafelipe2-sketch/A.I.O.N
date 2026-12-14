@@ -1,3 +1,4 @@
+import {deliverDailyBriefing} from "../../src/server/operations/daily-briefing-delivery.js";
 import {privateRoutinePilotReady} from "../../src/server/routines/private-pilot.js";
 import type {Config} from "@netlify/functions";
 import {getRuntime} from "../../src/server/http/runtime.js";
@@ -26,5 +27,8 @@ export default async function routineSweep(){
     routines:process.env.AION_ROUTINE_WORKER_ENABLED==="1",
     missions:process.env.AION_HISTORY_MISSIONS_ENABLED==="1"
   });
+  if(process.env.AION_DAILY_BRIEFING_ENABLED==="1"){
+    await deliverDailyBriefing(authPool,config.ownerGoogleSub,Date.now());
+  }
 }
 export const config:Config={schedule:"*/15 * * * *"};

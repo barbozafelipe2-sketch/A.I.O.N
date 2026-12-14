@@ -1,5 +1,6 @@
 import { useCallback,useEffect,useRef,useState,type FormEvent } from "react";
 import {PrivateUploads} from "./PrivateUploads.js";
+import {DailyBriefingPreference} from "./DailyBriefingPreference.js";
 type Message={id:string;seq:number;version:number;role:string;status:string;preview:string|null;contentText:string|null;contentDeferred:boolean;generationId?:string|null;taskStatus?:string|null;taskReason?:string|null;revisionOfId?:string|null;superseded?:boolean;replyToId?:string|null};
 type History={conversationId:string|null;messages:Message[];nextCursor:string|null;admissionEnabled:boolean;storedTextEnabled?:boolean};
 type Pending={clientMessageId:string;text:string};
@@ -145,6 +146,7 @@ export function PersistentChat({userId,csrfToken}:{userId:string;csrfToken:strin
       <button type="button" disabled={busy||!edit.text.trim()} onClick={()=>void revise(edit,"revisions",edit.text)}>Salvar revisão e gerar resposta</button>
       <button type="button" disabled={busy} onClick={()=>setEdit(null)}>Cancelar edição</button>
     </div>}
+    <DailyBriefingPreference key={userId} csrfToken={csrfToken}/>
     <PrivateUploads userId={userId} csrfToken={csrfToken} onSend={enabled&&storedEnabled&&!busy?sendStored:undefined}/>
     <form onSubmit={e=>void submit(e)} className="grid gap-2">
       <label htmlFor="aion-message">Mensagem</label>
