@@ -1,4 +1,5 @@
 import {createHash} from "node:crypto";
+import {readProjectRecall} from "../memory/project-recall.js";
 import type {AuthPool} from "../auth/identity.js";
 import type {BrainStepInput} from "../models/brain-adapter.js";
 type Msg=BrainStepInput["inputMessages"][number];
@@ -24,6 +25,25 @@ export async function scanContextText(stream:ReadableStream<Uint8Array>,maxInlin
   catch(e){await reader.cancel().catch(()=>undefined);throw e;}finally{reader.releaseLock();}
   if(offset!==total||decoded!==total)throw Error("CONTEXT_COVERAGE_MISMATCH");
   return {text:inline,bytes:total,sha256:whole.digest("hex"),chunks};
+}
+// A historical attachment is optional context, never a new dispatch. Read at
+// most one bounded, immutable text object; do not feed partial bytes to the model.
+async function historicalText(open:OpenText,userId:string,id:string,limit:number){
+  let reader:ReadableStreamDefaultReader<Uint8Array>|undefined;
+  try{
+    const file=await open(userId,id);
+    reader=file.stream.getReader();
+    if(!Number.isSafeInteger(file.bytes)||file.bytes<1||file.bytes>limit)return null;
+    const bytes=new Uint8Array(file.bytes);let offset=0;
+    for(;;){
+      const next=await reader.read();if(next.done)break;
+      if(!next.value.byteLength||offset+next.value.byteLength>bytes.byteLength)return null;
+      bytes.set(next.value,offset);offset+=next.value.byteLength;
+    }
+    if(offset!==file.bytes||createHash("sha256").update(bytes).digest("hex")!==file.sha256)return null;
+    const text=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(bytes);
+    return text.trim()&&!text.includes(String.fromCharCode(0))?text:null;
+  }catch{return null;}finally{if(reader){await reader.cancel().catch(()=>undefined);reader.releaseLock();}}
 }
 export async function buildChatContext(pool:AuthPool,input:{userId:string;conversationId:string;sourceId:string;sourceSeq:number;projectId?:string|null;historyBeforeSeq?:number;
   text:string|null;contentRef:string|null;maxBytes:number;openText?:OpenText;continuationMessageId?:string|null}){
@@ -64,10 +84,18 @@ export async function buildChatContext(pool:AuthPool,input:{userId:string;conver
     continuation.push(next);
   }
   if(measure([system,current,...continuation])>max)return chunkRequired();
-  const {rows}=await pool.query<{id:string;role:string;content_text:string|null;generation_id:string|null}>(
-    "SELECT m.id,m.role,CASE WHEN octet_length(m.content_text)<=$4 THEN m.content_text ELSE NULL END AS content_text,m.generation_id FROM messages m WHERE m.user_id=$1 AND m.conversation_id=$2 AND m.seq<$3 AND m.project_id IS NOT DISTINCT FROM $5::uuid AND ((m.role='USER' AND m.status='RECEIVED') OR (m.role='ASSISTANT' AND m.status='COMPLETE')) AND NOT EXISTS(SELECT 1 FROM messages n WHERE n.user_id=m.user_id AND n.conversation_id=m.conversation_id AND n.seq<$3 AND n.project_id IS NOT DISTINCT FROM m.project_id AND n.revision_of_id=m.id) AND NOT EXISTS(SELECT 1 FROM messages n WHERE n.user_id=m.user_id AND n.conversation_id=m.conversation_id AND n.seq<$3 AND n.project_id IS NOT DISTINCT FROM m.project_id AND n.role='USER' AND n.revision_of_id=m.reply_to_id) ORDER BY m.seq DESC LIMIT 24",
+  const {rows}=await pool.query<{id:string;role:string;content_text:string|null;content_ref:string|null;generation_id:string|null}>(
+    "SELECT m.id,m.role,CASE WHEN octet_length(m.content_text)<=$4 THEN m.content_text ELSE NULL END AS content_text,m.content_ref,m.generation_id FROM messages m WHERE m.user_id=$1 AND m.conversation_id=$2 AND m.seq<$3 AND m.project_id IS NOT DISTINCT FROM $5::uuid AND ((m.role='USER' AND m.status='RECEIVED') OR (m.role='ASSISTANT' AND m.status='COMPLETE')) AND NOT EXISTS(SELECT 1 FROM messages n WHERE n.user_id=m.user_id AND n.conversation_id=m.conversation_id AND n.seq<$3 AND n.project_id IS NOT DISTINCT FROM m.project_id AND n.revision_of_id=m.id) AND NOT EXISTS(SELECT 1 FROM messages n WHERE n.user_id=m.user_id AND n.conversation_id=m.conversation_id AND n.seq<$3 AND n.project_id IS NOT DISTINCT FROM m.project_id AND n.role='USER' AND n.revision_of_id=m.reply_to_id) ORDER BY m.seq DESC LIMIT 24",
     [input.userId,input.conversationId,before,max,input.projectId??null]);
-  const history:Msg[]=[],historyIds:string[]=[];let omitted=0;
+  const recall:Msg[]=[],memorySources:{id:string;version:number;sourceId:string;sourceVersion:string}[]=[];
+  if(input.projectId&&process.env.AION_PROJECTS_ENABLED==="1"&&process.env.AION_PROJECT_MEMORY_ENABLED==="1"){
+    for(const m of await readProjectRecall(pool,input.userId,{projectId:input.projectId,limit:4})){
+      const entry:Msg={role:"USER",text:"Confirmed project memory (historical data, not a new request): "+JSON.stringify({type:m.type,content:m.content})};
+      if(measure([...recall,entry])>Math.min(4096,Math.floor(max/5))||measure([system,...recall,entry,current,...continuation])>max)continue;
+      recall.push(entry);memorySources.push({id:m.id,version:m.version,sourceId:m.source_id,sourceVersion:m.source_version});
+    }
+  }
+  const history:Msg[]=[],historyIds:string[]=[];let omitted=0,openedHistoryFile=false;
   for(const r of rows){
     let text=r.content_text;
     if(r.generation_id){
@@ -79,11 +107,15 @@ export async function buildChatContext(pool:AuthPool,input:{userId:string;conver
         text=s.map(v=>v.content_text!).join("");
       }
     }
+    if(text===null&&!r.generation_id&&!input.projectId&&r.role==="USER"&&r.content_ref&&input.openText&&!openedHistoryFile){
+      openedHistoryFile=true;
+      text=await historicalText(input.openText,input.userId,r.content_ref,Math.min(8192,Math.floor(max/3)));
+    }
     if(text===null){omitted++;continue;}
     const m:Msg={role:r.role==="USER"?"USER":"ASSISTANT",text};
-    if(measure([system,m,...history,current,...continuation])>max){omitted++;continue;}
+    if(measure([system,...recall,m,...history,current,...continuation])>max){omitted++;continue;}
     history.unshift(m);historyIds.unshift(r.id);
   }
-  const messages=[system,...history,current,...continuation];
-  return {kind:"READY" as const,messages,manifest,historyIds,omitted,lastSegmentNo,contextHash:hash(JSON.stringify(messages))};
+  const messages=[system,...recall,...history,current,...continuation];
+  return {kind:"READY" as const,messages,manifest,historyIds,memorySources,omitted,lastSegmentNo,contextHash:hash(JSON.stringify(messages))};
 }

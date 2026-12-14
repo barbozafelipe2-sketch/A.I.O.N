@@ -58,6 +58,75 @@ function usePage<T>(path:string,parse:(value:unknown)=>Page<T>,prepend=false){
 }
 const secondary="rounded-lg border border-slate-500 px-3 py-2 text-white hover:border-sky-300 focus-visible:outline-sky-300";
 
+const memoryItem=z.object({id:z.string().uuid(),type:z.string(),content:z.string().max(4000),
+  version:z.number().int().positive(),source_id:z.string().uuid(),source_version:z.string()});
+const memoryResponse=z.object({data:z.object({projectId:z.string().uuid(),items:z.array(memoryItem).max(20)})});
+const memoryChange=z.object({data:z.object({id:z.string().uuid(),version:z.number().int(),status:z.enum(["ACTIVE","REVOKED"])})});
+type MemoryItem=z.infer<typeof memoryItem>;
+
+function ProjectMemories({projectId,csrfToken}:{projectId:string;csrfToken:string}){
+  const path="/api/v1/projects/"+projectId+"/memory";
+  const [items,setItems]=useState<MemoryItem[]>([]);
+  const [state,setState]=useState<"idle"|"busy"|"ready"|"disabled"|"unavailable">("idle");
+  const [notice,setNotice]=useState("");
+  const [edit,setEdit]=useState<{item:MemoryItem;value:string}|null>(null);
+  const flight=useRef<AbortController|null>(null);
+  useEffect(()=>()=>flight.current?.abort(),[]);
+  async function request(action:"read"|"correct"|"forget",item?:MemoryItem,value?:string){
+    if(flight.current||state==="disabled")return;
+    const body=action==="correct"?value?.trim():undefined;
+    if(action==="correct"&&(!body||new TextEncoder().encode(body).byteLength>4000)){setNotice("Use até 4.000 bytes de texto.");return;}
+    if(action!=="read"&&!item)return;
+    const controller=new AbortController();flight.current=controller;setState("busy");setNotice("");
+    try{
+      const res=await fetch(action==="read"?path:path+"/"+item!.id+"/"+action,{
+        credentials:"same-origin",cache:"no-store",signal:controller.signal,
+        ...(action==="read"?{}:{method:"POST",headers:{"content-type":"application/json","x-csrf-token":csrfToken},
+          body:JSON.stringify({expectedVersion:item!.version,...(body!==undefined?{content:body}:{})})})});
+      if(controller.signal.aborted)return;
+      if(res.status===404){setItems([]);setEdit(null);setState("disabled");return;}
+      if(!res.ok)throw Error("MEMORY_UNCONFIRMED");
+      const raw:unknown=await res.json();
+      if(controller.signal.aborted)return;
+      if(action==="read"){
+        const data=memoryResponse.parse(raw).data;
+        if(data.projectId!==projectId)throw Error("MEMORY_SCOPE_MISMATCH");
+        setItems(data.items);setEdit(null);
+      }else{
+        const data=memoryChange.parse(raw).data;
+        if(data.id!==item!.id||data.version!==item!.version+1||data.status!==(action==="forget"?"REVOKED":"ACTIVE"))throw Error("MEMORY_RECEIPT_MISMATCH");
+        setItems(old=>old.filter(m=>m.id!==item!.id));setEdit(null);
+        setNotice(action==="forget"?"Memória removida da recuperação. A mensagem de origem permanece no histórico.":"Correção salva. Atualize a lista para consultar a versão nova.");
+      }
+      setState("ready");
+    }catch{if(!controller.signal.aborted){setItems([]);setEdit(null);setState("unavailable");setNotice("Não foi possível confirmar. Atualize a lista antes de repetir.");}}
+    finally{if(flight.current===controller)flight.current=null;}
+  }
+  return <section aria-label="Memórias confirmadas do projeto" className="mt-5 space-y-2 border-t border-slate-600 pt-4">
+    <h3 className="font-semibold">Memórias confirmadas</h3>
+    <button type="button" className={secondary} disabled={state==="busy"||state==="disabled"} onClick={()=>void request("read")}>
+      {state==="busy"?"Aguarde…":state==="idle"?"Consultar memórias":"Atualizar memórias"}</button>
+    {notice&&<p role="status">{notice}</p>}
+    {state==="disabled"&&<p role="status">Memória indisponível neste projeto.</p>}
+    {state==="ready"&&!items.length&&!notice&&<p role="status">Nenhuma memória confirmada.</p>}
+    {!!items.length&&<ul className="space-y-3">{items.map(item=><li key={item.id} className="rounded bg-slate-800 p-3">
+      <p className="whitespace-pre-wrap break-words">{item.content}</p>
+      <small className="block text-slate-300">Origem no histórico: {item.source_id} · versão {item.source_version}</small>
+      {edit?.item.id===item.id?<form onSubmit={e=>{e.preventDefault();void request("correct",item,edit.value);}} className="space-y-2">
+        <label className="block">Corrigir memória<textarea value={edit.value} maxLength={4000} required disabled={state==="busy"}
+          onChange={e=>setEdit({item,value:e.target.value})} className="block w-full rounded bg-slate-900 p-2"/></label>
+        <button type="submit" className={secondary} disabled={state==="busy"}>Salvar correção</button>
+        <button type="button" className={secondary} disabled={state==="busy"} onClick={()=>setEdit(null)}>Cancelar</button>
+      </form>:<div className="flex flex-wrap gap-2">
+        <button type="button" className={secondary} disabled={state!=="ready"} onClick={()=>setEdit({item,value:item.content})}>Corrigir</button>
+        <button type="button" className={secondary} disabled={state!=="ready"} onClick={()=>{
+          if(window.confirm("Remover esta memória das próximas consultas? O histórico não será apagado."))void request("forget",item);
+        }}>Remover da memória</button>
+      </div>}
+    </li>)}</ul>}
+  </section>;
+}
+
 function ProjectHistory({project}:{project:Project}){
   const [parse]=useState(()=>readHistory(project.id));
   const {state,load}=usePage("/api/v1/projects/"+project.id+"/chat/history?limit=25",parse,true);
@@ -260,5 +329,6 @@ export function ProjectsPane({csrfToken}:{csrfToken:string}){
       <ProjectRename key={"rename:"+selected.id} project={{...selected,version:selected.version}} csrfToken={csrfToken}
         onClose={()=>setEditing(false)} onObserved={record} onSaved={p=>{record(p);setEditing(false);}}/>}
     {selected&&(state.status==="ready"||state.status==="loading")&&<ProjectHistory key={"history:"+selected.id} project={selected}/>}
+    {selected&&(state.status==="ready"||state.status==="loading")&&<ProjectMemories key={"memory:"+selected.id} projectId={selected.id} csrfToken={csrfToken}/>}
   </section>;
 }

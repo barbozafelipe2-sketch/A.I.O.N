@@ -18,7 +18,8 @@ export async function readProjectRecall(pool:AuthPool,ownerId:string,raw:unknown
   const owner=z.string().uuid().parse(ownerId),{projectId,limit}=input.parse(raw);
   const {rows}=await pool.query<{id:string;type:string;content:string;version:number;source_id:string;source_version:string}>(`
     SELECT m.id,m.type,m.content,m.version,source.source_id,source.source_version
-    FROM projects p JOIN memories m ON m.user_id=p.user_id AND m.project_id=p.id
+    FROM projects p JOIN users u ON u.id=p.user_id AND u.status='ACTIVE'
+    JOIN memories m ON m.user_id=p.user_id AND m.project_id=p.id
     JOIN LATERAL (
       SELECT ms.source_id,ms.source_version
       FROM memory_sources ms JOIN messages msg ON msg.user_id=ms.user_id AND msg.id::text=ms.source_id
@@ -31,6 +32,8 @@ export async function readProjectRecall(pool:AuthPool,ownerId:string,raw:unknown
       AND m.category='WORK' AND m.status='ACTIVE' AND m.sensitivity='NORMAL'
       AND m.last_confirmed_at IS NOT NULL AND m.last_confirmed_at<=clock_timestamp()
       AND m.valid_from<=clock_timestamp() AND (m.valid_until IS NULL OR m.valid_until>clock_timestamp())
+      AND NOT EXISTS(SELECT 1 FROM memories successor WHERE successor.user_id=m.user_id
+        AND successor.project_id=m.project_id AND successor.supersedes_id=m.id AND successor.status IN ('ACTIVE','REVOKED'))
       AND octet_length(m.content)<=4000
     ORDER BY m.last_confirmed_at DESC,m.id LIMIT $3
   `,[owner,projectId,limit]);
@@ -50,11 +53,37 @@ export async function confirmProjectMemory(pool:AuthPool,ownerId:string,raw:unkn
   const owner=z.string().uuid().parse(ownerId),x=confirmation.parse(raw);
   const {rows:[row]}=await pool.query<{id:string;version:number}>(
     "UPDATE memories m SET status='ACTIVE',last_confirmed_at=clock_timestamp(),updated_at=clock_timestamp(),version=m.version+1 "+
-    "FROM projects p WHERE p.user_id=$1 AND p.id=$2 AND p.status='ACTIVE' AND m.user_id=p.user_id AND m.project_id=p.id "+
+    "FROM projects p JOIN users u ON u.id=p.user_id AND u.status='ACTIVE' WHERE p.user_id=$1 AND p.id=$2 AND p.status='ACTIVE' AND m.user_id=p.user_id AND m.project_id=p.id "+
     "AND m.id=$3 AND m.version=$4 AND m.status='CANDIDATE' AND m.category='WORK' AND m.sensitivity='NORMAL' "+
     "AND m.valid_from<=clock_timestamp() AND (m.valid_until IS NULL OR m.valid_until>clock_timestamp()) AND octet_length(m.content)<=4000 "+
     "AND EXISTS(SELECT 1 FROM memory_sources ms JOIN messages msg ON msg.user_id=ms.user_id AND msg.id::text=ms.source_id "+
     `WHERE ms.user_id=m.user_id AND ms.memory_id=m.id AND ms.source_type='MESSAGE' AND ${intactOwnerMessage}) RETURNING m.id,m.version`,
     [owner,x.projectId,x.memoryId,x.expectedVersion]);
+  return row??null;
+}
+
+const change=confirmation.extend({content:z.string().trim().min(1).refine(s=>Buffer.byteLength(s,"utf8")<=4000&&!s.includes(String.fromCharCode(0))).optional()}).strict();
+
+/** A manual correction retains its original source linkage but records that
+ * the value was supplied by the owner. Revocation is soft and never reactivates
+ * an older version or erases the original conversation. */
+export async function changeProjectMemory(pool:AuthPool,ownerId:string,raw:unknown){
+  const owner=z.string().uuid().parse(ownerId),x=change.parse(raw);
+  const {rows:[row]}=await pool.query<{id:string;version:number;status:"ACTIVE"|"REVOKED"}>(`
+    UPDATE memories m SET status=CASE WHEN $5::text IS NULL THEN 'REVOKED' ELSE 'ACTIVE' END,
+      content=COALESCE($5::text,m.content),
+      source_kind=CASE WHEN $5::text IS NULL THEN m.source_kind ELSE 'OWNER_CORRECTION' END,
+      last_confirmed_at=CASE WHEN $5::text IS NULL THEN m.last_confirmed_at ELSE clock_timestamp() END,
+      updated_at=clock_timestamp(),version=m.version+1
+    FROM projects p JOIN users u ON u.id=p.user_id AND u.status='ACTIVE'
+    WHERE p.user_id=$1 AND p.id=$2 AND p.status='ACTIVE' AND m.user_id=p.user_id AND m.project_id=p.id
+      AND m.id=$3 AND m.version=$4 AND m.status='ACTIVE' AND m.category='WORK' AND m.sensitivity='NORMAL'
+      AND ($5::text IS NULL OR (m.valid_from<=clock_timestamp() AND (m.valid_until IS NULL OR m.valid_until>clock_timestamp())
+        AND NOT EXISTS(SELECT 1 FROM memories successor WHERE successor.user_id=m.user_id
+          AND successor.project_id=m.project_id AND successor.supersedes_id=m.id AND successor.status IN ('ACTIVE','REVOKED'))
+        AND EXISTS(SELECT 1 FROM memory_sources ms JOIN messages msg ON msg.user_id=ms.user_id AND msg.id::text=ms.source_id
+          WHERE ms.user_id=m.user_id AND ms.memory_id=m.id AND ms.source_type='MESSAGE' AND ${intactOwnerMessage})))
+    RETURNING m.id,m.version,m.status
+  `,[owner,x.projectId,x.memoryId,x.expectedVersion,x.content??null]);
   return row??null;
 }
