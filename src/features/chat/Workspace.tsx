@@ -1,4 +1,5 @@
 import {useEffect,useState} from "react";
+import {WorkspaceReceiptReview} from "./WorkspaceReceiptReview.js";
 
 const labels={drive:"Drive (JSON)",docs:"Google Docs",sheets:"Google Sheets",gmail:"Gmail",calendar:"Google Calendar",contacts:"Google Contacts"};
 const isExport=(service:keyof typeof labels)=>service==="drive"||service==="docs"||service==="sheets";
@@ -52,6 +53,7 @@ export function Workspace({csrfToken,task}:{csrfToken:string;task?:string}){
       </>}
       {isExport(t.service)&&t.connected&&!t.folder&&<button type="button" onClick={()=>void act(t,"folder")}>Criar ou localizar pasta privada</button>}
     </div>)}
+    <WorkspaceReceiptReview csrfToken={csrfToken}/>
     <p role="status">{busy?"Aguarde…":notice}</p>
     {saved&&saved.task===task&&<a className="break-all underline" target="_blank" rel="noreferrer"
       href={"https://drive.google.com/open?id="+saved.id}>Abrir cópia conferida · recibo {saved.receipt}</a>}

@@ -25,6 +25,8 @@ async function bounded(req:Request){
 }
 export default safeHandler(path,async req=>{
   const rid=newRequestId(),deny=(status:number,code:string)=>fail(status,code,"Workspace write unavailable",false,rid);
+  const url=new URL(req.url);
+  if(url.pathname!==path||url.search)return deny(404,"NOT_FOUND");
   if(req.method!=="POST")return deny(405,"METHOD_NOT_ALLOWED");
   const auth=await requireSession(req,rid);if("response" in auth)return auth.response;
   const {rt,session,principal}=auth.authed,{sessionSecret,appOrigin,ownerGoogleSub,oauthEncryptionKeys}=rt.config,pool=rt.authPool;
