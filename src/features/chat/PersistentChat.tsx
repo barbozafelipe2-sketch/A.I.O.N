@@ -57,20 +57,52 @@ function secureRequestId():string|null{
   }catch{return null;}
 }
 type Pending={clientMessageId:string;text:string};
-async function api<T>(path:string,init?:RequestInit):Promise<T>{
-  const res=await fetch(path,{credentials:"same-origin",cache:"no-store",...init});
-  const body=await res.json() as {data?:T;error?:{code?:string}};
-  if(!res.ok||body.data===undefined)throw Error(body.error?.code??"REQUEST_UNAVAILABLE");
-  return body.data;
+const outboxLimit=4;
+function readPending(key:string):Pending[]{
+  try{
+    const raw=sessionStorage.getItem(key);
+    if(!raw||raw.length>100_000)return [];
+    const stored:unknown=JSON.parse(raw);
+    const rows=Array.isArray(stored)?stored:[stored];
+    const unique=new Map<string,Pending>();
+    for(const row of rows.slice(0,outboxLimit)){
+      if(row&&typeof row.clientMessageId==="string"&&/^[0-9a-f-]{36}$/i.test(row.clientMessageId)&&
+        typeof row.text==="string"&&row.text.trim()&&new TextEncoder().encode(JSON.stringify({clientMessageId:row.clientMessageId,text:row.text})).byteLength<=24000){
+        unique.set(row.clientMessageId,{clientMessageId:row.clientMessageId,text:row.text});
+      }
+    }
+    return [...unique.values()];
+  }catch{return [];}
 }
-export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnabled,exportEnabled,mission,projectId}:{projectId?:string;mission?:{name:string;status:string;progress?:number;done?:number;total?:number;running?:number;waiting?:number;open:()=>void};searchEnabled?:boolean;exportEnabled?:boolean;userId:string;csrfToken:string;preferredName?:string;locale?:string}){
+async function api<T>(path:string,init?:RequestInit):Promise<T>{
+  const controller=new AbortController();
+  const upstream=init?.signal;
+  const abort=()=>controller.abort();
+  if(upstream?.aborted)abort();else upstream?.addEventListener("abort",abort,{once:true});
+  const timer=window.setTimeout(abort,init?.method&&init.method!=="GET"?20000:12000);
+  try{
+    const res=await fetch(path,{credentials:"same-origin",cache:"no-store",...init,signal:controller.signal});
+    const body=await res.json() as {data?:T;error?:{code?:string}};
+    if(!res.ok||body.data===undefined)throw Error(body.error?.code??"REQUEST_UNAVAILABLE");
+    return body.data;
+  }catch(error){if(controller.signal.aborted)throw Error("BROWSER_REQUEST_TIMEOUT");throw error;}
+  finally{window.clearTimeout(timer);upstream?.removeEventListener("abort",abort);}
+}
+export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnabled,exportEnabled,mission,projectId,onUpdateBlockedChange}:{onUpdateBlockedChange?:(blocked:boolean)=>void;projectId?:string;mission?:{name:string;status:string;progress?:number;done?:number;total?:number;running?:number;waiting?:number;open:()=>void};searchEnabled?:boolean;exportEnabled?:boolean;userId:string;csrfToken:string;preferredName?:string;locale?:string}){
   const storageKey="aion.pending."+userId+(projectId?"."+projectId:"");
   const scoped=useCallback((path:string)=>projectId?path+(path.includes("?")?"&":"?")+"projectId="+encodeURIComponent(projectId):path,[projectId]);
-  const [pending,setPending]=useState<Pending|null>(()=>{try{const s=sessionStorage.getItem(storageKey);return s?JSON.parse(s) as Pending:null;}catch{return null;}});
+  const [outbox,setOutbox]=useState<Pending[]>(()=>readPending(storageKey));
+  const pending=useRef(outbox);
+  function saveOutbox(next:Pending[]){
+    pending.current=next;
+    setOutbox(next);
+    try{if(next.length)sessionStorage.setItem(storageKey,JSON.stringify(next));else sessionStorage.removeItem(storageKey);}
+    catch{/* retain same-tab in-memory receipts */}
+  }
   const reauthDraftKey=storageKey+".reauth";
   const tabDraftKey=storageKey+".draft";
   const [draft,setDraft]=useState(()=>{
-    try{return sessionStorage.getItem(reauthDraftKey)??sessionStorage.getItem(tabDraftKey)??pending?.text??"";}catch{return pending?.text??"";}
+    try{return sessionStorage.getItem(reauthDraftKey)??sessionStorage.getItem(tabDraftKey)??"";}catch{return "";}
   });
   useEffect(()=>{try{sessionStorage.removeItem(reauthDraftKey);}catch{/* this tab may not permit storage */}},[reauthDraftKey]);
   useEffect(()=>{
@@ -111,6 +143,7 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
   const viewport=useRef<HTMLElement>(null);
   const refreshInFlight=useRef(false);
   const lastRefreshAt=useRef(0);
+  const refreshProgress=useRef(0);
   const lockPrivateChat=useCallback(()=>{
     snapshotEpoch.current++;
     latestHistory.current++;
@@ -165,6 +198,7 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
         const page:ChatReplayPage=await api<ChatReplayPage>(scoped("/api/v1/chat/events?"+params));
         if(!mounted.current||latestHistory.current!==generation||replay.current!==anchor||flight.current)return;
         if(!Number.isSafeInteger(page.after)||page.after<anchor.after||!Array.isArray(page.messages))return;
+        if(page.messages.length)refreshProgress.current++;
         setMessages(current=>mergeHistory(current,page.messages,true));
         replay.current={id:anchor.id,after:page.after};
         if(!page.hasMore||page.after===anchor.after)break;
@@ -184,31 +218,48 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
     if(Date.now()-lastSnapshotAt.current>=60000)await initial.current(undefined,true);
   },[scoped,lockPrivateChat]);
   useEffect(()=>{mounted.current=true;void initial.current().catch(()=>{});return()=>{mounted.current=false;};},[]);
+  const [lastInteractiveAcceptance,setLastInteractiveAcceptance]=useState(0);
   const outstanding=messages.some(m=>m.role==="USER"&&["QUEUED","RUNNING","RECONCILING","RETRY_SCHEDULED"].includes(m.taskStatus??""));
   useEffect(()=>{
-    const refresh=()=>{
+    const baseline=()=>outstanding?(Date.now()-lastInteractiveAcceptance<12000?2000:15000):45000;
+    let active=true,delay=baseline(),timer:number|undefined;
+    function arm(){
+      if(timer!==undefined)window.clearTimeout(timer);
+      if(active&&document.visibilityState==="visible"&&navigator.onLine!==false)
+        timer=window.setTimeout(()=>refresh(),delay);
+    }
+    function refresh(){
+      if(!active)return;
       if(document.visibilityState!=="visible"||navigator.onLine===false||
-        !viewport.current?.getClientRects().length||flight.current||refreshInFlight.current)return;
+        !viewport.current?.getClientRects().length||flight.current||refreshInFlight.current){arm();return;}
       const now=Date.now();
-      if(now-lastRefreshAt.current<1500)return;
+      if(now-lastRefreshAt.current<1500){arm();return;}
       lastRefreshAt.current=now;
       refreshInFlight.current=true;
-      void refreshRecent().catch(()=>{}).finally(()=>{refreshInFlight.current=false;});
-    };
-    // Check passive deliveries even when this tab did not start a task.
-    const timer=window.setInterval(refresh,outstanding?15000:45000);
-    document.addEventListener("visibilitychange",refresh);
-    window.addEventListener("focus",refresh);
-    window.addEventListener("online",refresh);
+      const observed=refreshProgress.current;
+      void refreshRecent().catch(()=>{}).finally(()=>{
+        refreshInFlight.current=false;
+        if(!active)return;
+        delay=outstanding||observed!==refreshProgress.current?baseline():Math.min(180000,delay*2);
+        arm();
+      });
+    }
+    const wake=()=>{delay=baseline();refresh();};
+    arm();
+    document.addEventListener("visibilitychange",wake);
+    window.addEventListener("focus",wake);
+    window.addEventListener("online",wake);
     return()=>{
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange",refresh);
-      window.removeEventListener("focus",refresh);
-      window.removeEventListener("online",refresh);
+      active=false;
+      if(timer!==undefined)window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange",wake);
+      window.removeEventListener("focus",wake);
+      window.removeEventListener("online",wake);
     };
-  },[outstanding,refreshRecent]);
-  async function refreshAfterAcceptance(notice:string){
+  },[outstanding,refreshRecent,lastInteractiveAcceptance]);
+  async function refreshAfterAcceptance(notice:string,interactive=true){
     if(!mounted.current)return;
+    if(interactive)setLastInteractiveAcceptance(Date.now());
     // The mutation has already succeeded. A failed history read does not
     // invalidate its receipt or make a fresh mutation a safe retry.
     await load().catch(()=>{if(mounted.current)setError(notice+" Atualize o histórico; não envie de novo.");});
@@ -223,7 +274,7 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
       await api("/api/v1/control/dispatch",{method:"POST",headers:{"content-type":"application/json","x-csrf-token":csrfToken},
         body:JSON.stringify({enabled:true,clientRequestId,reason:"Owner enabled dispatch from chat"})});
       activationId.current=null;
-      await refreshAfterAcceptance("A retomada foi registrada.");
+      await refreshAfterAcceptance("A retomada foi registrada.",false);
     }catch(e){
       if(mounted.current)setError(e instanceof Error&&e.message==="RECONCILIATION_REQUIRED"
         ?"Há uma execução anterior com resultado não confirmado. Resolva-a antes de retomar."
@@ -231,20 +282,30 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
     }finally{flight.current=false;if(mounted.current)setBusy(false);}
   }
   async function submit(e:FormEvent<HTMLFormElement>){
-    e.preventDefault();if(flight.current||!draft.trim())return;
-    const prior=pending?.text===draft?pending:null;
-    if(!enabled&&(!prior||reauthRequired))return;
-    const clientMessageId=prior?.clientMessageId??secureRequestId();
+    e.preventDefault();
+    if(!enabled||flight.current||reauthRequired||!draft.trim())return;
+    if(pending.current.some(receipt=>receipt.text===draft)){
+      setError("Já existe um envio não confirmado com esse texto. Use o botão de tentar o mesmo envio na lista abaixo.");return;
+    }
+    if(pending.current.length>=outboxLimit){
+      setError("Confira um dos envios pendentes antes de enviar outra mensagem.");return;
+    }
+    const clientMessageId=secureRequestId();
     if(!clientMessageId){setError(requestIdUnavailable);return;}
-    const p=prior??{text:draft,clientMessageId};
-    if(new TextEncoder().encode(JSON.stringify(p)).byteLength>24000){setError("Esta mensagem excede o transporte atual. Use Arquivos privados para enviar um texto em partes.");return;}
-    flight.current=true;setBusy(true);setPending(p);setError("");
-    try{sessionStorage.setItem(storageKey,JSON.stringify(p));}catch{/* retry still works in this tab */}
+    const next={text:draft,clientMessageId};
+    if(new TextEncoder().encode(JSON.stringify(next)).byteLength>24000){setError("Esta mensagem excede o transporte atual. Use Arquivos privados para enviar um texto em partes.");return;}
+    await transmit(next,true);
+  }
+  async function transmit(p:Pending,fromDraft=false){
+    if(flight.current||reauthRequired||!mounted.current||(!fromDraft&&!pending.current.some(row=>row.clientMessageId===p.clientMessageId&&row.text===p.text)))return;
+    flight.current=true;setBusy(true);setError("");
+    if(fromDraft)saveOutbox([...pending.current,p]);
     try{
       await api(scoped("/api/v1/chat/messages"),{method:"POST",headers:{"content-type":"application/json","x-csrf-token":csrfToken},body:JSON.stringify({...p,...(projectId?{projectId}:{})})});
       if(!mounted.current)return;
-      try{sessionStorage.removeItem(storageKey);}catch{/* storage unavailable */}
-      setPending(null);setDraft("");await refreshAfterAcceptance("A mensagem foi registrada.");
+      saveOutbox(pending.current.filter(row=>row.clientMessageId!==p.clientMessageId));
+      setDraft(current=>current===p.text?"":current);
+      await refreshAfterAcceptance("A mensagem foi registrada.");
     }catch(error){
       if(!mounted.current)return;
       const code=error instanceof Error?error.message:"";
@@ -258,7 +319,8 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
         // admission reason so the owner sees the real recovery step.
         await load(undefined,true).catch(()=>{});
         if(mounted.current)setError("O servidor não habilitou o envio. Seu rascunho foi mantido.");
-      }else setError("Envio não confirmado. Tente novamente com o mesmo identificador.");
+      }else if(code==="BROWSER_REQUEST_TIMEOUT")setError("O navegador parou de esperar. O servidor pode ter recebido a mensagem. Confira o envio pendente; não envie outra cópia.");
+      else setError("Envio não confirmado. Confira o envio pendente com o mesmo identificador.");
     }
     finally{flight.current=false;if(mounted.current)setBusy(false);}
   }
@@ -388,6 +450,30 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
   },[expand,historyStatus,messages,reauthRequired,segments]);
   const log=useRef<HTMLOListElement>(null);
   const uploads=useRef<HTMLDivElement>(null);
+  const [clipOpen,setClipOpen]=useState(false),[uploadBusy,setUploadBusy]=useState(false);
+  const clipTrigger=useRef<HTMLButtonElement>(null);
+  function chooseAttachment(kind:"camera"|"photos"|"files"|"advanced"){
+    setClipOpen(false);
+    if(kind==="advanced"){
+      const panel=uploads.current?.querySelector<HTMLDetailsElement>("[data-uploads-advanced]");
+      if(panel)panel.open=true;
+      return;
+    }
+    // Directly inside the owner's gesture so Safari can show the native picker.
+    uploads.current?.querySelector<HTMLInputElement>('[data-native-picker="'+kind+'"]')?.click();
+  }
+  const [uploadToolsOpen,setUploadToolsOpen]=useState(false);
+  useEffect(()=>{
+    const el=uploads.current;if(!el)return;
+    const report=()=>setUploadToolsOpen(!!el.querySelector("details[open]"));
+    el.addEventListener("toggle",report,true);
+    report();
+    return()=>el.removeEventListener("toggle",report,true);
+  },[]);
+  useEffect(()=>{
+    onUpdateBlockedChange?.(busy||!!draft.trim()||outbox.length>0||!!edit||listening||uploadToolsOpen||uploadBusy||clipOpen);
+  },[onUpdateBlockedChange,busy,draft,outbox.length,edit,listening,uploadToolsOpen,uploadBusy,clipOpen]);
+  useEffect(()=>()=>onUpdateBlockedChange?.(false),[onUpdateBlockedChange]);
   const last=messages.at(-1)?.id;
   useEffect(()=>{const el=log.current;if(el)el.scrollTop=el.scrollHeight},[last]);
   function saveReauthDraft(event:MouseEvent<HTMLAnchorElement>){
@@ -427,7 +513,7 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
     {mission&&<section className="running" aria-label="Acompanhamento de missão">
       <div><strong>{mission.name}</strong><small>{mission.status}{mission.total&&mission.done!==undefined?" · "+mission.done+"/"+mission.total+" etapas concluídas":""}</small></div>
       <button type="button" onClick={mission.open}>Ver missão</button>
-      {mission.progress!==undefined&&<progress max={100} value={mission.progress} aria-label="Etapas do plano concluídas"/>}
+      {mission.total&&mission.done!==undefined&&mission.done>=0&&mission.done<=mission.total?<progress max={mission.total} value={mission.done} aria-label="Etapas do plano concluídas"/>:null}
       {((mission.running??0)>0||(mission.waiting??0)>0)&&<small className="mission-counts">
         {mission.running??0} em execução · {mission.waiting??0} aguardando
       </small>}
@@ -439,7 +525,7 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
       <button type="button" disabled={busy} onClick={()=>setEdit(null)}>Cancelar edição</button>
     </div>}
     <div ref={uploads} className="extras">
-    {!projectId&&<PrivateUploads userId={userId} csrfToken={csrfToken} onSend={enabled&&storedEnabled&&!busy?sendStored:undefined}/>}
+    {!projectId&&<PrivateUploads userId={userId} csrfToken={csrfToken} onUploadBusy={setUploadBusy} onSend={enabled&&storedEnabled&&!busy?sendStored:undefined}/>}
     {!projectId&&searchEnabled&&<PublicSearch csrfToken={csrfToken} files={!!exportEnabled}/>}
     {!projectId&&<details className="chat-privacy-tools"><summary>Ferramentas de privacidade</summary><PrivateSecretScan key={userId} csrfToken={csrfToken}/></details>}
     </div>
@@ -456,13 +542,34 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
       :<a href="/api/auth/google/start?return=%2F" className="underline" onClick={saveReauthDraft}>Confirme seu login para retomar</a>)}</div>}
     {reauthRequired&&<p role="status" className="text-amber-300"><a href="/api/auth/google/start?return=%2F" className="underline" onClick={saveReauthDraft}>Confirme seu login de novo</a></p>}
     {error&&<p role="alert" className="text-amber-300">{error}</p>}
+    {!reauthRequired&&outbox.length>0&&<section aria-label="Envios pendentes" className="rounded-lg border border-slate-600 p-3">
+      <p>O servidor pode já ter recebido estes envios. Tentar de novo usa a mesma mensagem e o mesmo identificador, sem criar outro envio.</p>
+      {outbox.map(item=><div key={item.clientMessageId} className="mt-2">
+        <p className="break-words text-sm">{item.text.length>160?item.text.slice(0,160)+"…":item.text}</p>
+        <button type="button" disabled={busy} className="mr-3 underline" onClick={()=>void transmit(item)}>Tentar o mesmo envio</button>
+        <button type="button" disabled={busy} className="underline" onClick={()=>{
+          if(window.confirm("Remover da lista deste navegador? Isso não cancela o envio e reenviar o texto pode criar uma cópia.")){
+            saveOutbox(pending.current.filter(row=>row.clientMessageId!==item.clientMessageId));
+          }
+        }}>Remover da lista local</button>
+      </div>)}
+    </section>}
     <form onSubmit={e=>void submit(e)} className="grid gap-2">
-      <button type="button" disabled={!!projectId} aria-label="Arquivos privados" onClick={()=>{const d=uploads.current?.querySelector("details");if(d)d.open=!d.open}}><Icon name="clip"/></button>
+      <div className="attachment-trigger" onKeyDown={e=>{if(e.key==="Escape"&&clipOpen){setClipOpen(false);clipTrigger.current?.focus();}}}>
+        <button ref={clipTrigger} type="button" disabled={!!projectId||uploadBusy} aria-label="Anexar arquivo" aria-expanded={clipOpen}
+          onClick={()=>setClipOpen(open=>!open)}><Icon name="clip"/></button>
+        {clipOpen&&<div role="group" aria-label="Escolher origem do anexo" className="attachment-popover">
+          <button type="button" onClick={()=>chooseAttachment("camera")}>Câmera</button>
+          <button type="button" onClick={()=>chooseAttachment("photos")}>Fotos</button>
+          <button type="button" onClick={()=>chooseAttachment("files")}>Arquivos</button>
+          <button type="button" onClick={()=>chooseAttachment("advanced")}>Opções avançadas</button>
+        </div>}
+      </div>
       <label className="sr-only" htmlFor="aion-message">Mensagem</label>
       <textarea id="aion-message" aria-describedby={!enabled?"aion-draft-status":undefined} placeholder={enabled?"Digite sua mensagem ou fale...":"Escreva um rascunho…"} rows={1} value={draft} disabled={busy} onChange={e=>setDraft(e.target.value)} className="rounded-lg border border-slate-600 bg-slate-900 p-3"/>
       <div className="flex gap-2">
-      <button type="button" disabled={!enabled||busy||!sttSupported} aria-pressed={listening} onClick={toggleMic} title={sttSupported?"Falar: a fala vira texto editável antes de enviar":"Voz indisponível neste navegador — digite a mensagem"} className="rounded-lg border border-slate-600 p-2 disabled:opacity-50" aria-label={listening?"Parar gravação":"Falar"}><Icon name="mic"/></button>
-      <button type="submit" disabled={busy||!draft.trim()||(!enabled&&(pending?.text!==draft||reauthRequired))} className="flex-1 rounded-lg bg-sky-500 p-2 disabled:opacity-50" aria-label={busy?"Enviando…":pending?.text===draft?"Conferir envio anterior":"Enviar"}>{busy?"…":pending?.text===draft?"↻":<Icon name="send"/>}</button>
+      <button type="button" disabled={!enabled||busy||!sttSupported} aria-pressed={listening} onClick={toggleMic} title={sttSupported?"O navegador ou sistema pode processar o áudio fora deste dispositivo. O AION recebe só o texto quando você enviar.":"Voz indisponível neste navegador — digite a mensagem"} className="rounded-lg border border-slate-600 p-2 disabled:opacity-50" aria-label={listening?"Parar gravação":"Falar"}><Icon name="mic"/></button>
+      <button type="submit" disabled={busy||!draft.trim()||!enabled||reauthRequired||outbox.length>=outboxLimit} className="flex-1 rounded-lg bg-sky-500 p-2 disabled:opacity-50" aria-label={busy?"Enviando…":"Enviar"}>{busy?"…":<Icon name="send"/>}</button>
       </div>
     </form>
   </section>;

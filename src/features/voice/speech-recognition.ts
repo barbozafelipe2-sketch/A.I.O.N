@@ -1,7 +1,8 @@
 /**
  * STT sob demanda (Fase 08, cap. 9 e cap. 20.1 FASE 08): microfone junto ao
  * composer, fala convertida em TEXTO EDITÁVEL no rascunho — nunca envio
- * automático. Prefere o recurso nativo do dispositivo (Web Speech API);
+ * automático. Usa a Web Speech API do navegador/sistema; ela pode processar
+ * áudio fora do dispositivo. O AION não envia áudio ao seu servidor;
  * sem suporte, a entrada textual é o fallback e o botão fica desabilitado.
  * Sem Live Talk, sem streaming bidirecional, sem sessão de voz separada:
  * o mesmo cérebro e a mesma conversa atendem texto e voz.

@@ -64,6 +64,18 @@ export function CognitiveMissionDesk({csrfToken}:{csrfToken:string}){
   const [detail,setDetail]=useState<z.infer<typeof detailSchema>>();
   const [chosen,select]=useState(""),[lookup,setLookup]=useState(""),[revision,refresh]=useState(0);
   const [notice,setNotice]=useState(""),[busy,setBusy]=useState(false),[tool,setTool]=useState("none");
+  const [objectiveDraft,setObjectiveDraft]=useState("");
+  async function importObjective(file:File|undefined){
+    if(!file)return;
+    if(!/\.(txt|md)$/i.test(file.name)||file.size>262144){setNotice("Escolha um TXT ou Markdown de até 256 KiB.");return;}
+    try{
+      const text=new TextDecoder("utf-8",{fatal:true}).decode(await file.arrayBuffer());
+      if(!text.trim()||text.includes("\0"))throw Error("INVALID_SPEC");
+      const combined=objectiveDraft.trim()?objectiveDraft+"\n\n"+text:text;
+      if(new TextEncoder().encode(combined).byteLength>262144){setNotice("O texto combinado excede 256 KiB.");return;}
+      setObjectiveDraft(combined);setNotice("Texto inserido no objetivo. Revise antes de registrar a missão.");
+    }catch{setNotice("Não consegui abrir este arquivo como texto UTF-8.");}
+  }
   const requestId=useRef<string|undefined>(undefined),operatorId=useRef<string|undefined>(undefined),mutating=useRef(false);
   const active=detail?.id===chosen?detail:undefined;
   useEffect(()=>{
@@ -108,6 +120,7 @@ export function CognitiveMissionDesk({csrfToken}:{csrfToken:string}){
     event.preventDefault();if(!catalog?.canQueue||!catalog.recentReauth)return;
     const form=new FormData(event.currentTarget);
     const title=String(form.get("title")??"").trim(),objective=String(form.get("objective")??"").trim();
+    if(new TextEncoder().encode(objective).byteLength>262144){setNotice("O objetivo excede 256 KiB em UTF-8.");return;}
     const criteria=String(form.get("criteria")??"").split("\n").map(x=>x.trim()).filter(Boolean);
     if(!title||!objective||!criteria.length||criteria.length>16||criteria.some(x=>x.length>500)){
       setNotice("Informe de 1 a 16 critérios, um por linha, com até 500 caracteres cada.");return;
@@ -135,11 +148,23 @@ export function CognitiveMissionDesk({csrfToken}:{csrfToken:string}){
     if(tool==="gmail"||tool==="calendar"||tool==="github"){
       if(!catalog.tools[tool]){setNotice("Capacidade indisponível.");return;}
       try{
-        const input=z.object({action:z.enum(["gmail.send","calendar.create","github.createIssue"])}).passthrough().parse(JSON.parse(String(form.get("externalInput")??"")));
-        const expected={gmail:"gmail.send",calendar:"calendar.create",github:"github.createIssue"}[tool];
-        if(input.action!==expected)throw Error("INVALID_ACTION");
-        tools.push({kind:"workspace_write",input});
-      }catch{setNotice("Confira o JSON e a ação selecionada.");return;}
+        const title=String(form.get("externalTitle")??"").trim(),body=String(form.get("externalBody")??"");
+        if(!title)throw Error("TITLE_REQUIRED");
+        if(tool==="gmail"){
+          const to=z.string().email().parse(String(form.get("externalTarget")??"").trim());
+          if(!body.trim())throw Error("BODY_REQUIRED");
+          tools.push({kind:"workspace_write",input:{action:"gmail.send",message:{to,subject:title,text:body}}});
+        }else if(tool==="calendar"){
+          const start=new Date(String(form.get("externalStart")??"")).toISOString();
+          const end=new Date(String(form.get("externalEnd")??"")).toISOString();
+          if(Date.parse(end)<=Date.parse(start))throw Error("TIME_ORDER");
+          tools.push({kind:"workspace_write",input:{action:"calendar.create",event:{summary:title,start,end,...(body?{description:body}:{})}}});
+        }else{
+          const repo=String(form.get("externalTarget")??"").trim();
+          if(!/^[A-Za-z0-9_-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/.test(repo))throw Error("INVALID_REPO");
+          tools.push({kind:"workspace_write",input:{action:"github.createIssue",repo,issue:{title,...(body?{body}:{})}}});
+        }
+      }catch{setNotice("Confira os campos da operação. O registro não envia e-mail, evento ou issue sem aprovação.");return;}
     }
     if(tool==="runner"){
       const target=catalog.runnerInApp;
@@ -208,7 +233,9 @@ export function CognitiveMissionDesk({csrfToken}:{csrfToken:string}){
       <fieldset disabled={busy||!catalog.recentReauth} className="space-y-2">
         <legend className="font-medium">Nova missão</legend>
         <label className="block">Título<input className={field} maxLength={200} name="title" required/></label>
-        <label className="block">Objetivo<textarea className={field} rows={3} maxLength={2000} name="objective" required/></label>
+        <label className="block">Objetivo<textarea className={field} rows={5} maxLength={262144} name="objective" value={objectiveDraft} onChange={e=>setObjectiveDraft(e.target.value)} required/></label>
+        <label className="block">Inserir texto de um TXT ou Markdown<input className={field} type="file" accept=".txt,.md,text/plain,text/markdown" disabled={busy} onChange={e=>{const chosen=e.target.files?.[0];e.target.value="";void importObjective(chosen)}}/></label>
+        <small>Até 256 KiB de texto. O arquivo vira rascunho editável, sem envio automático.</small>
         <label className="block">Critérios de entrega, um por linha<textarea className={field} rows={3} maxLength={8016} name="criteria" required/></label>
         {(catalog.tools.artifact||catalog.tools.docs||catalog.tools.gmail||catalog.tools.calendar||catalog.tools.github||catalog.tools.image||catalog.runnerInApp)&&<label className="block">Capacidade opcional<select className={field} value={tool} onChange={e=>setTool(e.target.value)}>
           <option value="none">Apenas texto e análise</option>{catalog.tools.artifact&&<option value="artifact">Gerar arquivo privado</option>}{catalog.tools.docs&&<option value="docs">Acrescentar texto a um Google Doc</option>}{catalog.tools.gmail&&<option value="gmail">Enviar e-mail</option>}{catalog.tools.calendar&&<option value="calendar">Criar evento privado</option>}{catalog.tools.github&&<option value="github">Criar issue no GitHub</option>}{catalog.tools.image&&<option value="image">Gerar ou editar imagem privada</option>}{catalog.runnerInApp&&<option value="runner">Solicitar revisão de código no Runner</option>}
@@ -234,7 +261,12 @@ export function CognitiveMissionDesk({csrfToken}:{csrfToken:string}){
         </div>}
         {tool==="image"&&catalog.tools.image&&<div className="space-y-2"><label className="block">Nome da imagem<input className={field} name="imageName" maxLength={100} required/></label><label className="block">Prompt exato<textarea className={field} name="imagePrompt" maxLength={8000} required/></label><label className="block">SHA-256 da imagem existente (opcional; preencher transforma em edição)<input className={field} name="imageOriginal" maxLength={64}/></label><p className="text-sm">Cotação estimada: {catalog.tools.image.ceiling} microdólares. Aprovação posterior obrigatória.</p></div>}
         {(tool==="gmail"||tool==="calendar"||tool==="github")&&<div className="space-y-2">
-          <label className="block">Dados exatos da operação (JSON)<textarea key={tool} className={field} name="externalInput" rows={6} maxLength={30000} required placeholder={tool==="gmail"?'{"action":"gmail.send","message":{"to":"name@example.com","subject":"Assunto","text":"Mensagem"}}':tool==="calendar"?'{"action":"calendar.create","event":{"summary":"Evento","start":"2026-12-20T14:00:00.000Z","end":"2026-12-20T15:00:00.000Z"}}':'{"action":"github.createIssue","repo":"owner/repo","issue":{"title":"Título","body":"Descrição"}}'}/></label>
+          {tool==="gmail"&&<label className="block">Destinatário<input className={field} name="externalTarget" type="email" maxLength={254} required/></label>}
+          {tool==="github"&&<label className="block">Repositório (dono/repo)<input className={field} name="externalTarget" maxLength={201} required/></label>}
+          <label className="block">{tool==="gmail"?"Assunto":"Título"}<input className={field} name="externalTitle" maxLength={tool==="github"?256:998} required/></label>
+          <label className="block">{tool==="gmail"?"Mensagem":"Descrição"}<textarea className={field} name="externalBody" maxLength={tool==="calendar"?8192:16384} required={tool==="gmail"}/></label>
+          {tool==="calendar"&&<><label className="block">Início (horário deste dispositivo)<input className={field} type="datetime-local" name="externalStart" required/></label>
+          <label className="block">Fim (horário deste dispositivo)<input className={field} type="datetime-local" name="externalEnd" required/></label></>}
           <p className="text-sm text-slate-300">Revise os dados. O efeito requer uma aprovação específica posterior.</p>
         </div>}
         <label className="block"><input type="checkbox" required/> Autorizo o planejamento com o orçamento já configurado.</label>

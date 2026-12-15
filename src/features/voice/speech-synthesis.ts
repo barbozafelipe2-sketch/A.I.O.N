@@ -78,24 +78,68 @@ function defaultUtterance(text: string): UtteranceLike {
   return new Ctor(text);
 }
 
+/** Short native utterances avoid truncation on engines with long-utterance
+ * limits. Prefer a sentence/word boundary and never split a surrogate pair. */
+export function splitSpeechText(text:string):string[]{
+  const maxChars=220;
+  const chunks:string[]=[];
+  for(let offset=0;offset<text.length;){
+    let end=Math.min(text.length,offset+maxChars);
+    if(end<text.length){
+      const split=Math.max(text.lastIndexOf(". ",end-1),text.lastIndexOf("? ",end-1),text.lastIndexOf("! ",end-1));
+      const space=text.lastIndexOf(" ",end-1);
+      if(split>=offset+Math.floor(maxChars/2))end=split+1;
+      else if(space>offset)end=space+1;
+      if(/[\uD800-\uDBFF]/.test(text.charAt(end-1)))end--;
+    }
+    chunks.push(text.slice(offset,end).trim());
+    offset=end;
+  }
+  return chunks.filter(Boolean);
+}
+
 export function createSpeechPlayer(deps: SpeechPlayerDeps = {}): SpeechPlayer {
   const synth = deps.synth !== undefined ? deps.synth : defaultSynth();
   const createUtterance = deps.createUtterance ?? defaultUtterance;
+  let generation=0;
+  let current:UtteranceLike|null=null;
 
+  function stop(){
+    generation++;
+    current=null;
+    synth?.cancel();
+  }
   return {
     speak(text, options) {
-      const prepared = prepareSpeechText(text);
-      if (!synth || !prepared) return false;
-      synth.cancel();
-      const utterance = createUtterance(prepared);
-      utterance.lang = options?.lang ?? "pt-BR";
-      utterance.onend = () => options?.onEnd?.();
-      utterance.onerror = () => options?.onEnd?.();
-      synth.speak(utterance);
-      return true;
+      const prepared=prepareSpeechText(text);
+      if(!synth||!prepared)return false;
+      stop();
+      const token=generation,parts=splitSpeechText(prepared);
+      let index=0;
+      const next=():boolean=>{
+        if(token!==generation)return false;
+        const part=parts[index++];
+        if(!part){current=null;options?.onEnd?.();return true;}
+        try{
+          const utterance=createUtterance(part);
+          utterance.lang=options?.lang??"pt-BR";
+          current=utterance;
+          utterance.onend=()=>{
+            if(token===generation&&current===utterance){current=null;next();}
+          };
+          utterance.onerror=()=>{
+            if(token===generation&&current===utterance){current=null;generation++;options?.onEnd?.();}
+          };
+          synth.speak(utterance);
+          return true;
+        }catch{
+          current=null;generation++;
+          if(index>1)options?.onEnd?.();
+          return false;
+        }
+      };
+      return next();
     },
-    stop() {
-      synth?.cancel();
-    },
+    stop,
   };
 }

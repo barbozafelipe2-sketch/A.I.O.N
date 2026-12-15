@@ -88,3 +88,17 @@ The remaining code gaps were closed on main:
 - **Env surface** — `.env.example` documents `AION_BACKUP_ENABLED`, `AION_BACKUP_SNAPSHOT_ENABLED`, `AION_BACKUP_RETENTION_PURGE_ENABLED`, `AION_OPS_ALERTS_ENABLED` and the `AION_OPS_*` limits.
 
 Still blocked on the owner (unchanged): choosing/activating the hosted flags, the hosted backup/restore proof, and production enablement. Scheduling ownership is resolved: the Netlify scheduled sweep is the mechanism in use; T11/T12 remains an alternative only if the owner reopens it.
+
+### Cadeia privada: prova local, não restauração hospedada
+
+`node scripts/private-recovery.mjs verify-chain ARQUIVO-DE-ANCORA.json` verifica localmente
+o escopo, a raiz selada, os manifestos, todos os chunks e a consistência dos
+totais de uma cadeia. Usa somente o diretório privado e a chave do arquivo
+configurados para o operador; não abre conexão com Postgres ou Blobs do site,
+não consome autorização de restore e não valida destino ou retomada.
+A âncora precisa ter sido preservada de forma independente.
+O restore de cadeia verifica o arquivo antes de reservar o alvo e volta a
+validar os bytes conforme grava em quarentena, sem guardar o backup inteiro
+descriptografado em memória. A reconciliação e o despacho desligado permanecem.
+O CLI de captura/restauração hospedada continua usando a cápsula única;
+a cadeia não virou um backup automático nem alterou o limite do exportador.

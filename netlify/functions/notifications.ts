@@ -28,7 +28,8 @@ export function createNotificationsHttp({ authenticate = requireSession } = {}) 
     const repo = notificationsRepository(rt.authPool, principal.userId);
     if (req.method === "GET" && url.pathname === base) {
       const keys = [...url.searchParams.keys()];
-      if (keys.some((k) => k !== "unread") || (url.searchParams.get("unread") !== null && url.searchParams.get("unread") !== "1")) {
+      if(url.search==="?count=1")return ok({unread:await repo.unreadCount()},requestId,{"cache-control":"private, no-store"});
+      if (keys.length>1||keys.some((k) => k !== "unread") || (url.searchParams.get("unread") !== null && url.searchParams.get("unread") !== "1")) {
         return fail(400, "INVALID_QUERY", "notifications query unavailable", false, requestId);
       }
       const unreadOnly = url.searchParams.get("unread") === "1";

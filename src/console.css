@@ -118,3 +118,9 @@
 
 .console.has-update{grid-template-rows:var(--top) auto minmax(0,1fr)}
 .console>.updateBanner{grid-column:1/-1;grid-row:2;margin:0;background:#071528;border-bottom:1px solid #244362}
+
+/* Attachment choices sit beside the clip, not inside the transcript. */
+.attachment-trigger{position:relative;display:flex;align-items:center}
+.attachment-popover{position:absolute;bottom:calc(100% + .75rem);left:0;z-index:12;display:grid;min-width:min(190px,60vw);padding:.35rem;gap:.1rem;border:1px solid #31567f;border-radius:16px;background:#0b1b2c;box-shadow:0 10px 28px #000a}
+.conversation form .attachment-popover>button{display:block;min-height:44px;width:100%;text-align:left;border-radius:9px;padding:.45rem .65rem;box-shadow:none;background:none}
+.conversation form .attachment-popover>button:focus-visible,.conversation form .attachment-popover>button:hover{background:#183a5c}

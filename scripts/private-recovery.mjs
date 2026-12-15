@@ -276,8 +276,22 @@ async function restore(plan,digest){
  }finally{await db.end()}
 }
 async function main(){
- const [mode,path,approval]=process.argv.slice(2);
+ const [mode,path,approval,...extra]=process.argv.slice(2);
+ check(!extra.length,"RECOVERY_USAGE");
  if(mode==="capture")return capture();
+ if(mode==="verify-chain"){
+  check(path&&!approval,"RECOVERY_USAGE");
+  const anchor=z.object({ownerId:uuid,sourceId:uuid,snapshotId:uuid,
+   cutoffMs:z.number().int().nonnegative().safe(),chainSha256:z.string().regex(/^[0-9a-f]{64}$/),
+   totalBytes:z.number().int().nonnegative().safe().optional(),
+   chunkCount:z.number().int().nonnegative().safe().optional(),
+   segmentCount:z.number().int().positive().safe().optional()}).strict().parse(decode(await readFile(path)));
+  const result=await capsule.inspectChain(anchor,anchor.chainSha256);
+  check((anchor.totalBytes===undefined||anchor.totalBytes===result.totalBytes)&&
+   (anchor.chunkCount===undefined||anchor.chunkCount===result.chunkCount)&&
+   (anchor.segmentCount===undefined||anchor.segmentCount===result.segmentCount),"RESTORE_ANCHOR_MISMATCH");
+  return {...result,status:"LOCAL_CHAIN_INTEGRITY_VERIFIED",dispatchEnabled:false};
+ }
  const plan=z.object({ownerId:uuid,sourceId:uuid,targetId:uuid,snapshotId:uuid,
   cutoffMs:z.number().int(),capsuleSha256:z.string(),expiresMs:z.number().int()}).parse(decode(await readFile(path)));
  const digest=restorePlanDigest(plan);

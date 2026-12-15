@@ -168,7 +168,7 @@ export default safeHandler(base,async req=>{
   if(url.pathname!==base)return deny(404,"NOT_FOUND");
   if(!paidExecutionEnabled()||!sharedCoreDispatchEnabled(rt.config.appEnv,process.env)||(process.env.AION_HOSTED_CHAT_RECOVERY_ENABLED!=="1"||process.env.AION_ROUTINE_SWEEP_ENABLED!=="1"))return deny(503,"MISSION_EXECUTOR_DISABLED");
   if(!hasRecentReauth(session,Date.now()))return deny(403,"REAUTH_REQUIRED");
-  let raw:unknown;try{raw=await readProjectJson(req,100000);}catch{return deny(400,"INVALID_MISSION");}
+  let raw:unknown;try{raw=await readProjectJson(req,393216);}catch{return deny(400,"INVALID_MISSION");}
   const data=freeMissionRequest.safeParse(raw);if(!data.success)return deny(400,"INVALID_MISSION");
   // Runner tools are admitted only in a homologated environment (owner
   // decision 2026-12-14, audit bloco 3/5). With AION_RUNNER_HOMOLOGATED off

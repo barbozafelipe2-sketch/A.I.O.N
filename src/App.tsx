@@ -1,7 +1,7 @@
 import {Icon,Avatar,Mark} from "./Visual.js";
-import {Overview,useOverview,missionLabels} from "./Overview.js";
+import {Overview,useOverview,missionLabels,hasMissionWorkInFlight} from "./Overview.js";
 import "./console.css";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { RoutineDesk } from "./features/routines/RoutineDesk.js";
 import { MissionDesk } from "./features/missions/MissionDesk.js";
 import { MissionProofPane } from "./features/missions/MissionProofPane.js";
@@ -66,54 +66,130 @@ function Workspace({session}:{session:Extract<SessionState,{kind:"authenticated"
  const [online,setOnline]=useState(navigator.onLine);
  const [applyUpdate,setApplyUpdate]=useState<(()=>void)|null>(null);
  useEffect(()=>onServiceWorkerUpdate(apply=>setApplyUpdate(()=>apply)),[]);
- const wide=useWideViewport(),inChat=focus==="chat";
+ const wide=useWideViewport(),inChat=focus==="chat",menuOpen=open&&!wide;
+ const menu=useRef<HTMLElement>(null),hamburger=useRef<HTMLButtonElement>(null);
+ const chatArea=useRef<HTMLDivElement>(null),desk=useRef<HTMLDivElement>(null);
+ const wasMenuOpen=useRef(false),focusPage=useRef(false);
+ const updateBlock=useRef(true),updateCheck=useRef<AbortController|null>(null);
+ const [updateBlocked,setUpdateBlocked]=useState(true),[updateChecking,setUpdateChecking]=useState(false),[updateNotice,setUpdateNotice]=useState("");
+ const trackUpdateBlock=useCallback((blocked:boolean)=>{updateBlock.current=blocked;setUpdateBlocked(blocked);},[]);
+ useEffect(()=>()=>updateCheck.current?.abort(),[]);
+ useEffect(()=>{
+  if(wide&&open)toggle(false);
+  if(!menuOpen){
+   if(wasMenuOpen.current){
+    const target=focusPage.current?(inChat?chatArea.current:desk.current):!wide?hamburger.current:null;
+    focusPage.current=false;
+    target?.focus();
+   }
+   wasMenuOpen.current=false;return;
+  }
+  wasMenuOpen.current=true;
+  const dialog=menu.current;if(!dialog)return;
+  const buttons=()=>Array.from(dialog.querySelectorAll<HTMLButtonElement>("button:not([disabled])"));
+  buttons()[0]?.focus();
+  const handle=(event:KeyboardEvent)=>{
+   if(event.key==="Escape"){event.preventDefault();toggle(false);return;}
+   if(event.key!=="Tab")return;
+   const items=buttons(),index=items.findIndex(item=>item===document.activeElement);
+   if(!items.length){event.preventDefault();return;}
+   if(index<0||event.shiftKey&&index===0||!event.shiftKey&&index===items.length-1){
+    event.preventDefault();items[event.shiftKey?items.length-1:0]?.focus();
+   }
+  };
+  window.addEventListener("keydown",handle);
+  return ()=>window.removeEventListener("keydown",handle);
+ },[inChat,menuOpen,open,wide]);
+ async function applySafeUpdate(){
+  if(!applyUpdate||updateBlock.current||updateCheck.current)return;
+  const c=new AbortController();updateCheck.current=c;setUpdateChecking(true);setUpdateNotice("");
+  const timer=window.setTimeout(()=>c.abort(),8000);
+  try{
+   if(await hasMissionWorkInFlight(c.signal)||updateBlock.current){
+    setUpdateNotice("Aguarde o trabalho em andamento ou salve o rascunho antes de atualizar.");return;
+   }
+   if(!c.signal.aborted)applyUpdate();
+  }catch{
+   setUpdateNotice("Não consegui confirmar se há trabalho em andamento. A atualização foi adiada.");
+  }finally{clearTimeout(timer);updateCheck.current=null;setUpdateChecking(false);}
+ }
  const data=useOverview(inChat||focus==="alerts");
  const running=data.jobs?.find(m=>m.status==="RUNNING"||m.status==="RECONCILING")??data.jobs?.[0];
  const alerts=data.jobs?.filter(m=>m.status==="BLOCKED"||m.status==="PAUSED");
+ const [unread,setUnread]=useState<number|null>(null);
+ useEffect(()=>{
+   if(focus==="alerts")return;
+   const controller=new AbortController();
+   let last=0,busy=false;
+   async function refresh(){
+     if(controller.signal.aborted||document.hidden||navigator.onLine===false||busy||Date.now()-last<3000)return;
+     last=Date.now();busy=true;
+     try{
+       const res=await fetch("/api/v1/notifications?count=1",{credentials:"same-origin",cache:"no-store",signal:AbortSignal.any([controller.signal,AbortSignal.timeout(12000)])});
+       if(!res.ok)throw Error("COUNT_UNAVAILABLE");
+       const value=await res.json() as {data?:{unread?:number}};
+       const count=value.data?.unread;
+       if(!controller.signal.aborted)setUnread(typeof count==="number"&&Number.isSafeInteger(count)&&count>=0?count:null);
+     }catch{if(!controller.signal.aborted)setUnread(null);}finally{busy=false;}
+   }
+   void refresh();
+   window.addEventListener("focus",refresh);window.addEventListener("online",refresh);
+   document.addEventListener("visibilitychange",refresh);
+   const timer=window.setInterval(refresh,90000);
+   return()=>{controller.abort();window.removeEventListener("focus",refresh);window.removeEventListener("online",refresh);document.removeEventListener("visibilitychange",refresh);window.clearInterval(timer);};
+ },[focus,userId]);
  useEffect(()=>{
   function sync(){setOnline(navigator.onLine)}
-  function close(e:KeyboardEvent){if(e.key==="Escape")toggle(false)}
-  window.addEventListener("online",sync);window.addEventListener("offline",sync);window.addEventListener("keydown",close);
-  return ()=>{window.removeEventListener("online",sync);window.removeEventListener("offline",sync);window.removeEventListener("keydown",close)}
+  window.addEventListener("online",sync);window.addEventListener("offline",sync);
+  return ()=>{window.removeEventListener("online",sync);window.removeEventListener("offline",sync)}
  },[]);
- function go(p:Page){setFocus(p);toggle(false)}
+ function go(p:Page){if(menuOpen)focusPage.current=true;setFocus(p);toggle(false)}
  function link(p:Page){return <button key={p} onClick={()=>go(p)} aria-pressed={focus===p}><Icon name={p}/>{pages[p]}{p==="missions"&&!!data.jobs?.length&&<b>{data.jobs.length}</b>}</button>}
  return <main className={"console"+(applyUpdate?" has-update":"")}>
-  <header>
-   <button aria-label="Menu" className="hamb" aria-expanded={open} onClick={()=>toggle(!open)}><Icon name="menu"/></button>
+  <header inert={menuOpen}>
+   <button aria-label="Menu" className="hamb" ref={hamburger} aria-controls="aion-navigation" aria-expanded={menuOpen} onClick={()=>toggle(true)}><Icon name="menu"/></button>
    <button className="brand" onClick={()=>go("chat")}><Mark/><span>A.I.O.N.<small>Seu Agente Inteligente, Sempre ao Seu Lado</small></span></button>
    <span className="presence"><i className={online?"live":"offline"}/>{online?"Navegador online":"Sem conexão"}</span>
    <button className="profile" onClick={()=>go("settings")} aria-label="Perfil"><Avatar name={name}/><span>{name} ﹀</span></button>
-   <button aria-label="Notificações" className={alerts?.length?"notify":""} onClick={()=>go("alerts")}><Icon name="alerts"/></button>
+   <button aria-label={unread===null?"Notificações":`Notificações, ${unread} não lidas`} className={unread?"notify":""} onClick={()=>go("alerts")}><Icon name="alerts"/></button>
    <button aria-label="Configurações" onClick={()=>go("settings")}><Icon name="settings"/></button>
   </header>
-  {applyUpdate&&<div role="status" className="updateBanner"><span>Nova versão do A.I.O.N. disponível.</span><button onClick={()=>applyUpdate()}>Atualizar agora</button></div>}
-  {open&&<button aria-label="Fechar menu" className="shade" onClick={()=>toggle(false)}/>}
-  <nav aria-label="Área do A.I.O.N." className={open?"opened":""}>
+  {applyUpdate&&<div role="status" inert={menuOpen} className="updateBanner"><span>{updateNotice||(updateBlocked?"Nova versão disponível. Termine o envio, a gravação ou o rascunho antes de atualizar.":"Nova versão do A.I.O.N. disponível.")}</span><button type="button" disabled={updateBlocked||updateChecking} onClick={()=>void applySafeUpdate()}>{updateChecking?"Verificando…":"Atualizar agora"}</button></div>}
+  {menuOpen&&<button type="button" tabIndex={-1} aria-hidden="true" className="shade" onClick={()=>toggle(false)}/>}
+  <nav ref={menu} id="aion-navigation" role={menuOpen?"dialog":undefined} aria-modal={menuOpen||undefined} aria-label="Área do A.I.O.N." className={menuOpen?"opened":""}>
+   {menuOpen&&<button type="button" onClick={()=>toggle(false)}>Fechar menu</button>}
    {link("chat")}{link("missions")}{link("routines")}{link("memory")}{link("projects")}{libraryEnabled&&link("library")}
    <div className="horizon"/>{link("settings")}{link("help")}
    <div className="connection"><i className={online?"live":"offline"}/>{online?"Online":"Offline"}<small>Sessão privada</small></div>
   </nav>
-  <div hidden={!inChat} className="chatArea">
-   <PersistentChat mission={running?{name:running.title??data.rows?.find(r=>r.id===running.routineId)?.name??"Missão "+running.id.slice(0,6),status:missionLabels[running.status]??running.status,progress:running.progress,done:running.done,total:running.total,running:running.running,waiting:running.waiting,open:()=>go("missions")}:undefined} userId={userId} csrfToken={csrfToken} preferredName={name} locale={locale} searchEnabled={searchEnabled} exportEnabled={exportEnabled}/>
+  <div ref={chatArea} tabIndex={-1} inert={menuOpen} hidden={!inChat} className="chatArea">
+   <PersistentChat mission={running?{name:running.title??data.rows?.find(r=>r.id===running.routineId)?.name??"Missão "+running.id.slice(0,6),status:missionLabels[running.status]??running.status,done:running.done,total:running.total,running:running.running,waiting:running.waiting,open:()=>go("missions")}:undefined} userId={userId} csrfToken={csrfToken} preferredName={name} locale={locale} searchEnabled={searchEnabled} exportEnabled={exportEnabled} onUpdateBlockedChange={trackUpdateBlock}/>
   </div>
   {inChat&&wide&&<Overview data={data} go={go}/>}
-  {!inChat&&<div className="desk" key={focus}>
+  {!inChat&&<div ref={desk} tabIndex={-1} inert={menuOpen} className="desk" key={focus}>
    <button onClick={()=>go("chat")}>← Chat</button><h1>{pages[focus]}</h1>
    {focus==="routines"&&<RoutineDesk csrfToken={csrfToken}/>}
    {focus==="memory"&&<MemoryDesk csrfToken={csrfToken}/>}
    {focus==="projects"&&<ProjectsPane csrfToken={csrfToken} userId={userId} preferredName={name} locale={locale}/>}
    {focus==="library"&&libraryEnabled&&<LibraryPane/>}
    {focus==="missions"&&<><MissionDesk csrfToken={csrfToken}/>{missionProofEnabled&&<MissionProofPane/>}</>}
-   {focus==="alerts"&&<><p>{alerts?alerts.length+" missões pausadas ou bloqueadas.":data.jobs===null?"Missões indisponíveis.":"Consultando…"}</p><Overview data={data} go={go}/><NotificationsPane csrfToken={csrfToken}/></>}
+   {focus==="alerts"&&<><p>{alerts?alerts.length+" missões pausadas ou bloqueadas.":data.jobs===null?"Missões indisponíveis.":"Consultando…"}</p><Overview data={data} go={go}/><NotificationsPane csrfToken={csrfToken} onUnread={setUnread}/></>}
    {focus==="settings"&&<SettingsPane csrfToken={csrfToken} onSettings={applyPreferences}/>}
-   {focus==="help"&&<><section>Use o clipe para abrir seus arquivos privados. O microfone transcreve sua fala para revisão antes do envio. Em Missões, acompanhe as etapas e pause ou retome uma execução. Para revisar autorizações, abra Rotinas.</section><DiagnosticsPane online={online} goMissions={()=>go("missions")}/></>}
+   {focus==="help"&&<><section>Use o clipe para abrir seus arquivos privados. O microfone usa o reconhecimento do navegador ou sistema, que pode processar o áudio fora deste aparelho. O AION não recebe esse áudio: só recebe o texto se você enviar o rascunho. Em Missões, acompanhe as etapas e pause ou retome uma execução. Para revisar autorizações, abra Rotinas.</section><DiagnosticsPane online={online} goMissions={()=>go("missions")}/></>}
   </div>}
  </main>
 }
 export default function App() {
   const [session, setSession] = useState<SessionState>({ kind: "loading" });
   const [attempt, setAttempt] = useState(0);
+  const [offlineDraft,setOfflineDraft]=useState("");
+  const [offline,setOffline]=useState(()=>navigator.onLine===false);
+  useEffect(()=>{
+    const update=()=>setOffline(navigator.onLine===false);
+    window.addEventListener("online",update);
+    window.addEventListener("offline",update);
+    return()=>{window.removeEventListener("online",update);window.removeEventListener("offline",update);};
+  },[]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -150,6 +226,14 @@ export default function App() {
           Entrar com Google
         </a>
       )}
+
+      {(offline||offlineDraft)&&session.kind!=="anonymous"&&<section aria-label="Rascunho offline" className="w-full rounded-xl border border-slate-600 p-3">
+        <p>Rascunho desta tela. Sem sessão confirmada, o histórico privado não fica disponível e nada será enviado.</p>
+        <label className="block text-left" htmlFor="offline-draft">Rascunho offline</label>
+        <textarea id="offline-draft" className="w-full rounded border border-slate-600 bg-slate-900 p-3"
+          rows={4} value={offlineDraft} maxLength={12000} onChange={e=>setOfflineDraft(e.target.value)}/>
+        {offlineDraft&&<p>Copie o texto antes de tentar entrar novamente. Ele não é salvo fora desta tela.</p>}
+      </section>}
 
       {session.kind === "unavailable" && (
         <section aria-label="Estado da sessão">

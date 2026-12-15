@@ -22,8 +22,7 @@ import { summarizeMissionMetrics } from "./mission-metrics.js";
  *   with none (or with any in flight) reports unknown totals instead
  *   of a fabricated zero or a partial sum.
  * - Mission start/completion are the task's created/updated timestamps;
- *   PARTIAL missions are not terminal outcomes of the projection and
- *   stay out of the cohort.
+ *   PARTIAL and BLOCKED are included as separately counted snapshots, not successes.
  */
 
 type MissionRow = { id: string; created_at: Date | string; updated_at: Date | string; status: string };
@@ -41,7 +40,7 @@ export async function readMissionMetrics(
   const { rows: missions } = await pool.query<MissionRow>(
     `SELECT id, created_at, updated_at, status FROM tasks
       WHERE user_id = $1 AND kind = 'MISSION'
-        AND status IN ('COMPLETED', 'FAILED', 'CANCELLED')
+        AND status IN ('COMPLETED', 'FAILED', 'CANCELLED', 'PARTIAL', 'BLOCKED')
         AND updated_at >= to_timestamp($2::double precision / 1000)
         AND updated_at < to_timestamp($3::double precision / 1000)
       ORDER BY updated_at, id`,
@@ -104,7 +103,7 @@ export async function readMissionMetrics(
       missionId: m.id,
       startedAtMs: ms(m.created_at),
       completedAtMs: ms(m.updated_at),
-      outcome: m.status as "COMPLETED" | "FAILED" | "CANCELLED",
+      outcome: m.status as "COMPLETED" | "FAILED" | "CANCELLED" | "PARTIAL" | "BLOCKED",
       attemptCoverageComplete: (terminalByMission.get(m.id) ?? 0) > 0 && (openByMission.get(m.id) ?? 0) === 0,
     })),
     attempts: terminal.map((a) => {

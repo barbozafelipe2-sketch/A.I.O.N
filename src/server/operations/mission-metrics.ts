@@ -6,7 +6,7 @@ const mission = z.object({
   missionId: id,
   startedAtMs: unsigned,
   completedAtMs: unsigned,
-  outcome: z.enum(["COMPLETED", "FAILED", "CANCELLED"]),
+  outcome: z.enum(["COMPLETED", "FAILED", "CANCELLED", "PARTIAL", "BLOCKED"]),
   attemptCoverageComplete: z.boolean(),
 }).strict().refine(row => row.completedAtMs >= row.startedAtMs);
 const attempt = z.object({
@@ -93,6 +93,8 @@ export function summarizeMissionMetrics(value: unknown) {
       counted: cohort.length, completed: cohort.filter(row => row.outcome === "COMPLETED").length,
       failed: cohort.filter(row => row.outcome === "FAILED").length,
       cancelled: cohort.filter(row => row.outcome === "CANCELLED").length,
+      partial: cohort.filter(row => row.outcome === "PARTIAL").length,
+      blocked: cohort.filter(row => row.outcome === "BLOCKED").length,
       nearestRankP95Ms: latencies[Math.ceil(latencies.length * 0.95) - 1] ?? null,
     },
     attempts: {

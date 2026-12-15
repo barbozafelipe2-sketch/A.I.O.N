@@ -15,7 +15,7 @@ export async function read(path:string,signal:AbortSignal){
  if(!r.ok)throw Error();
  return (await r.json()).data;
 }
-type Job={id:string;routineId?:string;title?:string;status:string;progress?:number;done?:number;total?:number;running?:number;waiting?:number};
+type Job={id:string;routineId?:string;title?:string;status:string;done?:number;total?:number;running?:number;waiting?:number};
 export function useOverview(active:boolean){
  const [jobs,setJobs]=useState<Job[]|null>(),[rows,setRows]=useState<ReturnType<typeof readRoutineDesk>["items"]|null>();
  useEffect(()=>{
@@ -31,16 +31,12 @@ export function useOverview(active:boolean){
       await Promise.all(items.slice(0,2).map(async job=>{
        try{
         const list=steps.parse(await read("missions/"+job.id+"/history-status",s)).steps;
-        if(list.length){job.done=list.filter(step=>step.status==="COMPLETED").length;job.total=list.length;job.progress=Math.round(100*job.done/job.total);}
-       }catch{/* No percentage without step data. */}
+        if(list.length){job.done=list.filter(step=>step.status==="COMPLETED").length;job.total=list.length;}
+       }catch{/* No step count without evidence. */}
       }));
       return items;
      }),
-     read("missions/cognitive?overview=1",s).then(value=>cognitive.parse(value).items.map(job=>{
-      // Progress is a fraction of the current plan, not a prediction or a promise.
-      const progress=job.total>0&&job.done<=job.total?Math.round(100*job.done/job.total):undefined;
-      return {...job,...(progress===undefined?{}:{progress})};
-     })),
+     read("missions/cognitive?overview=1",s).then(value=>cognitive.parse(value).items),
     ]).then(([history,current])=>{
      if(s.aborted)return;
      if(history.status==="rejected"&&current.status==="rejected"){setJobs(null);return;}
@@ -54,6 +50,13 @@ export function useOverview(active:boolean){
  },[active]);
  return {jobs,rows};
 }
+export async function hasMissionWorkInFlight(signal:AbortSignal){
+ const [history,current]=await Promise.all([
+  read("missions",signal).then(value=>missions.parse(value).items),
+  read("missions/cognitive?overview=1",signal).then(value=>cognitive.parse(value).items),
+ ]);
+ return [...history,...current].some(m=>["QUEUED","RUNNING","RECONCILING","WAITING_EXTERNAL","RETRY_SCHEDULED"].includes(m.status));
+}
 export function Overview({data,go}:{data:ReturnType<typeof useOverview>;go:(key:"missions"|"routines"|"memory")=>void}){
  const {jobs,rows}=data;
  const next=rows?.filter(r=>r.enabled&&r.nextDueAt&&!r.expired&&r.approvalStatus==="APPROVED")
@@ -61,7 +64,7 @@ export function Overview({data,go}:{data:ReturnType<typeof useOverview>;go:(key:
  return <aside className="overview" aria-label="Painéis de missões e rotinas">
   <section><h2><Icon name="missions"/>Missões Ativas<button onClick={()=>go("missions")}>Ver todas →</button></h2>
    {jobs?.slice(0,2).map(m=><article key={m.id}><strong>{m.title??rows?.find(r=>r.id===m.routineId)?.name??"Missão "+m.id.slice(0,6)}</strong>
-    {m.progress!==undefined&&<div><progress max={100} value={m.progress}/>{m.progress}%</div>}<small>{missionLabels[m.status]??m.status}{m.total&&m.done!==undefined?" · "+m.done+"/"+m.total+" etapas concluídas":""}</small></article>)}
+    <small>{missionLabels[m.status]??m.status}{m.total&&m.done!==undefined?" · "+m.done+"/"+m.total+" etapas concluídas no plano atual":""}</small></article>)}
    {!jobs?.length&&<p>{jobs===null?"Missões indisponíveis":jobs?"Nenhuma missão ativa.":"Consultando…"}</p>}
   </section>
   <section><h2><Icon name="routines"/>Rotinas Programadas<button onClick={()=>go("routines")}>Ver todas →</button></h2>

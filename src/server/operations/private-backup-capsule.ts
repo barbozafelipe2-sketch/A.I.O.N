@@ -236,7 +236,55 @@ export function createPrivateBackupCapsule(archive: PrivateArchive, encryptionKe
         record.chunkCount!==expected.chunkCount || !sameSegments(record.segments,expected.segments))
       throw new Error("BACKUP_MANIFEST_RECORD_MISMATCH");
   }
+  async function verifyChain(p:Scope,anchor:string) {
+    if (typeof anchor!=="string" || !DIGEST.test(anchor)) throw new Error("RESTORE_ANCHOR_MISMATCH");
+    const rootName=prefix(p)+"/chain";
+    const rootBytes=open(key,rootName,await archive.get(rootName));
+    if (sha(rootBytes)!==anchor) throw new Error("RESTORE_ANCHOR_MISMATCH");
+    const root=JSON.parse(rootBytes.toString("utf8")) as ChainRoot;
+    if (JSON.stringify(checkedScope(root))!==JSON.stringify(checkedScope(p)) ||
+        !Array.isArray(root.segments) || root.segments.length<1 || root.segments.length>MAX_SEGMENTS)
+      throw new Error("BACKUP_MANIFEST_INVALID");
+    const allEntries: BackupEntry[]=[];
+    for (let i=0;i<root.segments.length;i+=1) {
+      const seg=root.segments[i]!;
+      const name=`${prefix(p)}/segments/${i}/manifest`;
+      const bytes=open(key,name,await archive.get(name));
+      if (seg.index!==i || sha(bytes)!==seg.capsuleSha256) throw new Error("BACKUP_MANIFEST_INVALID");
+      const capsule=JSON.parse(bytes.toString("utf8")) as Capsule;
+      if (JSON.stringify(checkedScope(capsule))!==JSON.stringify(checkedScope(p)) ||
+          !Array.isArray(capsule.entries) || !capsule.entries.length || capsule.entries.length>MAX_CHUNKS ||
+          manifestHash(capsule.entries)!==capsule.manifestHash || capsule.manifestHash!==seg.manifestHash)
+        throw new Error("BACKUP_MANIFEST_INVALID");
+      let segBytes=0;
+      for (const e of capsule.entries) {
+        if (!STORES.includes(e.store) || !ID.test(e.ref) || !Number.isSafeInteger(e.bytes) || e.bytes<0 || e.bytes>MAX_CHUNK || e.capturedAt!==p.cutoffMs)
+          throw new Error("BACKUP_ENTRY_INVALID");
+        const data=open(key,path(p,e.store,e.ref),await archive.get(path(p,e.store,e.ref)));
+        if (data.length!==e.bytes || sha(data)!==e.hash) throw new Error("BACKUP_ENTRY_INVALID");
+        allEntries.push(e);
+        segBytes+=e.bytes;
+      }
+      if (segBytes>MAX_TOTAL || segBytes!==seg.totalBytes || capsule.entries.length!==seg.chunkCount)
+        throw new Error("BACKUP_MANIFEST_INVALID");
+    }
+    const {manifest,problems}=buildBackupManifest(p.snapshotId,p.cutoffMs,allEntries);
+    if (problems.length || manifest.manifestHash!==root.manifestHash ||
+        manifest.totalBytes!==root.totalBytes || allEntries.length!==root.chunkCount)
+      throw new Error("BACKUP_MANIFEST_INVALID");
+    await assertManifestRecord(p,{kind:"CHAIN",anchor:anchor,manifestHash:root.manifestHash,
+      totalBytes:root.totalBytes,chunkCount:root.chunkCount,segments:root.segments});
+    return { root, allEntries };
+  }
+
   return {
+    async inspectChain(input:Scope,anchor:string) {
+      const scope=checkedScope(input);
+      const {root}=await verifyChain(scope,anchor);
+      return { ...scope, chainSha256:anchor, totalBytes:root.totalBytes,
+        chunkCount:root.chunkCount, segmentCount:root.segments.length,
+        manifestHash:root.manifestHash };
+    },
     /** Local, read-only integrity evidence; no target, permit, journal replay or external call. */
     async inspect(input:Scope,anchor:string) {
       const scope=checkedScope(input);
@@ -399,44 +447,7 @@ export function createPrivateBackupCapsule(archive: PrivateArchive, encryptionKe
       const p=Object.freeze({...plan,...checkedScope(plan)});
       const planSha256=restoreChainPlanDigest(p);
       if (p.expiresMs<=clock()) throw new Error("RESTORE_PLAN_EXPIRED");
-      const rootName=prefix(p)+"/chain";
-      const rootBytes=open(key,rootName,await archive.get(rootName));
-      if (sha(rootBytes)!==p.chainSha256) throw new Error("RESTORE_ANCHOR_MISMATCH");
-      const root=JSON.parse(rootBytes.toString("utf8")) as ChainRoot;
-      if (JSON.stringify(checkedScope(root))!==JSON.stringify(checkedScope(p)) ||
-          !Array.isArray(root.segments) || root.segments.length<1 || root.segments.length>MAX_SEGMENTS)
-        throw new Error("BACKUP_MANIFEST_INVALID");
-      const validated: Slice[]=[];
-      const allEntries: BackupEntry[]=[];
-      for (let i=0;i<root.segments.length;i+=1) {
-        const seg=root.segments[i]!;
-        const name=`${prefix(p)}/segments/${i}/manifest`;
-        const bytes=open(key,name,await archive.get(name));
-        if (seg.index!==i || sha(bytes)!==seg.capsuleSha256) throw new Error("BACKUP_MANIFEST_INVALID");
-        const capsule=JSON.parse(bytes.toString("utf8")) as Capsule;
-        if (JSON.stringify(checkedScope(capsule))!==JSON.stringify(checkedScope(p)) ||
-            !Array.isArray(capsule.entries) || capsule.entries.length>MAX_CHUNKS ||
-            manifestHash(capsule.entries)!==capsule.manifestHash || capsule.manifestHash!==seg.manifestHash)
-          throw new Error("BACKUP_MANIFEST_INVALID");
-        let segBytes=0;
-        for (const e of capsule.entries) {
-          if (!STORES.includes(e.store) || !ID.test(e.ref) || e.bytes>MAX_CHUNK || e.capturedAt!==p.cutoffMs)
-            throw new Error("BACKUP_ENTRY_INVALID");
-          const data=open(key,path(p,e.store,e.ref),await archive.get(path(p,e.store,e.ref)));
-          if (data.length!==e.bytes || sha(data)!==e.hash) throw new Error("BACKUP_ENTRY_INVALID");
-          validated.push({store:e.store,ref:e.ref,bytes:data});
-          allEntries.push(e);
-          segBytes+=e.bytes;
-        }
-        if (segBytes!==seg.totalBytes || capsule.entries.length!==seg.chunkCount)
-          throw new Error("BACKUP_MANIFEST_INVALID");
-      }
-      const {manifest,problems}=buildBackupManifest(p.snapshotId,p.cutoffMs,allEntries);
-      if (problems.length || manifest.manifestHash!==root.manifestHash ||
-          manifest.totalBytes!==root.totalBytes || allEntries.length!==root.chunkCount)
-        throw new Error("BACKUP_MANIFEST_INVALID");
-      await assertManifestRecord(p,{kind:"CHAIN",anchor:p.chainSha256,manifestHash:root.manifestHash,
-        totalBytes:root.totalBytes,chunkCount:root.chunkCount,segments:root.segments});
+      const {allEntries}=await verifyChain(p,p.chainSha256);
       const stage=await target.beginEmptyQuarantine(p);
       if (!stage) throw new Error("TARGET_NOT_EMPTY_OR_ISOLATED");
       let reconciliation: ReconciliationReport;
@@ -445,14 +456,17 @@ export function createPrivateBackupCapsule(archive: PrivateArchive, encryptionKe
         if (p.expiresMs<=now || !await permit.consume(p.ownerId,planSha256,now))
           throw new Error("RESTORE_PERMIT_UNAVAILABLE");
         for (const store of STORES) {
-          for (const slice of validated.filter(x=>x.store===store)) {
-            const digest=sha(slice.bytes);
-            await stage.put({...slice,bytes:Buffer.from(slice.bytes)});
-            const observed=await stage.read(slice.store,slice.ref);
-            if (!observed || sha(observed)!==digest) throw new Error("TARGET_DIGEST_MISMATCH");
+          for (const entry of allEntries.filter(x=>x.store===store)) {
+            const name=path(p,entry.store,entry.ref);
+            const bytes=open(key,name,await archive.get(name));
+            // Validate again before staging; preflight never retains all plaintext.
+            if(bytes.length!==entry.bytes||sha(bytes)!==entry.hash)throw new Error("BACKUP_ENTRY_INVALID");
+            await stage.put({store:entry.store,ref:entry.ref,bytes});
+            const observed=await stage.read(entry.store,entry.ref);
+            if (!observed || sha(observed)!==entry.hash) throw new Error("TARGET_DIGEST_MISMATCH");
           }
         }
-        reconciliation=await reconcileStaged(stage,allEntries,validated);
+        reconciliation=await reconcileStaged(stage,allEntries,allEntries);
         await stage.commitQuarantined();
       } catch (error) {
         await stage.abort();
@@ -473,7 +487,7 @@ export function createPrivateBackupCapsule(archive: PrivateArchive, encryptionKe
 async function reconcileStaged(
   stage: Stage,
   entries: readonly BackupEntry[],
-  slices: readonly Slice[],
+  slices: readonly Pick<Slice,"store"|"ref">[],
 ): Promise<ReconciliationReport> {
   const observed: { store: BackupStore; ref: string; hash: string; bytes: number }[] = [];
   for (const slice of slices) {

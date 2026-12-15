@@ -25,11 +25,14 @@ type NotificationItem = z.infer<typeof notificationSchema>;
 
 const secondary = "rounded-lg border border-slate-500 px-3 py-2 text-white hover:border-sky-300 focus-visible:outline-sky-300";
 
-export function NotificationsPane({ csrfToken }: { csrfToken: string }) {
+export function NotificationsPane({csrfToken,onUnread}:{csrfToken:string;onUnread?:(count:number)=>void}) {
   const [items, setItems] = useState<NotificationItem[]>([]);
   const [unread, setUnread] = useState(0);
   const [status, setStatus] = useState<"loading" | "ready" | "unavailable">("loading");
   const flight = useRef<AbortController | null>(null);
+  const marking=useRef(new Set<string>());
+  const [pendingIds,setPendingIds]=useState<Set<string>>(new Set());
+  const alive=useRef(false);
 
   const load = useCallback(async () => {
     flight.current?.abort();
@@ -40,38 +43,60 @@ export function NotificationsPane({ csrfToken }: { csrfToken: string }) {
       const res = await fetch("/api/v1/notifications", {
         credentials: "same-origin",
         cache: "no-store",
-        signal: controller.signal,
+        signal: AbortSignal.any([controller.signal,AbortSignal.timeout(12000)]),
       });
       if (!res.ok) throw Error("NOTIFICATIONS_UNAVAILABLE");
       const parsed = listSchema.parse(await res.json());
       if (controller.signal.aborted) return;
       setItems(parsed.data.items);
       setUnread(parsed.data.unread);
+      onUnread?.(parsed.data.unread);
       setStatus("ready");
     } catch {
       if (!controller.signal.aborted) setStatus("unavailable");
     }
-  }, []);
+  }, [onUnread]);
 
   useEffect(() => {
-    void load();
-    return () => flight.current?.abort();
+    alive.current=true;
+    let last=0;
+    function refresh(){
+      if(document.visibilityState!=="visible"||navigator.onLine===false||Date.now()-last<1500||marking.current.size)return;
+      last=Date.now();void load();
+    }
+    refresh();
+    document.addEventListener("visibilitychange",refresh);
+    window.addEventListener("focus",refresh);
+    window.addEventListener("online",refresh);
+    const timer=window.setInterval(refresh,60000);
+    return ()=>{
+      alive.current=false;
+      flight.current?.abort();
+      document.removeEventListener("visibilitychange",refresh);
+      window.removeEventListener("focus",refresh);
+      window.removeEventListener("online",refresh);
+      window.clearInterval(timer);
+    };
   }, [load]);
 
   async function markRead(item: NotificationItem) {
-    if (item.readAt) return;
+    if(item.readAt||marking.current.has(item.id))return;
+    marking.current.add(item.id);setPendingIds(new Set(marking.current));
     try {
       const res = await fetch(`/api/v1/notifications/${item.id}/read`, {
         method: "POST",
         credentials: "same-origin",
         cache: "no-store",
         headers: { "x-csrf-token": csrfToken },
+        signal:AbortSignal.timeout(15000),
       });
       if (!res.ok) throw Error("MARK_READ_UNCONFIRMED");
-      setItems((old) => old.map((n) => (n.id === item.id ? { ...n, readAt: new Date().toISOString() } : n)));
-      setUnread((count) => Math.max(0, count - 1));
+      if(alive.current)await load();
     } catch {
-      setStatus("unavailable");
+      if(alive.current)await load();
+    }finally{
+      marking.current.delete(item.id);
+      if(alive.current)setPendingIds(new Set(marking.current));
     }
   }
 
@@ -99,7 +124,7 @@ export function NotificationsPane({ csrfToken }: { csrfToken: string }) {
               </p>
               {item.body && <p className="whitespace-pre-wrap break-words text-sm text-slate-300">{item.body}</p>}
               {item.readAt === null && (
-                <button type="button" className={secondary} onClick={() => void markRead(item)}>Marcar como lida</button>
+                <button type="button" className={secondary} disabled={pendingIds.has(item.id)} onClick={() => void markRead(item)}>Marcar como lida</button>
               )}
             </li>
           ))}
