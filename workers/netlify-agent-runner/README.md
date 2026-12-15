@@ -40,6 +40,7 @@ where the CLI is installed and authenticated.
 | `AION_RUNNER_MODEL` | Supported Claude Sonnet model identifier for `agents:create` (same value as the app's). |
 | `AION_WORKER_REPOSITORY` | The single authorized repository, `owner/name`. Create requests for any other repository are refused. |
 | `AION_WORKER_ALLOWED_FILES` | JSON array with the authorized file scope; a job file outside it is refused before any intent is recorded. |
+| `AION_RUNNER_GITHUB_READ_TOKEN` | Worker-only credential with read access to pull requests in the single authorized repository. Used only for the GitHub REST lookup, not passed to subprocesses. |
 | `AION_WORKER_DATA_DIR` | Absolute path of the dispatch journal (intents, accepted jobs, billing evidence). |
 | `AION_WORKER_CLONE_DIR` | Absolute path of the evidence clone (prerequisite 4). |
 
@@ -72,7 +73,7 @@ is `RUNNER_COST_PENDING` — pending, never zero.
 - One operation: `code_review`. One repository. Allowed files only.
 - No shell, no generic command runner, no undocumented endpoint.
 - No merge, no deploy, no publish — the agent is instructed to open a
-  pull request from the job's branch and nothing more.
+  pull request from the separate Netlify result branch to the approved base branch. Netlify may generate a Deploy Preview; that is not a production publication.
 - A recorded intent without a job ID means **uncertain dispatch**:
   the worker reports it and never creates again for that operation.
   Do not delete journal files to "retry"; reconcile the operation in

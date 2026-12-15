@@ -471,6 +471,7 @@ const finishedRunnerJob=z.object({
   repo:z.string(),branch:z.string(),baseSha:z.string(),pullRequest:z.number().int().positive().safe(),
   actualMicrousd:z.number().int().nonnegative().safe(),
   review:z.enum(["APPROVED","CHANGES_REQUESTED"]),reviewedSha:z.string().regex(/^[a-f0-9]{40}$/),
+  resultBranch:z.string().min(1).max(200),
 }).strict();
 /** Recover only confirmed receipts, otherwise keep ambiguous effects fenced. */
 export async function recoverMissionTool(rt:Runtime,user:string,task:string,
@@ -529,7 +530,8 @@ export async function recoverMissionTool(rt:Runtime,user:string,task:string,
             actualMicrousd=verifiedRunnerCost(reportedCost,p.operationId,f.pullRequest,missionApprovalCeiling(p.spec));
             const verified=await verifyExistingCodeReview({kind:"runner",owner:user,operation:p.operationId,
               deadline:p.approval?.expiresAt??0,...p.spec.request},adapter,f.jobId,f.pullRequest,signal,f.review);
-            if(verified.sha!==f.reviewedSha)throw Error("RUNNER_REVIEW_SCOPE");
+            if(verified.sha!==f.reviewedSha||verified.resultBranch!==f.resultBranch||f.resultBranch===branch)
+              throw Error("RUNNER_REVIEW_SCOPE");
             value={...verified,reportedCost};
             runnerGate=adapter;
           }

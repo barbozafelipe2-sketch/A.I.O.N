@@ -50,16 +50,18 @@ function configFromEnv(env) {
   const model = env.AION_RUNNER_MODEL || "";
   if (!modelRe.test(model)) fail("MODEL");
   const repository = env.AION_WORKER_REPOSITORY || "";
-  if (!repoRe.test(repository)) fail("REPOSITORY");
+  if (!repoRe.test(repository) || repository.split("/").some(part => part === "." || part === "..")) fail("REPOSITORY");
   let allowedFiles;
   try { allowedFiles = JSON.parse(env.AION_WORKER_ALLOWED_FILES || ""); } catch { fail("ALLOWED_FILES"); }
   if (!Array.isArray(allowedFiles) || allowedFiles.length < 1 || allowedFiles.length > 48 ||
       !allowedFiles.every((f) => typeof f === "string" && f.length <= 240 && fileRe.test(f))) fail("ALLOWED_FILES");
+  const githubReadToken = env.AION_RUNNER_GITHUB_READ_TOKEN || "";
+  if (githubReadToken.length < 20 || /\s/.test(githubReadToken)) fail("GITHUB_READ_TOKEN");
   const dataDir = env.AION_WORKER_DATA_DIR || "";
   if (!dataDir.startsWith("/")) fail("DATA_DIR");
   const cloneDir = env.AION_WORKER_CLONE_DIR || "";
   if (!cloneDir.startsWith("/")) fail("CLONE_DIR");
-  return { host, port, secret, project, model, repository, allowedFiles: new Set(allowedFiles), dataDir, cloneDir, url };
+  return { host, port, secret, project, model, repository, allowedFiles: new Set(allowedFiles), dataDir, cloneDir, url, githubReadToken };
 }
 
 const sha256 = (data) => createHash("sha256").update(data).digest("hex");
@@ -97,10 +99,11 @@ function operationDir(cfg, operation) {
 // ------------------------------------------------------------ fixed argv
 
 function runFixed(command, args, { cwd, timeout, maxBuffer = 4 * 1024 * 1024, binary = false } = {}) {
+  const {AION_RUNNER_GITHUB_READ_TOKEN: _github, AION_WORKER_SHARED_SECRET: _shared, ...childEnv} = process.env;
   return new Promise((resolve, reject) => {
     execFile(command, args, {
       cwd, timeout, maxBuffer, shell: false, encoding: binary ? undefined : "utf8",
-      env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_NO_REPLACE_OBJECTS: "1" },
+      env: { ...childEnv, GIT_TERMINAL_PROMPT: "0", GIT_NO_REPLACE_OBJECTS: "1" },
       stdio: ["ignore", "pipe", "pipe"],
     }, (error, stdout, stderr) => {
       if (error) {
@@ -121,11 +124,11 @@ const git = (cfg, args, binary = false) => runFixed("git",
 async function cliCreate(cfg, job) {
   const prompt = [
     "A.I.O.N. code_review operation " + job.operation + ".",
-    "Work ONLY on branch " + job.branch + ", starting from commit " + job.baseSha + " of " + job.repo + ".",
+    "Start from base branch " + job.branch + " at commit " + job.baseSha + " of " + job.repo + ". Use only the separate result branch created by Netlify.",
     "Objective: " + job.objective,
     "You may create or modify ONLY these files:",
     ...job.files.map((f) => "- " + f),
-    "Open a pull request from " + job.branch + " with the changes. Do not merge.",
+    "Open a pull request from the Netlify result branch to " + job.branch + ". Do not merge or change the base branch.",
     "Do not deploy or publish anything. Do not modify any other file.",
   ].join("\n");
   if (prompt.length > 20000) throw Error("PROMPT_TOO_LARGE");
@@ -291,8 +294,7 @@ async function handleCreate(cfg, body) {
   // any dispatch is recorded or attempted.
   checkCloneOrigin(cfg);
   await git(cfg, ["fetch", "--no-tags", "origin", "+refs/heads/*:refs/aion-worker-heads/*"]);
-  const baseCheck = await git(cfg, ["cat-file", "-e", job.baseSha + "^{commit}"]).then(() => true, () => false);
-  if (!baseCheck) throw Error("RUNNER_BASE_NOT_FOUND");
+  if (await remoteRef(cfg, job.branch) !== job.baseSha) throw Error("RUNNER_BASE_MOVED");
   // Durable intent BEFORE agents:create. Exclusive create, fsync'd.
   writeDurableNew(intentPath, JSON.stringify({
     operation: job.operation, dispatchDigest, repo: job.repo, branch: job.branch,
@@ -301,10 +303,10 @@ async function handleCreate(cfg, body) {
   let created;
   try {
     created = await cliCreate(cfg, job);
-  } catch (error) {
+  } catch {
     // The provider call may or may not have happened. The intent stays
     // without a job ID: uncertain dispatch, reported, never retried.
-    return { status: 502, body: { operation: job.operation, state: "UNCERTAIN_DISPATCH", error: "UNCERTAIN_DISPATCH", detail: error.detail || error.message } };
+    return { status: 502, body: { operation: job.operation, state: "UNCERTAIN_DISPATCH", error: "UNCERTAIN_DISPATCH" } };
   }
   const acceptedAt = nowIso();
   // Persist the real job ID BEFORE answering. No waiting for any PR.
@@ -342,12 +344,27 @@ async function verifiedFor(cfg, operation, jobId, record) {
   const intent = readJson(join(operationDir(cfg, operation), "intent.json"));
   if (!intent || intent.dispatchDigest !== record.dispatchDigest) throw Error("INTENT_CONFLICT");
   const resultBranch = task.result_branch;
-  // The A.I.O.N. job contract fixes the working branch; a different
-  // provider result branch is a scope mismatch, never silently adopted.
-  if (typeof resultBranch !== "string" || resultBranch !== intent.branch) throw Error("RUNNER_RESULT_BRANCH_MISMATCH");
+  if (task.branch !== intent.branch || !validBranch(resultBranch) ||
+      [intent.branch, "main", "master", "production", "develop"].some(b => b.toLowerCase() === resultBranch.toLowerCase()))
+    throw Error("RUNNER_RESULT_BRANCH_MISMATCH");
   if (typeof task.sha !== "string" || !shaRe.test(task.sha)) throw Error("RUNNER_RESULT_NOT_VERIFIABLE");
-  const verified = await verifyResult(cfg, { branch: intent.branch, baseSha: intent.baseSha, files: intent.files, providerSha: task.sha });
+  const verified = await verifyResult(cfg, { branch: resultBranch, baseSha: intent.baseSha, files: intent.files, providerSha: task.sha });
   return { state: "done", task, intent, verified };
+}
+
+async function verifyPullRequest(cfg, found, number) {
+  if (!Number.isSafeInteger(number) || number <= 0) throw Error("RUNNER_RESULT_INCOMPLETE");
+  const path = "/repos/" + cfg.repository.split("/").map(encodeURIComponent).join("/") + "/pulls/" + number;
+  const response = await fetch(new URL(path, "https://api.github.com"), {
+    headers: { Accept: "application/vnd.github+json", Authorization: "Bearer " + cfg.githubReadToken },
+    signal: AbortSignal.timeout(10000), redirect: "error", cache: "no-store",
+  });
+  if (!response.ok) throw Error("RUNNER_PR_NOT_VERIFIED");
+  const pr = await response.json();
+  if (pr.number !== number || pr.merged !== false || pr.head?.repo?.full_name !== cfg.repository ||
+      pr.base?.repo?.full_name !== cfg.repository || pr.head?.ref !== found.task.result_branch ||
+      pr.base?.ref !== found.intent.branch || pr.head?.sha !== found.verified.sha ||
+      pr.base?.sha !== found.intent.baseSha) throw Error("RUNNER_PR_SCOPE");
 }
 
 async function handleResult(cfg, body) {
@@ -365,11 +382,13 @@ async function handleResult(cfg, body) {
     // never zero — and the finished result is not emitted without it.
     return { status: 409, body: { operation, jobId, state: "done", error: "RUNNER_COST_PENDING" } };
   }
+  if (billing.pullRequest !== pullRequest) throw Error("RUNNER_COST_SCOPE");
+  await verifyPullRequest(cfg, found, pullRequest);
   const review = found.verified.complete ? "APPROVED" : "CHANGES_REQUESTED";
   return { status: 200, body: {
     state: "done", operation, jobId, repo: cfg.repository, branch: found.intent.branch,
     baseSha: found.intent.baseSha, pullRequest, actualMicrousd: billing.actualMicrousd,
-    review, reviewedSha: found.verified.sha,
+    review, reviewedSha: found.verified.sha, resultBranch: found.task.result_branch,
   } };
 }
 
@@ -379,9 +398,10 @@ async function handleInspect(cfg, body) {
   if (!Number.isSafeInteger(pullRequest) || pullRequest <= 0) throw Error("INVALID_JOB_REQUEST");
   const found = await verifiedFor(cfg, operation, jobId, record);
   if (found.state !== "done") throw Error("RUNNER_JOB_NOT_DONE");
+  await verifyPullRequest(cfg, found, pullRequest);
   const v = found.verified;
   return { status: 200, body: {
-    repo: cfg.repository, branch: found.intent.branch, baseSha: found.intent.baseSha,
+    repo: cfg.repository, branch: found.intent.branch, resultBranch: found.task.result_branch, baseSha: found.intent.baseSha,
     merged: false, sha: v.sha, files: v.files, diff: v.diff, complete: v.complete, checks: "NOT_RUN",
   } };
 }

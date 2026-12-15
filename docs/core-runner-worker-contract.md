@@ -94,7 +94,7 @@ The worker never collapses these three states:
    change against GitHub refs with fixed git argv calls in its
    dedicated evidence clone, following the operator evidence model
    (`scripts/agent-runner-evidence.mjs`): the provider-reported head
-   SHA equals the live `ls-remote` of the job branch; the commit
+   SHA equals the live `ls-remote` of the separate result branch; the commit
    chain from `baseSha` is linear (≤ 32 commits, single parents);
    every commit touches only the job's allowed files; the diff is
    non-empty. Checks are reported `NOT_RUN` — the worker runs no CI.
@@ -107,13 +107,11 @@ The worker never collapses these three states:
 `readRunResult` emits the finished-job object the mission runtime
 validates (`state: "done"`, operation, jobId, repo, branch, baseSha,
 pullRequest, actualMicrousd, review, reviewedSha) only when all three
-states hold **and** cost is settled (below). A finished job whose
-result branch differs from the job's working branch is reported as
-`RUNNER_RESULT_BRANCH_MISMATCH` — the branch is never silently
-adopted. (Divergence from the operator flow, where the CLI chooses an
-output branch: the mission contract fixes the working branch in the
-job itself, and `verifyExistingCodeReview` requires the proof branch
-to equal it.)
+states hold **and** billing evidence is available. It also includes the
+separate `resultBranch`. The reported base branch must match the approved
+job. The worker verifies the GitHub pull request's head, base, repository
+and unmerged state using a repository-scoped read-only token; it never
+treats the number alone as proof.
 
 ## Cost — verifiable receipt or pending
 

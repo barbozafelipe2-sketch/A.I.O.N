@@ -11,7 +11,7 @@ export interface Runner extends Gate {
   inspectPullRequest(repo:string,pr:number,signal:AbortSignal):Promise<unknown>;
   review(diff:string,sha:string,signal:AbortSignal):Promise<"APPROVED"|"CHANGES_REQUESTED">;
 }
-const proof=z.object({repo:z.string(),branch:z.string(),baseSha:z.string(),merged:z.literal(false),
+const proof=z.object({repo:z.string(),branch:z.string(),resultBranch:z.string().min(1).max(200).optional(),baseSha:z.string(),merged:z.literal(false),
   sha:z.string().regex(/^[a-f0-9]{40}$/),files:z.array(z.string()).min(1).max(48),diff:z.string().min(1).max(250000),
   complete:z.literal(true),checks:z.enum(["PASSED","FAILED","NOT_RUN"])}).strict();
 
@@ -32,7 +32,8 @@ export async function verifyExistingCodeReview(input:unknown,candidate:Runner|nu
     result.files.some(p=>!req.files.includes(p)))throw Error("RUNNER_SCOPE");
   stop.throwIfAborted();
   const review=persistedReview??await adapter.review(result.diff,result.sha,stop);
-  return {jobId,pr,sha:result.sha,checks:result.checks,review,diffHash:digest(result.diff)};
+  return {jobId,pr,sha:result.sha,checks:result.checks,review,diffHash:digest(result.diff),
+    ...(result.resultBranch?{resultBranch:result.resultBranch}:{})};
 }
 
 export async function prepareCodeReview(input:unknown,adapter:Runner|null,signal:AbortSignal,
