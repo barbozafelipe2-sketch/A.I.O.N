@@ -73,7 +73,7 @@ async function claim(pool:AuthPool,scope:WriteScope,operationId:string,input:Wor
   const db=await pool.connect();
   try{
     await db.query("BEGIN");
-    const {rows:[control]}=await db.query("SELECT c.user_id FROM system_controls c JOIN users u ON u.id=c.user_id AND u.status='ACTIVE' WHERE c.user_id=$1 AND c.dispatch_enabled AND clock_timestamp()<to_timestamp($2::float8/1000) FOR UPDATE OF c",[scope.userId,expires]);
+    const {rows:[control]}=await db.query("SELECT c.user_id FROM system_controls c JOIN users u ON u.id=c.user_id AND u.status='ACTIVE' WHERE c.user_id=$1 AND c.dispatch_enabled AND clock_timestamp()<to_timestamp($2::float8/1000) AND EXISTS(SELECT 1 FROM sessions s WHERE s.user_id=c.user_id AND s.id=$3 AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp()) FOR UPDATE OF c",[scope.userId,expires,scope.sessionId]);
     if(!control){await db.query("ROLLBACK");return "DENIED" as const;}
     const hash=fingerprint(input);
     const {rows:[prior]}=await db.query<{payload_hash:string}>("SELECT payload_hash FROM api_idempotency WHERE user_id=$1 AND route_key=$2 AND request_id=$3",[scope.userId,route,operationId]);
@@ -115,7 +115,7 @@ export async function executeWorkspaceWrite(pool:AuthPool,scope:WriteScope,appro
   if(claimed!=="CLAIMED")throw new IntegrationReadError(claimed==="LIMIT"?"RATE_LIMIT":"DENIED");
   let dispatched=false;
   const assertDispatchAllowed=async()=>{
-      const {rows:[allowed]}=await pool.query("SELECT 1 FROM system_controls c JOIN users u ON u.id=c.user_id AND u.status='ACTIVE' WHERE c.user_id=$1 AND c.dispatch_enabled AND clock_timestamp()<to_timestamp($2::float8/1000)",[scope.userId,approval.expires]);
+      const {rows:[allowed]}=await pool.query("SELECT 1 FROM system_controls c JOIN users u ON u.id=c.user_id AND u.status='ACTIVE' WHERE c.user_id=$1 AND c.dispatch_enabled AND clock_timestamp()<to_timestamp($2::float8/1000) AND EXISTS(SELECT 1 FROM sessions s WHERE s.user_id=c.user_id AND s.id=$3 AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp())",[scope.userId,approval.expires,scope.sessionId]);
       if(!allowed)throw new IntegrationReadError("DENIED");
   };
   const authorizeProviderWrite=async()=>{

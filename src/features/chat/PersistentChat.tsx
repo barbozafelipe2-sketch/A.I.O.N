@@ -96,6 +96,23 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
   const viewport=useRef<HTMLElement>(null);
   const refreshInFlight=useRef(false);
   const lastRefreshAt=useRef(0);
+  const lockPrivateChat=useCallback(()=>{
+    snapshotEpoch.current++;
+    latestHistory.current++;
+    replay.current=null;
+    setCursor(null);
+    setMessages([]);
+    setSegments({});
+    setEdit(null);
+    speechPlayer.current.stop();
+    speechSession.current?.stop();
+    setSpeakingId(null);
+    setListening(false);
+    setEnabled(false);
+    setStoredEnabled(false);
+    setHistoryStatus("unavailable");
+    setReauthRequired(true);
+  },[]);
   const load=useCallback(async(older?:string,background=false,resync=false)=>{
     const sequence=older?null:++latestHistory.current;
     const epoch=snapshotEpoch.current;
@@ -113,13 +130,12 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
       if(sequence!==null){setEnabled(data.admissionEnabled);setAdmission({state:data.admissionState,diagnostic:data.admissionDiagnostic,canActivate:data.canActivateDispatch});setStoredEnabled(Boolean(data.storedTextEnabled));setHistoryStatus("ready");setReauthRequired(false);}
       if(!background)setError("");
     }catch(e){
-      if(!mounted.current||(sequence!==null&&sequence!==latestHistory.current))return;
-      if(sequence!==null){setEnabled(false);setStoredEnabled(false);setHistoryStatus("unavailable");
-        if(e instanceof Error&&e.message==="UNAUTHENTICATED")setReauthRequired(true);
-      }
+      if(!mounted.current||snapshotEpoch.current!==epoch||(sequence!==null&&sequence!==latestHistory.current))return;
+      if(e instanceof Error&&e.message==="UNAUTHENTICATED")lockPrivateChat();
+      else if(sequence!==null){setEnabled(false);setStoredEnabled(false);setHistoryStatus("unavailable");}
       throw e;
     }
-  },[messages.length,scoped]);
+  },[messages.length,scoped,lockPrivateChat]);
   const initial=useRef(load);initial.current=load;
   const refreshRecent=useCallback(async()=>{
     if(!replay.current){await initial.current(undefined,true);return;}
@@ -138,7 +154,8 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
         if(!page.hasMore||page.after===anchor.after)break;
       }catch(error){
         if(mounted.current&&latestHistory.current===generation&&replay.current===anchor){
-          if(error instanceof Error&&(error.message==="RESYNC"||error.message==="NOT_FOUND")){
+          if(error instanceof Error&&error.message==="UNAUTHENTICATED")lockPrivateChat();
+          else if(error instanceof Error&&(error.message==="RESYNC"||error.message==="NOT_FOUND")){
             await initial.current(undefined,true,true);
           }else if(Date.now()-lastSnapshotAt.current>=60000){
             await initial.current(undefined,true);
@@ -149,7 +166,7 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
     }
     // Recheck admission, which can change without producing a chat event.
     if(Date.now()-lastSnapshotAt.current>=60000)await initial.current(undefined,true);
-  },[scoped]);
+  },[scoped,lockPrivateChat]);
   useEffect(()=>{mounted.current=true;void initial.current().catch(()=>{});return()=>{mounted.current=false;};},[]);
   const outstanding=messages.some(m=>m.role==="USER"&&["QUEUED","RUNNING","RECONCILING","RETRY_SCHEDULED"].includes(m.taskStatus??""));
   useEffect(()=>{
@@ -215,7 +232,8 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
       if(!mounted.current)return;
       const code=error instanceof Error?error.message:"";
       if(code==="UNAUTHENTICATED"||code==="CSRF_INVALID"){
-        setEnabled(false);setStoredEnabled(false);setReauthRequired(true);
+        if(code==="UNAUTHENTICATED")lockPrivateChat();
+        else {setEnabled(false);setStoredEnabled(false);setReauthRequired(true);}
         setError("A sessão precisa ser confirmada. Seu rascunho foi mantido.");
       }else if(["DISPATCH_PAUSED","CHAT_RUNTIME_PENDING","CHAT_NOT_HOMOLOGATED","PROJECT_CHAT_NOT_ENABLED"].includes(code)){
         setEnabled(false);setStoredEnabled(false);
@@ -256,11 +274,17 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
   }
   async function beginEdit(m:Message){
     if(m.role!=="USER"||m.superseded||flight.current)return;
+    const epoch=snapshotEpoch.current;
     try{
       const content=m.contentText!==null?m.contentText:(await api<{text:string|null}>(scoped("/api/v1/chat/messages/"+m.id+"/content"))).text;
+      if(!mounted.current||snapshotEpoch.current!==epoch)return;
       if(content===null){setError("Texto armazenado em arquivo: use um novo upload para a revisão.");return;}
       setEdit({id:m.id,version:m.version,text:content});
-    }catch{setError("Não foi possível abrir a versão original.");}
+    }catch(error){
+      if(!mounted.current||snapshotEpoch.current!==epoch)return;
+      if(error instanceof Error&&error.message==="UNAUTHENTICATED")lockPrivateChat();
+      else setError("Não foi possível abrir a versão original.");
+    }
   }
   async function revise(m:{id:string;version:number},action:"revisions"|"regenerate",text?:string){
     if(!enabled||flight.current)return;
@@ -289,14 +313,17 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
   async function expand(m:Message){
     if(reading.current.has(m.id))return;
     reading.current.add(m.id);
+    const epoch=snapshotEpoch.current;
     try{
       if(m.generationId){
         const previous=segments[m.id],after=previous?.generationId===m.generationId?previous.after:0;
         const page=await api<{kind:string;generationId:string;segments:{segmentNo:number;text:string}[];after:number;hasMore:boolean}>(scoped("/api/v1/chat/messages/"+m.id+"/segments?generationId="+encodeURIComponent(m.generationId)+"&after="+after+"&limit=16"));
+        if(!mounted.current||snapshotEpoch.current!==epoch)return;
         if(page.kind!=="PAGE"||page.generationId!==m.generationId)throw Error("GENERATION_CHANGED");
         setSegments(old=>({...old,[m.id]:{generationId:page.generationId,text:(previous?.generationId===page.generationId?previous.text:"")+page.segments.map(s=>s.text).join(""),after:page.after,hasMore:page.hasMore,version:m.version}}));return;
       }
       const data=await api<{text:string|null;generationId:string|null;downloadPath?:string}>(scoped("/api/v1/chat/messages/"+m.id+"/content"));
+      if(!mounted.current||snapshotEpoch.current!==epoch)return;
       if(data.text===null){if(projectId&&data.downloadPath===scoped("/api/v1/chat/messages/"+m.id+"/content")+"&download=1"){window.location.assign(data.downloadPath);return;}if(!projectId&&data.downloadPath&&/^\/api\/v1\/artifacts\/[0-9a-f-]{36}\/content$/i.test(data.downloadPath)){window.location.assign(data.downloadPath);return;}setError("O conteúdo segmentado ainda requer leitura dedicada.");return;}
       setMessages(current=>current.map(x=>x.id===m.id?{...x,contentText:data.text,contentDeferred:false}:x));
     }catch{setError("Não foi possível carregar o conteúdo privado.");}finally{reading.current.delete(m.id);}

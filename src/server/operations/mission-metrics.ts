@@ -40,7 +40,8 @@ function indexed<T>(rows: T[], key: (value: T) => string) {
 }
 
 function sumForMission(raw: Attempt[], complete: boolean, key: "confirmedMicrousd" | "inputTokens" | "outputTokens") {
-  return !complete || raw.some(a => a[key] === null)
+  // Coverage is not evidence of zero usage if no attempts were supplied.
+  return !complete || raw.length === 0 || raw.some(a => a[key] === null)
     ? null
     : raw.reduce((sum, a) => sum + BigInt(a[key]!), 0n);
 }

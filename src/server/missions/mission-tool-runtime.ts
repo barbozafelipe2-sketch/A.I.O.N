@@ -15,7 +15,7 @@ import {grant,oauthServices,settings} from "../integrations/workspace/oauth.js";
 import {composeImageSlot} from "../media/gateway-image.js";
 import {renderImage} from "../media/image.js";
 import {persistImageArtifact} from "../artifacts/image-artifact.js";
-import {composeCodeRunner,netlifyRunnerUnavailable,verifiedRunnerCost,verifiedRunnerCostReport,type RunnerTransport} from "../coding/netlify-runner.js";
+import {composeCodeRunner,netlifyRunnerUnavailable,verifiedRunnerCostReport,type RunnerTransport} from "../coding/netlify-runner.js";
 import {prepareCodeReview,runnerChecksPassed,verifyExistingCodeReview} from "../coding/runner.js";
 import {createNetlifyWorkerTransport} from "../coding/netlify-worker-transport.js";
 import {missionStepInput,missionToolReceipt,needsApproval,effectKind,toolParams,missionApprovalCeiling,missionImageQuote,type PreparedTool,type MissionToolReceipt} from "./mission-tool-contract.js";
@@ -238,18 +238,20 @@ async function project(pool:AuthPool,user:string,task:string,step:string,record:
     await db.query("SELECT user_id FROM system_controls WHERE user_id=$1 FOR UPDATE",[user]);
     const {rows:[h]}=await db.query<{status:string;cancel_requested_at:Date|null;pause_requested_at:Date|null}>("SELECT status,cancel_requested_at,pause_requested_at FROM tasks WHERE user_id=$1 AND id=$2 FOR UPDATE",[user,task]);
     const {rows:[s]}=await db.query<{status:string;output_ref:string|null}>("SELECT s.status,s.output_ref FROM steps s JOIN tasks t ON t.id=s.task_id AND t.user_id=s.user_id JOIN plan_versions p ON p.id=s.plan_version_id AND p.user_id=s.user_id AND p.task_id=s.task_id AND p.version_no=t.active_plan_version WHERE s.user_id=$1 AND s.task_id=$2 AND s.id=$3 FOR UPDATE OF s",[user,task,step]);
-    const {rows:[proof]}=await db.query("SELECT o.id FROM operations o JOIN budget_reservations r ON r.user_id=o.user_id AND r.operation_id=o.id AND r.status='SETTLED' WHERE o.user_id=$1 AND o.task_id=$2 AND o.step_id=$3 AND o.id=$4 AND o.params_hash=$5 AND o.status='CONFIRMED' AND r.id=$6",[user,task,step,record.receipt.operationId,record.receipt.paramsHash,record.reservationId]);
+    const {rows:[proof]}=await db.query<{id:string;amount_microusd:string}>("SELECT o.id,r.amount_microusd FROM operations o JOIN budget_reservations r ON r.user_id=o.user_id AND r.operation_id=o.id AND r.status='SETTLED' WHERE o.user_id=$1 AND o.task_id=$2 AND o.step_id=$3 AND o.id=$4 AND o.params_hash=$5 AND o.status='CONFIRMED' AND r.id=$6",[user,task,step,record.receipt.operationId,record.receipt.paramsHash,record.reservationId]);
     if(!h||!s||!proof)throw Error("MISSION_TOOL_PROOF");
     const output=JSON.stringify(record.receipt);
     // A financial receipt confirms a billable effect, not an accepted code result.
     const checksUnverified=record.receipt.kind==="runner"&&!runnerChecksPassed(record.receipt.value);
-    if(s.status==="DONE"||(s.status==="FAILED"&&checksUnverified)){
+    const overrun=record.receipt.kind==="runner"&&record.receipt.actualMicrousd>Number(proof.amount_microusd);
+    const notAccepted=checksUnverified||overrun;
+    if(s.status==="DONE"||(s.status==="FAILED"&&notAccepted)){
       if(s.output_ref!==output)throw Error("MISSION_TOOL_PROJECTION_CONFLICT");return true;
     }
     if(!["RUNNING","RECONCILING"].includes(s.status)||!["RUNNING","RECONCILING"].includes(h.status))throw Error("MISSION_TOOL_STEP_CHANGED");
-    const next=h.cancel_requested_at?"CANCELLED":checksUnverified?"PARTIAL":h.pause_requested_at?"PAUSED":"QUEUED";
-    const reason=checksUnverified?"RUNNER_CHECKS_NOT_PASSED":"MISSION_TOOL_CONFIRMED";
-    await db.query("UPDATE steps SET status=$4,output_ref=$3,lease_owner=NULL,lease_until=NULL,version=version+1 WHERE user_id=$1 AND id=$2",[user,step,output,checksUnverified?"FAILED":"DONE"]);
+    const next=h.cancel_requested_at?"CANCELLED":notAccepted?"PARTIAL":h.pause_requested_at?"PAUSED":"QUEUED";
+    const reason=overrun?"RUNNER_BUDGET_OVERRUN":checksUnverified?"RUNNER_CHECKS_NOT_PASSED":"MISSION_TOOL_CONFIRMED";
+    await db.query("UPDATE steps SET status=$4,output_ref=$3,lease_owner=NULL,lease_until=NULL,version=version+1 WHERE user_id=$1 AND id=$2",[user,step,output,notAccepted?"FAILED":"DONE"]);
     await db.query("UPDATE tasks SET status=$3,reason_code=$4,lease_owner=NULL,lease_until=NULL,version=version+1,last_served_at=clock_timestamp() WHERE user_id=$1 AND id=$2",[user,task,next,reason]);
     await event(db,user,task,h.status,next,reason,record.receipt.operationId);return true;
   });
@@ -505,7 +507,7 @@ export async function executeMissionTool(rt:Runtime,user:string,wake:MissionTool
           },
         });
         const report=await transport.readRunCost(p.operationId,run.pr,AbortSignal.timeout(15_000));
-        const reportedCost=verifiedRunnerCostReport(report,p.operationId,run.pr,quote);
+        const reportedCost=verifiedRunnerCostReport(report,p.operationId,run.pr,quote,true);
         actualMicrousd=reportedCost.actualMicrousd;
         value={...run,reportedCost};
     }});
@@ -666,7 +668,7 @@ export async function recoverMissionTool(rt:Runtime,user:string,task:string,
               throw Error("RUNNER_RECOVERY_SCOPE");
             const reportedCost={operation:f.operation,pullRequest:f.pullRequest,actualMicrousd:f.actualMicrousd,
                ...(f.billingReferenceHash?{billingReferenceHash:f.billingReferenceHash}:{})};
-            actualMicrousd=verifiedRunnerCost(reportedCost,p.operationId,f.pullRequest,missionApprovalCeiling(p.spec));
+            actualMicrousd=verifiedRunnerCostReport(reportedCost,p.operationId,f.pullRequest,missionApprovalCeiling(p.spec),true).actualMicrousd;
             const verified=await verifyExistingCodeReview({kind:"runner",owner:user,operation:p.operationId,
               deadline:p.approval?.expiresAt??0,...p.spec.request},adapter,f.jobId,f.pullRequest,signal,f.review).catch(async error=>{
               if(error instanceof Error&&error.message==="RUNNER_CHECKS_PENDING"){await parkObserved();return null;}
@@ -717,7 +719,7 @@ export async function recoverMissionTool(rt:Runtime,user:string,task:string,
     if(receipt.kind!==p.spec.kind||row.operation_id!==p.operationId||record.reservationId!==row.reservation_id||receipt.paramsHash!==paramsHash||receipt.operationId!==p.operationId)throw Error("MISSION_TOOL_RECOVERY_SCOPE");
     if(p.spec.kind==="runner"){
       const v=z.object({pr:z.number().int().positive().safe(),jobId:z.string().optional(),reportedCost:z.unknown()}).safeParse(receipt.value);
-      if(!v.success||(row.provider_ref!==null&&v.data.jobId!==row.provider_ref)||verifiedRunnerCost(v.data.reportedCost,p.operationId,v.data.pr,missionApprovalCeiling(p.spec))!==receipt.actualMicrousd)
+      if(!v.success||(row.provider_ref!==null&&v.data.jobId!==row.provider_ref)||verifiedRunnerCostReport(v.data.reportedCost,p.operationId,v.data.pr,missionApprovalCeiling(p.spec),true).actualMicrousd!==receipt.actualMicrousd)
         throw Error("RUNNER_COST_UNCONFIRMED");
     }
     const metadata={reservationId:record.reservationId,pricingVersion,actualMicrousd:receipt.actualMicrousd,accuracy:costAccuracy(p),resultHash:hash(JSON.stringify(receipt))};

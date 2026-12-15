@@ -36,10 +36,13 @@ const runnerCostReport = z.strictObject({
   actualMicrousd: z.number().int().nonnegative().safe(),
   billingReferenceHash: z.string().regex(/^[a-f0-9]{64}$/).optional(),
 });
-export function verifiedRunnerCostReport(raw:unknown, operation:string, pullRequest:number, ceiling:number){
+/** Settlement may record an already-incurred, authenticated overrun. This
+ * does not grant dispatch: the original ceiling remains in its intent. */
+export function verifiedRunnerCostReport(raw:unknown, operation:string, pullRequest:number, ceiling:number, recordAuthenticatedOverrun=false){
   const report=runnerCostReport.safeParse(raw);
   if(!report.success||report.data.operation!==operation||report.data.pullRequest!==pullRequest||
-    report.data.actualMicrousd>ceiling)throw Error("RUNNER_COST_UNCONFIRMED");
+    (report.data.actualMicrousd>ceiling&&!(recordAuthenticatedOverrun&&report.data.billingReferenceHash)))
+    throw Error("RUNNER_COST_UNCONFIRMED");
   return report.data;
 }
 export function verifiedRunnerCost(raw:unknown,operation:string,pullRequest:number,ceiling:number){

@@ -489,15 +489,19 @@ export function ProjectsPane({csrfToken,userId,preferredName,locale}:{csrfToken:
 
 function PersonalMemoryDownload({csrfToken}:{csrfToken:string}){
   const [state,setState]=useState<"ready"|"working"|"reauth"|"unavailable"|"downloaded">("ready");
-  const flight=useRef(false);
+  const flight=useRef<AbortController|null>(null);
+  useEffect(()=>()=>flight.current?.abort(),[]);
   async function download(format:"json"|"jsonl"){
     if(flight.current)return;
-    flight.current=true;setState("working");
+    const controller=new AbortController();
+    flight.current=controller;setState("working");
     try{
       const response=await fetch("/api/v1/memory/export?format="+format,{method:"POST",credentials:"same-origin",cache:"no-store",
-        headers:{"x-csrf-token":csrfToken}});
+        headers:{"x-csrf-token":csrfToken},signal:controller.signal});
+      if(controller.signal.aborted)return;
       if(!response.ok){
         const error=await response.json().catch(()=>null) as {error?:{code?:string}}|null;
+        if(controller.signal.aborted)return;
         setState(error?.error?.code==="REAUTH_REQUIRED"?"reauth":"unavailable");
         return;
       }
@@ -506,9 +510,36 @@ function PersonalMemoryDownload({csrfToken}:{csrfToken:string}){
         response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase()!==(format==="jsonl"?"application/x-ndjson":"application/json")){
         setState("unavailable");return;
       }
-      const snapshot=await response.blob();
-      if(snapshot.size===0||snapshot.size>1_048_576){setState("unavailable");return;}
+      const cap=1_048_576;
+      const length=response.headers.get("content-length");
+      if((length!==null&&(!/^\d+$/.test(length)||Number(length)>cap))||!response.body){
+        await response.body?.cancel().catch(()=>{});
+        if(!controller.signal.aborted)setState("unavailable");
+        return;
+      }
+      const reader=response.body.getReader();
+      const chunks:ArrayBuffer[]=[];
+      let total=0;
+      try{
+        while(true){
+          const {done,value}=await reader.read();
+          if(done)break;
+          if(total+value.byteLength>cap){
+            await reader.cancel().catch(()=>{});
+            if(!controller.signal.aborted)setState("unavailable");
+            return;
+          }
+          total+=value.byteLength;
+          const copy=new Uint8Array(value.byteLength);
+          copy.set(value);
+          chunks.push(copy.buffer);
+        }
+      }finally{reader.releaseLock();}
+      if(controller.signal.aborted)return;
+      if(total===0){setState("unavailable");return;}
+      const snapshot=new Blob(chunks,{type:format==="jsonl"?"application/x-ndjson":"application/json"});
       const digest=await globalThis.crypto.subtle.digest("SHA-256",await snapshot.arrayBuffer());
+      if(controller.signal.aborted)return;
       const exact=btoa(String.fromCharCode(...new Uint8Array(digest)));
       if(digestHeader!=="sha-256=:"+exact+":"){setState("unavailable");return;}
       const objectUrl=URL.createObjectURL(snapshot);
@@ -519,8 +550,8 @@ function PersonalMemoryDownload({csrfToken}:{csrfToken:string}){
         try{a.click();}finally{a.remove();}
       }finally{window.setTimeout(()=>URL.revokeObjectURL(objectUrl),1000);}
       setState("downloaded");
-    }catch{setState("unavailable");}
-    finally{flight.current=false;}
+    }catch{if(!controller.signal.aborted)setState("unavailable");}
+    finally{if(flight.current===controller)flight.current=null;}
   }
   return <section className="mb-4">
     <div className="flex gap-4">
