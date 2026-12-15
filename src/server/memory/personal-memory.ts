@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { AuthPool } from "../auth/identity.js";
+import {recordMemoryRevocation,type MemoryRevocationJournal} from "./revocation-journal.js";
 
 /**
  * Personal & experiential memory (Fases 02–03): the write path the schema
@@ -236,6 +237,7 @@ export async function changePersonalMemory(
   pool: AuthPool,
   userId: string,
   input: { memoryId: string; expectedVersion: number; content?: unknown },
+  journal?:MemoryRevocationJournal,
 ): Promise<PersonalMemory | null> {
   const correcting = input.content !== undefined;
   const content = correcting ? readContent(input.content) : null;
@@ -266,10 +268,11 @@ export async function changePersonalMemory(
         ? [userId, input.memoryId, input.expectedVersion, content]
         : [userId, input.memoryId, input.expectedVersion]);
     if(updated&&!correcting){
+      if(journal)await recordMemoryRevocation(db,journal,userId,null,input.memoryId);
       // Suppress existing derived summaries, without erasing the conversation.
       await db.query(`
-        UPDATE context_summaries cs SET valid=false
-        WHERE cs.user_id=$1 AND cs.project_id IS NULL AND cs.valid
+        UPDATE context_summaries cs SET valid=false,content=''
+        WHERE cs.user_id=$1 AND cs.project_id IS NULL
           AND EXISTS (SELECT 1 FROM memory_sources src
             WHERE src.user_id=$1 AND src.memory_id=$2 AND src.source_type='MESSAGE'
               AND ((cs.source_manifest->'messageIds') ? src.source_id OR EXISTS (

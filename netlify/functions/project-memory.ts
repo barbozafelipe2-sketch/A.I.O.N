@@ -5,13 +5,16 @@ import {fail,newRequestId,ok,requireSession,safeHandler} from "../../src/server/
 import {changeProjectMemory,confirmProjectMemory,readProjectRecall} from "../../src/server/memory/project-recall.js";
 import {projectRepository} from "../../src/server/projects/repository.js";
 import {readProjectJson} from "../../src/server/projects/project-json.js";
+import {netlifyMemoryRevocations,type MemoryRevocationJournal} from "../../src/server/memory/revocation-journal.js";
 
 const ids=z.object({projectId:z.string().uuid(),memoryId:z.string().uuid().optional()});
 const version=z.object({expectedVersion:z.number().int().min(1).max(2147483646)}).strict();
 const correction=version.extend({content:z.string().trim().min(1).refine(s=>Buffer.byteLength(s,"utf8")<=4000&&!s.includes(String.fromCharCode(0)))});
 
 export function createProjectMemoryHttp({enabled=()=>process.env.AION_PROJECTS_ENABLED==="1"&&
-  process.env.AION_PROJECT_MEMORY_ENABLED==="1",authenticate=requireSession}={}){
+  process.env.AION_PROJECT_MEMORY_ENABLED==="1",authenticate=requireSession,revocations}:{
+  enabled?:()=>boolean;authenticate?:typeof requireSession;revocations?:()=>MemoryRevocationJournal
+}={}){
   return safeHandler("/api/v1/projects/memory",async req=>{
     const requestId=newRequestId();
     const denied=(status:number,code:string)=>fail(status,code,"project memory request unavailable",status>=500,requestId);
@@ -38,9 +41,9 @@ export function createProjectMemoryHttp({enabled=()=>process.env.AION_PROJECTS_E
     const v=(action==="correct"?correction:version).safeParse(raw);
     if(!v.success)return denied(400,"INVALID_BODY");
     const input={projectId,memoryId,...v.data};
-    const result=action==="confirm"?await confirmProjectMemory(rt.authPool,principal.userId,input):await changeProjectMemory(rt.authPool,principal.userId,input);
+    const result=action==="confirm"?await confirmProjectMemory(rt.authPool,principal.userId,input):await changeProjectMemory(rt.authPool,principal.userId,input,action==="forget"?revocations?.():undefined);
     return result?ok(result,requestId):denied(409,"MEMORY_NOT_CONFIRMABLE");
   });
 }
-export default createProjectMemoryHttp();
+export default createProjectMemoryHttp({revocations:netlifyMemoryRevocations});
 export const config:Config={path:["/api/v1/projects/:id/memory","/api/v1/projects/:id/memory/:memoryId/confirm","/api/v1/projects/:id/memory/:memoryId/correct","/api/v1/projects/:id/memory/:memoryId/forget"]};

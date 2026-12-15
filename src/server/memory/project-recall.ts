@@ -1,5 +1,6 @@
 import {z} from "zod";
 import type {AuthPool} from "../auth/identity.js";
+import {recordMemoryRevocation,type MemoryRevocationJournal} from "./revocation-journal.js";
 
 const input=z.object({projectId:z.string().uuid(),limit:z.number().int().min(1).max(20).default(8)}).strict();
 
@@ -95,7 +96,7 @@ const change=confirmation.extend({content:z.string().trim().min(1).refine(s=>Buf
 /** A manual correction retains its original source linkage but records that
  * the value was supplied by the owner. Revocation is soft and never reactivates
  * an older version or erases the original conversation. */
-export async function changeProjectMemory(pool:AuthPool,ownerId:string,raw:unknown){
+export async function changeProjectMemory(pool:AuthPool,ownerId:string,raw:unknown,journal?:MemoryRevocationJournal){
   const owner=z.string().uuid().parse(ownerId),x=change.parse(raw);
   return withProjectMemoryWrite(pool,owner,x.projectId,async db=>{
   const {rows:[row]}=await db.query<{id:string;version:number;status:"ACTIVE"|"REVOKED"}>(`
@@ -115,9 +116,10 @@ export async function changeProjectMemory(pool:AuthPool,ownerId:string,raw:unkno
     RETURNING m.id,m.version,m.status
   `,[owner,x.projectId,x.memoryId,x.expectedVersion,x.content??null]);
   if(row?.status==="REVOKED"){
+    if(journal)await recordMemoryRevocation(db,journal,owner,x.projectId,x.memoryId);
     await db.query(`
-      UPDATE context_summaries cs SET valid=false
-      WHERE cs.user_id=$1 AND cs.project_id=$2 AND cs.valid
+      UPDATE context_summaries cs SET valid=false,content=''
+      WHERE cs.user_id=$1 AND cs.project_id=$2
         AND EXISTS (SELECT 1 FROM memory_sources src
           WHERE src.user_id=$1 AND src.memory_id=$3 AND src.source_type='MESSAGE'
             AND ((cs.source_manifest->'messageIds') ? src.source_id OR EXISTS (

@@ -11,14 +11,15 @@ import type {AuthPool,AuthClient} from "../auth/identity.js";
 import {GOOGLE_ISSUER} from "../auth/oidc.js";
 import {appendConversationEvent,lockConversation} from "../chat/events.js";
 import {validateObjectivePlan,selectObjectiveSteps,type ObjectiveStep} from "./objective-plan.js";
+import {missionNativeSkills,validMissionSkillGrant,executeMissionNativeSkill,verifyMissionNativeSkill} from "../skills/mission-native.js";
 
 export const cognitiveMissionScope={objectiveExecutor:"COGNITIVE_MISSION_V1",effect:"NONE"} as const;
 const scope=JSON.stringify(cognitiveMissionScope);
 const uuid=z.string().uuid();
 export const freeMissionRequest=z.object({clientRequestId:uuid,projectId:uuid.optional(),title:z.string().trim().min(1).max(200),objective:objectiveText,
   criteria:z.array(z.string().trim().min(1).max(500)).min(1).max(16),approve:z.literal(true),
-  maxRevisions:z.number().int().nonnegative().safe().optional(),deadlineAt:z.string().datetime().optional(),priority:z.number().int().min(1).max(5).default(3),tools:missionTools.optional()}).strict();
-const missionSettings=z.object({criteria:z.array(z.string()).min(1).max(16),maxRevisions:z.number().int().nonnegative().safe().optional(),metCriteria:z.array(z.number().int().nonnegative()).optional(),dynamicTools:z.literal(true).optional(),revision:z.number().int().nonnegative(),tools:missionTools.optional()}).strict();
+  maxRevisions:z.number().int().nonnegative().safe().optional(),deadlineAt:z.string().datetime().optional(),priority:z.number().int().min(1).max(5).default(3),tools:missionTools.optional(),nativeSkills:missionNativeSkills.optional()}).strict();
+const missionSettings=z.object({criteria:z.array(z.string()).min(1).max(16),maxRevisions:z.number().int().nonnegative().safe().optional(),metCriteria:z.array(z.number().int().nonnegative()).optional(),dynamicTools:z.literal(true).optional(),revision:z.number().int().nonnegative(),tools:missionTools.optional(),nativeSkills:missionNativeSkills.optional()}).strict();
 const verification=z.object({pass:z.boolean(),criteria:z.array(z.object({index:z.number().int().nonnegative(),met:z.boolean(),evidence:z.string().trim().min(1).max(500)}).strict()).min(1).max(16),
   gaps:z.array(z.string().trim().min(1).max(500)).max(16)}).strict();
 const inputSchema=missionStepInput;
@@ -50,7 +51,7 @@ async function savePlan(db:AuthClient,h:Head,version:number,previous:string|null
 export async function createCognitiveMission(pool:AuthPool,userId:string,raw:unknown){
   const data=freeMissionRequest.parse(raw),fingerprint=hash(JSON.stringify(data)),route="COGNITIVE_MISSION_V1";
   const {clientRequestId,projectId,title,objective,criteria,approve,maxRevisions,deadlineAt,priority,tools}=data;
-  const legacyFingerprint=deadlineAt===undefined&&projectId===undefined?hash(JSON.stringify({clientRequestId,title,objective,criteria,approve,maxRevisions:maxRevisions??1,priority,tools})):null;
+  const legacyFingerprint=deadlineAt===undefined&&projectId===undefined&&data.nativeSkills===undefined?hash(JSON.stringify({clientRequestId,title,objective,criteria,approve,maxRevisions:maxRevisions??1,priority,tools})):null;
   return tx(pool,async db=>{
     const {rows:[owner]}=await db.query("SELECT u.id FROM users u JOIN system_controls c ON c.user_id=u.id AND c.dispatch_enabled WHERE u.id=$1 AND u.status='ACTIVE' FOR SHARE OF u,c",[userId]);
     if(!owner)return null;
@@ -65,7 +66,11 @@ export async function createCognitiveMission(pool:AuthPool,userId:string,raw:unk
       const {rows:[project]}=await db.query("SELECT id FROM projects WHERE user_id=$1 AND id=$2 AND status='ACTIVE' FOR SHARE",[userId,projectId]);
       if(!project)return null;
     }
-    const id=randomUUID(),settings={criteria:data.criteria,...(data.maxRevisions===undefined?{}:{maxRevisions:data.maxRevisions}),dynamicTools:true,revision:0,...(data.tools?{tools:data.tools}:{})};
+    if(data.nativeSkills?.length){
+      if(projectId)return null;
+      for(const grant of data.nativeSkills)if(!await validMissionSkillGrant(db,userId,grant))return null;
+    }
+    const id=randomUUID(),settings={criteria:data.criteria,...(data.maxRevisions===undefined?{}:{maxRevisions:data.maxRevisions}),dynamicTools:true,revision:0,...(data.tools?{tools:data.tools}:{}),...(data.nativeSkills?{nativeSkills:data.nativeSkills}:{})};
     await db.query("INSERT INTO tasks(id,user_id,conversation_id,kind,title,objective,acceptance,authorized_scope,status,priority,active_plan_version,eligible_wait_since,deadline_at,project_id) VALUES($1,$2,$3,'MISSION',$4,$5,$6::jsonb,$7::jsonb,'QUEUED',$8,1,clock_timestamp(),$9,$10)",[id,userId,c.id,data.title,data.objective,JSON.stringify(settings),scope,data.priority,data.deadlineAt??null,projectId??null]);
     const h:Head={id,user_id:userId,conversation_id:c.id,project_id:projectId??null,objective:data.objective,acceptance:settings,active_plan_version:1,version:1,fence:0,priority:data.priority,status:"QUEUED",cancel_requested_at:null,pause_requested_at:null};
     const planStep:GraphStep={key:"plan",kind:"COGNITIVE",dependsOn:[],instruction:"Return only JSON {\"steps\":[{\"key\":\"work_example\",\"instruction\":\"specific cognitive work\",\"dependsOn\":[]}]}. Plan the objective into a dependency DAG of feasible text/analysis steps. Use work_ keys, no external actions, no claims of execution. Do not include synthesis or verification; runtime adds those. Return a complete JSON page within one response. Set hasMore to true if another planning page is needed; otherwise false. "+plannerToolPrompt(data.tools??[])};
@@ -83,6 +88,10 @@ export async function createCognitiveMission(pool:AuthPool,userId:string,raw:unk
       initialSteps=[...passes.map((pass,i):GraphStep=>({key:segmentKeys[i]!,kind:"COGNITIVE",dependsOn:[],instruction:digestInstruction(OBJECTIVE_FRAGMENT_KEY),contextFragments:pass.fragments})),
         {...planStep,dependsOn:segmentKeys,instruction:planStep.instruction+" The objective itself is supplied in full as "+passes.length+" ordered segment digests in the dependency outputs; plan against that text exactly."}];
     }
+    if(data.nativeSkills?.length){
+      const skillSteps:GraphStep[]=data.nativeSkills.map((grant,i)=>({key:"native_skill_"+i,kind:"DETERMINISTIC",priority:5,dependsOn:[],instruction:"Read approved native skill "+grant.skillId}));
+      initialSteps=[...skillSteps,...initialSteps.map(step=>step.key==="plan"?{...step,dependsOn:[...step.dependsOn,...skillSteps.map(x=>x.key)]}:step)];
+    }
     await savePlan(db,h,1,null,initialSteps,new Map(),"OWNER_APPROVED");
     await db.query("INSERT INTO api_idempotency(user_id,route_key,request_id,payload_hash,status,response_ref) VALUES($1,$2,$3,$4,'COMPLETE',$5)",[userId,route,data.clientRequestId,fingerprint,id]);
     await event(db,userId,id,null,"QUEUED","OWNER_APPROVED",null);
@@ -94,6 +103,19 @@ async function stepText(db:AuthClient,h:Head,s:Step){
   const input=inputSchema.parse(JSON.parse(s.input_ref));
   if(!s.output_ref||s.status!=="DONE")throw Error("MISSION_DEPENDENCY_MISSING");
   if(s.kind==="TOOL")return verifiedMissionToolText(db,h.user_id,h.id,s.output_ref);
+  if(s.kind==="DETERMINISTIC"){
+    const index=/^native_skill_(\d+)$/.exec(key(h.active_plan_version,s));
+    const grant=index&&missionSettings.parse(h.acceptance).nativeSkills?.[Number(index[1])];
+    if(!grant||h.project_id!==null||s.output_ref!==s.checkpoint_ref)throw Error("MISSION_NATIVE_SKILL_SCOPE");
+    const {rows:[row]}=await db.query<{manifest_ref:string}>(`
+      SELECT c.manifest_ref FROM checkpoints c JOIN steps original ON original.id=c.step_id AND original.user_id=c.user_id
+        AND original.task_id=c.task_id AND original.kind='DETERMINISTIC'
+      WHERE c.id=$1 AND c.user_id=$2 AND c.task_id=$3 AND original.step_key ~ $4
+        AND original.status='DONE' AND original.output_ref=c.id::text
+    `,[s.output_ref,h.user_id,h.id,"^v[0-9]+_native_skill_"+Number(index[1])+"$"]);
+    if(!row)throw Error("MISSION_NATIVE_SKILL_CHECKPOINT_MISSING");
+    return verifyMissionNativeSkill(db,h.user_id,grant,JSON.parse(row.manifest_ref));
+  }
   if(!input.childId)throw Error("MISSION_DEPENDENCY_MISSING");
   return childText(db,h,input.childId,s.output_ref);
 }
@@ -258,7 +280,7 @@ export async function advanceCognitiveMission(pool:AuthPool,ownerSub:string,task
           // a model review or compressed dependency is not execution evidence.
           try{
             await stepText(db,h,deliverable);
-            for(const effect of steps.filter(x=>x.kind==="TOOL"))await stepText(db,h,effect);
+            for(const effect of steps.filter(x=>x.kind==="TOOL"||x.kind==="DETERMINISTIC"))await stepText(db,h,effect);
           }catch{return finish("BLOCKED","MISSION_COMPLETION_EVIDENCE_INVALID",deliverable.output_ref);}
           return finish("COMPLETED","MISSION_COGNITIVE_REVIEW_PASSED",deliverable.output_ref);
         }
@@ -277,6 +299,17 @@ export async function advanceCognitiveMission(pool:AuthPool,ownerSub:string,task
     const node=validated.plan.steps.find(s=>s.key===selected.nextKeys[0]),step=node&&byKey.get(node.key);
     if(!node||!step||step.status!=="READY")return finish("BLOCKED","MISSION_STEP_NOT_READY");
     const stepInput=inputSchema.parse(JSON.parse(step.input_ref));
+    if(node.kind==="DETERMINISTIC"){
+      const match=/^native_skill_(\d+)$/.exec(node.key),grant=match&&settings.nativeSkills?.[Number(match[1])];
+      if(!grant||h.project_id!==null)return finish("BLOCKED","MISSION_NATIVE_SKILL_SCOPE");
+      const receipt=await executeMissionNativeSkill(db,{userId:h.user_id,taskId:h.id,conversationId:h.conversation_id,projectId:h.project_id},grant);
+      if(!receipt)return finish("BLOCKED","MISSION_NATIVE_SKILL_UNAVAILABLE");
+      const id=randomUUID();
+      await db.query("INSERT INTO checkpoints(id,user_id,task_id,step_id,plan_version_id,fence,checkpoint_no,manifest_ref) VALUES($1,$2,$3,$4,$5,$6,1,$7)",
+        [id,h.user_id,h.id,step.id,p.id,h.fence+1,JSON.stringify(receipt)]);
+      await db.query("UPDATE steps SET status='DONE',output_ref=$3,checkpoint_ref=$3,version=version+1 WHERE user_id=$1 AND id=$2 AND status='READY'",[h.user_id,step.id,id]);
+      return finish("QUEUED","MISSION_NATIVE_SKILL_CONFIRMED");
+    }
     // A segmented objective (AION-001) is shown to steps as a bounded
     // reference; the segment count comes from the active plan's objseg
     // steps, which every replan carries forward verbatim.
@@ -298,7 +331,8 @@ export async function advanceCognitiveMission(pool:AuthPool,ownerSub:string,task
       }
     }
     const inheritedObjective=!stepInput.contextFragments&&(node.kind==="COGNITIVE"||node.kind==="VERIFY")
-      ?objectiveSegments.map(segment=>segment.key).filter(segment=>!represented.has(segment)):[];
+      ?[...objectiveSegments,...validated.plan.steps.filter(s=>/^native_skill_[0-9]+$/.test(s.key))]
+        .map(segment=>segment.key).filter(segment=>!represented.has(segment)):[];
     const mountedDependencies=[...node.dependsOn,...inheritedObjective];
     const makePromptPrefix=(key:string,instruction:string)=>missionPromptPrefix(h.id,key,promptObjective,settings.criteria,instruction);
     const promptPrefix=makePromptPrefix(node.key,stepInput.instruction);

@@ -12,6 +12,7 @@ import {confirmSemanticConsolidation,consolidateConversation,ConsolidationError,
 import {RetrievalError,searchConversationHistory} from "../../src/server/chat/retrieval.js";
 import {readProjectJson} from "../../src/server/projects/project-json.js";
 import {exportPrivatePage,privateExportQuery} from "../../src/server/memory/private-export.js";
+import {netlifyMemoryRevocations,type MemoryRevocationJournal} from "../../src/server/memory/revocation-journal.js";
 
 const uuid=z.string().uuid();
 const propose=z.object({
@@ -31,7 +32,9 @@ type ServiceError=PersonalMemoryError|ConsolidationError|RetrievalError;
 const isServiceError=(e:unknown):e is ServiceError=>
   e instanceof PersonalMemoryError||e instanceof ConsolidationError||e instanceof RetrievalError;
 
-export function createPersonalMemoryHttp({enabled=()=>process.env.AION_PERSONAL_MEMORY_ENABLED==="1",authenticate=requireSession}={}){
+export function createPersonalMemoryHttp({enabled=()=>process.env.AION_PERSONAL_MEMORY_ENABLED==="1",authenticate=requireSession,revocations}:{
+  enabled?:()=>boolean;authenticate?:typeof requireSession;revocations?:()=>MemoryRevocationJournal
+}={}){
   return safeHandler("/api/v1/memory",async req=>{
     const requestId=newRequestId();
     const denied=(status:number,code:string)=>fail(status,code,"personal memory request unavailable",status>=500,requestId);
@@ -126,7 +129,7 @@ export function createPersonalMemoryHttp({enabled=()=>process.env.AION_PERSONAL_
       const parsed=schema.safeParse(raw);if(!parsed.success)return denied(400,"INVALID_BODY");
       const result=action==="confirm"
         ?await confirmPersonalMemory(pool,userId,parsed.data)
-        :await changePersonalMemory(pool,userId,parsed.data);
+        :await changePersonalMemory(pool,userId,parsed.data,action==="forget"?revocations?.():undefined);
       return result?ok(result,requestId):denied(409,"MEMORY_NOT_CONFIRMABLE");
     }catch(e){
       if(isServiceError(e))return denied(e.status,e.code);
@@ -134,5 +137,5 @@ export function createPersonalMemoryHttp({enabled=()=>process.env.AION_PERSONAL_
     }
   });
 }
-export default createPersonalMemoryHttp();
+export default createPersonalMemoryHttp({revocations:netlifyMemoryRevocations});
 export const config:Config={path:["/api/v1/memory","/api/v1/memory/propose","/api/v1/memory/confirm","/api/v1/memory/correct","/api/v1/memory/forget","/api/v1/memory/consolidate","/api/v1/memory/synthesis","/api/v1/memory/search","/api/v1/memory/export"]};
