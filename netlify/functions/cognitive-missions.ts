@@ -2,7 +2,7 @@ import {missionApprovalCeiling,missionImageQuote} from "../../src/server/mission
 import {prepareRunnerOperatorPlan,readRunnerOperatorTarget} from "../../src/server/coding/operator-plan.js";
 import {createHmac,timingSafeEqual} from "node:crypto";
 import {cognitiveCancelStates,cognitiveMissionHoldTransition} from "../../src/shared/mission-controls.js";
-import {composeCodeRunner,netlifyRunnerCapability,netlifyRunnerUnavailable} from "../../src/server/coding/netlify-runner.js";
+import {runnerDispatchAvailability,netlifyRunnerCapability,netlifyRunnerUnavailable} from "../../src/server/coding/netlify-runner.js";
 import {createNetlifyWorkerTransport} from "../../src/server/coding/netlify-worker-transport.js";
 import {approveMissionTool,missionToolsEnabled} from "../../src/server/missions/mission-tool-runtime.js";
 import type {Config} from "@netlify/functions";
@@ -51,7 +51,8 @@ export default safeHandler(base,async req=>{
     process.env.AION_HOSTED_CHAT_RECOVERY_ENABLED==="1"&&process.env.AION_ROUTINE_SWEEP_ENABLED==="1";
   const runnerTransport=canQueue&&missionToolsEnabled()&&process.env.AION_RUNNER_HOMOLOGATED==="1"
     ?createNetlifyWorkerTransport()??undefined:undefined;
-  const runner=runnerTransport?.readRunResult?composeCodeRunner(rt,process.env,runnerTransport):null;
+  const runnerDispatch=runnerDispatchAvailability(rt,process.env,runnerTransport);
+  const runner=runnerDispatch.runner;
   const match=/^\/api\/v1\/missions\/cognitive\/([0-9a-f-]{36})(\/cancel|\/approve-tool|\/pause|\/resume)?$/i.exec(url.pathname);
   const target=z.string().uuid().safeParse(match?.[1]);
   const approvalRoute=z.string().uuid().safeParse(/^\/api\/v1\/approvals\/([0-9a-f-]{36})\/decision$/i.exec(url.pathname)?.[1]);
@@ -61,7 +62,7 @@ export default safeHandler(base,async req=>{
       [user,JSON.stringify(cognitiveMissionScope)]);
     const toolGate=canQueue&&missionToolsEnabled();
     const imageQuote=toolGate?missionImageQuote(process.env,rt.config.modelImageId??undefined):null;
-    return ok({items,canQueue,runner:runner?undefined:netlifyRunnerCapability,
+    return ok({items,canQueue,runner:runner?undefined:{...netlifyRunnerCapability,reason:runnerDispatch.reason},
       runnerInApp:runner?{repo:runner.repository,allowedFiles:[...runner.allowedFiles],maxCeiling:rt.config.budget.missionLimitMicrousd}:null,runnerOperator:operator?{repo:operator.repo,model:operator.model}:null,recentReauth:hasRecentReauth(session,Date.now()),
       tools:{image:imageQuote&&imageQuote.ceiling<=rt.config.budget.missionLimitMicrousd?imageQuote:null,artifact:toolGate&&process.env.AION_F07_ARTIFACTS_ENABLED==="1"&&Number(process.versions.node.split(".")[0])>=24,
         docs:toolGate&&process.env.AION_INTEGRATION_WRITES_ENABLED==="1"&&process.env.AION_MISSION_WORKSPACE_ZERO_COST_HOMOLOGATED==="1",
@@ -119,30 +120,44 @@ export default safeHandler(base,async req=>{
       await db.query("BEGIN");
       const {rows:[control]}=await db.query<{dispatch_enabled:boolean}>("SELECT dispatch_enabled FROM system_controls WHERE user_id=$1 FOR UPDATE",[user]);
       if(!control||(!pause&&!control.dispatch_enabled)){await db.query("ROLLBACK");return deny(409,"MISSION_NOT_RESUMABLE");}
-      const {rows:[task]}=await db.query<{status:string;reason_code:string|null}>(`SELECT t.status,t.reason_code FROM tasks t
-        WHERE t.user_id=$1 AND t.id=$2 AND t.kind='MISSION' AND t.authorized_scope=$3::jsonb AND t.cancel_requested_at IS NULL AND t.lease_owner IS NULL
-          AND NOT EXISTS (SELECT 1 FROM tasks child WHERE child.user_id=t.user_id AND child.root_task_id=t.id AND child.status IN ('RUNNING','RECONCILING'))
-          AND NOT EXISTS (SELECT 1 FROM operations o WHERE o.user_id=t.user_id AND o.task_id=t.id AND o.status IN ('DISPATCHING','UNCERTAIN'))
+      const {rows:[task]}=await db.query<{status:string;reason_code:string|null;in_flight:boolean;pause_requested_at:Date|null;expired:boolean}>(`
+        SELECT t.status,t.reason_code,t.pause_requested_at,COALESCE(t.deadline_at<=clock_timestamp(),false) AS expired,
+          (t.lease_owner IS NOT NULL OR EXISTS(SELECT 1 FROM tasks child WHERE child.user_id=t.user_id AND child.root_task_id=t.id AND child.status IN ('RUNNING','RECONCILING'))
+            OR EXISTS(SELECT 1 FROM operations o WHERE o.user_id=t.user_id AND o.task_id=t.id AND o.status IN ('DISPATCHING','UNCERTAIN'))
+            OR t.status IN ('RUNNING','WAITING_EXTERNAL','RECONCILING')) AS in_flight
+        FROM tasks t WHERE t.user_id=$1 AND t.id=$2 AND t.kind='MISSION'
+          AND t.authorized_scope=$3::jsonb AND t.cancel_requested_at IS NULL
         FOR UPDATE OF t`,[user,target.data,JSON.stringify(cognitiveMissionScope)]);
-      const transition=task?cognitiveMissionHoldTransition(pause?"pause":"resume", task.status, task.reason_code):null;
-      if(!task||!transition){
+      const transition=task?cognitiveMissionHoldTransition(pause?"pause":"resume",task.status,task.reason_code):null;
+      const drain=!!(pause&&task?.in_flight&&(transition||["RUNNING","RECONCILING","WAITING_EXTERNAL"].includes(task.status)));
+      if(!task||(!drain&&(!transition||task.in_flight||(!pause&&task.expired)))){
         await db.query("ROLLBACK");return deny(409,pause?"MISSION_NOT_PAUSABLE":"MISSION_NOT_RESUMABLE");
       }
-      state=transition.status;
-      const reason=transition.reason;
-      await db.query("UPDATE tasks SET status=$3,reason_code=$4,pause_requested_at=CASE WHEN $5 THEN clock_timestamp() ELSE NULL END,available_at=clock_timestamp(),updated_at=clock_timestamp(),fence=fence+1,version=version+1 WHERE user_id=$1 AND id=$2",[user,target.data,state,reason,pause]);
+      if(drain&&task.pause_requested_at){
+        await db.query("COMMIT");return ok({id:target.data,status:task.status,pauseRequested:true},rid);
+      }
+      state=drain?task.status:transition!.status;
+      const reason=drain?"OWNER_PAUSE_REQUESTED":transition!.reason;
+      if(drain)await db.query("UPDATE tasks SET reason_code=$3,pause_requested_at=clock_timestamp(),updated_at=clock_timestamp(),version=version+1 WHERE user_id=$1 AND id=$2",[user,target.data,reason]);
+      else await db.query("UPDATE tasks SET status=$3,reason_code=$4,pause_requested_at=CASE WHEN $5 THEN clock_timestamp() ELSE NULL END,available_at=clock_timestamp(),updated_at=clock_timestamp(),fence=fence+1,version=version+1 WHERE user_id=$1 AND id=$2",[user,target.data,state,reason,pause]);
       await db.query("INSERT INTO task_events(user_id,task_id,event_seq,event_type,from_status,to_status,actor_type,reason_code) SELECT $1,$2,COALESCE(MAX(event_seq),0)+1,'MISSION_TRANSITION',$3,$4,'USER',$5 FROM task_events WHERE user_id=$1 AND task_id=$2",[user,target.data,task.status,state,reason]);
       await db.query("COMMIT");
     }catch(e){await db.query("ROLLBACK").catch(()=>undefined);throw e;}finally{db.release();}
     if(!pause&&state==="QUEUED")await publishHostedQueue(rt,user).catch(()=>undefined);
-    return ok({id:target.data,status:state},rid);
+    return ok({id:target.data,status:state,pauseRequested:pause&&state!=="PAUSED"},rid);
   }
   if(target.success&&match?.[2]==="/cancel"){
     const db=await pool.connect();
     try{
       await db.query("BEGIN");
       await db.query("SELECT user_id FROM system_controls WHERE user_id=$1 FOR UPDATE",[user]);
-      const {rows:[before]}=await db.query<{status:string}>("SELECT status FROM tasks WHERE user_id=$1 AND id=$2 AND kind='MISSION' AND authorized_scope=$3::jsonb AND cancel_requested_at IS NULL AND status=ANY($4::varchar[]) FOR UPDATE",[user,target.data,JSON.stringify(cognitiveMissionScope),cognitiveCancelStates]);
+      const {rows:[before]}=await db.query<{status:string}>(`SELECT t.status FROM tasks t WHERE t.user_id=$1 AND t.id=$2 AND t.kind='MISSION' AND t.authorized_scope=$3::jsonb
+        AND t.cancel_requested_at IS NULL AND t.status=ANY($4::varchar[])
+        AND (t.status NOT IN ('BLOCKED','PARTIAL') OR NOT EXISTS(SELECT 1 FROM operations o JOIN tasks owned
+          ON owned.user_id=o.user_id AND owned.id=o.task_id WHERE o.user_id=t.user_id
+          AND (owned.id=t.id OR owned.root_task_id=t.id) AND (o.status IN ('DISPATCHING','UNCERTAIN')
+            OR EXISTS(SELECT 1 FROM budget_reservations r WHERE r.user_id=o.user_id AND r.operation_id=o.id AND r.status IN ('HELD','UNCERTAIN')))))
+        FOR UPDATE OF t`,[user,target.data,JSON.stringify(cognitiveMissionScope),cognitiveCancelStates]);
       const {rows:[parent]}=before?await db.query<{id:string;status:string}>("UPDATE tasks SET cancel_requested_at=clock_timestamp(),status=CASE WHEN status IN ('RUNNING','RECONCILING','WAITING_EXTERNAL') THEN status ELSE 'CANCELLED' END,reason_code='OWNER_CANCELLED',version=version+1 WHERE user_id=$1 AND id=$2 RETURNING id,status",[user,target.data]):{rows:[]};
       if(!parent){await db.query("ROLLBACK");return deny(409,"MISSION_NOT_ACTIVE");}
       await db.query("UPDATE tasks SET cancel_requested_at=clock_timestamp(),status='CANCELLED',version=version+1 WHERE user_id=$1 AND root_task_id=$2 AND status IN ('QUEUED','WAITING_BUDGET','BLOCKED')",[user,parent.id]);
@@ -162,7 +177,7 @@ export default safeHandler(base,async req=>{
   // the durable capability gate and composition still gate every run.
   for(const tool of data.data.tools??[]){
     if(tool.kind!=="runner")continue;
-    if(!runner)return fail(503,netlifyRunnerUnavailable,"Netlify Agent Runner is not configured for in-app dispatch",false,rid);
+    if(!runner)return fail(503,runnerDispatch.reason??netlifyRunnerUnavailable,"Netlify Agent Runner is not available for new paid in-app dispatch",false,rid);
     const request=tool.request;
     if(request.repo!==runner.repository||request.ceiling<=0||request.ceiling>rt.config.budget.missionLimitMicrousd||
       !request.actions.includes("open-pr")||new Set(request.files).size!==request.files.length||

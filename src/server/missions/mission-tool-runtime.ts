@@ -15,7 +15,7 @@ import {grant,oauthServices,settings} from "../integrations/workspace/oauth.js";
 import {composeImageSlot} from "../media/gateway-image.js";
 import {renderImage} from "../media/image.js";
 import {persistImageArtifact} from "../artifacts/image-artifact.js";
-import {composeCodeRunner,netlifyRunnerUnavailable,verifiedRunnerCostReport,terminalRunnerCostSchema,type RunnerTransport} from "../coding/netlify-runner.js";
+import {composeCodeRunner,runnerDispatchAvailability,netlifyRunnerUnavailable,verifiedRunnerCostReport,terminalRunnerCostSchema,type RunnerTransport} from "../coding/netlify-runner.js";
 import {prepareCodeReview,runnerChecksPassed,verifyExistingCodeReview} from "../coding/runner.js";
 import {createNetlifyWorkerTransport} from "../coding/netlify-worker-transport.js";
 import {missionStepInput,missionToolReceipt,needsApproval,effectKind,toolParams,missionApprovalCeiling,missionImageQuote,type PreparedTool,type MissionToolReceipt} from "./mission-tool-contract.js";
@@ -35,7 +35,7 @@ const approvalMaxCost=(p:PreparedTool)=>missionApprovalCeiling(p.spec);
 export const missionToolsEnabled=(env:Record<string,string|undefined>=process.env)=>env.AION_MISSION_TOOLS_ENABLED==="1";
 const pricingVersion="mission-tool-v1";
 const workerPrefix="aion-mission-tool-";
-type Row={id:string;project_id?:string|null;user_id:string;step_id:string;plan_id:string;input_ref:string;fence:number;step_fence:number;worker:string;epoch:number};
+type Row={id:string;project_id?:string|null;user_id:string;step_id:string;plan_id:string;input_ref:string;fence:number;step_fence:number;worker:string;epoch:number;deadline_at?:Date|null};
 type Stored={receipt:MissionToolReceipt;reservationId:string};
 const staged=z.object({receipt:missionToolReceipt,reservationId:z.string().uuid()}).strict();
 async function tx<T>(pool:AuthPool,fn:(db:AuthClient)=>Promise<T>){
@@ -80,7 +80,8 @@ export async function approveMissionTool(pool:AuthPool,user:string,task:string,s
       SELECT s.input_ref FROM tasks t JOIN plan_versions p ON p.user_id=t.user_id AND p.task_id=t.id AND p.version_no=t.active_plan_version
       JOIN steps s ON s.user_id=t.user_id AND s.task_id=t.id AND s.plan_version_id=p.id
       WHERE t.user_id=$1 AND t.id=$2 AND t.authorized_scope=$3::jsonb AND t.status='WAITING_APPROVAL'
-        AND t.cancel_requested_at IS NULL AND t.pause_requested_at IS NULL AND s.id=$4 AND s.kind='TOOL' AND s.status='WAITING' FOR UPDATE OF t,s
+        AND t.cancel_requested_at IS NULL AND t.pause_requested_at IS NULL
+        AND (t.deadline_at IS NULL OR t.deadline_at>clock_timestamp()) AND s.id=$4 AND s.kind='TOOL' AND s.status='WAITING' FOR UPDATE OF t,s
     `,[user,task,scope,step]);
     if(!row)return false;
     const input=missionStepInput.parse(JSON.parse(row.input_ref)),p=prepared(row.input_ref);
@@ -113,12 +114,13 @@ async function claim(pool:AuthPool,user:string,wake:MissionToolWake){
   return tx(pool,async db=>{
     const {rows:[control]}=await db.query<{control_epoch:number}>("SELECT c.control_epoch FROM system_controls c JOIN users u ON u.id=c.user_id AND u.status='ACTIVE' WHERE c.user_id=$1 AND c.dispatch_enabled FOR UPDATE OF c",[user]);
     if(!control)return null;
-    const {rows:[row]}=await db.query<{id:string;project_id:string|null;step_id:string;plan_id:string;input_ref:string}>(`
-      SELECT t.id,t.project_id,s.id AS step_id,p.id AS plan_id,s.input_ref FROM tasks t
+    const {rows:[row]}=await db.query<{id:string;project_id:string|null;step_id:string;plan_id:string;input_ref:string;deadline_at:Date|null}>(`
+      SELECT t.id,t.project_id,t.deadline_at,s.id AS step_id,p.id AS plan_id,s.input_ref FROM tasks t
       JOIN plan_versions p ON p.user_id=t.user_id AND p.task_id=t.id AND p.version_no=t.active_plan_version
       JOIN steps s ON s.user_id=t.user_id AND s.task_id=t.id AND s.plan_version_id=p.id
       WHERE t.user_id=$1 AND t.id=$2 AND t.kind='MISSION' AND (t.project_id IS NULL OR EXISTS(SELECT 1 FROM projects p WHERE p.user_id=t.user_id AND p.id=t.project_id AND p.status='ACTIVE')) AND t.authorized_scope=$3::jsonb
         AND t.status='QUEUED' AND t.lease_owner IS NULL AND t.cancel_requested_at IS NULL AND t.pause_requested_at IS NULL
+        AND (t.deadline_at IS NULL OR t.deadline_at>clock_timestamp())
         AND s.kind='TOOL' AND s.status='WAITING' AND s.id=$4 AND s.input_ref::jsonb->'prepared'->>'operationId'=$5
         AND NOT EXISTS(SELECT 1 FROM step_dependencies d JOIN steps dep ON dep.user_id=d.user_id AND dep.id=d.depends_on_step_id WHERE d.user_id=t.user_id AND d.step_id=s.id AND dep.status<>'DONE')
       ORDER BY s.created_at LIMIT 1 FOR UPDATE OF t,s
@@ -146,6 +148,7 @@ async function live(db:Pick<AuthPool,"query">,c:Row,p:PreparedTool,consumed=fals
     WHERE t.user_id=$1 AND t.id=$2 AND t.authorized_scope=$4::jsonb AND t.status='RUNNING' AND s.status='RUNNING'
       AND t.lease_owner=$5 AND s.lease_owner=$5 AND t.fence=$6 AND s.fence=$7 AND t.lease_until>clock_timestamp() AND s.lease_until>clock_timestamp()
       AND t.cancel_requested_at IS NULL AND t.pause_requested_at IS NULL AND ctl.control_epoch=$8
+      AND (t.deadline_at IS NULL OR t.deadline_at>clock_timestamp())
   `,[c.user_id,c.id,c.step_id,scope,c.worker,c.fence,c.step_fence,c.epoch]);
   return !!row&&missionToolHash(prepared(row.input_ref))===missionToolHash(p)&&await approvalLive(db,c.user_id,c.id,c.step_id,p,consumed);
 }
@@ -236,7 +239,7 @@ async function parkAcceptedRunner(pool:AuthPool,b:RunnerWaitBinding,liveClaim?:{
 async function project(pool:AuthPool,user:string,task:string,step:string,record:Stored){
   return tx(pool,async db=>{
     await db.query("SELECT user_id FROM system_controls WHERE user_id=$1 FOR UPDATE",[user]);
-    const {rows:[h]}=await db.query<{status:string;cancel_requested_at:Date|null;pause_requested_at:Date|null}>("SELECT status,cancel_requested_at,pause_requested_at FROM tasks WHERE user_id=$1 AND id=$2 FOR UPDATE",[user,task]);
+    const {rows:[h]}=await db.query<{status:string;cancel_requested_at:Date|null;pause_requested_at:Date|null;deadline_passed:boolean}>("SELECT status,cancel_requested_at,pause_requested_at,COALESCE(deadline_at<=clock_timestamp(),false) AS deadline_passed FROM tasks WHERE user_id=$1 AND id=$2 FOR UPDATE",[user,task]);
     const {rows:[s]}=await db.query<{status:string;output_ref:string|null}>("SELECT s.status,s.output_ref FROM steps s JOIN tasks t ON t.id=s.task_id AND t.user_id=s.user_id JOIN plan_versions p ON p.id=s.plan_version_id AND p.user_id=s.user_id AND p.task_id=s.task_id AND p.version_no=t.active_plan_version WHERE s.user_id=$1 AND s.task_id=$2 AND s.id=$3 FOR UPDATE OF s",[user,task,step]);
     const {rows:[proof]}=await db.query<{id:string;amount_microusd:string}>("SELECT o.id,r.amount_microusd FROM operations o JOIN budget_reservations r ON r.user_id=o.user_id AND r.operation_id=o.id AND r.status='SETTLED' WHERE o.user_id=$1 AND o.task_id=$2 AND o.step_id=$3 AND o.id=$4 AND o.params_hash=$5 AND o.status='CONFIRMED' AND r.id=$6",[user,task,step,record.receipt.operationId,record.receipt.paramsHash,record.reservationId]);
     if(!h||!s||!proof)throw Error("MISSION_TOOL_PROOF");
@@ -250,8 +253,8 @@ async function project(pool:AuthPool,user:string,task:string,step:string,record:
       if(s.output_ref!==output)throw Error("MISSION_TOOL_PROJECTION_CONFLICT");return true;
     }
     if(!["RUNNING","RECONCILING"].includes(s.status)||!["RUNNING","RECONCILING"].includes(h.status))throw Error("MISSION_TOOL_STEP_CHANGED");
-    const next=h.cancel_requested_at?"CANCELLED":notAccepted?"PARTIAL":h.pause_requested_at?"PAUSED":"QUEUED";
-    const reason=overrun?"RUNNER_BUDGET_OVERRUN":terminalOnly?"RUNNER_TERMINAL_COST_RECONCILED":checksUnverified?"RUNNER_CHECKS_NOT_PASSED":"MISSION_TOOL_CONFIRMED";
+    const next=h.cancel_requested_at?"CANCELLED":notAccepted?"PARTIAL":h.pause_requested_at?"PAUSED":h.deadline_passed?"PARTIAL":"QUEUED";
+    const reason=overrun?"RUNNER_BUDGET_OVERRUN":terminalOnly?"RUNNER_TERMINAL_COST_RECONCILED":checksUnverified?"RUNNER_CHECKS_NOT_PASSED":next==="PAUSED"?"OWNER_PAUSED_QUEUED":h.deadline_passed?"MISSION_DEADLINE_EXPIRED":"MISSION_TOOL_CONFIRMED";
     await db.query("UPDATE steps SET status=$4,output_ref=$3,lease_owner=NULL,lease_until=NULL,version=version+1 WHERE user_id=$1 AND id=$2",[user,step,output,notAccepted?"FAILED":"DONE"]);
     await db.query("UPDATE tasks SET status=$3,reason_code=$4,lease_owner=NULL,lease_until=NULL,version=version+1,last_served_at=clock_timestamp() WHERE user_id=$1 AND id=$2",[user,task,next,reason]);
     await event(db,user,task,h.status,next,reason,record.receipt.operationId);return true;
@@ -419,8 +422,13 @@ export async function executeMissionTool(rt:Runtime,user:string,wake:MissionTool
   const journal=netlifyIndependentJournal(),controls=new PostgresControls(pool,rt.config.budget),dispatch=new DurableDispatch(pool,journal,undefined,tool);
   const lease={worker:c.worker,taskFence:c.fence,stepFence:c.step_fence};
   let reservationId:string|undefined,quoteAmount:number|undefined,acceptedRunnerJobId:string|undefined,authorized=false,stored=false;
+  const runnerTransport=p.spec.kind==="runner"?
+    deps.runnerTransport??(env.AION_RUNNER_HOMOLOGATED==="1"?createNetlifyWorkerTransport(env)??undefined:undefined):undefined;
+  const missionDeadline=c.deadline_at?.getTime()??Infinity;
   try{
-    if(p.spec.kind==="runner"&&!deps.runnerTransport)throw Error("RUNNER_PROVIDER_CAP_UNAVAILABLE");
+    const runnerDispatch=p.spec.kind==="runner"?runnerDispatchAvailability(rt,env,runnerTransport):null;
+    if(runnerDispatch&&!runnerDispatch.runner)throw Error(runnerDispatch.reason);
+    if(missionDeadline<=Date.now())throw Error("MISSION_DEADLINE_EXPIRED");
     const quote=preflight(p,env);quoteAmount=quote;
     if(p.spec.kind==="image"&&(p.spec.slot!==rt.config.modelImageId||quote>rt.config.budget.missionLimitMicrousd))throw Error("IMAGE_DISABLED");
     const hold=await controls.reserve({userId:user,operationId:p.operationId,attemptNo:1,quote,pricingVersion,expectedEpoch:c.epoch,lease});
@@ -452,8 +460,9 @@ export async function executeMissionTool(rt:Runtime,user:string,wake:MissionTool
         if(!slot||slot.approvedSlot!==p.spec.slot||!p.approval)throw Error("IMAGE_DISABLED");
         if(!await authorize())throw Error("MISSION_TOOL_DENIED");
         if(!await live(pool,c,p,true)||preflight(p,env)!==quote)throw Error("MISSION_TOOL_DENIED");
-        const deadline=Math.min(p.approval.expiresAt,Date.now()+90000);
-        const bytes=await renderImage({kind:"image",owner:user,operation:p.operationId,deadline,ceiling:quote,slot:p.spec.slot,prompt:p.spec.prompt,...(p.spec.original?{original:p.spec.original}:{})},slot,AbortSignal.timeout(90000));
+        const deadline=Math.min(p.approval.expiresAt,missionDeadline,Date.now()+90000);
+        if(deadline<=Date.now())throw Error("MISSION_DEADLINE_EXPIRED");
+        const bytes=await renderImage({kind:"image",owner:user,operation:p.operationId,deadline,ceiling:quote,slot:p.spec.slot,prompt:p.spec.prompt,...(p.spec.original?{original:p.spec.original}:{})},slot,AbortSignal.timeout(Math.max(1,deadline-Date.now())));
         const entry=await persistImageArtifact(pool,user,{id:p.operationId,taskRef:task,nameStem:p.spec.nameStem,bytes,projectId:c.project_id??null});
         const verified=await verifyImageReceipt(pool,user,task,p);
         if(!verified||verified.sha256!==entry.sha256)throw Error("IMAGE_PROOF");
@@ -483,8 +492,8 @@ export async function executeMissionTool(rt:Runtime,user:string,wake:MissionTool
         // uncomposed runner (homologation flag off, scope unconfigured or
         // no homologated transport bound) refuses before the one-shot
         // approval is consumed, with the historical unavailable code.
-        const transport=deps.runnerTransport??(env.AION_RUNNER_HOMOLOGATED==="1"?createNetlifyWorkerTransport(env)??undefined:undefined);
-        const adapter=composeCodeRunner(rt,env,transport);
+        const transport=runnerTransport;
+        const adapter=runnerDispatch?.runner;
         if(!adapter||!transport?.readRunCost)throw Error(netlifyRunnerUnavailable);
         if(!await authorize())throw Error("MISSION_TOOL_DENIED");
         // The capability job is rebuilt from the prepared, owner-approved
@@ -497,7 +506,7 @@ export async function executeMissionTool(rt:Runtime,user:string,wake:MissionTool
         const binding=[user,task,c.step_id,p.operationId,paramsHash] as const;
         const intent="runner:pending:"+p.operationId;
         const run=await prepareCodeReview({kind:"runner",owner:user,operation:p.operationId,
-          deadline:Math.min(p.approval.expiresAt,Date.now()+240_000),...p.spec.request},adapter,new AbortController().signal,{
+          deadline:Math.min(p.approval.expiresAt,missionDeadline,Date.now()+240_000),...p.spec.request},adapter,new AbortController().signal,{
           beforeStart:async()=>{
             if(!await live(pool,c,p,true))throw Error("MISSION_TOOL_DENIED");
             const {rows:[claimed]}=await pool.query(`UPDATE operations o
@@ -507,6 +516,7 @@ export async function executeMissionTool(rt:Runtime,user:string,wake:MissionTool
               AND o.tool_id='mission.runner' AND o.status='DISPATCHING' AND o.provider_ref IS NULL
               AND t.user_id=o.user_id AND t.id=o.task_id AND s.user_id=o.user_id AND s.task_id=t.id AND s.id=o.step_id
               AND t.status='RUNNING' AND s.status='RUNNING' AND t.cancel_requested_at IS NULL AND t.pause_requested_at IS NULL
+              AND (t.deadline_at IS NULL OR t.deadline_at>clock_timestamp())
               AND t.lease_owner=$7 AND s.lease_owner=$7 AND t.fence=$8 AND s.fence=$9
               AND t.lease_until>clock_timestamp() AND s.lease_until>clock_timestamp()
               RETURNING o.id`,[...binding,intent,c.worker,c.fence,c.step_fence]);

@@ -32,7 +32,7 @@ describe("hosted sweep lane composition",()=>{
     vi.stubEnv("AION_HISTORY_MISSIONS_ENABLED","1");
     vi.stubEnv("AION_DAILY_BRIEFING_ENABLED","1");
     await routineSweep();
-    expect(runLocalTick).toHaveBeenCalledExactlyOnceWith({query},owner,{routines:true,missions:true});
+    expect(runLocalTick).toHaveBeenCalledExactlyOnceWith({query},owner,{routines:true,missions:true,canStart:expect.any(Function)});
     expect(deliverDailyBriefing).toHaveBeenCalledExactlyOnceWith({query},owner,expect.any(Number));
   });
   it("keeps the routines lane running when the briefing lane fails, then reports the partial sweep",async()=>{
@@ -48,7 +48,7 @@ describe("hosted sweep lane composition",()=>{
     vi.stubEnv("AION_ROUTINE_WORKER_ENABLED","1");
     vi.stubEnv("AION_HISTORY_MISSIONS_ENABLED","1");
     await routineSweep();
-    expect(runLocalTick).toHaveBeenCalledExactlyOnceWith({query},owner,{routines:false,missions:false});
+    expect(runLocalTick).toHaveBeenCalledExactlyOnceWith({query},owner,{routines:false,missions:false,canStart:expect.any(Function)});
   });
   it("exits before opening the runtime while the sweep flag is off",async()=>{
     vi.stubEnv("AION_ROUTINE_SWEEP_ENABLED",undefined);

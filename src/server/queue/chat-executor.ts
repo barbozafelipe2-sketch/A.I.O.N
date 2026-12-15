@@ -84,6 +84,7 @@ export class ChatExecutor{
   WHERE parent.user_id=t.user_id AND parent.id=t.root_task_id AND parent.kind='MISSION'
     AND parent.authorized_scope='{"objectiveExecutor":"COGNITIVE_MISSION_V1","effect":"NONE"}'::jsonb
     AND parent.status='QUEUED' AND parent.pause_requested_at IS NULL AND parent.cancel_requested_at IS NULL
+    AND (parent.deadline_at IS NULL OR parent.deadline_at>clock_timestamp())
     AND ms.status='RUNNING' AND t.authorized_scope=jsonb_build_object('kind','COGNITIVE_MISSION_STEP_V1','missionId',parent.id::text,'stepId',ms.id::text)
     AND ms.input_ref::jsonb->>'childId'=t.id::text)))
           AND (t.project_id IS NULL OR (t.authorized_scope=jsonb_build_object('kind','AION_PROJECT_CHAT_V1','projectId',t.project_id::text)
@@ -94,6 +95,7 @@ export class ChatExecutor{
               AND EXISTS(SELECT 1 FROM projects p WHERE p.user_id=t.user_id AND p.id=t.project_id AND p.status='ACTIVE')))) AND u.status='ACTIVE' AND m.role='USER' AND (m.content_text IS NOT NULL OR m.content_ref IS NOT NULL)
           AND t.available_at<=clock_timestamp() AND o.available_at<=clock_timestamp()
           AND t.pause_requested_at IS NULL AND t.cancel_requested_at IS NULL
+          AND (t.deadline_at IS NULL OR t.deadline_at>clock_timestamp())
           AND o.event_type IN ('CHAT_ACCEPTED','CHAT_WAKE')
           AND t.version=CASE WHEN o.event_type='CHAT_ACCEPTED' THEN 1 ELSE (o.payload->>'expectedVersion')::int END
           AND (t.reason_code='PRE_EFFECT_RESUME' OR NOT EXISTS(SELECT 1 FROM operations x WHERE x.user_id=t.user_id AND x.task_id=t.id)

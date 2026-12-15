@@ -40,6 +40,7 @@ export async function searchConversationHistory(
   if (query.length < 3 || query.length > 120 || query.includes(String.fromCharCode(0))) {
     throw new RetrievalError(400, "INVALID_QUERY");
   }
+  const terms=[...new Set(query.toLowerCase().match(/[\p{L}\p{N}]+/gu)??[])].filter(term=>term.length>=3).slice(0,8);
   const projectId = input.projectId ?? null;
   if (projectId) {
     const { rows: [project] } = await pool.query<{ id: string }>(
@@ -54,7 +55,8 @@ export async function searchConversationHistory(
     segment_id:string|null;segment_no:number|null;
   }>(
     `SELECT m.id, m.conversation_id, m.project_id, m.seq, m.role, m.created_at,
-       substring(src.content FROM greatest(1,strpos(lower(src.content),lower($5))-120) FOR 480) AS snippet,
+       substring(src.content FROM greatest(1,coalesce(nullif(strpos(lower(src.content),lower($5)),0),
+         (SELECT min(nullif(strpos(lower(src.content),term),0)) FROM unnest($6::text[]) term),1)-120) FOR 480) AS snippet,
        src.segment_id,src.segment_no
      FROM messages m
      JOIN conversations c ON c.user_id = m.user_id AND c.id = m.conversation_id AND c.kind = 'MAIN'
@@ -71,7 +73,8 @@ export async function searchConversationHistory(
        AND m.project_id IS NOT DISTINCT FROM $2::uuid
        AND ((m.role = 'USER' AND m.status = 'RECEIVED')
          OR (m.role = 'ASSISTANT' AND m.status = 'COMPLETE'))
-       AND src.content ILIKE $3 ESCAPE '\\'
+       AND (src.content ILIKE $3 ESCAPE '\\' OR (cardinality($6::text[])>0 AND NOT EXISTS(
+         SELECT 1 FROM unnest($6::text[]) term WHERE strpos(lower(src.content),term)=0)))
        AND NOT EXISTS (SELECT 1 FROM memories blocked JOIN memory_sources ms
          ON ms.user_id=blocked.user_id AND ms.memory_id=blocked.id
          WHERE blocked.user_id=m.user_id AND blocked.project_id IS NOT DISTINCT FROM m.project_id
@@ -87,9 +90,10 @@ export async function searchConversationHistory(
          WHERE n.user_id = m.user_id AND n.conversation_id = m.conversation_id
            AND n.project_id IS NOT DISTINCT FROM m.project_id
            AND n.role = 'USER' AND n.revision_of_id = m.reply_to_id)
-     ORDER BY m.seq DESC,src.segment_no NULLS FIRST,src.segment_id
+     ORDER BY CASE WHEN strpos(lower(src.content),lower($5))>0 THEN 0 ELSE 1 END,
+       m.seq DESC,src.segment_no NULLS FIRST,src.segment_id
      LIMIT $4`,
-    [userId, projectId, `%${escapeLike(query)}%`, limit,query]);
+    [userId, projectId, `%${escapeLike(query)}%`, limit,query,terms]);
   return rows.map((row) => ({
     messageId: row.id, conversationId: row.conversation_id,
     projectId: row.project_id, seq: row.seq, role: row.role,

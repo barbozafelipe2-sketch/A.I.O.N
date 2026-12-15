@@ -6,8 +6,9 @@ import {claimConditionResult,finishConditionResult} from "./vigia.js";
 
 // Rotate the starting row every 15 minutes. Invalid or locked candidates
 // cannot permanently occupy the entire first batch. Recheck inside claimDue.
-export async function sweepDue(pool:AuthPool,ownerSub:string,options:Readonly<{allowCoalescing?:true}>={}){
+export async function sweepDue(pool:AuthPool,ownerSub:string,options:Readonly<{allowCoalescing?:true;canStart?:()=>boolean}>={}){
   if(!ownerSub.trim()) throw Error("OWNER_REQUIRED");
+  if(options.canStart&&!options.canStart())return {checked:0,queued:0,failed:0};
   const {rows}=await pool.query<{user_id:string;id:string}>(`
     WITH due AS (
       SELECT r.user_id,r.id,row_number() OVER (ORDER BY r.next_due_at,r.id)-1 AS pos,
@@ -22,6 +23,7 @@ export async function sweepDue(pool:AuthPool,ownerSub:string,options:Readonly<{a
     LIMIT 8`,[GOOGLE_ISSUER,ownerSub]);
   const counts={checked:0,queued:0,failed:0};
   for(const row of rows){
+    if(options.canStart&&!options.canStart())break;
     counts.checked++;
     try {counts.queued+=(await claimDue(pool,row.user_id,row.id,options)).length;}
     catch {counts.failed++;}
@@ -31,8 +33,9 @@ export async function sweepDue(pool:AuthPool,ownerSub:string,options:Readonly<{a
 
 // Only the internal tick may opt into this bounded local proof. Selection
 // favors currently approved rows, but claimLocalCondition reauthorizes under lock.
-export async function sweepLocalConditions(pool:AuthPool,ownerSub:string){
+export async function sweepLocalConditions(pool:AuthPool,ownerSub:string,canStart:()=>boolean=()=>true){
   if(!ownerSub.trim()) throw Error("OWNER_REQUIRED");
+  if(!canStart())return {checked:0,queued:0,completed:0,failed:0};
   const {rows}=await pool.query<{user_id:string;id:string}>(`
     WITH candidates AS (
       SELECT r.user_id,r.id,row_number() OVER (ORDER BY r.id)-1 AS pos,
@@ -55,12 +58,13 @@ export async function sweepLocalConditions(pool:AuthPool,ownerSub:string){
     LIMIT 8`,[GOOGLE_ISSUER,ownerSub]);
   const counts={checked:0,queued:0,completed:0,failed:0};
   for(const row of rows){
+    if(!canStart())break;
     counts.checked++;
     try {
       if((await claimLocalCondition(pool,row.user_id,row.id))?.admitted) counts.queued++;
     }catch{counts.failed++;}
   }
-  for(let i=0;i<4;i++){
+  for(let i=0;i<4&&canStart();i++){
     try{
       const claim=await claimConditionResult(pool,ownerSub);
       if(!claim) break;

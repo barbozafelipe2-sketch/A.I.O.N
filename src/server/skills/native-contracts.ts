@@ -152,15 +152,16 @@ type AnchorRow = {
   created_at: Date | string;
 };
 
-export async function readContextAnchor(db: AuthSql, userId: string, conversationId?: string) {
+export async function readContextAnchor(db: AuthSql, userId: string, conversationId?: string, projectId?: string) {
+  if(projectId&&!conversationId)throw Error("SKILL_PROJECT_SCOPE");
   const { rows: [row] } = await db.query<AnchorRow>(`
     SELECT id, conversation_id, project_id, source_seq_start, source_seq_end, content, created_at
     FROM context_summaries
     WHERE user_id = $1 AND valid
-      AND ($2::uuid IS NULL OR (conversation_id = $2 AND project_id IS NULL))
+      AND ($2::uuid IS NULL OR (conversation_id = $2 AND project_id IS NOT DISTINCT FROM $3::uuid))
     ORDER BY created_at DESC, id DESC
     LIMIT 1
-  `, [userId, conversationId ?? null]);
+  `, [userId, conversationId ?? null, projectId ?? null]);
   if (!row) return anchorOutput.parse({ anchor: null });
   const bytes = Buffer.from(row.content, "utf8");
   return anchorOutput.parse({ anchor: {

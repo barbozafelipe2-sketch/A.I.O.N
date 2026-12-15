@@ -15,7 +15,7 @@ const intactOwnerMessage=`msg.project_id=p.id AND msg.role='USER' AND msg.status
 /** Narrow Phase 03 reader. A linkage to the same owner's confirmed project
  * message is required. Personal, sensitive and unconfirmed items are never
  * returned; this module does not inject text into a model. */
-export async function readProjectRecall(pool:Pick<AuthPool,"query">,ownerId:string,raw:unknown){
+export async function readProjectRecall(pool:Pick<AuthPool,"query">,ownerId:string,raw:unknown,pinnedIds?:readonly string[]){
   const owner=z.string().uuid().parse(ownerId),{projectId,limit}=input.parse(raw);
   const {rows}=await pool.query<{id:string;type:string;content:string;version:number;source_id:string;source_version:string}>(`
     SELECT m.id,m.type,m.content,m.version,source.source_id,source.source_version
@@ -41,8 +41,9 @@ export async function readProjectRecall(pool:Pick<AuthPool,"query">,ownerId:stri
       AND NOT EXISTS(SELECT 1 FROM memories successor WHERE successor.user_id=m.user_id
         AND successor.project_id=m.project_id AND successor.supersedes_id=m.id AND successor.status IN ('ACTIVE','REVOKED'))
       AND octet_length(m.content)<=4000
+      ${pinnedIds?"AND m.id=ANY($4::uuid[])":""}
     ORDER BY m.last_confirmed_at DESC,m.id LIMIT $3
-  `,[owner,projectId,limit]);
+  `,[owner,projectId,limit,...(pinnedIds?[pinnedIds]:[])]);
   return rows;
 }
 

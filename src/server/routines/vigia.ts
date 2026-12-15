@@ -193,8 +193,8 @@ export const finishHistory=(pool:AuthPool,sub:string,claim:Claim)=>advance(pool,
 // native admission and worker are jointly authorized for that environment.
 export const claimConditionResult=(pool:AuthPool,sub:string)=>advance(pool,sub,undefined,true);
 export const finishConditionResult=(pool:AuthPool,sub:string,claim:Claim)=>advance(pool,sub,claim,true);
-export async function runVigia(pool:AuthPool,sub:string){
-  for(let n=0;n<4;n++){
+export async function runVigia(pool:AuthPool,sub:string,canStart:()=>boolean=()=>true){
+  for(let n=0;n<4&&canStart();n++){
     const claim=await claimHistory(pool,sub);
     if(!claim) break;
     if(claim.next==="RUNNING") await finishHistory(pool,sub,claim);

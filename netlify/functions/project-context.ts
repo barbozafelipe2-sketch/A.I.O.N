@@ -38,7 +38,10 @@ export function createProjectContextHttp({enabled=()=>process.env.AION_PROJECTS_
     const method=links?(links[2]?(req.method==="DELETE"?"DELETE":null):(req.method==="GET"?"GET":req.method==="POST"?"POST":null))
       :(req.method==="GET"?"GET":null);
     if(!method)return denied(405,"METHOD_NOT_ALLOWED");
-    if(method==="GET"&&url.search)return denied(400,"INVALID_QUERY");
+    const after=shared?url.searchParams.get("afterLinkId"):null;
+    if(method==="GET"&&url.search&&(!shared||after===null||!uuid.safeParse(after).success||
+      url.searchParams.getAll("afterLinkId").length!==1||[...url.searchParams.keys()].some(key=>key!=="afterLinkId")))
+      return denied(400,"INVALID_QUERY");
     const auth=await authenticate(req,requestId);
     if("response" in auth)return auth.response;
     const {rt,principal,session}=auth.authed;
@@ -61,7 +64,7 @@ export function createProjectContextHttp({enabled=()=>process.env.AION_PROJECTS_
         return ok(await readProjectArtifactLink(pool,userId,{projectId,artifactId:artifactParsed.data}),requestId);
       }
       if(shared){
-        return ok(await readSharedContext(pool,userId,{projectId}),requestId);
+        return ok(await readSharedContext(pool,userId,{projectId,...(after?{afterLinkId:after}:{})}),requestId);
       }
       if(method==="GET"){
         return ok({projectId,items:await listContextLinks(pool,userId,{projectId})},requestId);

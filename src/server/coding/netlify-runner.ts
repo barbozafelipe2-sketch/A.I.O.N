@@ -22,6 +22,9 @@ export const terminalRunnerCostSchema=z.object({
 }).strict();
 export type TerminalRunnerCost=z.infer<typeof terminalRunnerCostSchema>;
 export interface RunnerTransport {
+  /** True only for an adapter that makes the maximum enforceable by the provider.
+   * A local timeout/reservation or an environment flag cannot attest to this. */
+  readonly providerSpendCeilingEnforced?:true|false;
   createRun(input: RunnerDispatchRequest): Promise<{ jobId: string; pullRequest?: number }>;
   /** Recover only a job ID already stored by the trusted worker. No create. */
   recoverAcceptedRun?(input:RunnerDispatchRequest):Promise<{jobId:string}|null>;
@@ -164,4 +167,11 @@ export function composeCodeRunner(rt: Runtime, env: Record<string,string|undefin
     {repository:config.data.repository,allowedFiles:config.data.allowedFiles,
       isolated:true,temporaryCredentials:true,restrictedNetwork:true},
     createPostgresCapabilityGate(rt.authPool),transport);
+}
+
+export function runnerDispatchAvailability(rt:Runtime,env:Record<string,string|undefined>,transport?:RunnerTransport){
+  const runner=composeCodeRunner(rt,env,transport);
+  if(!runner||!transport?.readRunCost||!transport.readRunResult)return {runner:null,reason:netlifyRunnerUnavailable} as const;
+  if(transport.providerSpendCeilingEnforced!==true)return {runner:null,reason:"RUNNER_PROVIDER_CAP_UNAVAILABLE"} as const;
+  return {runner,reason:null} as const;
 }

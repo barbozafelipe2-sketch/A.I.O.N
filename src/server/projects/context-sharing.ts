@@ -41,6 +41,7 @@ export interface SharedContext {
   memories: (ProjectRecallItem & { viaProjectId: string })[];
   linkedMemories: { id: string; type: string; content: string; category: string }[];
   conversationMessages: { id: string; seq: number; role: string; contentText: string }[];
+  nextLinkId?:string|null;
 }
 
 interface LinkRow {
@@ -66,6 +67,7 @@ async function requireActiveProject(
 async function audit(
   db: Pick<AuthPool, "query">, userId: string,
   eventType: string, link: { id: string; projectId: string; entityType: string; entityId: string },
+  snapshot?:readonly SnapshotItem[],
 ): Promise<void> {
   await db.query(
     `INSERT INTO audit_events
@@ -73,7 +75,20 @@ async function audit(
      VALUES ($1, 'USER', $2, $3, 'PROJECT_CONTEXT_LINK', $4, $5::jsonb, clock_timestamp())`,
     [userId, userId, eventType, link.id, JSON.stringify({
       projectId: link.projectId, entityType: link.entityType, entityId: link.entityId,
+      ...(snapshot?{snapshotVersion:1,snapshot}:{}),
     })]);
+}
+
+type SnapshotItem={id:string;version:number};
+const snapshotLimit=8,linkPageSize=12,contextByteLimit=24_000;
+function parseSnapshot(value:unknown):Map<string,number>{
+  const pinned=new Map<string,number>();
+  if(!Array.isArray(value)||value.length>snapshotLimit)return pinned;
+  for(const item of value){
+    if(!item||typeof item.id!=="string"||!(/^[0-9a-f-]{36}$/i.test(item.id))||!Number.isSafeInteger(item.version)||item.version<1)return new Map();
+    pinned.set(item.id,item.version);
+  }
+  return pinned;
 }
 
 export async function authorizeContextLink(
@@ -89,6 +104,7 @@ export async function authorizeContextLink(
   try {
     await db.query("BEGIN");
     await requireActiveProject(db, userId, input.projectId, true);
+    let snapshot:SnapshotItem[]|undefined;
     // The linked entity must belong to the same owner. A foreign,
     // nonexistent or ineligible entity is indistinguishable: NOT_FOUND.
     if (entityType === "PROJECT") {
@@ -99,11 +115,20 @@ export async function authorizeContextLink(
         "SELECT id FROM projects WHERE user_id = $1 AND id = $2 AND status = 'ACTIVE'",
         [userId, input.entityId]);
       if (!entity) throw new ContextSharingError(404, "ENTITY_NOT_FOUND");
+      snapshot=(await readProjectRecall(db,userId,{projectId:input.entityId,limit:snapshotLimit})).map(({id,version})=>({id,version}));
     } else if (entityType === "CONVERSATION") {
       const { rows: [entity] } = await db.query<{ id: string }>(
         "SELECT id FROM conversations WHERE user_id = $1 AND id = $2 AND kind = 'MAIN'",
         [userId, input.entityId]);
       if (!entity) throw new ContextSharingError(404, "ENTITY_NOT_FOUND");
+      const {rows}=await db.query<SnapshotItem>(`
+        SELECT id,version FROM messages
+         WHERE user_id=$1 AND conversation_id=$2 AND project_id IS NULL
+           AND content_text IS NOT NULL AND octet_length(content_text)<=4000
+           AND ((role='USER' AND status='RECEIVED') OR (role='ASSISTANT' AND status='COMPLETE'))
+         ORDER BY seq DESC,id LIMIT $3
+      `,[userId,input.entityId,snapshotLimit]);
+      snapshot=rows;
     } else {
       const { rows: [entity] } = await db.query<{ id: string }>(
         "SELECT id FROM memories WHERE user_id = $1 AND id = $2 AND status = 'ACTIVE' AND sensitivity='NORMAL' AND last_confirmed_at IS NOT NULL",
@@ -126,7 +151,7 @@ export async function authorizeContextLink(
     if (inserted) {
       await audit(db, userId, "CONTEXT_LINK_GRANTED", {
         id: link.id, projectId: input.projectId, entityType, entityId: input.entityId,
-      });
+      },snapshot);
     }
     await db.query("COMMIT");
     return mapLink(link);
@@ -193,26 +218,43 @@ export async function listContextLinks(
 export async function readSharedContext(
   pool: AuthPool,
   userId: string,
-  input: { projectId: string; limit?: number },
+  input: { projectId: string; limit?: number; afterLinkId?:string },
 ): Promise<SharedContext> {
   const db=await pool.connect();
   try{
   await db.query("BEGIN");
   await requireActiveProject(db,userId,input.projectId,true);
-  const {rows:locked}=await db.query<LinkRow>(`SELECT id,project_id,entity_type,entity_id,relation,created_at
-    FROM project_context_links WHERE user_id=$1 AND project_id=$2 AND relation=$3 ORDER BY id FOR SHARE`,
-    [userId,input.projectId,SHARED_CONTEXT_RELATION]);
-  const links=locked.map(mapLink);
-  const limit = Math.min(20, Math.max(1, Math.floor(input.limit ?? 8)));
+  const {rows:locked}=await db.query<LinkRow&{snapshot:unknown}>(`
+    SELECT l.id,l.project_id,l.entity_type,l.entity_id,l.relation,l.created_at,proof.safe_metadata->'snapshot' AS snapshot
+    FROM project_context_links l LEFT JOIN LATERAL (
+      SELECT a.safe_metadata FROM audit_events a
+      WHERE a.user_id=l.user_id AND a.resource_type='PROJECT_CONTEXT_LINK' AND a.event_type='CONTEXT_LINK_GRANTED'
+        AND a.resource_id=l.id::text AND a.safe_metadata->>'projectId'=l.project_id::text
+        AND a.safe_metadata->>'entityId'=l.entity_id::text AND a.safe_metadata->>'entityType'=l.entity_type
+        AND a.safe_metadata->>'snapshotVersion'='1'
+      ORDER BY a.occurred_at DESC LIMIT 1
+    ) proof ON true
+    WHERE l.user_id=$1 AND l.project_id=$2 AND l.relation=$3 AND ($4::uuid IS NULL OR l.id>$4)
+    ORDER BY l.id LIMIT $5 FOR SHARE OF l
+  `,[userId,input.projectId,SHARED_CONTEXT_RELATION,input.afterLinkId??null,linkPageSize+1]);
+  const page=locked.slice(0,linkPageSize);
+  const links=page.map(mapLink);
+  const pins=new Map(page.map(row=>[row.id,parseSnapshot(row.snapshot)]));
+  const limit = Number.isSafeInteger(input.limit)?Math.min(20, Math.max(1,input.limit!)):8;
   const result: SharedContext = {
-    projectId: input.projectId, links,
+    projectId: input.projectId, links,nextLinkId:locked.length>linkPageSize?(links.at(-1)?.id??null):null,
     memories: [], linkedMemories: [], conversationMessages: [],
   };
+  const items:(()=>number)[][]=[];
   for (const link of links) {
+    const perLink:(()=>number)[]=[];
+    items.push(perLink);
+    const pinned=pins.get(link.id);
+    if(link.entityType!=="MEMORY"&&!pinned?.size)continue;
     if (link.entityType === "PROJECT") {
-      const recall = await readProjectRecall(db, userId, { projectId: link.entityId, limit });
+      const recall = await readProjectRecall(db, userId, { projectId: link.entityId, limit:snapshotLimit },[...pinned!.keys()]);
       for (const memory of recall) {
-        result.memories.push({ ...memory, viaProjectId: link.entityId });
+        if(pinned!.get(memory.id)===memory.version)perLink.push(()=>accept(memory.id,memory.content,()=>result.memories.push({ ...memory, viaProjectId: link.entityId })));
       }
     } else if (link.entityType === "MEMORY") {
       const { rows: [memory] } = await db.query<{
@@ -220,7 +262,7 @@ export async function readSharedContext(
       }>(
         `SELECT mem.id, mem.type, mem.content, mem.category FROM memories mem
          WHERE mem.user_id = $1 AND mem.id = $2 AND mem.status = 'ACTIVE'
-           AND mem.last_confirmed_at IS NOT NULL AND mem.sensitivity = 'NORMAL'
+           AND mem.last_confirmed_at IS NOT NULL AND mem.sensitivity = 'NORMAL' AND octet_length(mem.content)<=4000
            AND mem.valid_from <= clock_timestamp()
            AND (mem.valid_until IS NULL OR mem.valid_until > clock_timestamp())
            AND (mem.project_id IS NULL OR EXISTS (SELECT 1 FROM projects p WHERE p.user_id=mem.user_id AND p.id=mem.project_id AND p.status='ACTIVE'))
@@ -239,15 +281,15 @@ export async function readSharedContext(
                  WHERE blocked.user_id=mem.user_id AND blocked.project_id IS NOT DISTINCT FROM mem.project_id
                    AND blocked.status IN ('DELETED','REVOKED') AND prior.source_type='MESSAGE' AND prior.source_id=src.source_id))`,
         [userId, link.entityId, input.projectId, link.id]);
-      if (memory) result.linkedMemories.push(memory);
+      if (memory) perLink.push(()=>accept(memory.id,memory.content,()=>result.linkedMemories.push(memory)));
     } else {
       const { rows } = await db.query<{
-        id: string; seq: number; role: string; content_text: string;
+        id: string; seq: number; role: string; content_text: string;version:number;
       }>(
-        `SELECT m.id, m.seq, m.role, m.content_text
+        `SELECT m.id, m.seq, m.role, m.content_text,m.version
          FROM messages m
          WHERE m.user_id = $1 AND m.conversation_id = $2 AND m.project_id IS NULL
-           AND m.content_text IS NOT NULL
+           AND m.id=ANY($6::uuid[]) AND m.content_text IS NOT NULL AND octet_length(m.content_text)<=4000
            AND ((m.role = 'USER' AND m.status = 'RECEIVED')
              OR (m.role = 'ASSISTANT' AND m.status = 'COMPLETE'))
            AND NOT EXISTS (
@@ -263,14 +305,24 @@ export async function readSharedContext(
                AND blocked.status IN ('DELETED','REVOKED') AND src.source_type='MESSAGE'
                AND src.source_id IN (m.id::text,m.reply_to_id::text))
          ORDER BY m.seq DESC LIMIT $3`,
-        [userId, link.entityId, limit, input.projectId, link.id]);
+        [userId, link.entityId, snapshotLimit, input.projectId, link.id,[...pinned!.keys()]]);
       for (const row of rows.reverse()) {
-        result.conversationMessages.push({
+        if(pinned!.get(row.id)===row.version)perLink.push(()=>accept(row.id,row.content_text,()=>result.conversationMessages.push({
           id: row.id, seq: row.seq, role: row.role, contentText: row.content_text,
-        });
+        })));
       }
     }
   }
+  let bytes=0,used=0;
+  const seen=new Set<string>();
+  function accept(id:string,text:string,append:()=>void){
+    const size=Buffer.byteLength(text,"utf8");
+    if(seen.has(id)||used>=limit||bytes+size>contextByteLimit)return 0;
+    seen.add(id);bytes+=size;used++;append();return 1;
+  }
+  for(let rank=0;rank<snapshotLimit&&used<limit;rank++)
+    for(const group of items)group[rank]?.();
+  result.conversationMessages.sort((a,b)=>a.seq-b.seq);
   await db.query("COMMIT");return result;
   }catch(e){await db.query("ROLLBACK").catch(()=>undefined);throw e;}finally{db.release();}
 }

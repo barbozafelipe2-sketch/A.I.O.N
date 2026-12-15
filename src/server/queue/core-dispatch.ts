@@ -63,6 +63,7 @@ export async function dispatchCoreTurn(input:{
             AND t.authorized_scope=ANY($7::jsonb[]) AND t.conversation_id IS NOT NULL
             THEN 'OBJECTIVE'
           WHEN $13 AND t.kind='MISSION' AND t.status='QUEUED' AND t.lease_owner IS NULL AND t.authorized_scope=$12::jsonb
+            AND t.pause_requested_at IS NULL AND (t.deadline_at IS NULL OR t.deadline_at>statement_timestamp())
             AND EXISTS(SELECT 1 FROM plan_versions pv JOIN steps s ON s.user_id=pv.user_id AND s.task_id=pv.task_id AND s.plan_version_id=pv.id
               WHERE pv.user_id=t.user_id AND pv.task_id=t.id AND pv.version_no=t.active_plan_version AND s.kind='TOOL' AND s.status='WAITING' AND s.input_ref::jsonb ? 'prepared')
             THEN 'MISSION_TOOL'
@@ -92,7 +93,9 @@ export async function dispatchCoreTurn(input:{
           (t.root_task_id IS NULL AND t.authorized_scope=jsonb_build_object('kind','AION_PROJECT_CHAT_V1','projectId',t.project_id::text))
           OR ($11::boolean AND t.root_task_id IS NOT NULL)
         )))))
-        AND t.cancel_requested_at IS NULL AND t.pause_requested_at IS NULL AND t.available_at<=statement_timestamp()
+        AND t.cancel_requested_at IS NULL
+        AND (t.pause_requested_at IS NULL OR (t.kind='MISSION' AND t.authorized_scope=$12::jsonb AND t.status='QUEUED'))
+        AND t.available_at<=statement_timestamp()
         AND t.status IN ('QUEUED','RUNNING')
     ), ranked AS (
       SELECT *, row_number() OVER(PARTITION BY lane ORDER BY

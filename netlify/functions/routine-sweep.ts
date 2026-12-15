@@ -4,6 +4,8 @@ import {runMaintenanceLanes,type MaintenanceLane} from "../../src/server/queue/m
 import {deliverDailyBriefing} from "../../src/server/operations/daily-briefing-delivery.js";
 import {privateRoutinePilotReady} from "../../src/server/routines/private-pilot.js";
 import type {Config} from "@netlify/functions";
+import {randomUUID} from "node:crypto";
+import {logEvent} from "../../src/server/observability/log.js";
 import {getRuntime} from "../../src/server/http/runtime.js";
 import {runLocalTick} from "../../src/server/routines/tick.js";
 import {advanceChatAuditObjective} from "../../src/server/missions/chat-audit-executor.js";
@@ -16,6 +18,7 @@ export default async function routineSweep(){
     process.env.AION_F04_PRIVATE_PILOT_ENABLED!==undefined ||
     process.env.AION_F04_PILOT_SITE_ID!==undefined ||
     process.env.AION_F04_PILOT_DATABASE_NAME!==undefined;
+  const sweepStarted=performance.now();
   const rt=getRuntime();
   const {authPool,config}=rt;
   if(pilotSite){
@@ -24,6 +27,7 @@ export default async function routineSweep(){
     // Do not run non-pilot mission types in this disposable project.
     await runLocalTick(authPool,config.ownerGoogleSub,{
       routines:true,missions:false,localConditions:true,localCoalescing:true,
+      canStart:()=>performance.now()+8_000<=sweepStarted+16_000,
     });
     return;
   }
@@ -33,9 +37,9 @@ export default async function routineSweep(){
   const shared=sharedCoreDispatchEnabled(config.appEnv,process.env);
   const lanes:MaintenanceLane[]=[{
     id:"ROUTINES",
-    run:async()=>{await runLocalTick(authPool,ownerSub,{
+    run:async({canStart})=>{await runLocalTick(authPool,ownerSub,{
       routines:!shared&&process.env.AION_ROUTINE_WORKER_ENABLED==="1",
-      missions:!shared&&process.env.AION_HISTORY_MISSIONS_ENABLED==="1"
+      missions:!shared&&process.env.AION_HISTORY_MISSIONS_ENABLED==="1",canStart
     });}
   }];
   if(process.env.AION_DAILY_BRIEFING_ENABLED==="1")lanes.push({
@@ -60,8 +64,8 @@ export default async function routineSweep(){
       const {runOrphanCleanup,createPostgresOrphanCleanup}=await import("../../src/server/storage/orphan-cleanup.js");
       const {netlifyPrivateObjects}=await import("../../src/server/storage/private-object-store.js");
       const {fileLimit}=await import("../../src/server/files/codec.js");
-      const result=await runOrphanCleanup(createPostgresOrphanCleanup(authPool),netlifyPrivateObjects(fileLimit),{limit:100});
-      if(result.failures.length>0)throw Error("ORPHAN_CLEANUP_PARTIAL:"+result.failures.map(f=>f.uploadId).join(","));
+      const result=await runOrphanCleanup(createPostgresOrphanCleanup(authPool),netlifyPrivateObjects(fileLimit),{limit:4});
+      if(result.failures.length>0)throw Error("ORPHAN_CLEANUP_PARTIAL");
     }
   });
   if(!shared&&process.env.AION_OBJECTIVE_MISSIONS_ENABLED==="1")lanes.push({
@@ -106,6 +110,8 @@ export default async function routineSweep(){
         throw Error("BACKUP_SNAPSHOT_PROBLEMS:"+outcome.backup.problems.map(p=>p.type).join(","));
     }
   });
-  await runMaintenanceLanes(lanes,now);
+  const deferred=await runMaintenanceLanes(lanes,now,()=>performance.now(),sweepStarted);
+  for(const lane of deferred)logEvent({requestId:randomUUID(),event:"maintenance.admission",outcome:"deferred",
+    errorCode:"MAINTENANCE_DEFERRED_"+lane});
 }
 export const config:Config={schedule:"*/15 * * * *"};

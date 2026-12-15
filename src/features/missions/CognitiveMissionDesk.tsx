@@ -154,7 +154,7 @@ export function CognitiveMissionDesk({csrfToken}:{csrfToken:string}){
       tools.push({kind:"runner",request:{repo:target.repo,branch,baseSha,files,objective,actions:["edit","open-pr"],ceiling}});
     }
     requestId.current??=crypto.randomUUID();
-    void send(base,{clientRequestId:requestId.current,title,objective,criteria,approve:true,...(tools.length?{tools}:{})},data=>{
+    void send(base,{clientRequestId:requestId.current,title,objective,criteria,approve:true,...(tools.length?{tools,...(form.get("requiredTool")==="on"?{requiredToolIndexes:[0]}:{})}:{})},data=>{
       const taskId=z.object({taskId:id}).parse(data).taskId;
       open(taskId);requestId.current=undefined;setNotice("Missão registrada. Acompanhe o estado abaixo.");
     });
@@ -213,6 +213,7 @@ export function CognitiveMissionDesk({csrfToken}:{csrfToken:string}){
         {(catalog.tools.artifact||catalog.tools.docs||catalog.tools.gmail||catalog.tools.calendar||catalog.tools.github||catalog.tools.image||catalog.runnerInApp)&&<label className="block">Capacidade opcional<select className={field} value={tool} onChange={e=>setTool(e.target.value)}>
           <option value="none">Apenas texto e análise</option>{catalog.tools.artifact&&<option value="artifact">Gerar arquivo privado</option>}{catalog.tools.docs&&<option value="docs">Acrescentar texto a um Google Doc</option>}{catalog.tools.gmail&&<option value="gmail">Enviar e-mail</option>}{catalog.tools.calendar&&<option value="calendar">Criar evento privado</option>}{catalog.tools.github&&<option value="github">Criar issue no GitHub</option>}{catalog.tools.image&&<option value="image">Gerar ou editar imagem privada</option>}{catalog.runnerInApp&&<option value="runner">Solicitar revisão de código no Runner</option>}
         </select></label>}
+        {tool!=="none"&&<label className="block"><input type="checkbox" name="requiredTool"/> Exigir o resultado desta capacidade para concluir a missão</label>}
         {catalog.tools&&tool==="artifact"&&<div className="space-y-2">
           <label className="block">Formato<select className={field} name="format">{["pdf","docx","pptx","xlsx","zip","csv","json"].map(f=><option key={f}>{f}</option>)}</select></label>
           <label className="block">Nome do arquivo<input className={field} name="artifactName" maxLength={120} required/></label>

@@ -75,6 +75,8 @@ const reportedCost=1200;
 function fakeTransport(cost:unknown={operation:operationId,pullRequest:7,actualMicrousd:reportedCost}) {
   const calls: string[] = [];
   const transport: RunnerTransport = {
+    providerSpendCeilingEnforced:true,
+    readRunResult:async()=>null,
     createRun: async () => { calls.push("create"); return { jobId: "netlify-job-7", pullRequest: 7 }; },
     cancelRun: async () => { calls.push("cancel"); },
     inspectPullRequest: async () => ({

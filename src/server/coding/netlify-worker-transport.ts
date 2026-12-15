@@ -145,6 +145,8 @@ export class NetlifyWorkerTransport implements RunnerTransport {
       this.byReviewedSha.set(context.reviewedSha, context);
   }
 
+  readonly providerSpendCeilingEnforced=false as const;
+
   async createRun(_input: RunnerDispatchRequest): Promise<{jobId:string;pullRequest?:number}> {
     // There is no provider-side monetary cap on the supported CLI. Do
     // not call even older workers that would still create paid jobs.

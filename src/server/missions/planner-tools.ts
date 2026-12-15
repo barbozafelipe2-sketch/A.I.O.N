@@ -1,11 +1,12 @@
 import {z} from "zod";
 import {resolveRegisteredTool,toolSchemaVersion} from "../queue/tool-registry.js";
-import {artifactDraft,effectKind,type MissionTool} from "./mission-tool-contract.js";
+import {artifactDraft,effectKind,needsApproval,type MissionTool} from "./mission-tool-contract.js";
 import type {ObjectiveStep} from "./objective-plan.js";
 
 const key=z.string().regex(/^work_[a-z0-9_]{1,40}$/);
-const ordinary=z.object({key,instruction:z.string().trim().min(1).max(2000),dependsOn:z.array(key)}).strict();
-const chosen=z.object({key,toolId:z.string(),schemaVersion:z.string(),dependsOn:z.array(key),draftParts:z.literal(true).optional()}).strict();
+const localPriority=z.number().int().min(1).max(5).optional();
+const ordinary=z.object({key,instruction:z.string().trim().min(1).max(2000),dependsOn:z.array(key),priority:localPriority}).strict();
+const chosen=z.object({key,toolId:z.string(),schemaVersion:z.string(),dependsOn:z.array(key),priority:localPriority,draftParts:z.literal(true).optional()}).strict();
 const workPage=z.object({steps:z.array(z.union([ordinary,chosen])).min(1),hasMore:z.boolean().default(false)}).strict();
 // Read-only catalog navigation is a separate result, never interpreted as
 // a work/effect request. The server mounts the requested page from its DAG.
@@ -15,15 +16,15 @@ export type PlanningStep=ObjectiveStep&{instruction:string;tool?:MissionTool};
 function slots(tools:readonly MissionTool[]){
   return new Map(tools.flatMap((spec,index)=>{
     const toolId=effectKind(spec);
-    return resolveRegisteredTool({toolId,schemaVersion:toolSchemaVersion,args:spec},"MISSION_STEP")
-      ?[["work_tool_"+index,{toolId,schemaVersion:toolSchemaVersion,spec}] as const]:[];
+    const registered=resolveRegisteredTool({toolId,schemaVersion:toolSchemaVersion,args:spec},"MISSION_STEP");
+    return registered?[["work_tool_"+index,{toolId,schemaVersion:toolSchemaVersion,spec,risk:registered.risk}] as const]:[];
   }));
 }
 
 /** Model sees only handles and bounded capability descriptors, not underlying
  * write content/IDs. Arguments never originate in model output. */
 export function planningCatalog(tools:readonly MissionTool[]){
-  return [...slots(tools)].map(([key,{toolId,schemaVersion,spec}])=>({key,toolId,schemaVersion,
+  return [...slots(tools)].map(([key,{toolId,schemaVersion,spec,risk}])=>({key,toolId,schemaVersion,risk,requiresOwnerApproval:needsApproval(spec),proposalOnly:true,
     ...(spec.kind==="artifact"?{format:spec.format}:spec.kind==="workspace_write"?{action:spec.input.action}:spec.kind==="image"?{capability:spec.original?"edit private image":"generate private image"}:{})}));
 }
 
@@ -33,7 +34,7 @@ export function resolvePlanningPage(steps:z.infer<typeof workPage>["steps"],tool
     const deps=[page,...step.dependsOn];
     if("instruction" in step){
       if(dynamic&&/^work_tool_/.test(step.key))return null;
-      out.push({key:step.key,kind:"COGNITIVE",dependsOn:deps,instruction:step.instruction});
+      out.push({key:step.key,kind:"COGNITIVE",dependsOn:deps,priority:step.priority,instruction:step.instruction});
       continue;
     }
     const entry=registered.get(step.key);
@@ -51,15 +52,15 @@ export function resolvePlanningPage(steps:z.infer<typeof workPage>["steps"],tool
           " using this section's source. Do not summarize other sections, add a document-wide introduction or conclusion, or repeat the document title."});
         return draft;
       });
-      out.push({key:step.key,kind:"TOOL",dependsOn:drafts,instruction:"Render the authorized document sections in their declared order",tool:spec});
+      out.push({key:step.key,kind:"TOOL",priority:step.priority,dependsOn:drafts,instruction:"Render the authorized document sections in their declared order",tool:spec});
     }else if(spec.kind==="artifact"){
       const draft="draft_"+step.key;
       out.push({key:draft,kind:"COGNITIVE",dependsOn:deps,instruction:artifactDraft(spec)});
-      out.push({key:step.key,kind:"TOOL",dependsOn:[draft],instruction:"Render authorized private artifact",tool:spec});
+      out.push({key:step.key,kind:"TOOL",priority:step.priority,dependsOn:[draft],instruction:"Render authorized private artifact",tool:spec});
     }else if(spec.kind==="workspace_write"||spec.kind==="image"){
-      out.push({key:step.key,kind:"TOOL",dependsOn:deps,instruction:"Await exact owner approval, then execute authorized "+spec.kind,tool:spec});
+      out.push({key:step.key,kind:"TOOL",priority:step.priority,dependsOn:deps,instruction:"Await exact owner approval, then execute authorized "+spec.kind,tool:spec});
     }else if(spec.kind==="runner"){
-      out.push({key:step.key,kind:"TOOL",dependsOn:deps,instruction:"Await exact owner approval, then dispatch the authorized Agent Runner job",tool:spec});
+      out.push({key:step.key,kind:"TOOL",priority:step.priority,dependsOn:deps,instruction:"Await exact owner approval, then dispatch the authorized Agent Runner job",tool:spec});
     }else return null;
   }
   return out;
