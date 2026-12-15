@@ -30,6 +30,8 @@ async function advance(pool:AuthPool,sub:string,claim?:Claim,condition=false,coa
       FROM tasks t JOIN users u ON u.id=t.user_id
       JOIN system_controls c ON c.user_id=u.id AND c.dispatch_enabled
       JOIN occurrences o ON o.task_id=t.id AND o.user_id=u.id AND ${condition ? "o.occurrence_kind='CONDITION'" : coalesced ? "o.occurrence_kind='COALESCED'" : "o.occurrence_kind IN ('SCHEDULED','MANUAL')"}
+      JOIN routines r ON r.id=o.routine_id AND r.user_id=u.id AND r.enabled
+        AND r.schedule_version=o.schedule_version
       JOIN routine_versions v ON v.id=o.routine_version_id AND v.user_id=u.id AND v.routine_id=o.routine_id
         AND v.version_no=o.schedule_version AND v.spec_hash=encode(sha256(convert_to(v.spec::text,'UTF8')),'hex')
       JOIN approvals a ON a.id=v.approval_ref AND a.user_id=u.id AND a.resource=v.id::text
@@ -55,7 +57,7 @@ async function advance(pool:AuthPool,sub:string,claim?:Claim,condition=false,coa
           : "t.status='QUEUED' OR (t.status='RUNNING' AND t.lease_until<=clock_timestamp() AND t.lease_owner LIKE 'vigia:%')"})
         ${!claim&&selectedTaskId!==undefined?"AND t.id=$6":""}
       ORDER BY t.priority,t.available_at,t.id LIMIT 1
-      FOR UPDATE OF t,o,b SKIP LOCKED FOR SHARE OF u,c,v,a SKIP LOCKED`,
+      FOR UPDATE OF t,o,b SKIP LOCKED FOR SHARE OF u,c,v,a,r SKIP LOCKED`,
       [GOOGLE_ISSUER,sub,condition?"CONDITION":historyOperation,condition?conditionObjective:historyObjective,
         JSON.stringify([condition?conditionCriterion:historyCriterion]),
         ...(claim?[claim.task,claim.fence,claim.token]:selectedTaskId===undefined?[]:[selectedTaskId])]);

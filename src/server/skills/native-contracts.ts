@@ -211,6 +211,18 @@ export async function recallMemories(db: AuthSql, userId: string, input: z.infer
       AND valid_from <= clock_timestamp()
       AND (valid_until IS NULL OR valid_until > clock_timestamp())
       AND content ILIKE $2 ESCAPE '\\'
+      AND category IN ('PERSONAL','EXPERIENCE')
+      AND EXISTS (
+        SELECT 1 FROM memory_sources src JOIN messages msg ON msg.user_id=src.user_id AND msg.id::text=src.source_id
+        WHERE src.user_id=memories.user_id AND src.memory_id=memories.id AND src.source_type='MESSAGE'
+          AND src.source_version=msg.version::text AND msg.project_id IS NULL AND msg.role='USER'
+          AND msg.status IN ('RECEIVED','COMPLETE')
+          AND NOT EXISTS (SELECT 1 FROM messages newer WHERE newer.user_id=msg.user_id AND newer.conversation_id=msg.conversation_id
+            AND newer.project_id IS NULL AND newer.revision_of_id=msg.id)
+          AND NOT EXISTS (SELECT 1 FROM memories blocked JOIN memory_sources prior
+            ON prior.user_id=blocked.user_id AND prior.memory_id=blocked.id
+            WHERE blocked.user_id=memories.user_id AND blocked.project_id IS NULL
+              AND blocked.status IN ('DELETED','REVOKED') AND prior.source_type='MESSAGE' AND prior.source_id=src.source_id))
       AND NOT EXISTS (
         SELECT 1 FROM memories successor
         WHERE successor.user_id = memories.user_id
@@ -221,7 +233,7 @@ export async function recallMemories(db: AuthSql, userId: string, input: z.infer
   `, [userId, pattern, input.limit]);
   return recallOutput.parse({ results: rows.map(r => ({
     id: r.id, category: r.category, type: r.type,
-    excerpt: r.content.slice(0, 280),
+    excerpt: (()=>{const at=r.content.toLowerCase().indexOf(input.query.toLowerCase());return r.content.slice(Math.max(0,at-80),Math.max(0,at-80)+280);})(),
     version: r.version,
     lastConfirmedAt: asIso(r.last_confirmed_at),
   }))});

@@ -11,6 +11,7 @@ import {
 import {confirmSemanticConsolidation,consolidateConversation,ConsolidationError,listConsolidations} from "../../src/server/memory/consolidation.js";
 import {RetrievalError,searchConversationHistory} from "../../src/server/chat/retrieval.js";
 import {readProjectJson} from "../../src/server/projects/project-json.js";
+import {exportPrivatePage,privateExportQuery} from "../../src/server/memory/private-export.js";
 
 const uuid=z.string().uuid();
 const propose=z.object({
@@ -65,6 +66,18 @@ export function createPersonalMemoryHttp({enabled=()=>process.env.AION_PERSONAL_
         !verifyCsrfToken(rt.config.sessionSecret,session.id,req.headers.get("x-csrf-token")))
         return denied(403,"CSRF_INVALID");
       if(action==="export"){
+        if(url.searchParams.get("scope")==="account"){
+          if(!hasRecentReauth(session,Date.now()))return denied(403,"REAUTH_REQUIRED");
+          const parsed=privateExportQuery.safeParse(Object.fromEntries(url.searchParams));
+          if(!parsed.success||[...url.searchParams.keys()].some(k=>url.searchParams.getAll(k).length!==1))return denied(400,"INVALID_QUERY");
+          const page=await exportPrivatePage(pool,userId,parsed.data);
+          return new Response(page.body,{status:200,headers:{
+            "content-type":parsed.data.format==="jsonl"?"application/x-ndjson; charset=utf-8":"application/json; charset=utf-8",
+            "content-disposition":'attachment; filename="aion-private-'+parsed.data.collection+'.'+parsed.data.format+'"',
+            "cache-control":"private, no-store","x-content-type-options":"nosniff",
+            "content-digest":"sha-256=:"+createHash("sha256").update(page.body,"utf8").digest("base64")+":",
+          }});
+        }
         const format=url.searchParams.get("format")??"json";
         if((format!=="json"&&format!=="jsonl")||url.searchParams.getAll("format").length>1||
           [...url.searchParams.keys()].some(name=>name!=="format"))return denied(400,"INVALID_QUERY");

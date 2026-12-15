@@ -106,7 +106,7 @@ export async function authorizeContextLink(
       if (!entity) throw new ContextSharingError(404, "ENTITY_NOT_FOUND");
     } else {
       const { rows: [entity] } = await db.query<{ id: string }>(
-        "SELECT id FROM memories WHERE user_id = $1 AND id = $2 AND status <> 'DELETED'",
+        "SELECT id FROM memories WHERE user_id = $1 AND id = $2 AND status = 'ACTIVE' AND sensitivity='NORMAL' AND last_confirmed_at IS NOT NULL",
         [userId, input.entityId]);
       if (!entity) throw new ContextSharingError(404, "ENTITY_NOT_FOUND");
     }
@@ -211,12 +211,27 @@ export async function readSharedContext(
       const { rows: [memory] } = await pool.query<{
         id: string; type: string; content: string; category: string;
       }>(
-        `SELECT id, type, content, category FROM memories
-         WHERE user_id = $1 AND id = $2 AND status = 'ACTIVE'
-           AND last_confirmed_at IS NOT NULL AND sensitivity = 'NORMAL'
-           AND valid_from <= clock_timestamp()
-           AND (valid_until IS NULL OR valid_until > clock_timestamp())`,
-        [userId, link.entityId]);
+        `SELECT mem.id, mem.type, mem.content, mem.category FROM memories mem
+         WHERE mem.user_id = $1 AND mem.id = $2 AND mem.status = 'ACTIVE'
+           AND mem.last_confirmed_at IS NOT NULL AND mem.sensitivity = 'NORMAL'
+           AND mem.valid_from <= clock_timestamp()
+           AND (mem.valid_until IS NULL OR mem.valid_until > clock_timestamp())
+           AND (mem.project_id IS NULL OR EXISTS (SELECT 1 FROM projects p WHERE p.user_id=mem.user_id AND p.id=mem.project_id AND p.status='ACTIVE'))
+           AND EXISTS (SELECT 1 FROM project_context_links l WHERE l.user_id=mem.user_id AND l.project_id=$3
+             AND l.id=$4 AND l.entity_type='MEMORY' AND l.entity_id=mem.id AND l.relation='SHARED_CONTEXT')
+           AND NOT EXISTS (SELECT 1 FROM memories successor WHERE successor.user_id=mem.user_id
+             AND successor.project_id IS NOT DISTINCT FROM mem.project_id AND successor.supersedes_id=mem.id
+             AND successor.status IN ('ACTIVE','REVOKED','DELETED'))
+           AND EXISTS (SELECT 1 FROM memory_sources src JOIN messages msg ON msg.user_id=src.user_id AND msg.id::text=src.source_id
+             WHERE src.user_id=mem.user_id AND src.memory_id=mem.id AND src.source_type='MESSAGE'
+               AND src.source_version=msg.version::text AND msg.project_id IS NOT DISTINCT FROM mem.project_id
+               AND msg.role='USER' AND msg.status IN ('RECEIVED','COMPLETE')
+               AND NOT EXISTS (SELECT 1 FROM messages newer WHERE newer.user_id=msg.user_id
+                 AND newer.conversation_id=msg.conversation_id AND newer.project_id IS NOT DISTINCT FROM msg.project_id AND newer.revision_of_id=msg.id)
+               AND NOT EXISTS (SELECT 1 FROM memories blocked JOIN memory_sources prior ON prior.user_id=blocked.user_id AND prior.memory_id=blocked.id
+                 WHERE blocked.user_id=mem.user_id AND blocked.project_id IS NOT DISTINCT FROM mem.project_id
+                   AND blocked.status IN ('DELETED','REVOKED') AND prior.source_type='MESSAGE' AND prior.source_id=src.source_id))`,
+        [userId, link.entityId, input.projectId, link.id]);
       if (memory) result.linkedMemories.push(memory);
     } else {
       const { rows } = await pool.query<{
@@ -231,9 +246,17 @@ export async function readSharedContext(
            AND NOT EXISTS (
              SELECT 1 FROM messages n
              WHERE n.user_id = m.user_id AND n.conversation_id = m.conversation_id
-               AND n.project_id IS NULL AND n.revision_of_id = m.id)
+               AND n.project_id IS NULL AND n.revision_of_id IN (m.id,m.reply_to_id))
+           AND EXISTS (SELECT 1 FROM project_context_links l WHERE l.user_id=m.user_id
+             AND l.project_id=$4 AND l.id=$5 AND l.entity_type='CONVERSATION' AND l.entity_id=m.conversation_id
+             AND l.relation='SHARED_CONTEXT')
+           AND NOT EXISTS (SELECT 1 FROM memories blocked JOIN memory_sources src
+             ON src.user_id=blocked.user_id AND src.memory_id=blocked.id
+             WHERE blocked.user_id=m.user_id AND blocked.project_id IS NULL
+               AND blocked.status IN ('DELETED','REVOKED') AND src.source_type='MESSAGE'
+               AND src.source_id IN (m.id::text,m.reply_to_id::text))
          ORDER BY m.seq DESC LIMIT $3`,
-        [userId, link.entityId, limit]);
+        [userId, link.entityId, limit, input.projectId, link.id]);
       for (const row of rows.reverse()) {
         result.conversationMessages.push({
           id: row.id, seq: row.seq, role: row.role, contentText: row.content_text,

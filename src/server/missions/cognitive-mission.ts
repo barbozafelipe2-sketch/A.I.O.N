@@ -121,6 +121,13 @@ export async function advanceCognitiveMission(pool:AuthPool,ownerSub:string,task
     if(!candidate||!await lockConversation(db,owner.id,candidate.conversation_id))return false;
     const {rows:[h]}=await db.query<Head>("SELECT id,user_id,conversation_id,project_id,objective,acceptance,active_plan_version,version,fence,priority,status,deadline_at,cancel_requested_at,pause_requested_at FROM tasks WHERE user_id=$1 AND id=$2 AND kind='MISSION' AND authorized_scope=$3::jsonb AND status='QUEUED' AND cancel_requested_at IS NULL AND pause_requested_at IS NULL FOR UPDATE",[owner.id,taskId,scope]);
     if(!h)return false;
+    if(h.project_id){
+      const {rows:[project]}=await db.query("SELECT id FROM projects WHERE user_id=$1 AND id=$2 AND status='ACTIVE' FOR SHARE",[h.user_id,h.project_id]);
+      if(!project){
+        await db.query("UPDATE tasks SET status='BLOCKED',reason_code='MISSION_PROJECT_UNAVAILABLE',version=version+1,updated_at=clock_timestamp() WHERE user_id=$1 AND id=$2",[h.user_id,h.id]);
+        await event(db,h.user_id,h.id,h.status,"BLOCKED","MISSION_PROJECT_UNAVAILABLE",null);return true;
+      }
+    }
     const settings=missionSettings.parse(h.acceptance),version=h.active_plan_version;
     const {rows:[p]}=await db.query<{id:string;planned_steps:unknown}>("SELECT id,planned_steps FROM plan_versions WHERE user_id=$1 AND task_id=$2 AND version_no=$3",[h.user_id,h.id,version]);
     if(!p)throw Error("MISSION_PLAN_MISSING");
@@ -212,7 +219,13 @@ export async function advanceCognitiveMission(pool:AuthPool,ownerSub:string,task
             if(!workKeys.every(key=>key.startsWith(prefix)))throw Error("MISSION_PLAN_WORK_KEY");
             instruction=render("Existing work-key suffixes, comma-separated. Restore the prefix work_ to EVERY entry before putting any key in JSON: "+
               compactKeyList(workKeys.map(key=>key.slice(prefix.length))));
-            if(!fits(instruction))return finish("PARTIAL","MISSION_PLAN_CONTEXT_LIMIT",child.result_ref);
+            if(!fits(instruction)){
+              // Earlier keys remain in the durable DAG. A bounded frontier is
+              // sufficient for independent work; never imply it is the full index.
+              const recent=workKeys.slice(-32);
+              instruction=render("The earlier DAG remains persisted. This is ONLY a recent frontier, not the complete key index. Add independent work or depend on a listed key. Do not guess an older key. Use new distinct keys beginning work_p"+(version+1)+"_. Recent keys: "+compactKeyList(recent));
+              if(!fits(instruction))return finish("PARTIAL","MISSION_PLAN_CONTEXT_LIMIT",child.result_ref);
+            }
           }
           return replan([...existing,...work,{key:pageKey,kind:"COGNITIVE",priority:5,dependsOn:[k],instruction}],settings.revision,"MISSION_PLAN_PAGE_CONFIRMED");
         }
@@ -240,7 +253,15 @@ export async function advanceCognitiveMission(pool:AuthPool,ownerSub:string,task
         const finalKey=settings.revision===0?"synthesize":"revision_"+settings.revision;
         const deliverable=byKey.get(finalKey);
         if(!deliverable?.output_ref)throw Error("MISSION_DELIVERABLE_MISSING");
-        if(review.pass&&review.criteria.every(x=>x.met)&&!review.gaps.length)return finish("COMPLETED","MISSION_COGNITIVE_REVIEW_PASSED",deliverable.output_ref);
+        if(review.pass&&review.criteria.every(x=>x.met)&&!review.gaps.length){
+          // Reopen the actual deliverable and every original effect receipt;
+          // a model review or compressed dependency is not execution evidence.
+          try{
+            await stepText(db,h,deliverable);
+            for(const effect of steps.filter(x=>x.kind==="TOOL"))await stepText(db,h,effect);
+          }catch{return finish("BLOCKED","MISSION_COMPLETION_EVIDENCE_INVALID",deliverable.output_ref);}
+          return finish("COMPLETED","MISSION_COGNITIVE_REVIEW_PASSED",deliverable.output_ref);
+        }
         if(settings.maxRevisions!==undefined&&settings.revision>=settings.maxRevisions)return finish("PARTIAL","MISSION_CRITERIA_UNMET",deliverable.output_ref);
         const metCriteria=review.criteria.filter(x=>x.met).map(x=>x.index);
         if(settings.metCriteria&&(!settings.metCriteria.every(index=>metCriteria.includes(index))||metCriteria.length<=settings.metCriteria.length))
