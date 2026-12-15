@@ -1,9 +1,9 @@
 import {createHash,createHmac,randomUUID,timingSafeEqual} from "node:crypto";
 import {z} from "zod";
 import type {AuthPool} from "../../auth/identity.js";
-import {buildUrl,checked,requestJson,IntegrationReadError,executeGitHubIssueWrite} from "../hosted-read.js";
-import {buildSendMessageRequest,sendGmailMessage} from "./gmail.js";
-import {buildCreateEventRequest,createCalendarEvent} from "./calendar.js";
+import {buildUrl,checked,requestJson,IntegrationReadError,executeGitHubIssueWrite,makeGoogleReadTransport} from "../hosted-read.js";
+import {buildSendMessageRequest,sendGmailMessage,buildGetMessageRequest,listGmailMessages,encodeSubject} from "./gmail.js";
+import {buildCreateEventRequest,createCalendarEvent,listCalendarEvents,type CalendarEventSummary} from "./calendar.js";
 import {canonicalInstant,type GoogleApiTransport} from "./google-api.js";
 import {buildCreateIssueRequest} from "../github/github.js";
 
@@ -44,6 +44,8 @@ const route="POST /api/v1/integrations/write";
 const digest=(s:string)=>createHash("sha256").update(s,"utf8").digest("hex");
 const fingerprint=(input:WorkspaceWriteInput)=>digest(JSON.stringify(input));
 export const driveReconcileInput=workspaceWriteInput.options[0];
+export const gmailReconcileInput=workspaceWriteInput.options[3];
+export const calendarReconcileInput=workspaceWriteInput.options[4];
 export function prepareWorkspaceWrite(scope:WriteScope,input:WorkspaceWriteInput,now=Date.now(),operationId:string=randomUUID()){
   const expires=now+120000;
   const signature=sign(scope,operationId,expires,input);
@@ -219,11 +221,12 @@ export function verifiedDriveCreateReceipt(raw:unknown,expectedId:string,operati
   return receipt(file.id,file.id,{fileId:file.id,operationId,parent:file.parents[0],sha256:file.sha256Checksum,size:file.size});
 }
 
-/** Read-only provider reconciliation for an explicitly selected prior create.
- * Missing/ambiguous evidence cannot clear uncertainty or permit a retry. */
-export async function reconcileDriveCreate(pool:AuthPool,scope:WriteScope,operationId:string,raw:unknown,access:()=>Promise<string>){
-  if(!z.string().uuid().safeParse(operationId).success)throw new IntegrationReadError("DENIED");
-  const input=driveReconcileInput.parse(raw),payloadHash=fingerprint(input);
+
+/** Shared reconciliation plumbing for the workspace writes. A reconcile is
+ * bound to the exact stored operation (payload hash) and to a live session
+ * of the owner; settling re-checks both inside the UPDATE, so a revoked
+ * session or a changed payload can never clear an uncertain effect. */
+function boundWrite(pool:AuthPool,scope:WriteScope,operationId:string,payloadHash:string){
   const readBound=async()=>{
     const {rows:[row]}=await pool.query<{status:string;payload_hash:string;response_ref:string|null}>(`SELECT w.status,w.payload_hash,w.response_ref
     FROM api_idempotency w JOIN users u ON u.id=w.user_id AND u.status='ACTIVE'
@@ -236,6 +239,32 @@ export async function reconcileDriveCreate(pool:AuthPool,scope:WriteScope,operat
     const row=await readBound();
     return {state:row.status,receipt:row.status==="CONFIRMED"&&row.response_ref?JSON.parse(row.response_ref) as WriteReceipt:null};
   };
+  return {readBound,currentStatus};
+}
+
+async function settleReconciledWrite(pool:AuthPool,scope:WriteScope,operationId:string,payloadHash:string,found:WriteReceipt,kind:string){
+  const db=await pool.connect();
+  try{
+    await db.query("BEGIN");
+    const {rows:[changed]}=await db.query(`UPDATE api_idempotency w SET status='CONFIRMED',response_ref=$5
+      WHERE w.user_id=$1 AND w.route_key=$2 AND w.request_id=$3 AND w.payload_hash=$4 AND w.status IN ('UNCERTAIN','PENDING')
+        AND EXISTS(SELECT 1 FROM users u JOIN sessions s ON u.id=s.user_id AND s.id=$6 AND s.revoked_at IS NULL
+          AND s.expires_at>clock_timestamp() WHERE u.id=w.user_id AND u.status='ACTIVE')
+      RETURNING request_id`,[scope.userId,route,operationId,payloadHash,JSON.stringify(found),scope.sessionId]);
+    if(changed)await db.query(`INSERT INTO audit_events(user_id,actor_type,event_type,resource_type,resource_id,safe_metadata,occurred_at)
+      VALUES($1,'SYSTEM','WORKSPACE_WRITE_RECONCILED','INTEGRATION',$2,$3::jsonb,clock_timestamp())`,
+      [scope.userId,operationId,JSON.stringify({fileId:found.fileId,kind,responseHash:found.responseHash})]);
+    await db.query("COMMIT");
+    return !!changed;
+  }catch(error){await db.query("ROLLBACK").catch(()=>undefined);throw error;}finally{db.release();}
+}
+
+/** Read-only provider reconciliation for an explicitly selected prior create.
+ * Missing/ambiguous evidence cannot clear uncertainty or permit a retry. */
+export async function reconcileDriveCreate(pool:AuthPool,scope:WriteScope,operationId:string,raw:unknown,access:()=>Promise<string>){
+  if(!z.string().uuid().safeParse(operationId).success)throw new IntegrationReadError("DENIED");
+  const input=driveReconcileInput.parse(raw),payloadHash=fingerprint(input);
+  const {readBound,currentStatus}=boundWrite(pool,scope,operationId,payloadHash);
   const record=await readBound();
   if(record.status!=="UNCERTAIN"&&record.status!=="PENDING")return currentStatus();
   const token=z.string().min(1).max(8192).parse(await access());
@@ -251,18 +280,85 @@ export async function reconcileDriveCreate(pool:AuthPool,scope:WriteScope,operat
   }),{method:"GET",headers}));
   const found=verifiedDriveCreateReceipt(file,fileId,operationId,input);
   if(!found)return currentStatus();
-  const db=await pool.connect();
-  try{
-    await db.query("BEGIN");
-    const {rows:[changed]}=await db.query(`UPDATE api_idempotency w SET status='CONFIRMED',response_ref=$5
-      WHERE w.user_id=$1 AND w.route_key=$2 AND w.request_id=$3 AND w.payload_hash=$4 AND w.status IN ('UNCERTAIN','PENDING')
-        AND EXISTS(SELECT 1 FROM users u JOIN sessions s ON u.id=s.user_id AND s.id=$6 AND s.revoked_at IS NULL
-          AND s.expires_at>clock_timestamp() WHERE u.id=w.user_id AND u.status='ACTIVE')
-      RETURNING request_id`,[scope.userId,route,operationId,payloadHash,JSON.stringify(found),scope.sessionId]);
-    if(changed)await db.query(`INSERT INTO audit_events(user_id,actor_type,event_type,resource_type,resource_id,safe_metadata,occurred_at)
-      VALUES($1,'SYSTEM','WORKSPACE_WRITE_RECONCILED','INTEGRATION',$2,$3::jsonb,clock_timestamp())`,
-      [scope.userId,operationId,JSON.stringify({fileId,kind:"DRIVE_SHA256_READBACK",responseHash:found.responseHash})]);
-    await db.query("COMMIT");
-    return changed?{state:"CONFIRMED",receipt:found}:currentStatus();
-  }catch(error){await db.query("ROLLBACK").catch(()=>undefined);throw error;}finally{db.release();}
+  return await settleReconciledWrite(pool,scope,operationId,payloadHash,found,"DRIVE_SHA256_READBACK")
+    ?{state:"CONFIRMED",receipt:found}:currentStatus();
+}
+
+/** Calendar create read-back: the create path itself only confirms an event
+ * whose status/summary/start/end match the request exactly, so the same
+ * triple is the reconciliation standard. Anything but exactly one matching
+ * live event in the exact window leaves the effect UNCERTAIN. */
+export function verifiedCalendarCreateReceipt(events:readonly CalendarEventSummary[],operationId:string,input:z.infer<typeof calendarReconcileInput>):WriteReceipt|null{
+  const matches=events.filter(e=>e.status!=="cancelled"&&e.organizerSelf&&
+    e.summary===input.event.summary&&e.start===input.event.start&&e.end===input.event.end);
+  if(matches.length!==1)return null;
+  const event=matches[0]!;
+  return receipt(event.id,"primary:"+event.id,{fileId:event.id,operationId,kind:"CALENDAR_READBACK",
+    summary:event.summary,start:event.start,end:event.end});
+}
+
+export async function reconcileCalendarCreate(pool:AuthPool,scope:WriteScope,operationId:string,raw:unknown,access:()=>Promise<string>){
+  if(!z.string().uuid().safeParse(operationId).success)throw new IntegrationReadError("DENIED");
+  const input=calendarReconcileInput.parse(raw),payloadHash=fingerprint(input);
+  const {readBound,currentStatus}=boundWrite(pool,scope,operationId,payloadHash);
+  const record=await readBound();
+  if(record.status!=="UNCERTAIN"&&record.status!=="PENDING")return currentStatus();
+  const transport=makeGoogleReadTransport("calendar",access);
+  const list=await listCalendarEvents(transport,{timeMin:input.event.start,timeMax:input.event.end,maxResults:250});
+  // A further page could hide a second match: uniqueness would be unproven.
+  if(list.nextPageToken)return currentStatus();
+  const found=verifiedCalendarCreateReceipt(list.events,operationId,input);
+  if(!found)return currentStatus();
+  return await settleReconciledWrite(pool,scope,operationId,payloadHash,found,"CALENDAR_READBACK")
+    ?{state:"CONFIRMED",receipt:found}:currentStatus();
+}
+
+const gmailSentMessage=z.object({id,threadId:id,labelIds:z.array(z.string()).max(64).optional(),
+  payload:z.object({headers:z.array(z.object({name:z.string(),value:z.string()}).passthrough()).max(200).optional()}).passthrough().optional()}).passthrough();
+export type GmailSentCandidate={id:string;threadId:string;labels:string[];to:string[];cc:string[];subject:string|null};
+export function projectGmailSentCandidate(raw:unknown):GmailSentCandidate|null{
+  const parsed=gmailSentMessage.safeParse(raw);
+  if(!parsed.success)return null;
+  const headers=new Map((parsed.data.payload?.headers??[]).map(h=>[h.name.toLowerCase(),h.value]));
+  const split=(value:string|undefined)=>value?value.split(",").map(s=>s.trim().toLowerCase()).filter(Boolean):[];
+  return {id:parsed.data.id,threadId:parsed.data.threadId,labels:parsed.data.labelIds??[],
+    to:split(headers.get("to")),cc:split(headers.get("cc")),subject:headers.get("subject")??null};
+}
+
+/** Gmail send read-back: a sent message is only attributed to this operation
+ * when it is the UNIQUE sent message whose recipient sets and subject match
+ * the approved input exactly (the subject as sent, or its deterministic
+ * encoded-word form). Duplicates or near-matches stay UNCERTAIN. */
+export function verifiedGmailSendReceipt(candidates:readonly GmailSentCandidate[],operationId:string,input:z.infer<typeof gmailReconcileInput>):WriteReceipt|null{
+  const to=(Array.isArray(input.message.to)?input.message.to:[input.message.to]).map(s=>s.toLowerCase()).sort();
+  const cc=(input.message.cc??[]).map(s=>s.toLowerCase()).sort();
+  const sameSet=(a:readonly string[],b:readonly string[])=>a.length===b.length&&a.every((v,i)=>v===b[i]);
+  const matches=candidates.filter(c=>c.labels.includes("SENT")&&
+    sameSet([...c.to].sort(),to)&&sameSet([...c.cc].sort(),cc)&&
+    (c.subject===input.message.subject||c.subject===encodeSubject(input.message.subject)));
+  if(matches.length!==1)return null;
+  const found=matches[0]!;
+  return receipt(found.id,found.threadId,{fileId:found.id,operationId,kind:"GMAIL_READBACK",
+    threadId:found.threadId,to,cc,subject:input.message.subject});
+}
+
+export async function reconcileGmailSend(pool:AuthPool,scope:WriteScope,operationId:string,raw:unknown,access:()=>Promise<string>){
+  if(!z.string().uuid().safeParse(operationId).success)throw new IntegrationReadError("DENIED");
+  const input=gmailReconcileInput.parse(raw),payloadHash=fingerprint(input);
+  const {readBound,currentStatus}=boundWrite(pool,scope,operationId,payloadHash);
+  const record=await readBound();
+  if(record.status!=="UNCERTAIN"&&record.status!=="PENDING")return currentStatus();
+  const transport=makeGoogleReadTransport("gmail",access);
+  const list=await listGmailMessages(transport,{query:"in:sent",maxResults:50});
+  // Uniqueness must be provable inside one bounded page of candidates.
+  if(list.nextPageToken||list.messages.length>20)return currentStatus();
+  const candidates:GmailSentCandidate[]=[];
+  for(const message of list.messages){
+    const candidate=projectGmailSentCandidate(checked(await transport.request(buildGetMessageRequest(message.id))));
+    if(candidate)candidates.push(candidate);
+  }
+  const found=verifiedGmailSendReceipt(candidates,operationId,input);
+  if(!found)return currentStatus();
+  return await settleReconciledWrite(pool,scope,operationId,payloadHash,found,"GMAIL_READBACK")
+    ?{state:"CONFIRMED",receipt:found}:currentStatus();
 }

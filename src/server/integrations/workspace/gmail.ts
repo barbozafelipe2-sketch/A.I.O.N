@@ -75,7 +75,7 @@ const sendMessage=z.object({
   text:z.string().min(1).max(100000).refine(s=>!s.includes(String.fromCharCode(0))),
 }).strict();
 export type GmailSendInput=z.infer<typeof sendMessage>;
-const encodeSubject=(subject:string)=>/^[\x20-\x7e]*$/.test(subject)?subject:
+export const encodeSubject=(subject:string)=>/^[\x20-\x7e]*$/.test(subject)?subject:
   "=?UTF-8?B?"+Buffer.from(subject,"utf8").toString("base64")+"?=";
 export function buildSendMessageRequest(raw:unknown):GoogleApiRequest{
   const data=sendMessage.parse(raw);
