@@ -191,14 +191,41 @@ export async function executeWorkspaceWrite(pool:AuthPool,scope:WriteScope,appro
       if(!verified)throw new IntegrationReadError("INVALID_RESPONSE");
       result=verified;
     }else if(input.action==="docs.appendText"){
-      const current=z.object({documentId:id,revisionId:z.string().min(1).max(512)}).parse(await get(docs,"v1/documents/"+target,{fields:"documentId,revisionId"}));
-      if(current.documentId!==target)throw new IntegrationReadError("DENIED");
+      const revisionSchema=z.object({documentId:id,revisionId:z.string().min(1).max(512),
+        body:z.object({content:z.array(z.object({endIndex:z.number().int().positive().safe(),
+          paragraph:z.object({elements:z.array(z.object({textRun:z.object({content:z.string()}).optional()}))}).optional()})).min(1)})});
+      const query={fields:"documentId,revisionId,body(content(endIndex,paragraph(elements(textRun(content)))))"};
+      const current=revisionSchema.parse(await get(docs,"v1/documents/"+target,query));
+      if(current.documentId!==target||!current.body.content.at(-1)?.paragraph)throw new IntegrationReadError("DENIED");
       await authorizeProviderWrite();
-      const data=z.object({documentId:id,replies:z.array(z.unknown()).length(1),writeControl:z.object({requiredRevisionId:z.string().optional()}).optional()})
+      const data=z.object({documentId:id,replies:z.array(z.unknown()).length(1),writeControl:z.object({requiredRevisionId:z.string().min(1).max(512)})})
         .parse(checked(await requestJson(buildUrl(docs,"v1/documents/"+target+":batchUpdate"),{method:"POST",
           headers:{...auth,"content-type":"application/json"},body:JSON.stringify({writeControl:{requiredRevisionId:current.revisionId},requests:[{insertText:{endOfSegmentLocation:{},text:input.text}}]})})));
-      if(data.documentId!==target)throw new IntegrationReadError("INVALID_RESPONSE");
-      result=receipt(target,data.writeControl?.requiredRevisionId??target,data);
+      const revision=data.writeControl.requiredRevisionId;
+      if(data.documentId!==target||revision===current.revisionId)throw new IntegrationReadError("INVALID_RESPONSE");
+      const readToken=z.string().min(1).max(8192).parse(await access());
+      const verified=revisionSchema.parse(checked(await requestJson(buildUrl(docs,"v1/documents/"+target,query),{
+        method:"GET",headers:{authorization:"Bearer "+readToken,accept:"application/json"}
+      })));
+      // Docs offsets count UTF-16 code units. Appending to the body occurs
+      // before its terminal newline; only contiguous plain text can prove it.
+      if(verified.documentId!==target||verified.revisionId!==revision||
+        verified.body.content.at(-1)!.endIndex-current.body.content.at(-1)!.endIndex!==input.text.length)
+        throw new IntegrationReadError("INVALID_RESPONSE");
+      const wanted=input.text+"\n";
+      let tail="";
+      proof: for(let i=verified.body.content.length-1;i>=0&&tail.length<wanted.length;i--){
+        const elements=verified.body.content[i]!.paragraph?.elements;
+        if(!elements)break;
+        for(let j=elements.length-1;j>=0&&tail.length<wanted.length;j--){
+          const part=elements[j]!.textRun?.content;
+          if(part===undefined)break proof;
+          tail=(part+tail).slice(-wanted.length);
+        }
+      }
+      if(tail!==wanted)throw new IntegrationReadError("INVALID_RESPONSE");
+      result=receipt(target,revision,{kind:"DOCS_EXACT_APPEND_READBACK",operationId,documentId:target,
+        previousRevision:current.revisionId,revision,appendSha256:digest(input.text)});
     }else{
       await authorizeProviderWrite();
       const data=z.object({spreadsheetId:id,updates:z.object({updatedRange:z.string().min(1).max(512),updatedRows:z.number().int().nonnegative(),updatedCells:z.number().int().nonnegative()})})

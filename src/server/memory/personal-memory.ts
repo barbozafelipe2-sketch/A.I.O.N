@@ -86,6 +86,26 @@ function readContent(raw: unknown): string {
   return content;
 }
 
+// Serialize this scope's proposal, confirmation and forget mutations. A
+// candidate cannot slip through the interval between a tombstone check and
+// confirmation. This is soft suppression in the live DB, not a restore proof.
+async function lockPersonalMemoryWrites(db:Pick<AuthPool,"query">,userId:string){
+  await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1,2846309))",["aion:personal-memory:"+userId]);
+}
+async function personalSourceForgotten(db:Pick<AuthPool,"query">,userId:string,sourceId:string){
+  const {rows:[row]}=await db.query<{blocked:boolean}>(`
+    SELECT EXISTS (
+      SELECT 1 FROM memories mem
+      JOIN memory_sources src ON src.user_id=mem.user_id AND src.memory_id=mem.id
+      WHERE mem.user_id=$1 AND mem.project_id IS NULL
+        AND mem.category IN ('PERSONAL','EXPERIENCE') AND mem.status='DELETED'
+        AND src.source_type='MESSAGE' AND src.source_id=$2
+    ) AS blocked
+  `,[userId,sourceId]);
+  // Missing/unreadable proof must not allow recreating content.
+  return row?.blocked!==false;
+}
+
 export async function proposePersonalMemory(
   pool: AuthPool,
   userId: string,
@@ -107,11 +127,13 @@ export async function proposePersonalMemory(
   const db = await pool.connect();
   try {
     await db.query("BEGIN");
+    await lockPersonalMemoryWrites(db,userId);
     const { rows: [source] } = await db.query<{ id: string; version: number }>(
       `SELECT msg.id, msg.version FROM messages msg
        WHERE msg.user_id = $1 AND msg.id = $2 AND ${intactMainMessage("msg")}`,
       [userId, input.sourceMessageId]);
     if (!source) throw new PersonalMemoryError(404, "SOURCE_NOT_FOUND");
+    if(await personalSourceForgotten(db,userId,source.id))throw new PersonalMemoryError(409,"MEMORY_SOURCE_SUPPRESSED");
     let supersedesId: string | null = null;
     if (canonicalKey) {
       const { rows: [prior] } = await db.query<{ id: string }>(
@@ -157,6 +179,7 @@ export async function confirmPersonalMemory(
   const db = await pool.connect();
   try {
     await db.query("BEGIN");
+    await lockPersonalMemoryWrites(db,userId);
     const { rows: [memory] } = await db.query<{
       status: string; version: number; supersedes_id: string | null;
       source_id: string; source_version: string;
@@ -178,7 +201,7 @@ export async function confirmPersonalMemory(
        WHERE msg.user_id = $1 AND msg.id = $2 AND ${intactMainMessage("msg")}
          AND $3 = msg.version::text`,
       [userId, memory.source_id, memory.source_version]);
-    if (!intact) {
+    if (!intact||await personalSourceForgotten(db,userId,memory.source_id)) {
       await db.query("ROLLBACK");
       return null;
     }
@@ -219,6 +242,7 @@ export async function changePersonalMemory(
   const db = await pool.connect();
   try {
     await db.query("BEGIN");
+    await lockPersonalMemoryWrites(db,userId);
     const { rows: [updated] } = await db.query<MemoryRow>(
       correcting
         ? `UPDATE memories mem

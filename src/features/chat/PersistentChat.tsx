@@ -58,7 +58,11 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
   const storageKey="aion.pending."+userId+(projectId?"."+projectId:"");
   const scoped=useCallback((path:string)=>projectId?path+(path.includes("?")?"&":"?")+"projectId="+encodeURIComponent(projectId):path,[projectId]);
   const [pending,setPending]=useState<Pending|null>(()=>{try{const s=sessionStorage.getItem(storageKey);return s?JSON.parse(s) as Pending:null;}catch{return null;}});
-  const [draft,setDraft]=useState(pending?.text??"");
+  const reauthDraftKey=storageKey+".reauth";
+  const [draft,setDraft]=useState(()=>{
+    try{return sessionStorage.getItem(reauthDraftKey)??pending?.text??"";}catch{return pending?.text??"";}
+  });
+  useEffect(()=>{try{sessionStorage.removeItem(reauthDraftKey);}catch{/* this tab may not permit storage */}},[reauthDraftKey]);
   const [messages,setMessages]=useState<Message[]>([]);
   const [segments,setSegments]=useState<Record<string,{generationId:string;text:string;after:number;hasMore:boolean;version:number}>>({});
   const reading=useRef(new Set<string>());
@@ -295,7 +299,18 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
       "Histórico disponível em modo somente leitura. O envio ainda não está habilitado."
     } Você pode escrever um rascunho.</p>{!projectId&&admission.state==="DISPATCH_PAUSED"&&(admission.canActivate
       ?<button type="button" disabled={busy} onClick={()=>void activateDispatch()} className="underline">Retomar execuções da conta</button>
-      :<a href="/api/auth/google/start?return=%2F" className="underline">Confirme seu login para retomar</a>)}</div>}
+      :<a href="/api/auth/google/start?return=%2F" className="underline" onClick={event=>{
+        if(!draft.trim())return;
+        try{
+          if(new TextEncoder().encode(draft).byteLength>24000)throw Error("DRAFT_TOO_LARGE");
+          // Keep only this account/tab's explicit reauthentication draft.
+          // It is restored as editable text, never sent automatically.
+          sessionStorage.setItem(reauthDraftKey,draft);
+        }catch{
+          event.preventDefault();
+          setError("Não dá para guardar este rascunho durante o login. Copie o texto e limpe a caixa antes de confirmar o login.");
+        }
+      }}>Confirme seu login para retomar</a>)}</div>}
     {error&&<p role="alert" className="text-amber-300">{error}</p>}
     <div className="flex gap-4"><button type="button" onClick={()=>void load().catch(()=>setError("Histórico indisponível."))}>Atualizar</button>
     {cursor&&<button type="button" onClick={()=>void load(cursor).catch(()=>setError("Página indisponível."))}>Mensagens anteriores</button>}</div>

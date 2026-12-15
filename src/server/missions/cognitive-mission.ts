@@ -97,8 +97,8 @@ async function stepText(db:AuthClient,h:Head,s:Step){
   if(!input.childId)throw Error("MISSION_DEPENDENCY_MISSING");
   return childText(db,h,input.childId,s.output_ref);
 }
-function plannerToolPrompt(tools:readonly MissionTool[]){
-  return "You may propose an authorized tool between cognitive steps by using an exact catalog handle {key,toolId,schemaVersion,dependsOn} with no arguments. For PDF or DOCX only, you may opt into ordered independent sections with draftParts:true on a tool that depends on 2–8 section work steps. Use each handle at most once and only when useful. The runtime verifies arguments and owner approvals. Catalog: "+JSON.stringify(planningCatalog(tools));
+function plannerToolPrompt(tools:readonly MissionTool[],usedHandles:ReadonlySet<string>=new Set()){
+  return "You may propose an authorized tool between cognitive steps by using an exact catalog handle {key,toolId,schemaVersion,dependsOn} with no arguments. For PDF or DOCX only, you may opt into ordered independent sections with draftParts:true on a tool that depends on 2–8 section work steps. Use each handle at most once and only when useful. The runtime verifies arguments and owner approvals. Catalog: "+JSON.stringify(planningCatalog(tools).filter(entry=>!usedHandles.has(entry.key)));
 }
 function jsonOnly(s:string){return JSON.parse(s.trim()) as unknown;}
 async function enqueueChild(db:AuthClient,h:Head,s:Step,prompt:string){
@@ -182,8 +182,15 @@ export async function advanceCognitiveMission(pool:AuthPool,ownerSub:string,task
         const work=resolvePlanningPage(planned.steps,settings.tools??[],k,settings.dynamicTools===true);
         if(!work)return finish("PARTIAL","MISSION_PLANNED_TOOL_DENIED",child.result_ref);
         const priorWork=existing.filter(x=>x.key.startsWith("work_"));
+        const usedHandles=new Set(priorWork.filter(x=>x.kind==="TOOL").map(x=>x.key));
+        if(work.some(x=>x.kind==="TOOL"&&usedHandles.has(x.key)))
+          return finish("PARTIAL","MISSION_PLANNED_TOOL_REUSED",child.result_ref);
         if(k!=="plan"){
-          const stepSignature=(x:GraphStep)=>JSON.stringify([x.instruction.trim().replace(/\s+/g," ").toLowerCase(),x.dependsOn.filter(d=>d.startsWith("work_")).slice().sort()]);
+          const stepSignature=(x:GraphStep)=>JSON.stringify([x.kind,
+            // Slots are immutable owner-provided tool requests. Equal prose
+            // and dependencies do not make different slots the same action.
+            x.kind==="TOOL"?x.key:x.instruction.trim().replace(/\s+/g," ").toLowerCase(),
+            x.dependsOn.filter(d=>d.startsWith("work_")).slice().sort()]);
           const prior=new Set(priorWork.map(stepSignature));
           if(work.every(x=>prior.has(stepSignature(x))))return finish("PARTIAL","MISSION_NO_PLAN_PROGRESS",child.result_ref);
         }
@@ -193,7 +200,7 @@ export async function advanceCognitiveMission(pool:AuthPool,ownerSub:string,task
           const pageKey="plan_page_"+(version+1);
           const render=(keys:string)=>"Continue the planning DAG, adding distinct necessary work. "+keys+
             ". Never redefine an existing key; you may reference it in dependsOn. Return only JSON {steps:[{key,instruction,dependsOn}],hasMore:boolean}, using work_ keys. Do not repeat a prior subgoal or return an empty page. "+
-            (settings.dynamicTools?plannerToolPrompt(settings.tools??[]):"");
+            (settings.dynamicTools?plannerToolPrompt(settings.tools??[],new Set(allWork.filter(x=>x.kind==="TOOL").map(x=>x.key))):"");
           const fits=(instruction:string)=>utf8Bytes(missionPromptPrefix(h.id,pageKey,
             objectivePromptText(h.objective,existing.filter(s=>/^objseg_[0-9]+$/.test(s.key)).length),
             settings.criteria,instruction))+2<=STEP_CONTEXT_BUDGET_BYTES; // include empty dependency JSON

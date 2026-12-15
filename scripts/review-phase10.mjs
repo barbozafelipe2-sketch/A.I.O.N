@@ -1,12 +1,6 @@
-import { lstat, readFile } from "node:fs/promises";
+import { readBoundedEvidenceJson } from "./read-bounded-evidence.mjs";
 import { evaluatePhase10, reviewPhase10Approval } from "./phase10-gate.mjs";
-async function json(path){
-  const s=await lstat(path);
-  if(!s.isFile()||s.size>262144)throw Error("INVALID_PHASE10_FILE");
-  const b=await readFile(path);
-  if(b.length!==s.size)throw Error("PHASE10_FILE_CHANGED");
-  return JSON.parse(b.toString("utf8"));
-}
+const json = (path) => readBoundedEvidenceJson(path, 262144);
 try{
   const [main,file,site,approval,...extra]=process.argv.slice(2);
   if(!main||!file||extra.length||Boolean(site)!==Boolean(approval))throw Error("USAGE_PHASE10_REVIEW");

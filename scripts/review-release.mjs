@@ -1,4 +1,4 @@
-import { lstat, readFile } from "node:fs/promises";
+import { readBoundedEvidenceJson } from "./read-bounded-evidence.mjs";
 import { join } from "node:path";
 import { z } from "zod";
 import { digestDirectory, verifyPublication } from "./release-contract.mjs";
@@ -7,13 +7,7 @@ const sha=z.string().regex(/^[a-f0-9]{40}$/),digest=z.string().regex(/^[a-f0-9]{
 const id=z.string().regex(/^[A-Za-z0-9_-]{1,96}$/);
 const evidenceSchema=z.object({siteId:id,deployId:id,context:z.literal("production"),commitSha:sha}).strict();
 const stampSchema=z.object({version:z.literal(1),commitSha:sha,assetsSha256:digest,migrationsSha256:digest}).strict();
-async function smallJson(file){
-  const info=await lstat(file);
-  if(!info.isFile()||info.size>16384)throw Error("INVALID_RELEASE_EVIDENCE_FILE");
-  const bytes=await readFile(file);
-  if(bytes.length!==info.size)throw Error("RELEASE_EVIDENCE_CHANGED");
-  return JSON.parse(bytes.toString("utf8"));
-}
+const smallJson = (file) => readBoundedEvidenceJson(file, 16384);
 
 async function main(){
   const [seal,site,deploy,evidenceFile,assetsDir,bundle,digestExpected,...extra]=process.argv.slice(2);
