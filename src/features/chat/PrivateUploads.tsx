@@ -16,6 +16,23 @@ async function call<T>(path:string,csrfToken:string,init?:RequestInit):Promise<T
   finally{window.clearTimeout(timer);}
 }
 const sha=async(data:ArrayBuffer)=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",data)),n=>n.toString(16).padStart(2,"0")).join("");
+type ComparisonReceipt={id:string;digest:string;attachmentIds:string[]};
+const opaqueId=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+function readComparisonReceipt(key:string):ComparisonReceipt|null{
+  try{
+    const raw=sessionStorage.getItem(key);
+    if(!raw)return null;
+    const value=JSON.parse(raw) as Partial<ComparisonReceipt>|null;
+    if(value&&typeof value.id==="string"&&opaqueId.test(value.id)&&
+      typeof value.digest==="string"&&/^[a-f0-9]{64}$/.test(value.digest)&&Array.isArray(value.attachmentIds)&&
+      value.attachmentIds.length>0&&value.attachmentIds.length<=4&&
+      value.attachmentIds.every(id=>typeof id==="string"&&opaqueId.test(id))&&
+      new Set(value.attachmentIds).size===value.attachmentIds.length){
+      return {id:value.id,digest:value.digest,attachmentIds:value.attachmentIds};
+    }
+  }catch{/* Storage may be unavailable. Never store the question as a fallback. */}
+  return null;
+}
 export function PrivateUploads({userId,csrfToken,onSend,onUploadBusy,onComparisonAccepted}:{userId:string;csrfToken:string;onSend?:(artifactId:string)=>Promise<void>;onUploadBusy?:(busy:boolean)=>void;onComparisonAccepted?:()=>Promise<void>}){
   const key="aion.upload."+userId;
   const [id,setId]=useState(()=>{try{return sessionStorage.getItem(key)??"";}catch{return "";}});
@@ -24,7 +41,10 @@ export function PrivateUploads({userId,csrfToken,onSend,onUploadBusy,onCompariso
   const [busy,setBusy]=useState(false),[status,setStatus]=useState(""),[progress,setProgress]=useState("");
   const [ready,setReady]=useState<Upload|null>(null);
   const running=useRef(false);
-  const [selected,setSelected]=useState<{id:string;name:string}[]>([]);
+  const comparisonKey="aion.pending-comparison.v1."+userId;
+  const [restoredComparison]=useState(()=>readComparisonReceipt(comparisonKey));
+  const [selected,setSelected]=useState<{id:string;name:string}[]>(()=>
+    restoredComparison?.attachmentIds.map((id,i)=>({id,name:"Texto privado "+(i+1)}))??[]);
   const [question,setQuestion]=useState("");
   const [textReady,setTextReady]=useState(false);
   const [pdfPreview,setPdfPreview]=useState<{artifactId:string;text:string}|null>(null);
@@ -43,26 +63,51 @@ export function PrivateUploads({userId,csrfToken,onSend,onUploadBusy,onCompariso
         "Não consegui preparar a prévia do PDF. O arquivo original continua guardado.");
     }finally{running.current=false;setBusy(false);}
   }
-  const request=useRef<{key:string;id:string}|null>(null);
-  const [comparisonPending,setComparisonPending]=useState(false);
+  const request=useRef(restoredComparison);
+  const [comparisonPending,setComparisonPending]=useState(Boolean(restoredComparison));
+  const [rebuildingComparison,setRebuildingComparison]=useState(Boolean(restoredComparison));
+  const advancedPanel=useRef<HTMLDetailsElement>(null);
+  useEffect(()=>{if(restoredComparison&&advancedPanel.current)advancedPanel.current.open=true;},[restoredComparison]);
+
+  function clearComparison(){
+    sessionStorage.removeItem(comparisonKey);
+    request.current=null;
+    setComparisonPending(false);
+    setRebuildingComparison(false);
+  }
+
   async function submitComparison(){
-    if(!onSend||!selected.length||!question.trim()||running.current)return;
+    if((!onSend&&!request.current)||!selected.length||!question.trim()||running.current)return;
     running.current=true;setBusy(true);setStatus("");
     try{
       const payload={text:question,attachmentIds:selected.map(x=>x.id)};
-      const key=JSON.stringify(payload);
-      if(request.current&&request.current.key!==key){setStatus("Confira o pedido anterior antes de mudar a pergunta ou os textos.");return;}
-      request.current??={key,id:crypto.randomUUID()};
+      const receiptId=request.current?.id??crypto.randomUUID();
+      const digest=await sha(new TextEncoder().encode(JSON.stringify([receiptId,payload])).buffer);
+      if(request.current&&request.current.digest!==digest){
+        setStatus("O pedido não é idêntico ao anterior. Confira a pergunta e a ordem dos mesmos arquivos. Nada foi enviado.");
+        return;
+      }
+      if(!request.current){
+        const receipt={id:receiptId,digest,attachmentIds:payload.attachmentIds};
+        try{sessionStorage.setItem(comparisonKey,JSON.stringify(receipt));}
+        catch{setStatus("O navegador não conseguiu guardar o identificador de recuperação. Nada foi enviado.");return;}
+        request.current=receipt;
+      }
       setComparisonPending(true);
+      setRebuildingComparison(false);
       await call("/api/v1/chat/messages",csrfToken,{method:"POST",headers:{"content-type":"application/json"},
-        body:JSON.stringify({...payload,clientMessageId:request.current.id})});
-      request.current=null;setComparisonPending(false);setQuestion("");setSelected([]);setStatus("Pedido aceito. Acompanhe a resposta no chat.");
+        body:JSON.stringify({...payload,clientMessageId:receiptId})});
+      try{clearComparison();setQuestion("");setSelected([]);setStatus("Pedido aceito. Acompanhe a resposta no chat.");}
+      catch{setStatus("Pedido aceito. O registro local não pôde ser limpo. Não é necessário reenviar.");}
       await onComparisonAccepted?.().catch(()=>{});
     }catch(error){
       const code=error instanceof Error?error.message:"";
       const rejected=["CHAT_REFERENCE_TOO_LARGE","CHAT_REFERENCE_NOT_FOUND","CHAT_REFERENCE_CHANGED","INVALID_BODY","INVALID_MESSAGE","REFERENCES_NOT_SUPPORTED"].includes(code);
-      if(rejected){request.current=null;setComparisonPending(false);}
-      setStatus(code==="CHAT_REFERENCE_TOO_LARGE"?"Os textos ultrapassam o limite combinado. Use arquivos menores.":code==="CHAT_REFERENCE_NOT_FOUND"||code==="CHAT_REFERENCE_CHANGED"?"Um texto foi removido ou mudou. Selecione a versão atual.":code==="BROWSER_REQUEST_TIMEOUT"?"O navegador parou de esperar; o servidor pode ter recebido o pedido. Tente o mesmo envio.":"Envio não confirmado. Tente o mesmo envio.");
+      if(rejected){try{clearComparison();}catch{/* Keep the receipt if storage cannot be updated. */}}
+      setStatus(!request.current&&!rejected?"Não consegui preparar um identificador seguro. Nada foi enviado.":
+        code==="CHAT_REFERENCE_TOO_LARGE"?"Os textos ultrapassam o limite combinado. Use arquivos menores.":
+        code==="CHAT_REFERENCE_NOT_FOUND"||code==="CHAT_REFERENCE_CHANGED"?"Um texto foi removido ou mudou. Selecione a versão atual.":
+        code==="BROWSER_REQUEST_TIMEOUT"?"O navegador parou de esperar; o servidor pode ter recebido o pedido. Tente o mesmo envio.":"Envio não confirmado. Tente o mesmo envio.");
     }finally{running.current=false;setBusy(false);}
   }
   function remember(value:string){setId(value);try{if(value)sessionStorage.setItem(key,value);else sessionStorage.removeItem(key);}catch{/* resumable by ID */}}
@@ -118,7 +163,7 @@ export function PrivateUploads({userId,csrfToken,onSend,onUploadBusy,onCompariso
     finally{running.current=false;setBusy(false);}
   }
   return <>
-    <details data-uploads-advanced className="rounded-lg border border-slate-700 p-3">
+    <details ref={advancedPanel} data-uploads-advanced className="rounded-lg border border-slate-700 p-3">
     <summary>Arquivos privados e opções de upload</summary>
     <div className="grid gap-2 mt-2">
       <p className="text-sm text-slate-400">Uploads em partes após homologação do armazenamento. Se interromper, selecione o mesmo arquivo e retome pelo ID.</p>
@@ -140,16 +185,18 @@ export function PrivateUploads({userId,csrfToken,onSend,onUploadBusy,onCompariso
         <textarea readOnly rows={8} value={pdfPreview.text} className="w-full rounded border border-slate-600 bg-slate-900"/>
       </label>}
       {ready&&onSend&&textReady&&<button type="button" disabled={busy} onClick={()=>void onSend(ready.artifactId)}>Enviar texto como mensagem ao AION</button>}
-      {ready&&onSend&&textReady&&<button type="button" disabled={busy||comparisonPending||selected.length>=4||selected.some(x=>x.id===ready.artifactId)}
+      {ready&&(onSend||comparisonPending)&&textReady&&<button type="button" disabled={busy||comparisonPending||selected.length>=4||selected.some(x=>x.id===ready.artifactId)}
         onClick={()=>setSelected(s=>[...s,{id:ready.artifactId,name:file?.name??"Texto privado"}])}>Adicionar à comparação</button>}
-      {selected.length>0&&<section className="grid gap-2" aria-label="Comparar textos privados">
+      {(selected.length>0||comparisonPending)&&<section className="grid gap-2" aria-label="Comparar textos privados">
         <p>Textos na ordem de envio. Para adicionar outro, use Novo upload. O limite combinado é de 12 KB e pode ser menor conforme o contexto do chat.</p>
+        {rebuildingComparison&&<p role="status">Há um envio sem confirmação nesta aba. Confira o histórico. Os arquivos originais já estão selecionados na ordem do envio. Para tentar o mesmo pedido, reescreva a pergunta original. Nada é reenviado sozinho.</p>}
         <ol>{selected.map(entry=><li key={entry.id}>{entry.name} <button type="button" disabled={busy||comparisonPending} onClick={()=>setSelected(s=>s.filter(x=>x.id!==entry.id))}>Remover</button></li>)}</ol>
-        <label>Pergunta sobre os textos<textarea className="w-full rounded border border-slate-600 bg-slate-900" value={question} maxLength={4000} disabled={busy||comparisonPending} onChange={ev=>setQuestion(ev.target.value)}/></label>
-        <button type="button" disabled={busy||!onSend||!question.trim()} onClick={()=>void submitComparison()}>{comparisonPending?"Tentar o mesmo envio":"Enviar com os textos selecionados"}</button>
+        <label>Pergunta sobre os textos<textarea className="w-full rounded border border-slate-600 bg-slate-900" value={question} maxLength={4000} disabled={busy||(comparisonPending&&!rebuildingComparison)} onChange={ev=>setQuestion(ev.target.value)}/></label>
+        <button type="button" disabled={busy||(!onSend&&!comparisonPending)||!selected.length||!question.trim()} onClick={()=>void submitComparison()}>{comparisonPending?"Tentar o mesmo envio":"Enviar com os textos selecionados"}</button>
         {comparisonPending&&<button type="button" disabled={busy} onClick={()=>{
-          if(window.confirm("Liberar a edição local? Isso não cancela o pedido já enviado.")){
-            request.current=null;setComparisonPending(false);setStatus("Edição liberada. Confira o histórico antes de enviar outra cópia.");
+          if(window.confirm("Abandonar a recuperação local? Isso não cancela o envio anterior. Repita apenas se souber que ele não foi aceito.")){
+            try{clearComparison();setStatus("Edição liberada. Confira o histórico antes de enviar outra cópia.");}
+            catch{setStatus("Não consegui remover o identificador salvo. O envio anterior continua pendente.");}
           }
         }}>Liberar edição local</button>}
       </section>}
