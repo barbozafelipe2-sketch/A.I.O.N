@@ -24,14 +24,14 @@ async function advance(pool:AuthPool,sub:string,claim?:Claim,condition=false,coa
       SELECT t.user_id AS owner,t.id AS task,o.id AS occ,o.routine_id AS routine,
         b.id AS event,t.status,t.fence,a.id AS approval,v.id AS revision,c.control_epoch AS epoch,v.spec,o.scheduled_for,o.time_identity,b.payload->'projection' AS projection,
         encode(sha256(convert_to((b.payload->'projection')::text,'UTF8')),'hex') AS projection_hash,
-        (a.status='APPROVED' AND a.approved_at<=clock_timestamp() AND a.expires_at>clock_timestamp()
+        (r.enabled AND r.schedule_version=o.schedule_version AND a.status='APPROVED' AND a.approved_at<=clock_timestamp() AND a.expires_at>clock_timestamp()
           AND a.consumed_at IS NULL AND a.consumed_dispatches<a.max_dispatches
           AND a.max_cost_microusd=0 AND a.consumed_cost_microusd=0) AS authorized
       FROM tasks t JOIN users u ON u.id=t.user_id
       JOIN system_controls c ON c.user_id=u.id AND c.dispatch_enabled
       JOIN occurrences o ON o.task_id=t.id AND o.user_id=u.id AND ${condition ? "o.occurrence_kind='CONDITION'" : coalesced ? "o.occurrence_kind='COALESCED'" : "o.occurrence_kind IN ('SCHEDULED','MANUAL')"}
-      JOIN routines r ON r.id=o.routine_id AND r.user_id=u.id AND r.enabled
-        AND r.schedule_version=o.schedule_version
+      JOIN routines r ON r.id=o.routine_id AND r.user_id=u.id
+ 
       JOIN routine_versions v ON v.id=o.routine_version_id AND v.user_id=u.id AND v.routine_id=o.routine_id
         AND v.version_no=o.schedule_version AND v.spec_hash=encode(sha256(convert_to(v.spec::text,'UTF8')),'hex')
       JOIN approvals a ON a.id=v.approval_ref AND a.user_id=u.id AND a.resource=v.id::text
@@ -45,6 +45,7 @@ async function advance(pool:AuthPool,sub:string,claim?:Claim,condition=false,coa
         AND t.pause_requested_at IS NULL AND t.cancel_requested_at IS NULL
         AND t.available_at<=now() AND b.available_at<=now() AND o.scheduled_for<=now()
         AND t.status=o.status
+        AND (r.enabled OR r.schedule_version<>o.schedule_version OR a.status<>'APPROVED' OR a.expires_at<=clock_timestamp())
         AND ${condition ? `v.spec->>'kind'=$3
           AND o.time_identity=v.id::text||':1' AND o.occurrence_key=o.routine_id::text||':CONDITION:'||o.time_identity
           AND b.payload->'projection'='{"transition":1}'::jsonb` : "v.spec->>'operation'=$3"}

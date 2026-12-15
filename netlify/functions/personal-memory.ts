@@ -11,7 +11,9 @@ import {
 import {confirmSemanticConsolidation,consolidateConversation,ConsolidationError,listConsolidations} from "../../src/server/memory/consolidation.js";
 import {RetrievalError,searchConversationHistory} from "../../src/server/chat/retrieval.js";
 import {readProjectJson} from "../../src/server/projects/project-json.js";
-import {exportPrivatePage,privateExportQuery} from "../../src/server/memory/private-export.js";
+import {exportPrivatePage,exportPrivateSnapshot,privateExportQuery} from "../../src/server/memory/private-export.js";
+import {exportPrivateAttachment,privateAttachmentQuery} from "../../src/server/memory/private-attachment.js";
+import {uploadService} from "../../src/server/storage/upload-http.js";
 import {netlifyMemoryRevocations,type MemoryRevocationJournal} from "../../src/server/memory/revocation-journal.js";
 
 const uuid=z.string().uuid();
@@ -71,6 +73,28 @@ export function createPersonalMemoryHttp({enabled=()=>process.env.AION_PERSONAL_
       if(action==="export"){
         if(url.searchParams.get("scope")==="account"){
           if(!hasRecentReauth(session,Date.now()))return denied(403,"REAUTH_REQUIRED");
+          if([...url.searchParams.keys()].some(k=>url.searchParams.getAll(k).length!==1))return denied(400,"INVALID_QUERY");
+          if(url.searchParams.get("collection")==="attachment"){
+            const input=privateAttachmentQuery.safeParse(Object.fromEntries(url.searchParams));
+            if(!input.success)return denied(400,"INVALID_QUERY");
+            try{
+              const file=await exportPrivateAttachment(pool,uploadService(rt),userId,input.data);
+              if(!file)return denied(404,"NOT_FOUND");
+              return new Response(Uint8Array.from(file.bytes),{headers:{"content-type":"application/octet-stream",
+                "content-disposition":'attachment; filename="aion-'+input.data.artifactId+'.bin"',
+                "cache-control":"private, no-store","x-content-type-options":"nosniff",
+                "content-digest":"sha-256=:"+Buffer.from(file.sha256,"hex").toString("base64")+":"}});
+            }catch(e){if(e instanceof Error&&e.message==="PRIVATE_ATTACHMENT_LIMIT")return denied(413,e.message);throw e;}
+          }
+          if(url.searchParams.get("collection")==="snapshot"){
+            const format=url.searchParams.get("format")??"json";
+            if((format!=="json"&&format!=="jsonl")||[...url.searchParams.keys()].some(k=>!["scope","collection","format"].includes(k)))return denied(400,"INVALID_QUERY");
+            let body:string;
+            try{body=await exportPrivateSnapshot(pool,userId,format);}catch(e){if(e instanceof Error&&e.message==="PRIVATE_SNAPSHOT_LIMIT")return denied(413,e.message);throw e;}
+            return new Response(body,{headers:{"content-type":format==="jsonl"?"application/x-ndjson; charset=utf-8":"application/json; charset=utf-8",
+              "content-disposition":'attachment; filename="aion-account.'+format+'"',"cache-control":"private, no-store","x-content-type-options":"nosniff",
+              "content-digest":"sha-256=:"+createHash("sha256").update(body,"utf8").digest("base64")+":"}});
+          }
           const parsed=privateExportQuery.safeParse(Object.fromEntries(url.searchParams));
           if(!parsed.success||[...url.searchParams.keys()].some(k=>url.searchParams.getAll(k).length!==1))return denied(400,"INVALID_QUERY");
           const page=await exportPrivatePage(pool,userId,parsed.data);

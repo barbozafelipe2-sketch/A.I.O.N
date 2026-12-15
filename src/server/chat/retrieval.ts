@@ -23,6 +23,8 @@ export interface HistoryHit {
   seq: number;
   role: string;
   snippet: string;
+  segmentId?: string;
+  segmentNo?: number;
   createdAt: Date;
 }
 
@@ -45,21 +47,36 @@ export async function searchConversationHistory(
       [userId, projectId]);
     if (!project) throw new RetrievalError(404, "PROJECT_NOT_FOUND");
   }
-  const limit = Math.min(20, Math.max(1, Math.floor(input.limit ?? 10)));
+  const limit = Number.isSafeInteger(input.limit)?Math.min(20, Math.max(1,input.limit!)):10;
   const { rows } = await pool.query<{
     id: string; conversation_id: string; project_id: string | null;
     seq: number; role: string; snippet: string; created_at: Date;
+    segment_id:string|null;segment_no:number|null;
   }>(
     `SELECT m.id, m.conversation_id, m.project_id, m.seq, m.role, m.created_at,
-       CASE WHEN octet_length(m.content_text) <= 480 THEN m.content_text
-            ELSE left(m.content_text, 480) END AS snippet
+       substring(src.content FROM greatest(1,strpos(lower(src.content),lower($5))-120) FOR 480) AS snippet,
+       src.segment_id,src.segment_no
      FROM messages m
      JOIN conversations c ON c.user_id = m.user_id AND c.id = m.conversation_id AND c.kind = 'MAIN'
+     JOIN users u ON u.id=m.user_id AND u.status='ACTIVE'
+     JOIN LATERAL (
+       SELECT m.content_text AS content,NULL::uuid AS segment_id,NULL::integer AS segment_no
+       WHERE m.content_ref IS NULL AND m.generation_id IS NULL AND m.content_text IS NOT NULL
+       UNION ALL
+       SELECT s.content_text,s.id,s.segment_no FROM message_segments s
+       WHERE s.user_id=m.user_id AND s.message_id=m.id AND s.content_text IS NOT NULL
+         AND s.sha256=encode(sha256(convert_to(s.content_text,'UTF8')),'hex')
+     ) src ON true
      WHERE m.user_id = $1
        AND m.project_id IS NOT DISTINCT FROM $2::uuid
        AND ((m.role = 'USER' AND m.status = 'RECEIVED')
          OR (m.role = 'ASSISTANT' AND m.status = 'COMPLETE'))
-       AND m.content_text ILIKE $3 ESCAPE '\\'
+       AND src.content ILIKE $3 ESCAPE '\\'
+       AND NOT EXISTS (SELECT 1 FROM memories blocked JOIN memory_sources ms
+         ON ms.user_id=blocked.user_id AND ms.memory_id=blocked.id
+         WHERE blocked.user_id=m.user_id AND blocked.project_id IS NOT DISTINCT FROM m.project_id
+           AND blocked.status IN ('DELETED','REVOKED') AND ms.source_type='MESSAGE'
+           AND ms.source_id IN (m.id::text,m.reply_to_id::text))
        AND NOT EXISTS (
          SELECT 1 FROM messages n
          WHERE n.user_id = m.user_id AND n.conversation_id = m.conversation_id
@@ -70,12 +87,13 @@ export async function searchConversationHistory(
          WHERE n.user_id = m.user_id AND n.conversation_id = m.conversation_id
            AND n.project_id IS NOT DISTINCT FROM m.project_id
            AND n.role = 'USER' AND n.revision_of_id = m.reply_to_id)
-     ORDER BY m.seq DESC
+     ORDER BY m.seq DESC,src.segment_no NULLS FIRST,src.segment_id
      LIMIT $4`,
-    [userId, projectId, `%${escapeLike(query)}%`, limit]);
+    [userId, projectId, `%${escapeLike(query)}%`, limit,query]);
   return rows.map((row) => ({
     messageId: row.id, conversationId: row.conversation_id,
     projectId: row.project_id, seq: row.seq, role: row.role,
     snippet: row.snippet, createdAt: row.created_at,
+    ...(row.segment_id?{segmentId:row.segment_id,segmentNo:row.segment_no??undefined}:{}),
   }));
 }

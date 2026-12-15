@@ -20,8 +20,7 @@ export interface MemoryRevocationJournal{
 // The dedicated store contains IDs and versions only, never forgotten text.
 // On retry the same memory id must match byte-for-byte. This is separate from
 // the paid operation journal, so no artificial cost/dispatch intent exists.
-export function netlifyMemoryRevocations():MemoryRevocationJournal{
-  const store=getStore({name:"aion-memory-revocations-v1",consistency:"strong"});
+export function netlifyMemoryRevocations(store=getStore({name:"aion-memory-revocations-v1",consistency:"strong"})):MemoryRevocationJournal{
   const read=async(key:string)=>{
     const raw=await store.get(key,{type:"text",consistency:"strong"});
     if(raw===null)throw Error("MEMORY_REVOCATION_MISSING");
@@ -107,4 +106,39 @@ export async function replayMemoryRevocations(pool:AuthPool,ownerId:string,sourc
     await db.query("COMMIT");
     return {replayed:records.length,dispatchEnabled:false as const};
   }catch(e){await db.query("ROLLBACK").catch(()=>undefined);throw e;}finally{db.release();}
+}
+
+/** Reconcile the operator's isolated recovered schema (not operational
+ * tables). It has no constraints/defaults, so explicitly supply every
+ * mandatory tombstone field. Caller already owns the quarantine transaction.
+ * Original sealed evidence remains intact; only the recovery projection is
+ * suppressed. No public schema or runtime dispatch is touched. */
+export async function replayQuarantineMemoryRevocations(db:Pick<AuthClient,"query">,ownerId:string,source:MemoryRevocationJournal){
+  const owner=uuid.parse(ownerId),records=await source.list(owner);
+  for(const input of records){
+    const r=payload.parse(input);
+    if(r.ownerId!==owner)throw Error("MEMORY_REVOCATION_SCOPE");
+    const state=r.projectId===null?"DELETED":"REVOKED";
+    const existing=await db.query<{user_id:string;project_id:string|null}>("SELECT user_id,project_id FROM recovered.memories WHERE id=$1",[r.memoryId]);
+    if(existing.rows.length>1||existing.rows.some(m=>m.user_id!==owner||m.project_id!==r.projectId))throw Error("MEMORY_RESTORE_TOMBSTONE_CONFLICT");
+    if(!existing.rows.length){
+      await db.query(`INSERT INTO recovered.memories(id,user_id,project_id,category,type,status,content,source_kind,sensitivity,valid_from,version,created_at,updated_at)
+        VALUES($1,$2,$3,$4,$5,$6,'','OWNER_MESSAGE',$7,clock_timestamp(),$8,clock_timestamp(),clock_timestamp())`,
+        [r.memoryId,owner,r.projectId,r.category,r.type,state,r.sensitivity,r.version]);
+    }else await db.query(`UPDATE recovered.memories SET status=$4,content='',version=GREATEST(version,$5),updated_at=clock_timestamp()
+      WHERE id=$1 AND user_id=$2 AND project_id IS NOT DISTINCT FROM $3::uuid`,[r.memoryId,owner,r.projectId,state,r.version]);
+    for(const s of r.sources)await db.query(`INSERT INTO recovered.memory_sources(id,user_id,memory_id,source_type,source_id,source_version,created_at)
+      SELECT gen_random_uuid(),$1,$2,'MESSAGE',$3,$4,clock_timestamp()
+      WHERE NOT EXISTS (SELECT 1 FROM recovered.memory_sources WHERE user_id=$1 AND memory_id=$2 AND source_type='MESSAGE' AND source_id=$3 AND source_version=$4)`,
+      [owner,r.memoryId,s.id,s.version]);
+    await db.query(`UPDATE recovered.context_summaries cs SET valid=false,content='' WHERE cs.user_id=$1 AND cs.project_id IS NOT DISTINCT FROM $2::uuid
+      AND EXISTS (SELECT 1 FROM recovered.memory_sources s WHERE s.user_id=$1 AND s.memory_id=$3 AND s.source_type='MESSAGE'
+        AND ((cs.source_manifest->'messageIds') ? s.source_id OR EXISTS(SELECT 1 FROM recovered.messages m WHERE m.user_id=cs.user_id
+          AND m.conversation_id=cs.conversation_id AND m.project_id IS NOT DISTINCT FROM cs.project_id
+          AND m.reply_to_id::text=s.source_id AND (cs.source_manifest->'messageIds') ? m.id::text)))`,[owner,r.projectId,r.memoryId]);
+  }
+  const digest=createHash("sha256").update(JSON.stringify(records),"utf8").digest("hex");
+  if(createHash("sha256").update(JSON.stringify(await source.list(owner)),"utf8").digest("hex")!==digest)
+    throw Error("MEMORY_REVOCATION_SOURCE_CHANGED");
+  return {count:records.length,sha256:digest};
 }

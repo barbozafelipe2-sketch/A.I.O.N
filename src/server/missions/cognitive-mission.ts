@@ -161,6 +161,14 @@ export async function advanceCognitiveMission(pool:AuthPool,ownerSub:string,task
       await db.query("UPDATE tasks SET status=$3,reason_code=$4,result_ref=COALESCE($5,result_ref),last_served_at=clock_timestamp(),version=version+1,fence=fence+1,updated_at=clock_timestamp() WHERE user_id=$1 AND id=$2",[h.user_id,h.id,status,reason,evidence]);
       await event(db,h.user_id,h.id,h.status,status,reason,evidence);return true;
     };
+    // Check pinned approvals before any later child is enqueued; a digest
+    // of a revoked grant cannot bypass the original receipt check.
+    for(const grant of settings.nativeSkills??[]){
+      if(!await validMissionSkillGrant(db,h.user_id,grant))return finish("BLOCKED","MISSION_NATIVE_SKILL_REVOKED");
+    }
+    for(const prior of steps.filter(s=>s.kind==="DETERMINISTIC"&&s.status==="DONE")){
+      try{await stepText(db,h,prior);}catch{return finish("BLOCKED","MISSION_NATIVE_SKILL_RECEIPT_INVALID");}
+    }
     if(steps.some(s=>s.kind==="TOOL"&&s.status==="WAITING"))return false; // shared dispatcher owns prepared effects
     const running=steps.filter(s=>s.status==="RUNNING");
     if(running.length>1)throw Error("MISSION_CONCURRENT_STEPS");
@@ -223,6 +231,11 @@ export async function advanceCognitiveMission(pool:AuthPool,ownerSub:string,task
           const prior=new Set(priorWork.map(stepSignature));
           if(work.every(x=>prior.has(stepSignature(x))))return finish("PARTIAL","MISSION_NO_PLAN_PROGRESS",child.result_ref);
         }
+        // Reuse the exact prior graph. Model-generated pages cannot redefine
+        // existing keys or reference a missing key. Do not discard a good
+        // checkpoint because the planner repeated an already-known key.
+        const known=new Set(existing.map(x=>x.key));
+        if(work.some(x=>known.has(x.key)))return finish("PARTIAL","MISSION_PLAN_DUPLICATE_KEY",child.result_ref);
         const allWork=[...priorWork,...work];
         const workKeys=allWork.filter(x=>x.key.startsWith("work_")).map(x=>x.key);
         if(planned.hasMore){

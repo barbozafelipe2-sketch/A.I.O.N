@@ -195,7 +195,14 @@ export async function readSharedContext(
   userId: string,
   input: { projectId: string; limit?: number },
 ): Promise<SharedContext> {
-  const links = await listContextLinks(pool, userId, { projectId: input.projectId });
+  const db=await pool.connect();
+  try{
+  await db.query("BEGIN");
+  await requireActiveProject(db,userId,input.projectId,true);
+  const {rows:locked}=await db.query<LinkRow>(`SELECT id,project_id,entity_type,entity_id,relation,created_at
+    FROM project_context_links WHERE user_id=$1 AND project_id=$2 AND relation=$3 ORDER BY id FOR SHARE`,
+    [userId,input.projectId,SHARED_CONTEXT_RELATION]);
+  const links=locked.map(mapLink);
   const limit = Math.min(20, Math.max(1, Math.floor(input.limit ?? 8)));
   const result: SharedContext = {
     projectId: input.projectId, links,
@@ -203,12 +210,12 @@ export async function readSharedContext(
   };
   for (const link of links) {
     if (link.entityType === "PROJECT") {
-      const recall = await readProjectRecall(pool, userId, { projectId: link.entityId, limit });
+      const recall = await readProjectRecall(db, userId, { projectId: link.entityId, limit });
       for (const memory of recall) {
         result.memories.push({ ...memory, viaProjectId: link.entityId });
       }
     } else if (link.entityType === "MEMORY") {
-      const { rows: [memory] } = await pool.query<{
+      const { rows: [memory] } = await db.query<{
         id: string; type: string; content: string; category: string;
       }>(
         `SELECT mem.id, mem.type, mem.content, mem.category FROM memories mem
@@ -234,7 +241,7 @@ export async function readSharedContext(
         [userId, link.entityId, input.projectId, link.id]);
       if (memory) result.linkedMemories.push(memory);
     } else {
-      const { rows } = await pool.query<{
+      const { rows } = await db.query<{
         id: string; seq: number; role: string; content_text: string;
       }>(
         `SELECT m.id, m.seq, m.role, m.content_text
@@ -264,5 +271,6 @@ export async function readSharedContext(
       }
     }
   }
-  return result;
+  await db.query("COMMIT");return result;
+  }catch(e){await db.query("ROLLBACK").catch(()=>undefined);throw e;}finally{db.release();}
 }

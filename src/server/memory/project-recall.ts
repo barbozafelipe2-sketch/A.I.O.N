@@ -15,7 +15,7 @@ const intactOwnerMessage=`msg.project_id=p.id AND msg.role='USER' AND msg.status
 /** Narrow Phase 03 reader. A linkage to the same owner's confirmed project
  * message is required. Personal, sensitive and unconfirmed items are never
  * returned; this module does not inject text into a model. */
-export async function readProjectRecall(pool:AuthPool,ownerId:string,raw:unknown){
+export async function readProjectRecall(pool:Pick<AuthPool,"query">,ownerId:string,raw:unknown){
   const owner=z.string().uuid().parse(ownerId),{projectId,limit}=input.parse(raw);
   const {rows}=await pool.query<{id:string;type:string;content:string;version:number;source_id:string;source_version:string}>(`
     SELECT m.id,m.type,m.content,m.version,source.source_id,source.source_version
