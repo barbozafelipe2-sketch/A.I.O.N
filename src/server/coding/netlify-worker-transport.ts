@@ -84,7 +84,7 @@ export class NetlifyWorkerTransport implements RunnerTransport {
         "x-aion-worker-timestamp": timestamp,
         "x-aion-worker-signature": signature,
       },
-      body, signal,
+      body, signal, redirect: "error", cache: "no-store",
     });
     const raw = Buffer.from(await response.arrayBuffer());
     const responseTimestamp = response.headers.get("x-aion-worker-timestamp");

@@ -17,6 +17,7 @@ import {renderImage} from "../media/image.js";
 import {persistImageArtifact} from "../artifacts/image-artifact.js";
 import {composeCodeRunner,netlifyRunnerUnavailable,verifiedRunnerCost,type RunnerTransport} from "../coding/netlify-runner.js";
 import {prepareCodeReview,verifyExistingCodeReview} from "../coding/runner.js";
+import {createNetlifyWorkerTransport} from "../coding/netlify-worker-transport.js";
 import {missionStepInput,missionToolReceipt,needsApproval,effectKind,toolParams,missionApprovalCeiling,missionImageQuote,type PreparedTool,type MissionToolReceipt} from "./mission-tool-contract.js";
 
 const scope=JSON.stringify({objectiveExecutor:"COGNITIVE_MISSION_V1",effect:"NONE"});
@@ -394,8 +395,8 @@ export async function executeMissionTool(rt:Runtime,user:string,wake:MissionTool
         // uncomposed runner (homologation flag off, scope unconfigured or
         // no homologated transport bound) refuses before the one-shot
         // approval is consumed, with the historical unavailable code.
-        const adapter=composeCodeRunner(rt,env,deps.runnerTransport);
-        const transport=deps.runnerTransport;
+        const transport=deps.runnerTransport??(env.AION_RUNNER_HOMOLOGATED==="1"?createNetlifyWorkerTransport(env)??undefined:undefined);
+        const adapter=composeCodeRunner(rt,env,transport);
         if(!adapter||!transport?.readRunCost)throw Error(netlifyRunnerUnavailable);
         if(!await authorize())throw Error("MISSION_TOOL_DENIED");
         // The capability job is rebuilt from the prepared, owner-approved
@@ -505,16 +506,21 @@ export async function recoverMissionTool(rt:Runtime,user:string,task:string,
       if(value!==undefined)proofKind="PRIVATE_ARTIFACT_DIGEST";
     }
     if(p.spec.kind==="runner"&&row.provider_ref&&/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,199}$/.test(row.provider_ref)){
-      const transport=deps.runnerTransport;
       const env=deps.env??process.env;
+      const transport=deps.runnerTransport??(env.AION_RUNNER_HOMOLOGATED==="1"?createNetlifyWorkerTransport(env)??undefined:undefined);
       if(missionToolsEnabled(env)&&transport?.readRunResult){
         const adapter=composeCodeRunner(rt,env,transport);
         if(adapter){
           const {repo,branch,baseSha}=p.spec.request;
           const signal=AbortSignal.timeout(15000);
-          const found=finishedRunnerJob.safeParse(await transport.readRunResult({
+          const result=await transport.readRunResult({
             operation:p.operationId,jobId:row.provider_ref,repo,branch,baseSha,signal,
-          }));
+          }).catch((error:unknown)=>{
+            if(error instanceof Error&&["RUNNER_JOB_RUNNING","RUNNER_JOB_NOT_DONE","RUNNER_COST_PENDING","RUNNER_RESULT_INCOMPLETE"].includes(error.message))
+              return null; // Leave the existing operation in reconciliation.
+            throw error;
+          });
+          const found=finishedRunnerJob.safeParse(result);
           if(found.success){
             const f=found.data;
             if(f.operation!==p.operationId||f.jobId!==row.provider_ref||f.repo!==repo||f.branch!==branch||f.baseSha!==baseSha)
