@@ -75,6 +75,7 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
   const [messages,setMessages]=useState<Message[]>([]);
   const [segments,setSegments]=useState<Record<string,{generationId:string;text:string;after:number;hasMore:boolean;version:number}>>({});
   const reading=useRef(new Set<string>());
+  const autoReadKeys=useRef(new Set<string>());
   const [cursor,setCursor]=useState<string|null>(null);
   const [enabled,setEnabled]=useState(false),[storedEnabled,setStoredEnabled]=useState(false);
   const [admission,setAdmission]=useState<{state?:string;diagnostic?:string;canActivate?:boolean}>({});
@@ -106,6 +107,7 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
   const lockPrivateChat=useCallback(()=>{
     snapshotEpoch.current++;
     latestHistory.current++;
+    autoReadKeys.current.clear();
     replay.current=null;
     setCursor(null);
     setMessages([]);
@@ -317,24 +319,65 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
     }catch(e){if(mounted.current)setError("Revisão não confirmada: "+(e instanceof Error?e.message:"indisponível")+". Atualize ou repita o mesmo pedido.");}
     finally{flight.current=false;if(mounted.current)setBusy(false);}
   }
-  async function expand(m:Message){
+  const expand=useCallback(async(m:Message,automatic=false)=>{
     if(reading.current.has(m.id))return;
     reading.current.add(m.id);
     const epoch=snapshotEpoch.current;
     try{
       if(m.generationId){
         const previous=segments[m.id],after=previous?.generationId===m.generationId?previous.after:0;
-        const page=await api<{kind:string;generationId:string;segments:{segmentNo:number;text:string}[];after:number;hasMore:boolean}>(scoped("/api/v1/chat/messages/"+m.id+"/segments?generationId="+encodeURIComponent(m.generationId)+"&after="+after+"&limit=16"));
+        const limit=automatic?4:16;
+        const page=await api<{kind:string;generationId:string;segments:{segmentNo:number;text:string}[];after:number;hasMore:boolean}>(scoped("/api/v1/chat/messages/"+m.id+"/segments?generationId="+encodeURIComponent(m.generationId)+"&after="+after+"&limit="+limit));
         if(!mounted.current||snapshotEpoch.current!==epoch)return;
         if(page.kind!=="PAGE"||page.generationId!==m.generationId)throw Error("GENERATION_CHANGED");
-        setSegments(old=>({...old,[m.id]:{generationId:page.generationId,text:(previous?.generationId===page.generationId?previous.text:"")+page.segments.map(s=>s.text).join(""),after:page.after,hasMore:page.hasMore,version:m.version}}));return;
+        setSegments(old=>{
+          const current=old[m.id];
+          if(current?.generationId===page.generationId&&(current.after>after||current.version>m.version))return old;
+          return {...old,[m.id]:{generationId:page.generationId,text:(previous?.generationId===page.generationId?previous.text:"")+page.segments.map(s=>s.text).join(""),after:page.after,hasMore:page.hasMore,version:m.version}};
+        });return;
       }
       const data=await api<{text:string|null;generationId:string|null;downloadPath?:string}>(scoped("/api/v1/chat/messages/"+m.id+"/content"));
       if(!mounted.current||snapshotEpoch.current!==epoch)return;
       if(data.text===null){if(projectId&&data.downloadPath===scoped("/api/v1/chat/messages/"+m.id+"/content")+"&download=1"){window.location.assign(data.downloadPath);return;}if(!projectId&&data.downloadPath&&/^\/api\/v1\/artifacts\/[0-9a-f-]{36}\/content$/i.test(data.downloadPath)){window.location.assign(data.downloadPath);return;}setError("O conteúdo segmentado ainda requer leitura dedicada.");return;}
       setMessages(current=>current.map(x=>x.id===m.id?{...x,contentText:data.text,contentDeferred:false}:x));
-    }catch{setError("Não foi possível carregar o conteúdo privado.");}finally{reading.current.delete(m.id);}
-  }
+    }catch(error){
+      if(!mounted.current||snapshotEpoch.current!==epoch)return;
+      if(error instanceof Error&&error.message==="UNAUTHENTICATED")lockPrivateChat();
+      else if(!automatic)setError("Não foi possível carregar o conteúdo privado.");
+    }finally{reading.current.delete(m.id);}
+  },[scoped,segments,lockPrivateChat]);
+  useEffect(()=>{
+    function readLatestReplies(){
+      if(historyStatus!=="ready"||reauthRequired||document.visibilityState!=="visible"||
+        navigator.onLine===false||!viewport.current?.getClientRects().length)return;
+      // Read only a bounded first page of recent assistant text. Private
+      // attachments, old pages and very long answers are still on demand.
+      const recent=messages.filter(m=>m.role==="ASSISTANT"&&!m.superseded&&m.generationId&&
+        m.contentDeferred&&["STREAMING","COMPLETE","PARTIAL"].includes(m.status)).slice(-4);
+      for(const message of recent){
+        const existing=segments[message.id];
+        if(reading.current.has(message.id)||(existing?.generationId===message.generationId&&
+          (existing.version===message.version||existing.hasMore||existing.after>=4)))continue;
+        const key=message.id+":"+message.generationId+":"+message.version;
+        if(autoReadKeys.current.has(key))continue;
+        if(autoReadKeys.current.size>=64){
+          const first=autoReadKeys.current.values().next().value;
+          if(first!==undefined)autoReadKeys.current.delete(first);
+        }
+        autoReadKeys.current.add(key);
+        void expand(message,true);
+      }
+    }
+    readLatestReplies();
+    document.addEventListener("visibilitychange",readLatestReplies);
+    window.addEventListener("focus",readLatestReplies);
+    window.addEventListener("online",readLatestReplies);
+    return()=>{
+      document.removeEventListener("visibilitychange",readLatestReplies);
+      window.removeEventListener("focus",readLatestReplies);
+      window.removeEventListener("online",readLatestReplies);
+    };
+  },[expand,historyStatus,messages,reauthRequired,segments]);
   const log=useRef<HTMLOListElement>(null);
   const uploads=useRef<HTMLDivElement>(null);
   const last=messages.at(-1)?.id;
@@ -362,7 +405,7 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
         <div className={"max-w-[85%] whitespace-pre-wrap break-words rounded-2xl px-3 py-2 "+(m.role==="USER"?"border border-sky-700/50 bg-sky-600/25":"border border-slate-700 bg-slate-800/80")}>
         <strong className="sr-only">{m.role==="USER"?"Você":"A.I.O.N."}</strong>
         {segments[m.id]&&segments[m.id]?.generationId===m.generationId?segments[m.id]?.text:m.contentText??m.preview??""}
-        {m.contentDeferred&&(!segments[m.id]||segments[m.id]?.generationId!==m.generationId||segments[m.id]?.hasMore||segments[m.id]?.version!==m.version||m.status==="STREAMING")&&<button className="block text-sky-300" type="button" onClick={()=>void expand(m)}>{segments[m.id]?"Carregar novos segmentos":"Abrir conteúdo"}</button>}
+        {m.contentDeferred&&(!segments[m.id]||segments[m.id]?.generationId!==m.generationId||segments[m.id]?.hasMore||segments[m.id]?.version!==m.version||m.status==="STREAMING")&&<button className="block text-sky-300" type="button" onClick={()=>void expand(m)}>{segments[m.id]?"Carregar mais da resposta":"Abrir conteúdo"}</button>}
         {m.superseded?<small className="block text-slate-400">Versão anterior preservada</small>:m.revisionOfId?<small className="block text-sky-300">Versão revisada</small>:null}
         {enabled&&!busy&&!m.superseded&&m.role==="USER"&&["COMPLETED","PARTIAL","BLOCKED","FAILED","CANCELLED"].includes(m.taskStatus??"")&&<button type="button" className="block text-sky-300" onClick={()=>void beginEdit(m)}>Editar (criar nova versão)</button>}
         {enabled&&!busy&&!m.superseded&&m.role==="ASSISTANT"&&["COMPLETE","PARTIAL"].includes(m.status)&&<button type="button" className="block text-sky-300" onClick={()=>void revise(m,"regenerate")}>Regenerar (nova execução)</button>}
