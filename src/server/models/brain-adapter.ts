@@ -47,6 +47,7 @@ export type BrainStepInput = Readonly<{
   operationId: string
   inputMessages: readonly Readonly<{ role: 'SYSTEM' | 'USER' | 'ASSISTANT' | 'TOOL'; text: string }>[]
   tools: readonly Readonly<{ toolId: string; schemaVersion: string; schema: JsonValue }>[]
+  responseMode?: 'CHAT_TEXT'
   effort?: string
   outputBudgetPerCall: number
   timeoutMs: number
@@ -57,6 +58,7 @@ export type BrainStepOutput = z.infer<typeof BrainStepResult>
 export interface BrainAdapter {
   getCapabilities(modelSlotVersion: string): Promise<Readonly<{ supportsCancellation: boolean; supportedEfforts: readonly string[] }>>
   estimateMaxCost(input: BrainStepInput): Promise<Readonly<{ currency: 'USD'; maximumMicros: number }> | undefined>
+  validateRequest?(input: BrainStepInput): string | undefined
   generateStep(input: BrainStepInput): Promise<BrainStepOutput>
   cancel(operationId: string): Promise<'CANCELLED' | 'UNCONFIRMED' | 'UNSUPPORTED'>
   normalizeUsage(raw: unknown): z.infer<typeof BrainUsage> | undefined
