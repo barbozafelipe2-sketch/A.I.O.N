@@ -2,6 +2,7 @@ import {randomUUID} from "node:crypto";
 import {z} from "zod";
 import type {AuthPool,AuthClient} from "../auth/identity.js";
 import {validateObjectivePlan,selectObjectiveSteps,buildReplan,type ObjectivePlan} from "./objective-plan.js";
+import {objectiveText} from "./objective-text.js";
 import {findInternalObjective,isChatAuditPlan,type InternalObjectiveExecutor} from "./chat-audit-contract.js";
 
 // F04 general objective missions. Unlike history.ts (a two-objective fixture
@@ -21,7 +22,10 @@ const createRequest=z.object({
   clientRequestId:z.string().uuid(),
   projectId:z.string().uuid().optional(),
   title:z.string().trim().min(1).max(200),
-  objective:z.string().trim().min(1).max(2000),
+  // Same shared sanity ceiling as the cognitive intake (objective-text.ts):
+  // the objective is stored in plan_versions, never injected into prompts,
+  // so no segmentation is needed here — only the named, non-truncating cap.
+  objective:objectiveText,
   acceptance:z.array(z.string().trim().min(1).max(500)).min(1).max(32),
   plan:z.unknown(),
   priority:z.number().int().min(1).max(5).optional(),

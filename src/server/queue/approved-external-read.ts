@@ -10,6 +10,7 @@ type Consent=z.infer<typeof storedExternalConsent>;
 type Lease={userId:string;taskId:string;worker:string;taskFence:number;projectId:string|null};
 type Receipt={text:string;hash:string;consent:Consent;credentialHash:string};
 type Options={ownerSub:string;origin:string;secret:string;keys?:string;env:Record<string,string|undefined>};
+export type ExternalReadOptions=Options;
 const route="CORE_APPROVED_EXTERNAL_READ_V1";
 const hash=(s:string)=>createHash("sha256").update(s,"utf8").digest("hex");
 export function externalChatReadsEnabled(env:Record<string,string|undefined>=process.env){
@@ -99,4 +100,38 @@ export function makeExternalChatRuntime(pool:AuthPool,o:Options){
   }
   return {execute,authorize};
 }
+/**
+ * Opens the confirmed private external reference behind a chat task for the
+ * export flow (Fases 02-03). This is the SAME access policy as the live read
+ * path, re-applied at export time — nothing is opened on stored trust alone:
+ * - no stored consent for the task -> null (the answer carries no reference);
+ * - the receipt must still be the CONFIRMED idempotency record bound to the
+ *   exact stored consent (payload hash) with an intact result hash;
+ * - the credential that produced the receipt must still be the live one
+ *   (same check as authorize(): consent unexpired, session alive and
+ *   unrevoked, credential present and unrevoked, feature flags on).
+ * Any doubt throws EXPORT_REFERENCE_UNAVAILABLE: the export fails closed
+ * instead of shipping private external content on a stale authorization,
+ * and instead of silently dropping the reference.
+ */
+export async function openExternalReferenceForExport(db:Pick<AuthPool,"query">,userId:string,taskId:string,o:Options){
+  const consent=await readExternalConsent(db,userId,taskId);
+  if(!consent)return null;
+  const paramsHash=hash(JSON.stringify(consent));
+  const {rows:[row]}=await db.query<{payload_hash:string;status:string;response_ref:string|null}>(
+    "SELECT payload_hash,status,response_ref FROM api_idempotency WHERE user_id=$1 AND route_key=$2 AND request_id=$3",
+    [userId,route,taskId]);
+  if(!row||row.payload_hash!==paramsHash||row.status!=="CONFIRMED"||!row.response_ref)
+    throw Error("EXPORT_REFERENCE_UNAVAILABLE");
+  let saved:{text:string;hash:string;credentialHash:string};
+  try{
+    saved=z.object({text:z.string().max(6000),hash:z.string().length(64),credentialHash:z.string().length(64)}).strict()
+      .parse(JSON.parse(row.response_ref));
+  }catch{throw Error("EXPORT_REFERENCE_UNAVAILABLE");}
+  if(hash(saved.text)!==saved.hash)throw Error("EXPORT_REFERENCE_UNAVAILABLE");
+  const current=await credential(db,userId,consent,o,true);
+  if(!current||current!==saved.credentialHash)throw Error("EXPORT_REFERENCE_UNAVAILABLE");
+  return {action:consent.input.action,text:saved.text,hash:saved.hash};
+}
+
 export type ExternalChatRuntime=ReturnType<typeof makeExternalChatRuntime>;

@@ -44,7 +44,9 @@ export default async function routineSweep(){
   if(process.env.AION_F07_CHAT_EXPORT_ENABLED==="1")lanes.push({
     id:"CHAT_EXPORT",run:async()=>{
       const {consumeChatExport}=await import("../../src/server/artifacts/chat-export.js");
-      await consumeChatExport(authPool,ownerSub);
+      await consumeChatExport(authPool,ownerSub,config.sessionSecret?{
+        ownerSub,origin:config.appOrigin,secret:config.sessionSecret,
+        keys:config.oauthEncryptionKeys,env:process.env}:undefined);
     }
   });
   if(process.env.AION_F07_PRODUCTION_QUEUE_ENABLED==="1")lanes.push({

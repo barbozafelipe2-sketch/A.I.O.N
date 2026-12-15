@@ -6,6 +6,7 @@ import { GOOGLE_ISSUER } from "../auth/oidc.js";
 import { readChatSegments } from "../chat/segments.js";
 import { CHAT_EXPORT_TEXT_LIMIT } from "./text-generation.js";
 import { produce, produceChatJsonExport } from "./delivery.js";
+import { openExternalReferenceForExport, type ExternalReadOptions } from "../queue/approved-external-read.js";
 
 export const exportKind=z.enum(["docx","pdf","json","xlsx","csv","pptx","zip"]);
 type Format=z.infer<typeof exportKind>;
@@ -107,7 +108,7 @@ type Claim={id:string;user_id:string;aggregate_id:string;delivery_count:number;
 
 // One export per native sweep. Only a reference is queued, never the answer.
 // Reacquire the current message and verify the sequence on every retry.
-export async function consumeChatExport(pool:AuthPool,ownerSub:string){
+export async function consumeChatExport(pool:AuthPool,ownerSub:string,externalReadOptions?:ExternalReadOptions){
   if(!exportEnabled()||!ownerSub.trim())return;
   const {rows:[claim]}=await pool.query<Claim>(`WITH candidate AS (
     SELECT o.id FROM outbox o JOIN users u ON u.id=o.user_id AND u.status='ACTIVE'
@@ -139,6 +140,17 @@ export async function consumeChatExport(pool:AuthPool,ownerSub:string){
       (SELECT 1 FROM system_controls c WHERE c.user_id=m.user_id AND c.dispatch_enabled)`,
       [user,m.id,projectId,m.version,m.generation_id]);
     if(!current.rows.length)throw Error("STALE");
+    // Private external references (Fases 02-03): when the hosted layer
+    // composes the verifier, the confirmed reference behind this answer is
+    // opened under the SAME access policy as the original read and appended
+    // as a delimited section. If it can no longer be re-verified, opening
+    // throws and the export fails closed — the private content is never
+    // shipped on a stale authorization and never silently dropped.
+    if(externalReadOptions){
+      const reference=await openExternalReferenceForExport(pool,user,m.task_id,externalReadOptions);
+      if(reference)text+="\n\n---\nReferências externas privadas (reverificadas na exportação)\nAção: "+
+        reference.action+"\nSHA-256: "+reference.hash+"\n\n"+reference.text;
+    }
     const identity={id,taskRef:m.task_id,name:"AION-"+m.id+"."+kind};
     if(kind==="json")await produceChatJsonExport(pool,user,identity,{messageId:m.id,text},projectId);
     else await produce(pool,user,{...identity,kind,source:"generate",value:exportValue(kind,m.id,text)},projectId);
