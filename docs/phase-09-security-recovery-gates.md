@@ -70,6 +70,45 @@ Compatibilidade: o caminho de cápsula única (`capture`/`restore`,
 âncora `/manifest`) permanece intacto — backups antigos de cápsula
 única continuam restauráveis pelo caminho original.
 
+### Separação manifesto × cópia restaurável (Fase 09–10)
+
+O que já estava separado antes desta rodada: o serviço de backup em
+nível de metadados (`backup-service.ts`) já guarda seus manifestos como
+documentos próprios na Blobs store dedicada `aion-backup-manifests-v1`
+(`backup-manifest-store.ts`, com catálogo `listSnapshots`) — esse
+manifesto é de estado/digest, não é a cópia restaurável. Na cápsula DR
+(byte-level), porém, o manifesto vivia apenas selado DENTRO do arquivo
+da cópia (`/manifest`, raiz `/chain`), sem registro localizável: não
+havia como inventariar um backup de cápsula nem lê-lo sem conhecer a
+âncora retornada na captura, e o `inspect` baixava e verificava TODOS
+os chunks.
+
+O que esta rodada separa, em `private-backup-capsule.ts`:
+
+- `capture`/`captureChain` gravam por ÚLTIMO um registro de manifesto
+  próprio e selado em `<prefixo>/index`: identidade do backup (escopo),
+  tipo (SINGLE/CHAIN), âncora, `manifestHash`, totais e — por tipo — a
+  lista de entradas (cápsula única) ou a tabela de segmentos (cadeia).
+  NENHUM byte de chunk entra no registro;
+- `inspectManifest(scope)` lê SOMENTE esse registro (uma única busca no
+  arquivo), revalida a estrutura (o hash do manifesto é recalculado das
+  entradas; a tabela de segmentos precisa somar os totais) e devolve o
+  índice — inventariar/verificar o manifesto não baixa cápsula nenhuma;
+- `restore`/`restoreChain`/`inspect` conferem o registro contra o
+  manifesto/raiz selado ANTES de reservar o alvo: registro divergente
+  (tipo, âncora, hash, totais ou tabela de segmentos) falha fechado com
+  `BACKUP_MANIFEST_RECORD_MISMATCH`; registro corrompido também falha
+  fechado na abertura/validação;
+- compatibilidade: backup sem registro (capturado antes da separação)
+  segue restaurável pelo manifesto selado, como antes — e o
+  `inspectManifest` o reporta como `BACKUP_MANIFEST_RECORD_MISSING`,
+  sem inventar índice.
+
+Cobertura nova: `tests/contracts/private-backup-capsule-manifest-record.test.ts`
+(leitura do registro sem tocar nas cápsulas — única e cadeia —,
+divergência e corrupção falhando antes da reserva, legado sem registro
+restaurável, captura interrompida sem registro).
+
 ## 5. Orçamento — verificação de reserva órfã
 
 Verificação dirigida sobre os caminhos de reserva atuais, sem gap
