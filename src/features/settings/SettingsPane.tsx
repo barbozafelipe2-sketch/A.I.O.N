@@ -1,4 +1,5 @@
 import { Workspace } from "../chat/Workspace.js";
+import { DailyBriefingPreference } from "../chat/DailyBriefingPreference.js";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import {NativeSkillControl} from "./NativeSkillControl.js";
 import {
@@ -86,14 +87,14 @@ export function SettingsPane({ csrfToken, onSettings }: { csrfToken: string; onS
     setNotice("Não consegui salvar. Tente de novo.");
   }
 
-  const toggle = (key: keyof NotificationPreferences) => (
+  const toggle = (key: "push" | "email") => (
     <label className="flex items-center gap-2">
       <input
         type="checkbox"
         checked={prefs[key] === true}
         onChange={(e) => setPrefs((old) => ({ ...old, [key]: e.target.checked }))}
       />
-      {key === "push" ? "Permitir avisos push neste perfil" : key === "email" ? "Notificações por e-mail" : "Briefing diário no chat"}
+      {key === "push" ? "Permitir avisos push neste perfil" : "Notificações por e-mail"}
     </label>
   );
 
@@ -124,7 +125,6 @@ export function SettingsPane({ csrfToken, onSettings }: { csrfToken: string; onS
           </label>
           <fieldset className="space-y-2">
             <legend className="font-medium">Notificações</legend>
-            {toggle("briefing")}
             {toggle("email")}
             {toggle("push")}
             <p className="text-sm text-slate-300">Para receber avisos também é preciso autorizar este aparelho no painel de Notificações. Desmarcar e salvar suspende novos envios em todos os aparelhos, sem afetar os avisos internos.</p>
@@ -134,6 +134,13 @@ export function SettingsPane({ csrfToken, onSettings }: { csrfToken: string; onS
             {status === "saving" ? "Salvando…" : "Salvar configurações"}
           </button>
         </form>
+      )}
+      {settings && status !== "loading" && status !== "unavailable" && (
+        <section aria-labelledby="daily-briefing-heading" className="mt-4 space-y-2 border-t border-slate-600 pt-4">
+          <h3 id="daily-briefing-heading" className="font-medium">Briefing diário no chat</h3>
+          <p className="text-sm text-slate-300">Esta preferência é separada. Salve outras alterações antes de configurá-la.</p>
+          <DailyBriefingPreference csrfToken={csrfToken}/>
+        </section>
       )}
       <Workspace csrfToken={csrfToken} showProviderStatus/>
       <NativeSkillControl csrfToken={csrfToken}/>
