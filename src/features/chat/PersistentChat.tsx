@@ -7,6 +7,23 @@ import {buildGreeting,markGreetingShown,shouldShowGreeting} from "./greeting.js"
 import {createSpeechPlayer,isSpeechSynthesisSupported} from "../voice/speech-synthesis.js";
 import {appendTranscript,createSpeechSession,isSpeechRecognitionSupported,type SpeechSession} from "../voice/speech-recognition.js";
 type Message={id:string;seq:number;version:number;role:string;status:string;preview:string|null;contentText:string|null;contentDeferred:boolean;generationId?:string|null;taskStatus?:string|null;taskReason?:string|null;revisionOfId?:string|null;superseded?:boolean;replyToId?:string|null};
+// Mirror the server projection for previously loaded messages: a revision
+// changes its predecessor even though only the new row may emit an event.
+function mergeHistory(current:Message[],incoming:Message[],acceptEqualVersion:boolean):Message[]{
+  const byId=new Map(current.map(message=>[message.id,message]));
+  for(const message of incoming){
+    const prior=byId.get(message.id);
+    if(!prior||message.version>prior.version||(acceptEqualVersion&&message.version===prior.version))byId.set(message.id,message);
+  }
+  const revised=new Set<string>(),revisedPrompts=new Set<string>();
+  for(const message of byId.values())if(message.revisionOfId){
+    revised.add(message.revisionOfId);
+    if(message.role==="USER")revisedPrompts.add(message.revisionOfId);
+  }
+  return [...byId.values()].map(message=>
+    !message.superseded&&(revised.has(message.id)||(!!message.replyToId&&revisedPrompts.has(message.replyToId)))
+      ?{...message,superseded:true}:message).sort((a,b)=>a.seq-b.seq);
+}
 type History={conversationId:string|null;eventAfter?:number;messages:Message[];nextCursor:string|null;admissionEnabled:boolean;admissionState?:string;admissionDiagnostic?:string;canActivateDispatch?:boolean;storedTextEnabled?:boolean};
 const runtimeIssueText:ReadonlyMap<string,string>=new Map([
   ["ENVIRONMENT","Este ambiente não está configurado para enviar mensagens."],
@@ -79,14 +96,7 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
       const data=await api<History>(scoped("/api/v1/chat/messages"+(older?"?cursor="+encodeURIComponent(older):"")));
       if(!mounted.current||snapshotEpoch.current!==epoch||(sequence!==null&&sequence!==latestHistory.current))return;
       if(resync)snapshotEpoch.current++;
-      setMessages(current=>{
-        const byId=new Map((resync?[]:current).map(m=>[m.id,m]));
-        for(const m of data.messages){
-          const prior=byId.get(m.id);
-          if(!prior||m.version>prior.version||(sequence!==null&&m.version===prior.version))byId.set(m.id,m);
-        }
-        return [...byId.values()].sort((a,b)=>a.seq-b.seq);
-      });
+      setMessages(current=>mergeHistory(resync?[]:current,data.messages,sequence!==null));
       if(older||resync||messages.length===0)setCursor(data.nextCursor);
       if(sequence!==null){
         lastSnapshotAt.current=Date.now();
@@ -114,14 +124,7 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
         const page=await api<{after:number;hasMore:boolean;messages:Message[]}>(scoped("/api/v1/chat/events?"+params));
         if(!mounted.current||latestHistory.current!==generation||replay.current!==anchor||flight.current)return;
         if(!Number.isSafeInteger(page.after)||page.after<anchor.after||!Array.isArray(page.messages))return;
-        setMessages(current=>{
-          const byId=new Map(current.map(m=>[m.id,m]));
-          for(const message of page.messages){
-            const prior=byId.get(message.id);
-            if(!prior||message.version>=prior.version)byId.set(message.id,message);
-          }
-          return [...byId.values()].sort((a,b)=>a.seq-b.seq);
-        });
+        setMessages(current=>mergeHistory(current,page.messages,true));
         replay.current={id:anchor.id,after:page.after};
         if(!page.hasMore||page.after===anchor.after)break;
       }catch(error){

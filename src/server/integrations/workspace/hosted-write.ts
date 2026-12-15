@@ -149,7 +149,9 @@ export async function executeWorkspaceWrite(pool:AuthPool,scope:WriteScope,appro
         }};
         if(input.action==="gmail.send"){
           const data=await sendGmailMessage(transport,input.message);
-          result={state:"CONFIRMED",fileId:id.parse(data.id),providerRef:data.threadId,responseHash:data.responseHash};
+          const found=await readExactGmailSent(data.id,data.threadId,input,access);
+          if(!found)throw new IntegrationReadError("INVALID_RESPONSE");
+          result=found;
         }else{
           checked(await transport.request(request));
           const found=await readBoundCalendarEvent(operationId,input,access);
@@ -361,6 +363,47 @@ export async function reconcileCalendarCreate(pool:AuthPool,scope:WriteScope,ope
 
 const gmailSentMessage=z.object({id,threadId:id,labelIds:z.array(z.string()).max(64).optional(),
   payload:z.object({headers:z.array(z.object({name:z.string(),value:z.string()}).passthrough()).max(200).optional()}).passthrough().optional()}).passthrough();
+// This verifier receives the exact ID returned by the successful send response.
+// It reads the sender's Sent copy, not proof of delivery to the recipient.
+const exactGmailSent=z.object({id,threadId:id,labelIds:z.array(z.string()).max(64),
+  payload:z.object({mimeType:z.literal("text/plain"),
+    headers:z.array(z.object({name:z.string(),value:z.string().max(16384)})).max(200),
+    parts:z.array(z.unknown()).max(0).optional(),
+    body:z.object({data:z.string().min(1).max(160000).regex(/^[A-Za-z0-9_-]+={0,2}$/),attachmentId:z.never().optional()})})});
+async function readExactGmailSent(messageId:string,threadId:string,input:z.infer<typeof gmailReconcileInput>,access:()=>Promise<string>){
+  const request=buildGetMessageRequest(id.parse(messageId));
+  const transport=makeGoogleReadTransport("gmail",access);
+  const raw=checked(await transport.request({...request,query:{format:"full",fields:"id,threadId,labelIds,payload(mimeType,headers,parts(mimeType),body(data,attachmentId))"}}));
+  const parsed=exactGmailSent.safeParse(raw);
+  if(!parsed.success)return null;
+  const message=parsed.data;
+  if(message.id!==messageId||message.threadId!==threadId||!message.labelIds.includes("SENT"))return null;
+  const headers=new Map<string,string>();
+  for(const h of message.payload.headers){
+    const name=h.name.toLowerCase();
+    if(!["to","cc","bcc","subject"].includes(name))continue;
+    if(headers.has(name))return null;
+    headers.set(name,h.value);
+  }
+  if(headers.has("bcc"))return null;
+  const addressKey=(value:string)=>{
+    const trimmed=value.trim(),at=trimmed.lastIndexOf("@");
+    return trimmed.slice(0,at+1)+trimmed.slice(at+1).toLowerCase();
+  };
+  const key=(values:string[])=>JSON.stringify(values.map(addressKey).sort());
+  const split=(name:string)=>headers.has(name)?headers.get(name)!.split(","):[];
+  const approved=input.message;
+  if(key(split("to"))!==key(Array.isArray(approved.to)?approved.to:[approved.to])||
+    key(split("cc"))!==key(approved.cc??[])||
+    (headers.get("subject")!==approved.subject&&headers.get("subject")!==encodeSubject(approved.subject)))return null;
+  const normalize=(value:string)=>value.replace(/\r\n|\r|\n/g,"\r\n");
+  let body:string;
+  try{body=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(Buffer.from(message.payload.body.data,"base64url"));}
+  catch{return null;}
+  if(normalize(body)!==normalize(approved.text))return null;
+  // Store a bounded receipt only; never copy mail headers/body into durable output.
+  return receipt(messageId,threadId,{messageId,threadId,kind:"GMAIL_EXACT_SENT_READBACK",payloadHash:fingerprint(input)});
+}
 export type GmailSentCandidate={id:string;threadId:string;labels:string[];to:string[];cc:string[];subject:string|null};
 export function projectGmailSentCandidate(raw:unknown):GmailSentCandidate|null{
   const parsed=gmailSentMessage.safeParse(raw);

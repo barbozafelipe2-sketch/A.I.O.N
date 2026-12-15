@@ -20,8 +20,8 @@ import { createBackupService, type BackupOutcome } from "./backup-service.js";
  *    (default 24h), the pass is a no-op (`NOT_DUE`).
  * 2. Otherwise the backup service captures the three stores and stores
  *    the manifest only when it has zero problems.
- * 3. Retention is then evaluated over the catalog. The plan is always
- *    computed and returned; physical purge runs only with
+ * 3. Only after a clean snapshot is stored, evaluate retention over the
+ *    catalog. Physical purge additionally requires
  *    `purgeEnabled` (bound by callers to
  *    `AION_BACKUP_RETENTION_PURGE_ENABLED=1`, default OFF).
  */
@@ -61,6 +61,8 @@ export async function runBackupAutomation(
   }
   const snapshotId = snapshotIdFor(opts.nowMs);
   const backup = await deps.service.runBackup(snapshotId, opts.nowMs);
+  // Keep all prior manifests when the new capture failed or could not be stored.
+  if (!backup.stored || backup.problems.length > 0) return { ran: true, snapshotId, backup };
   const retention = await applyRetention(deps.catalog, opts.policy ?? DEFAULT_RETENTION_POLICY, {
     purgeEnabled: opts.purgeEnabled === true,
     nowMs: opts.nowMs,

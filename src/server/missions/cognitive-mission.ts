@@ -237,8 +237,26 @@ export async function advanceCognitiveMission(pool:AuthPool,ownerSub:string,task
     // A segmented objective (AION-001) is shown to steps as a bounded
     // reference; the segment count comes from the active plan's objseg
     // steps, which every replan carries forward verbatim.
-    const segmentCount=validated.plan.steps.filter(s=>/^objseg_[0-9]+$/.test(s.key)).length;
-    const promptObjective=objectivePromptText(h.objective,segmentCount);
+    const objectiveSegments=validated.plan.steps.filter(s=>/^objseg_[0-9]+$/.test(s.key));
+    const promptObjective=objectivePromptText(h.objective,objectiveSegments.length);
+    // The reference in the prompt is only useful when the objective digests
+    // are actually mounted, including on later planning pages and evaluation.
+    // A prior context reduction already represents its source digests;
+    // reattaching them would make the reduction repeat without progress.
+    const represented=new Set<string>(),pendingKeys=[...node.dependsOn];
+    const graphByKey=new Map(validated.plan.steps.map(s=>[s.key,s] as const));
+    while(pendingKeys.length){
+      const dep=pendingKeys.pop()!;
+      if(represented.has(dep))continue;
+      represented.add(dep);
+      if(/^ctxseg_[0-9]+$/.test(dep)){
+        const digest=graphByKey.get(dep);
+        if(digest)pendingKeys.push(...digest.dependsOn);
+      }
+    }
+    const inheritedObjective=!stepInput.contextFragments&&(node.kind==="COGNITIVE"||node.kind==="VERIFY")
+      ?objectiveSegments.map(segment=>segment.key).filter(segment=>!represented.has(segment)):[];
+    const mountedDependencies=[...node.dependsOn,...inheritedObjective];
     const makePromptPrefix=(key:string,instruction:string)=>missionPromptPrefix(h.id,key,promptObjective,settings.criteria,instruction);
     const promptPrefix=makePromptPrefix(node.key,stepInput.instruction);
     const dependencies:{key:string;text:string}[]=[];
@@ -270,7 +288,7 @@ export async function advanceCognitiveMission(pool:AuthPool,ownerSub:string,task
           if(dependencyBytes>STEP_CONTEXT_BUDGET_BYTES-utf8Bytes(promptPrefix))throw Error("MISSION_FRAGMENT_BUDGET");
           dependencies.push(entry);
         }
-      }else for(const dep of node.dependsOn){
+      }else for(const dep of mountedDependencies){
         if(dep==="plan"||/^plan_page_[0-9]+$/.test(dep))continue;
         const entry={key:dep,text:await stepText(db,h,byKey.get(dep)!)};
         dependencyBytes+=Buffer.byteLength(JSON.stringify(entry),"utf8")+1;

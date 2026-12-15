@@ -12,6 +12,7 @@ import { makeChatHistory } from "./history.js";
 import { readConversationEvents } from "./events.js";
 import { readChatSegments } from "./segments.js";
 import { uploadService } from "../storage/upload-http.js";
+import {logEvent} from "../observability/log.js";
 import {publishHostedQueue} from "../queue/hosted-queue.js";
 import {paidExecutionEnabled,ownerChatPilotEnabled,platformExecutorConfigIssue} from "../queue/platform-executor.js";
 
@@ -53,6 +54,15 @@ export async function chatHttp(req: Request, waitUntil?: (work:Promise<unknown>)
       return {state:control?.dispatch_enabled?"READY" as const:"DISPATCH_PAUSED" as const};
     }catch{return {state:"CHAT_RUNTIME_PENDING" as const,issue:"ACCOUNT_CONTROL_READ" as const};}
   };
+  async function readAndReportAdmission(){
+    const decision=await readAdmission();
+    // A successful history GET can still disable the composer. Log only the
+    // enumerated reason and correlation id, never cookie, environment values,
+    // owner/project identifiers or message content.
+    if(decision.state!=="READY")logEvent({requestId,event:"chat.admission.blocked",route:"/api/v1/chat/messages",
+      outcome:decision.state,errorCode:decision.issue??decision.state,method:req.method});
+    return decision;
+  }
   if (req.method === "POST") {
     const revision=path.match(/^\/api\/v1\/chat\/messages\/([^/]+)\/(revisions|regenerate)$/);
     if(path!=="/api/v1/chat/messages"&&(!revision||!uuid.test(revision[1]!)))return fail(405,"METHOD_NOT_ALLOWED","GET required",false,requestId);
@@ -60,7 +70,7 @@ export async function chatHttp(req: Request, waitUntil?: (work:Promise<unknown>)
       return fail(403,"CSRF_INVALID","invalid CSRF token",false,requestId);
     }
     // Refuse rather than accepting a message the configured worker cannot send.
-    const {state:admission}=await readAdmission();
+    const {state:admission}=await readAndReportAdmission();
     if(admission!=="READY")return fail(503,admission,"chat execution is not enabled",true,requestId);
     const externalReadSession=!pilot&&externalChatReadsEnabled()&&!projectId&&!revision&&req.headers.get('origin')===rt.config.appOrigin&&hasRecentReauth(session,Date.now())&&session.reauthenticatedAt!==null?{id:session.id,expiresAt:session.reauthenticatedAt+REAUTH_WINDOW_MS}:undefined;
     const deps={pool,externalReadSession,allowProjectChat:projectChatEnabled(),...(revision||projectId?{expectedProjectId:projectId}:{}),allowStoredText:!pilot&&process.env.AION_STORED_TEXT_ENABLED==="1"&&Boolean(uploadService(rt)),authenticate:async()=>({userId,csrfValid:true})};
@@ -78,7 +88,7 @@ export async function chatHttp(req: Request, waitUntil?: (work:Promise<unknown>)
     const response = await makeChatHistory({db:pool,cursorKey,projectId,authenticate:async()=>({userId})})(req);
     const data = await response.json() as {code?:string};
     if (response.status!==200) return fail(response.status,data.code??"HISTORY_UNAVAILABLE","history unavailable",response.status>=500,requestId);
-    const {state:admissionState,issue:admissionDiagnostic}=await readAdmission();
+    const {state:admissionState,issue:admissionDiagnostic}=await readAndReportAdmission();
     return ok({...data,admissionEnabled:admissionState==="READY",admissionState,...(admissionDiagnostic?{admissionDiagnostic}:{}),canActivateDispatch:!projectId&&admissionState==="DISPATCH_PAUSED"&&hasRecentReauth(session,Date.now()),storedTextEnabled:!pilot&&!projectId&&process.env.AION_STORED_TEXT_ENABLED==="1"&&Boolean(uploadService(rt))},requestId);
   }
   if (path === "/api/v1/chat/events") {
