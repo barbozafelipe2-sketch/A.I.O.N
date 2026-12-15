@@ -90,7 +90,7 @@ async function finish(pool:AuthPool,userId:string,operationId:string,state:"CONF
   const db=await pool.connect();
   try{
     await db.query("BEGIN");
-    const {rows}=await db.query("UPDATE api_idempotency SET status=$4,response_ref=$5 WHERE user_id=$1 AND route_key=$2 AND request_id=$3 AND status='PENDING' RETURNING request_id",
+    const {rows}=await db.query("UPDATE api_idempotency SET status=$4,response_ref=CASE WHEN $4='UNCERTAIN' THEN response_ref ELSE $5 END WHERE user_id=$1 AND route_key=$2 AND request_id=$3 AND status='PENDING' RETURNING request_id",
       [userId,route,operationId,state,receipt?JSON.stringify(receipt):null]);
     if(!rows.length)throw Error("WRITE_RECEIPT_CONFLICT");
     await db.query("INSERT INTO audit_events(user_id,actor_type,event_type,resource_type,resource_id,safe_metadata,occurred_at) VALUES($1,'SYSTEM',$2,'INTEGRATION',$3,$4::jsonb,clock_timestamp())",
@@ -149,7 +149,13 @@ export async function executeWorkspaceWrite(pool:AuthPool,scope:WriteScope,appro
         }};
         if(input.action==="gmail.send"){
           const data=await sendGmailMessage(transport,input.message);
-          const found=await readExactGmailSent(data.id,data.threadId,input,access);
+          const accepted=gmailAcceptedProof.parse({kind:"GMAIL_ACCEPTED_ID_V1",messageId:data.id,threadId:data.threadId});
+          const bound=await pool.query(`UPDATE api_idempotency SET response_ref=$5
+            WHERE user_id=$1 AND route_key=$2 AND request_id=$3 AND payload_hash=$4
+              AND status='PENDING' AND response_ref IS NULL RETURNING request_id`,
+            [scope.userId,route,operationId,fingerprint(input),JSON.stringify(accepted)]);
+          if(bound.rows.length!==1)throw new IntegrationReadError("INVALID_RESPONSE");
+          const found=await readExactGmailSent(accepted.messageId,accepted.threadId,input,access);
           if(!found)throw new IntegrationReadError("INVALID_RESPONSE");
           result=found;
         }else{
@@ -419,6 +425,21 @@ const gmailSentMessage=z.object({id,threadId:id,labelIds:z.array(z.string()).max
   payload:z.object({headers:z.array(z.object({name:z.string(),value:z.string()}).passthrough()).max(200).optional()}).passthrough().optional()}).passthrough();
 // This verifier receives the exact ID returned by the successful send response.
 // It reads the sender's Sent copy, not proof of delivery to the recipient.
+const gmailAcceptedProof=z.object({kind:z.literal("GMAIL_ACCEPTED_ID_V1"),messageId:id,threadId:id}).strict();
+export async function reconcileBoundGmailSend(pool:AuthPool,scope:WriteScope,operationId:string,raw:unknown,access:()=>Promise<string>){
+  if(!z.string().uuid().safeParse(operationId).success)throw new IntegrationReadError("DENIED");
+  const input=gmailReconcileInput.parse(raw),payloadHash=fingerprint(input);
+  const {readBound,currentStatus}=boundWrite(pool,scope,operationId,payloadHash);
+  const record=await readBound();
+  if((record.status!=="PENDING"&&record.status!=="UNCERTAIN")||!record.response_ref)return currentStatus();
+  const accepted=gmailAcceptedProof.safeParse(JSON.parse(record.response_ref));
+  if(!accepted.success)return currentStatus();
+  const found=await readExactGmailSent(accepted.data.messageId,accepted.data.threadId,input,access);
+  if(!found)return currentStatus();
+  return await settleReconciledWrite(pool,scope,operationId,payloadHash,found,"GMAIL_EXACT_SENT_READBACK")
+    ?{state:"CONFIRMED",receipt:found}:currentStatus();
+}
+
 const exactGmailSent=z.object({id,threadId:id,labelIds:z.array(z.string()).max(64),
   payload:z.object({mimeType:z.literal("text/plain"),
     headers:z.array(z.object({name:z.string(),value:z.string().max(16384)})).max(200),

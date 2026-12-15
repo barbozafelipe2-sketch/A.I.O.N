@@ -10,7 +10,7 @@ import {PostgresControls} from "../budget/postgres-controls.js";
 import {DurableDispatch} from "../budget/durable-dispatch.js";
 import {netlifyIndependentJournal} from "../journal/blob-journal.js";
 import {produce,readPrivate,submission} from "../artifacts/delivery.js";
-import {executeWorkspaceWrite,prepareWorkspaceWrite,missionWriteEnabled,reconcileDriveCreate,reconcileBoundCalendarCreate} from "../integrations/workspace/hosted-write.js";
+import {executeWorkspaceWrite,prepareWorkspaceWrite,missionWriteEnabled,reconcileDriveCreate,reconcileBoundCalendarCreate,reconcileBoundGmailSend} from "../integrations/workspace/hosted-write.js";
 import {grant,oauthServices,settings} from "../integrations/workspace/oauth.js";
 import {composeImageSlot} from "../media/gateway-image.js";
 import {renderImage} from "../media/image.js";
@@ -331,17 +331,17 @@ async function verifyWorkspaceReceipt(pool:AuthPool,user:string,p:PreparedTool){
   return {operationId:p.operationId,...checked.data};
 }
 
-/** Reconcile only previously attempted creates with exact provider identities.
+/** Reconcile only previously attempted writes with exact provider identities.
  * Drive binds operation and content; Calendar binds deterministic event and payload.
  * Legacy events without the binding stay uncertain. No second write is issued.
  */
 async function recoverBoundWorkspaceReceipt(rt:Runtime,pool:AuthPool,user:string,p:PreparedTool,env:Record<string,string|undefined>){
   if(p.spec.kind!=="workspace_write"||!p.approval||!missionToolsEnabled(env)||!missionWriteEnabled(p.spec.input,env))return null;
   const {input}=p.spec;
-  if(input.action!=="drive.createText"&&input.action!=="calendar.create")return null;
+  if(input.action!=="drive.createText"&&input.action!=="calendar.create"&&input.action!=="gmail.send")return null;
   const {sessionSecret,appOrigin,ownerGoogleSub,oauthEncryptionKeys}=rt.config;
   if(!sessionSecret||!ownerGoogleSub)return null;
-  const cfg=settings(input.action==="drive.createText"?"drive":"calendar",appOrigin,oauthEncryptionKeys);
+  const cfg=settings(input.action==="drive.createText"?"drive":input.action==="calendar.create"?"calendar":"gmail",appOrigin,oauthEncryptionKeys);
   if(!cfg)return null;
   const sessionId=p.approval.sessionId;
   const oauth=grant(pool,user,ownerGoogleSub,sessionId,sessionSecret,cfg);
@@ -349,7 +349,8 @@ async function recoverBoundWorkspaceReceipt(rt:Runtime,pool:AuthPool,user:string
     const scope={userId:user,sessionId,secret:sessionSecret};
     const outcome=input.action==="drive.createText"?
       await reconcileDriveCreate(pool,scope,p.operationId,input,()=>oauth.access()):
-      await reconcileBoundCalendarCreate(pool,scope,p.operationId,input,()=>oauth.access("write"));
+      input.action==="calendar.create"?await reconcileBoundCalendarCreate(pool,scope,p.operationId,input,()=>oauth.access("write")):
+      await reconcileBoundGmailSend(pool,scope,p.operationId,input,()=>oauth.access("write"));
     return outcome.state==="CONFIRMED"?verifyWorkspaceReceipt(pool,user,p):null;
   }catch{
     // Unavailable consent/provider or missing local evidence cannot clear uncertainty.
@@ -368,12 +369,21 @@ async function verifyArtifactReceipt(pool:AuthPool,user:string,task:string,p:Pre
     value=await readMissionArtifactDrafts(pool,{user_id:user,id:task,project_id:scope.project_id},sources,p.spec.format);
   }
   const input=submission.parse({id:p.operationId,taskRef:task,name:p.spec.name,kind:p.spec.format,source:"generate",value});
+  const submissionSha256=hash(JSON.stringify(input));
   const {rows:[bound]}=await pool.query<{project_id:string|null}>("SELECT a.project_id FROM artifacts a JOIN tasks t ON t.user_id=a.user_id AND t.id=a.task_id AND t.project_id IS NOT DISTINCT FROM a.project_id WHERE a.user_id=$1 AND a.id=$2 AND a.task_id=$3 AND a.kind=$4 AND a.status='READY'",
-    [user,p.operationId,task,"F07:"+p.spec.format+":"+hash(JSON.stringify(input))]);
+    [user,p.operationId,task,"F07:"+p.spec.format+":"+submissionSha256]);
   if(!bound)return null;
   const found=await readPrivate(pool,user,p.operationId,bound.project_id);
-  return found?.entry.id===p.operationId&&found.entry.taskRef===task&&found.entry.kind===p.spec.format&&
-    found.entry.name===p.spec.name&&createHash("sha256").update(found.bytes).digest("hex")===found.entry.sha256?found.entry:null;
+  if(!found||found.entry.id!==p.operationId||found.entry.taskRef!==task||found.entry.kind!==p.spec.format||
+    found.entry.name!==p.spec.name||createHash("sha256").update(found.bytes).digest("hex")!==found.entry.sha256)return null;
+  // Reconstruct this from the same checked sources in live and recovery
+  // paths. Checkpoint/result hashes now bind ordered inputs to the artifact
+  // without publishing private child IDs or duplicating source text.
+  if(!sources)return found.entry;
+  const assembly={schemaVersion:1,format:p.spec.format,submissionSha256,artifactSha256:found.entry.sha256,
+    parts:sources.map((source,index)=>({part:index+1,sha256:source.sha256,bytes:source.bytes}))};
+  return {...found.entry,assembly};
+
 }
 async function verifyImageReceipt(pool:AuthPool,user:string,task:string,p:PreparedTool){
   if(p.spec.kind!=="image")return null;

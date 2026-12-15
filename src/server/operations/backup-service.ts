@@ -110,7 +110,7 @@ export function createBackupService(ports: BackupPorts, store: ManifestStore) {
     /**
      * Re-capture the live stores and plan a restore of `snapshotId`.
      * A store counts as verified only when the fresh capture digest
-     * equals the digest recorded in the manifest for the same ref.
+     * matches the entire store inventory: ref, digest and measured size.
      */
     async verifyAndPlan(
       snapshotId: string,
@@ -122,9 +122,11 @@ export function createBackupService(ports: BackupPorts, store: ManifestStore) {
       const fresh = await captureAll(nowMs);
       const verifiedStores: BackupStore[] = [];
       for (const storeName of ["POSTGRES", "BLOBS", "JOURNAL"] as const) {
-        const recorded = manifest.entries.find((e) => e.store === storeName);
+        const recordedEntries = manifest.entries.filter((e) => e.store === storeName);
+        const recorded = recordedEntries[0];
         const current = fresh.find((e) => e.store === storeName);
-        if (recorded && current && recorded.ref === current.ref && recorded.hash === current.hash) {
+        if (recordedEntries.length === 1 && recorded && current &&
+          recorded.ref === current.ref && recorded.hash === current.hash && recorded.bytes === current.bytes) {
           verifiedStores.push(storeName);
         }
       }
