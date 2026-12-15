@@ -7,7 +7,8 @@ import { summarizeMissionMetrics } from "./mission-metrics.js";
  * projection with no hosted reader: the operations endpoints had no
  * durable-pool source. This reader selects, for one owner, the missions
  * that reached a terminal state inside the window and ALL of their
- * attempts (the projection requires complete attempt sets per mission).
+ * attempts, including the scoped child chats that execute cognitive steps
+ * (the projection requires complete attempt sets per mission).
  *
  * Honest gaps, by construction:
  * - Token usage has no persisted per-attempt source in the schema, so
@@ -50,9 +51,20 @@ export async function readMissionMetrics(
   }
   const missionIds = missions.map((m) => m.id);
   const { rows: attempts } = await pool.query<AttemptRow>(
-    `SELECT a.id, o.task_id, a.status FROM operation_attempts a
+    `SELECT a.id, m.id AS task_id, a.status FROM operation_attempts a
        JOIN operations o ON o.id = a.operation_id AND o.user_id = a.user_id
-      WHERE a.user_id = $1 AND o.task_id = ANY($2::uuid[])
+       JOIN tasks t ON t.id = o.task_id AND t.user_id = o.user_id
+       JOIN tasks m ON m.user_id = t.user_id AND m.kind = 'MISSION'
+         AND m.id = CASE WHEN t.kind = 'MISSION' THEN t.id ELSE t.root_task_id END
+      WHERE a.user_id = $1 AND m.id = ANY($2::uuid[])
+        AND (t.kind = 'MISSION' OR (
+          t.kind = 'CHAT'
+          AND t.parent_task_id = m.id
+          AND t.project_id IS NOT DISTINCT FROM m.project_id
+          AND t.conversation_id IS NOT DISTINCT FROM m.conversation_id
+          AND t.authorized_scope->>'kind' = 'COGNITIVE_MISSION_STEP_V1'
+          AND t.authorized_scope->>'missionId' = m.id::text
+        ))
       ORDER BY a.id`,
     [user, missionIds],
   );
