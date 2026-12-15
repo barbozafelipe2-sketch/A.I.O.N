@@ -37,7 +37,11 @@ const projections:Record<typeof collections[number],string>={
   artifacts:`SELECT a.id,jsonb_build_object('id',a.id,'projectId',a.project_id,'taskId',a.task_id,'kind',a.kind,
     'name',a.display_name,'status',a.status,'currentVersionId',a.current_version_id,'version',a.version) AS data FROM artifacts a WHERE a.user_id=$1`,
   artifact_versions:`SELECT v.id,jsonb_build_object('id',v.id,'artifactId',v.artifact_id,'version',v.version_no,'sha256',v.sha256,
-    'bytes',v.byte_size::text,'mime',v.mime_type,'status',v.status) AS data FROM artifact_versions v WHERE v.user_id=$1`,
+    'bytes',v.byte_size::text,'mime',v.mime_type,'status',v.status,
+    'downloadable',v.status IN ('READY','SUPERSEDED') AND a.status='READY' AND
+      (v.storage_key LIKE 'manifest:%' OR (a.kind LIKE 'F07:%' AND v.storage_key LIKE 'v1/%')),
+    'isCurrent',a.current_version_id=v.id) AS data FROM artifact_versions v
+    JOIN artifacts a ON a.id=v.artifact_id AND a.user_id=v.user_id WHERE v.user_id=$1`,
   memory_sources:`SELECT s.id,jsonb_build_object('id',s.id,'memoryId',s.memory_id,'sourceType',s.source_type,'sourceId',s.source_id,'sourceVersion',s.source_version) AS data
     FROM memory_sources s JOIN memories m ON m.user_id=s.user_id AND m.id=s.memory_id WHERE s.user_id=$1 AND m.status NOT IN ('DELETED','REVOKED')`,
   summaries:`SELECT s.id,jsonb_build_object('id',s.id,'conversationId',s.conversation_id,'projectId',s.project_id,'start',s.source_seq_start,

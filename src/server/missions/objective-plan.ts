@@ -130,6 +130,7 @@ export function buildReplan(previousRaw:unknown,completedRaw:unknown,replacement
     carried.push(original);
   }
   const carriedKeys=new Set(carried.map(s=>s.key));
+  if(new Set(replacement.data.steps.map(s=>s.key)).size!==replacement.data.steps.length)return invalid("DUPLICATE_STEP");
   for(const s of replacement.data.steps){
     if(carriedKeys.has(s.key)){
       const original=prevByKey.get(s.key)!;

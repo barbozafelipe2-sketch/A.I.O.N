@@ -6,7 +6,10 @@ import type {ObjectiveStep} from "./objective-plan.js";
 const key=z.string().regex(/^work_[a-z0-9_]{1,40}$/);
 const ordinary=z.object({key,instruction:z.string().trim().min(1).max(2000),dependsOn:z.array(key)}).strict();
 const chosen=z.object({key,toolId:z.string(),schemaVersion:z.string(),dependsOn:z.array(key),draftParts:z.literal(true).optional()}).strict();
-export const plannerOutput=z.object({steps:z.array(z.union([ordinary,chosen])).min(1),hasMore:z.boolean().default(false)}).strict();
+const workPage=z.object({steps:z.array(z.union([ordinary,chosen])).min(1),hasMore:z.boolean().default(false)}).strict();
+// Read-only catalog navigation is a separate result, never interpreted as
+// a work/effect request. The server mounts the requested page from its DAG.
+export const plannerOutput=z.union([workPage,z.object({inspectPage:z.number().int().positive().safe()}).strict()]);
 export type PlanningStep=ObjectiveStep&{instruction:string;tool?:MissionTool};
 
 function slots(tools:readonly MissionTool[]){
@@ -24,7 +27,7 @@ export function planningCatalog(tools:readonly MissionTool[]){
     ...(spec.kind==="artifact"?{format:spec.format}:spec.kind==="workspace_write"?{action:spec.input.action}:spec.kind==="image"?{capability:spec.original?"edit private image":"generate private image"}:{})}));
 }
 
-export function resolvePlanningPage(steps:z.infer<typeof plannerOutput>["steps"],tools:readonly MissionTool[],page:string,dynamic:boolean){
+export function resolvePlanningPage(steps:z.infer<typeof workPage>["steps"],tools:readonly MissionTool[],page:string,dynamic:boolean){
   const registered=slots(tools),out:PlanningStep[]=[];
   for(const step of steps){
     const deps=[page,...step.dependsOn];
@@ -60,4 +63,40 @@ export function resolvePlanningPage(steps:z.infer<typeof plannerOutput>["steps"]
     }else return null;
   }
   return out;
+}
+
+// Stable order follows declaration order of the persisted graph. A catalog
+// is complete across pages; exact keys and dependencies are never replaced
+// by a rolling window or inferred from model prose.
+export const PLAN_CATALOG_PAGE_SIZE=24;
+export function planCatalogPage(work:readonly PlanningStep[],page:number){
+  const pages=Math.max(1,Math.ceil(work.length/PLAN_CATALOG_PAGE_SIZE));
+  if(!Number.isSafeInteger(page)||page<1||page>pages)return null;
+  const start=(page-1)*PLAN_CATALOG_PAGE_SIZE;
+  const items=work.slice(start,start+PLAN_CATALOG_PAGE_SIZE).map(x=>({
+    key:x.key,kind:x.kind,instruction:x.instruction.slice(0,100),
+    dependencyCount:x.dependsOn.length,
+  }));
+  return {page,pages,total:work.length,items};
+}
+/** Hierarchical synthesis: bound dependency fan-in and checkpoint every
+ * subplan's result, while retaining the original work/effect nodes.
+ * No new external operation is introduced. */
+export function planSubplanSynthesis(keys:readonly string[],fanIn=16){
+  if(!Number.isSafeInteger(fanIn)||fanIn<2||fanIn>32||new Set(keys).size!==keys.length)
+    throw Error("MISSION_SUBPLAN_INVALID");
+  const steps:PlanningStep[]=[];let frontier=[...keys],level=0;
+  while(frontier.length>fanIn){
+    const next:string[]=[];
+    for(let i=0;i<frontier.length;i+=fanIn){
+      const group=frontier.slice(i,i+fanIn);
+      if(group.length===1){next.push(group[0]!);continue;}
+      const key="subplan_merge_"+level+"_"+Math.floor(i/fanIn);
+      steps.push({key,kind:"COGNITIVE",dependsOn:group,
+        instruction:"Consolidate this subplan's dependency outputs in order. Preserve requirements, concrete findings, source and artifact IDs, exact confirmed receipt references, and unresolved gaps. Distinguish facts from proposals; do not repeat effects. Return a self-contained evidence digest for the next synthesis level."});
+      next.push(key);
+    }
+    frontier=next;level++;
+  }
+  return {steps,roots:frontier};
 }

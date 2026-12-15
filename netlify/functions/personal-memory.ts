@@ -80,11 +80,19 @@ export function createPersonalMemoryHttp({enabled=()=>process.env.AION_PERSONAL_
             try{
               const file=await exportPrivateAttachment(pool,uploadService(rt),userId,input.data);
               if(!file)return denied(404,"NOT_FOUND");
-              return new Response(Uint8Array.from(file.bytes),{headers:{"content-type":"application/octet-stream",
-                "content-disposition":'attachment; filename="aion-'+input.data.artifactId+'.bin"',
+              const partial=file.offset!==0||file.length!==file.totalBytes;
+              return new Response(Uint8Array.from(file.bytes),{status:partial?206:200,headers:{
+                "content-type":"application/octet-stream",
+                "content-disposition":'attachment; filename="aion-'+input.data.artifactId+'-v'+file.versionNo+'.bin"',
                 "cache-control":"private, no-store","x-content-type-options":"nosniff",
+                "content-length":String(file.length),"accept-ranges":"bytes",
+                ...(partial?{"content-range":"bytes "+file.offset+"-"+(file.offset+file.length-1)+"/"+file.totalBytes}:{}),
+                "x-artifact-version-id":file.versionId,"x-artifact-sha256":file.artifactSha256,
+                "x-next-offset":file.nextOffset===null?"":String(file.nextOffset),
                 "content-digest":"sha-256=:"+Buffer.from(file.sha256,"hex").toString("base64")+":"}});
-            }catch(e){if(e instanceof Error&&e.message==="PRIVATE_ATTACHMENT_LIMIT")return denied(413,e.message);throw e;}
+            }catch(e){if(e instanceof Error&&e.message==="PRIVATE_ATTACHMENT_RANGE")return denied(416,e.message);
+              if(e instanceof Error&&e.message==="PRIVATE_ATTACHMENT_UNAVAILABLE")return denied(409,e.message);
+              throw e;}
           }
           if(url.searchParams.get("collection")==="snapshot"){
             const format=url.searchParams.get("format")??"json";

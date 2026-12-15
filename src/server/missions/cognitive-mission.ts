@@ -1,5 +1,5 @@
 import {missionDraftHash,assembleMissionArtifactDrafts,verifiedMissionChildText as childText} from "./artifact-draft-source.js";
-import {plannerOutput,planningCatalog,resolvePlanningPage} from "./planner-tools.js";
+import {plannerOutput,planningCatalog,resolvePlanningPage,planCatalogPage,planSubplanSynthesis} from "./planner-tools.js";
 import {missionTools,missionStepInput,artifactDraft,artifactChapterDraft,needsApproval,type MissionTool,type PreparedTool,type ContextFragment} from "./mission-tool-contract.js";
 import {STEP_CONTEXT_BUDGET_BYTES,digestPayloadBudget,utf8Bytes,sliceUtf8,planContextSegments,fragmentLabel,digestInstruction,compactKeyList} from "./context-segments.js";
 import {OBJECTIVE_FRAGMENT_KEY,objectiveText,objectivePromptText,isSegmentedObjective,planObjectiveSegments,missionPromptPrefix} from "./objective-text.js";
@@ -19,7 +19,7 @@ const uuid=z.string().uuid();
 export const freeMissionRequest=z.object({clientRequestId:uuid,projectId:uuid.optional(),title:z.string().trim().min(1).max(200),objective:objectiveText,
   criteria:z.array(z.string().trim().min(1).max(500)).min(1).max(16),approve:z.literal(true),
   maxRevisions:z.number().int().nonnegative().safe().optional(),deadlineAt:z.string().datetime().optional(),priority:z.number().int().min(1).max(5).default(3),tools:missionTools.optional(),nativeSkills:missionNativeSkills.optional()}).strict();
-const missionSettings=z.object({criteria:z.array(z.string()).min(1).max(16),maxRevisions:z.number().int().nonnegative().safe().optional(),metCriteria:z.array(z.number().int().nonnegative()).optional(),dynamicTools:z.literal(true).optional(),revision:z.number().int().nonnegative(),tools:missionTools.optional(),nativeSkills:missionNativeSkills.optional()}).strict();
+const missionSettings=z.object({criteria:z.array(z.string()).min(1).max(16),maxRevisions:z.number().int().nonnegative().safe().optional(),metCriteria:z.array(z.number().int().nonnegative()).optional(),inspectedPlanPages:z.array(z.number().int().positive()).optional(),dynamicTools:z.literal(true).optional(),revision:z.number().int().nonnegative(),tools:missionTools.optional(),nativeSkills:missionNativeSkills.optional()}).strict();
 const verification=z.object({pass:z.boolean(),criteria:z.array(z.object({index:z.number().int().nonnegative(),met:z.boolean(),evidence:z.string().trim().min(1).max(500)}).strict()).min(1).max(16),
   gaps:z.array(z.string().trim().min(1).max(500)).max(16)}).strict();
 const inputSchema=missionStepInput;
@@ -187,12 +187,12 @@ export async function advanceCognitiveMission(pool:AuthPool,ownerSub:string,task
       s.status="DONE";s.output_ref=child.result_ref;s.checkpoint_ref=checkpoint;
       const carried=new Map(steps.filter(x=>x.status==="DONE").map(x=>[key(version,x),x]));
       const existing:GraphStep[]=validated.plan.steps.map(x=>{const input=inputSchema.parse(JSON.parse(byKey.get(x.key)!.input_ref));return {...x,instruction:input.instruction,...(input.tool?{tool:input.tool}:{}),...(input.contextFragments?{contextFragments:input.contextFragments}:{})};});
-      const replan=async(next:GraphStep[],revision:number,reason:string,metCriteria=settings.metCriteria)=>{
+      const replan=async(next:GraphStep[],revision:number,reason:string,metCriteria=settings.metCriteria,inspectedPlanPages=settings.inspectedPlanPages)=>{
         const graph=next.map(({instruction:_,tool:__,contextFragments:___,...node})=>node);
         if(Buffer.byteLength(JSON.stringify(next),"utf8")>2_000_000||validateObjectivePlan({schemaVersion:1,steps:graph}).kind!=="VALID")return finish("PARTIAL","MISSION_PLAN_GRAPH_REVIEW",child.result_ref);
         // Every carried row has a verified child receipt. No completed work is rerun.
         await savePlan(db,h,version+1,p.id,next,carried,reason);
-        await db.query("UPDATE tasks SET active_plan_version=$3,acceptance=$4::jsonb WHERE user_id=$1 AND id=$2",[h.user_id,h.id,version+1,JSON.stringify({...settings,revision,metCriteria})]);
+        await db.query("UPDATE tasks SET active_plan_version=$3,acceptance=$4::jsonb WHERE user_id=$1 AND id=$2",[h.user_id,h.id,version+1,JSON.stringify({...settings,revision,metCriteria,inspectedPlanPages})]);
         return finish("QUEUED",reason);
       };
       const draftFor=existing.find(x=>x.kind==="TOOL"&&x.dependsOn.length===1&&x.dependsOn[0]===k);
@@ -216,9 +216,33 @@ export async function advanceCognitiveMission(pool:AuthPool,ownerSub:string,task
       if(k==="plan"||/^plan_page_[0-9]+$/.test(k)){
         let planned:z.infer<typeof plannerOutput>;
         try{planned=plannerOutput.parse(jsonOnly(output));}catch{return finish("PARTIAL","MISSION_PLAN_REVIEW",child.result_ref);}
+        const priorWork=existing.filter(x=>x.key.startsWith("work_"));
+        const pageKey="plan_page_"+(version+1);
+        const fits=(instruction:string)=>utf8Bytes(missionPromptPrefix(h.id,pageKey,
+          objectivePromptText(h.objective,existing.filter(s=>/^objseg_[0-9]+$/.test(s.key)).length),
+          settings.criteria,instruction))+2<=STEP_CONTEXT_BUDGET_BYTES;
+        const renderCatalog=(catalogWork:GraphStep[],page:number)=>{
+          const catalog=planCatalogPage(catalogWork,page);
+          if(!catalog)return null;
+          const prefix="Continue the existing DAG. Catalog page "+catalog.page+" of "+catalog.pages+" ("+catalog.total+
+            " work nodes). The full index is available across pages. Return either JSON {inspectPage:<page number>} to read another page, or {steps:[{key,instruction,dependsOn}],hasMore:boolean} to add new work. Never redefine a key or guess a dependency. Use distinct work_ keys; the runtime validates all references against the entire persisted DAG. "+
+            (settings.dynamicTools?plannerToolPrompt(settings.tools??[],new Set(catalogWork.filter(x=>x.kind==="TOOL").map(x=>x.key))):"");
+          const full=prefix+" Catalog entries (descriptions are excerpts): "+JSON.stringify(catalog.items);
+          if(fits(full))return full;
+          const compact=prefix+" Exact keys on this page: "+compactKeyList(catalog.items.map(x=>x.key));
+          return fits(compact)?compact:null;
+        };
+        if("inspectPage" in planned){
+          if(!priorWork.length)return finish("PARTIAL","MISSION_PLAN_CATALOG_EMPTY",child.result_ref);
+          const inspected=settings.inspectedPlanPages??[];
+          if(inspected.includes(planned.inspectPage))return finish("PARTIAL","MISSION_PLAN_CATALOG_NO_PROGRESS",child.result_ref);
+          const instruction=renderCatalog(priorWork,planned.inspectPage);
+          if(!instruction)return finish("PARTIAL","MISSION_PLAN_CATALOG_INVALID",child.result_ref);
+          return replan([...existing,{key:pageKey,kind:"COGNITIVE",priority:5,dependsOn:[k],instruction}],
+            settings.revision,"MISSION_PLAN_CATALOG_PAGE",settings.metCriteria,[...inspected,planned.inspectPage]);
+        }
         const work=resolvePlanningPage(planned.steps,settings.tools??[],k,settings.dynamicTools===true);
         if(!work)return finish("PARTIAL","MISSION_PLANNED_TOOL_DENIED",child.result_ref);
-        const priorWork=existing.filter(x=>x.key.startsWith("work_"));
         const usedHandles=new Set(priorWork.filter(x=>x.kind==="TOOL").map(x=>x.key));
         if(work.some(x=>x.kind==="TOOL"&&usedHandles.has(x.key)))
           return finish("PARTIAL","MISSION_PLANNED_TOOL_REUSED",child.result_ref);
@@ -239,30 +263,12 @@ export async function advanceCognitiveMission(pool:AuthPool,ownerSub:string,task
         const allWork=[...priorWork,...work];
         const workKeys=allWork.filter(x=>x.key.startsWith("work_")).map(x=>x.key);
         if(planned.hasMore){
-          const pageKey="plan_page_"+(version+1);
-          const render=(keys:string)=>"Continue the planning DAG, adding distinct necessary work. "+keys+
-            ". Never redefine an existing key; you may reference it in dependsOn. Return only JSON {steps:[{key,instruction,dependsOn}],hasMore:boolean}, using work_ keys. Do not repeat a prior subgoal or return an empty page. "+
-            (settings.dynamicTools?plannerToolPrompt(settings.tools??[],new Set(allWork.filter(x=>x.kind==="TOOL").map(x=>x.key))):"");
-          const fits=(instruction:string)=>utf8Bytes(missionPromptPrefix(h.id,pageKey,
-            objectivePromptText(h.objective,existing.filter(s=>/^objseg_[0-9]+$/.test(s.key)).length),
-            settings.criteria,instruction))+2<=STEP_CONTEXT_BUDGET_BYTES; // include empty dependency JSON
-          let instruction=render("Existing work keys, comma-separated: "+compactKeyList(workKeys));
-          if(!fits(instruction)){
-            // Lossless prefix elision, not a summary: preserve the full list
-            // and keep the stored DAG and dependency validator unchanged.
-            const prefix="work_";
-            if(!workKeys.every(key=>key.startsWith(prefix)))throw Error("MISSION_PLAN_WORK_KEY");
-            instruction=render("Existing work-key suffixes, comma-separated. Restore the prefix work_ to EVERY entry before putting any key in JSON: "+
-              compactKeyList(workKeys.map(key=>key.slice(prefix.length))));
-            if(!fits(instruction)){
-              // Earlier keys remain in the durable DAG. A bounded frontier is
-              // sufficient for independent work; never imply it is the full index.
-              const recent=workKeys.slice(-32);
-              instruction=render("The earlier DAG remains persisted. This is ONLY a recent frontier, not the complete key index. Add independent work or depend on a listed key. Do not guess an older key. Use new distinct keys beginning work_p"+(version+1)+"_. Recent keys: "+compactKeyList(recent));
-              if(!fits(instruction))return finish("PARTIAL","MISSION_PLAN_CONTEXT_LIMIT",child.result_ref);
-            }
-          }
-          return replan([...existing,...work,{key:pageKey,kind:"COGNITIVE",priority:5,dependsOn:[k],instruction}],settings.revision,"MISSION_PLAN_PAGE_CONFIRMED");
+          // The full durable key index can be read on demand. Start at the
+          // newest page, rather than silently dropping all older keys.
+          const pages=planCatalogPage(allWork,1)!.pages;
+          const instruction=renderCatalog(allWork,pages);
+          if(!instruction)return finish("PARTIAL","MISSION_PLAN_CONTEXT_LIMIT",child.result_ref);
+          return replan([...existing,...work,{key:pageKey,kind:"COGNITIVE",priority:5,dependsOn:[k],instruction}],settings.revision,"MISSION_PLAN_PAGE_CONFIRMED",settings.metCriteria,[pages]);
         }
         const extras:GraphStep[]=[],effectKeys:string[]=allWork.filter(x=>x.kind==="TOOL").map(x=>x.key);
         for(const [i,tool] of (settings.dynamicTools?[]:settings.tools??[]).entries()){
@@ -275,8 +281,9 @@ export async function advanceCognitiveMission(pool:AuthPool,ownerSub:string,task
           }else extras.push({key:k,kind:"TOOL",dependsOn:deps,instruction:"Execute exactly approved "+tool.kind,tool});
           effectKeys.push(k);
         }
-        const graph:GraphStep[]=[...existing,...work,...extras,
-          {key:"synthesize",kind:"COGNITIVE",dependsOn:[...new Set([...workKeys,...effectKeys])],instruction:"Produce the final deliverable using the dependency outputs. Include only confirmed tool receipts, identify generated artifact IDs, separate evidence and unresolved gaps."},
+        const subplans=planSubplanSynthesis([...new Set([...workKeys,...effectKeys])]);
+        const graph:GraphStep[]=[...existing,...work,...extras,...subplans.steps,
+          {key:"synthesize",kind:"COGNITIVE",dependsOn:subplans.roots,instruction:"Produce the final deliverable using the dependency outputs. Include only confirmed tool receipts, identify generated artifact IDs, separate evidence and unresolved gaps."},
           {key:"verify",kind:"VERIFY",dependsOn:["synthesize",...effectKeys],instruction:"Review the deliverable against every criterion. Return only JSON {\"pass\":true,\"criteria\":[{\"index\":0,\"met\":true,\"evidence\":\"quote or precise supporting observation\"}],\"gaps\":[]}. Include each zero-based criterion once. Do not claim external facts are verified."}];
         if(validateObjectivePlan({schemaVersion:1,steps:graph.map(({instruction:_,tool:__,contextFragments:___,...x})=>x)}).kind!=="VALID")return finish("PARTIAL","MISSION_PLAN_GRAPH_REVIEW",child.result_ref);
         return replan(graph,settings.revision,"MISSION_PLAN_ACCEPTED");
