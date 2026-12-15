@@ -70,7 +70,9 @@ export default async function routineSweep(){
   if(process.env.AION_HOSTED_CHAT_RECOVERY_ENABLED==="1")lanes.push({
     id:"CHAT_RECOVERY",run:async()=>{
       const {recoverHostedChat}=await import("../../src/server/queue/hosted-queue.js");
-      if(await recoverHostedChat(rt,process.env,!shared)==="RECOVERY_PARTIAL")throw Error("HOSTED_CHAT_RECOVERY_PARTIAL");
+      const {ownerChatPilotEnabled,paidExecutionEnabled}=await import("../../src/server/queue/platform-executor.js");
+      const accountPilot=ownerChatPilotEnabled()&&!paidExecutionEnabled();
+      if(await recoverHostedChat(rt,process.env,!shared||accountPilot)==="RECOVERY_PARTIAL")throw Error("HOSTED_CHAT_RECOVERY_PARTIAL");
     }
   });
   if(shared)lanes.push({

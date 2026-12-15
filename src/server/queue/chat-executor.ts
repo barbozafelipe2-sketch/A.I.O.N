@@ -63,7 +63,7 @@ export class ChatExecutor{
         "SELECT dispatch_enabled,control_epoch FROM system_controls WHERE user_id=$1 FOR UPDATE",[userId]);
       if(!control?.dispatch_enabled)return null;
       // Single-owner scheduling: do not create a doomed reservation while a previous chat is in flight.
-      const {rows:[busy]}=await db.query<{busy:boolean}>("SELECT EXISTS(SELECT 1 FROM tasks WHERE user_id=$1 AND kind='CHAT' AND id<>$2 AND status IN ('RUNNING','RECONCILING')) AS busy",[userId,wake.taskId]);
+      const {rows:[busy]}=await db.query<{busy:boolean}>("SELECT EXISTS(SELECT 1 FROM tasks WHERE user_id=$1 AND kind='CHAT' AND id<>$2 AND status='RUNNING' AND lease_until>clock_timestamp()) OR NOT EXISTS(SELECT 1 FROM execution_locks l WHERE l.lock_name='brain' AND l.owner IS NULL) AS busy",[userId,wake.taskId]);
       if(busy?.busy)return null;
       const {rows:[scope]}=await db.query<{conversation_id:string;project_id:string|null;root_task_id:string|null}>(
         "SELECT conversation_id,project_id,root_task_id FROM tasks WHERE user_id=$1 AND id=$2 AND kind='CHAT' AND (project_id IS NULL OR $3::boolean) AND (root_task_id IS NULL OR $4::boolean)",[userId,wake.taskId,this.cfg.projectChat===true,this.cfg.cognitiveMissions===true]);
@@ -275,7 +275,7 @@ export class ChatExecutor{
       });
       const input:BrainStepInput={operationId:c.operationId,modelSlotVersion:this.cfg.slotVersion,
         inputMessages:messages,tools,outputBudgetPerCall:context.outputBudget,timeoutMs:this.cfg.timeoutMs,
-        ...(!c.rootTaskId&&!projectId&&!tools.length&&!readInternalNode(JSON.stringify(context.inputRef))?{responseMode:"CHAT_TEXT" as const}:{})};
+        ...(!c.rootTaskId&&!projectId&&!tools.length&&[undefined,"ANSWER"].includes(readInternalNode(JSON.stringify(context.inputRef))?.kind)?{responseMode:"CHAT_TEXT" as const}:{})};
       const invalid=brain.validateRequest?.(input);
       if(invalid){await this.block(c,invalid);return "BLOCKED" as const;}
       const quote=await brain.estimateMaxCost(input);
@@ -434,6 +434,15 @@ export class ChatExecutor{
       }
       const proposals=staged.result.proposals,pieces=proposals.flatMap(p=>p.kind==="RESPONSE"?[p.text]:[]);
       const valid=proposals.length>0&&proposals.every(p=>p.kind==="RESPONSE")&&staged.result.toolCalls.length===0&&pieces.every(p=>p.trim()&&!p.includes(String.fromCharCode(0)));
+      if(!valid&&!task.result_ref){
+        const {rows:[finished]}=await db.query<{version:number}>(`UPDATE tasks SET status='PARTIAL',
+          reason_code='RESPONSE_REQUIRES_CONTINUATION_OR_REVIEW',lease_owner=NULL,lease_until=NULL,
+          version=version+1,updated_at=clock_timestamp() WHERE user_id=$1 AND id=$2 RETURNING version`,[userId,taskId]);
+        if(!finished)throw Error("TASK_MISSING");
+        await db.query("UPDATE steps SET status='DONE',lease_owner=NULL,lease_until=NULL,version=version+1 WHERE user_id=$1 AND id=$2",[userId,proof.step_id]);
+        await appendConversationEvent(db,{userId,conversationId:scope.conversation_id,eventType:"TASK_PARTIAL",entityId:taskId,entityVersion:finished.version});
+        return "PARTIAL" as const;
+      }
       let messageId=task.result_ref,generationId:string,nextNo=1;
       if(messageId){
         const {rows:[prior]}=await db.query<{generation_id:string;status:string}>("SELECT generation_id,status FROM messages WHERE user_id=$1 AND id=$2 AND conversation_id=$3 AND reply_to_id=$4 AND project_id IS NOT DISTINCT FROM $5::uuid FOR UPDATE",[userId,messageId,scope.conversation_id,task.source_message_id,scope.project_id]);

@@ -50,7 +50,8 @@ export async function dispatchCoreTurn(input:{
     AND ms.status='RUNNING' AND t.authorized_scope=jsonb_build_object('kind','COGNITIVE_MISSION_STEP_V1','missionId',parent.id::text,'stepId',ms.id::text)
     AND ms.input_ref::jsonb->>'childId'=t.id::text)))
             AND NOT EXISTS (SELECT 1 FROM tasks active WHERE active.user_id=t.user_id
-              AND active.kind='CHAT' AND active.status IN ('RUNNING','RECONCILING'))
+              AND active.kind='CHAT' AND active.status='RUNNING' AND active.lease_until>clock_timestamp())
+            AND EXISTS(SELECT 1 FROM execution_locks l WHERE l.lock_name='brain' AND l.owner IS NULL)
             AND EXISTS (SELECT 1 FROM outbox b WHERE b.user_id=t.user_id AND b.aggregate_id=t.id
                 AND b.event_type IN ('CHAT_ACCEPTED','CHAT_WAKE') AND b.published_at IS NULL
                 AND b.available_at<=statement_timestamp()

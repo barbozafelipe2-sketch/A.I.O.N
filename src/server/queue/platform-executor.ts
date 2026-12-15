@@ -8,7 +8,7 @@ import {lookupOwner} from "../auth/identity.js";
 import {netlifyIndependentJournal} from "../journal/blob-journal.js";
 import {NetlifyGatewayBrain} from "../models/netlify-gateway.js";
 import {ChatExecutor} from "./chat-executor.js";
-import {ChatOutbox} from "./outbox.js";
+import {ChatOutbox,type Wake} from "./outbox.js";
 import {AsyncWorkloadsClient} from "@netlify/async-workloads";
 import {makeSdkWakeSender} from "./netlify-transport.js";
 import {uploadService} from "../storage/upload-http.js";
@@ -43,5 +43,6 @@ export async function composePlatformExecutor(rt:Runtime,ownerId:string,env:Reco
     outputBudget,timeoutMs:120000,price,...(externalChatReadsEnabled(full)&&rt.config.sessionSecret&&rt.config.ownerGoogleSub?{externalReads:makeExternalChatRuntime(rt.authPool,{ownerSub:rt.config.ownerGoogleSub,origin:rt.config.appOrigin,secret:rt.config.sessionSecret,keys:rt.config.oauthEncryptionKeys,env})}:{}),limits:rt.config.budget,homologated:true,allowDispatch:()=>hostedChatEnabled(env),contextBytes:price.maxInputTokens-4096,autoContinue:full.AION_CONTINUATION_ENABLED==="1",autoChunk:full.AION_CHUNKED_CONTEXT_ENABLED==="1",internalReadTools:full.AION_INTERNAL_CHAT_TOOLS_ENABLED==="1",nativeSkills:full.AION_NATIVE_SKILLS_ENABLED==="1",projectChat:projectChatEnabled(full),personalRecall:full.AION_PERSONAL_MEMORY_ENABLED==="1"&&full.AION_PERSONAL_CHAT_RECALL_ENABLED==="1",summaryRecall:full.AION_SUMMARY_CHAT_RECALL_ENABLED==="1",linkedPersonalRecall:full.AION_PERSONAL_MEMORY_ENABLED==="1"&&full.AION_PROJECT_CONTEXT_ENABLED==="1"&&full.AION_PROJECT_LINKED_RECALL_ENABLED==="1",...(uploads?{openText:(userId:string,id:string)=>uploads.openText(userId,id),openProjectText:(userId:string,projectId:string,id:string)=>uploads.openProjectText(userId,projectId,id),openProjectRange:(userId:string,projectId:string,id:string,offset:number,length:number,hash:string)=>uploads.readTextRange(userId,id,offset,length,hash,projectId),openRange:(userId:string,id:string,offset:number,length:number,hash:string)=>uploads.readTextRange(userId,id,offset,length,hash)}:{})},
     permit=>new NetlifyGatewayBrain({baseUrl,key,modelId:"gpt-6.1-terra",slotVersion,price,homologated:true},permit));
   const client=new AsyncWorkloadsClient({baseUrl:rt.config.appOrigin,apiKey});
-  return {executor,outbox:new ChatOutbox(rt.authPool,"production",projectChatEnabled(full),cognitiveMissionEnabled(full)),send:makeSdkWakeSender(client)};
+  return {executor,outbox:new ChatOutbox(rt.authPool,"production",projectChatEnabled(full),cognitiveMissionEnabled(full)),send:makeSdkWakeSender(client),
+    probe:(wake:Wake)=>client.send("aion.chat.recover.v1",{data:wake,delayUntil:"4 minutes"})};
 }

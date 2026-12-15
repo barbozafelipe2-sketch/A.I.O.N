@@ -2,7 +2,7 @@ import {releaseLockedHold} from "../budget/postgres-controls.js";
 import type {AuthClient,AuthPool} from "../auth/identity.js";
 import {appendConversationEvent,lockConversation} from "../chat/events.js";
 export type Wake={schemaVersion:1;eventId:string;taskId:string;expectedVersion:number;environment:"test"|"staging"|"production"};
-type Claim={id:string;userId:string;eventKey:string;claimUntil:string;wake:Wake};
+type Claim={id:string;userId:string;eventKey:string;claimUntil:string;deliveryCount:number;wake:Wake};
 async function tx<T>(pool:AuthPool,fn:(db:AuthClient)=>Promise<T>):Promise<T>{
   const db=await pool.connect();try{await db.query("BEGIN");const result=await fn(db);await db.query("COMMIT");return result;}
   catch(e){await db.query("ROLLBACK").catch(()=>undefined);throw e;}finally{db.release();}
@@ -15,7 +15,7 @@ export class ChatOutbox{
   constructor(private readonly pool:AuthPool,private readonly environment:Wake["environment"],private readonly projectChat=false,private readonly cognitiveMissions=false){}
   async claim(userId:string,selectedTaskId?:string):Promise<Claim|null>{
     return tx(this.pool,async db=>{
-      const {rows:[row]}=await db.query<{id:string;event_key:string;aggregate_id:string;version:number;claim_until:string}>(`
+      const {rows:[row]}=await db.query<{id:string;event_key:string;aggregate_id:string;version:number;claim_until:string;delivery_count:number}>(`
         WITH recent_chat_steps AS (
           SELECT p.version_no FROM steps s JOIN plan_versions p ON p.id=s.plan_version_id AND p.user_id=s.user_id AND p.task_id=s.task_id
           JOIN tasks t ON t.id=s.task_id AND t.user_id=s.user_id AND t.kind='CHAT'
@@ -56,10 +56,10 @@ export class ChatOutbox{
         )
         UPDATE outbox o SET claimed_until=clock_timestamp()+interval '30 seconds',delivery_count=delivery_count+1
         FROM candidate c WHERE o.id=c.id
-        RETURNING o.id,o.event_key,o.aggregate_id,c.version,o.claimed_until::text AS claim_until
+        RETURNING o.id,o.event_key,o.aggregate_id,c.version,o.delivery_count,o.claimed_until::text AS claim_until
       `,selectedTaskId===undefined?[userId,this.projectChat,this.cognitiveMissions]:[userId,this.projectChat,this.cognitiveMissions,selectedTaskId]);
       if(!row)return null;
-      return {id:row.id,userId,eventKey:row.event_key,claimUntil:row.claim_until,
+      return {id:row.id,userId,eventKey:row.event_key,claimUntil:row.claim_until,deliveryCount:row.delivery_count,
         wake:{schemaVersion:1,eventId:row.id,taskId:row.aggregate_id,expectedVersion:row.version,environment:this.environment}};
     });
   }
@@ -71,7 +71,7 @@ export class ChatOutbox{
     `,[claim.id,claim.userId,claim.eventKey,claim.claimUntil]);
     return rows.length===1;
   }
-  async publishOne(userId:string,send:(wake:Wake)=>Promise<{accepted:boolean}>,selectedTaskId?:string){
+  async publishOne(userId:string,send:(wake:Wake)=>Promise<{accepted:boolean}>,selectedTaskId?:string,probe?:(wake:Wake)=>Promise<unknown>){
     const claim=await this.claim(userId,selectedTaskId);if(!claim)return "EMPTY" as const;
     try{
       const result=await send(claim.wake);
@@ -81,6 +81,10 @@ export class ChatOutbox{
       // Do not assume delivery failed; replay uses the original event identity.
       await this.pool.query("UPDATE outbox SET last_error='DELIVERY_UNCERTAIN' WHERE id=$1 AND user_id=$2 AND claimed_until=$3::timestamptz AND published_at IS NULL",[claim.id,userId,claim.claimUntil]);
       return "REDELIVERY_POSSIBLE" as const;
+    }finally{
+      // At most one delayed probe for an outbox row. Failed scheduling falls
+      // back to the periodic sweeper; no second payment or model call here.
+      if(probe&&claim.deliveryCount===1)try{await probe(claim.wake);}catch{/* durable outbox remains */}
     }
   }
 }
