@@ -92,13 +92,24 @@ export async function selectSummaryRecall(db:AuthSql,scope:Scope,before:number,q
   const summaries=rows.map(row=>({proof:{id:row.id,sha256:exactHash(row)},
     text:explicit?row.content:matchingExcerpt(row.content,terms),sourceSeqStart:row.source_seq_start,sourceSeqEnd:row.source_seq_end}));
   if(explicit)return summaries;
+  // One long answer may have many matching segments. Reserve at most one
+  // slot per source message so it cannot crowd out other relevant turns.
   const {rows:exact}=await db.query<SummaryRow>(`
-    SELECT src.id,src.content,m.seq AS source_seq_start,m.seq AS source_seq_end
-    ${exactSourceScope}
-    AND m.seq<$4 AND EXISTS (SELECT 1 FROM unnest($5::text[]) word(value)
-      WHERE strpos(lower(src.content),word.value)>0)
-    ORDER BY (SELECT count(*) FROM unnest($5::text[]) word(value)
-      WHERE strpos(lower(src.content),word.value)>0) DESC,m.seq DESC,src.id LIMIT 3
+    WITH matching_sources AS (
+      SELECT m.id AS message_id,src.id,src.content,m.seq AS source_seq_start,m.seq AS source_seq_end,
+        (SELECT count(*) FROM unnest($5::text[]) word(value)
+          WHERE strpos(lower(src.content),word.value)>0) AS relevance
+      ${exactSourceScope}
+      AND m.seq<$4 AND EXISTS (SELECT 1 FROM unnest($5::text[]) word(value)
+        WHERE strpos(lower(src.content),word.value)>0)
+    ), strongest_per_message AS (
+      SELECT DISTINCT ON (message_id) id,content,source_seq_start,source_seq_end,relevance
+      FROM matching_sources
+      ORDER BY message_id,relevance DESC,id
+    )
+    SELECT id,content,source_seq_start,source_seq_end
+    FROM strongest_per_message
+    ORDER BY relevance DESC,source_seq_end DESC,id LIMIT 3
   `,[scope.userId,scope.conversationId,scope.projectId,before,terms]);
   const sources=exact.map(row=>({proof:{id:row.id,sha256:exactHash(row)},
     text:matchingExcerpt(row.content,terms),sourceSeqStart:row.source_seq_start,sourceSeqEnd:row.source_seq_end}));

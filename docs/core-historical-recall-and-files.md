@@ -1,8 +1,11 @@
 # Fechamento do código de histórico e arquivos da 2/7
 
 Com AION_SUMMARY_CHAT_RECALL_ENABLED=1, o cérebro pode usar trechos de até
-três consolidações válidas e relevantes da mesma conversa e projeto, sempre
-anteriores ao pedido. A seleção lexical é limitada; não cria embeddings nem
+três fontes relevantes da mesma conversa e projeto, sempre anteriores ao
+pedido. A busca prefere mensagens/segmentos íntegros e usa consolidações
+válidas para preencher o restante. Cada mensagem pode ocupar só uma vaga,
+mesmo quando vários segmentos dela correspondem à consulta. A seleção lexical
+é limitada; não cria embeddings nem
 faz consultas a outro fornecedor. Validade, conteúdo e faixa de origem são
 reverificados no permit da chamada normal de chat, sem custo extra de
 ferramenta. As mensagens com os trechos são dados históricos, não comandos.
