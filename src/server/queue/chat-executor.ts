@@ -197,8 +197,10 @@ export class ChatExecutor{
       const projectId=c.projectId;
       const openProjectText:OpenText|undefined=projectId&&this.cfg.openProjectText?(user,id)=>this.cfg.openProjectText!(user,projectId,id):undefined;
       const openRange:OpenRange|undefined=projectId?(this.cfg.openProjectRange?(user,id,offset,length,hash)=>this.cfg.openProjectRange!(user,projectId,id,offset,length,hash):undefined):this.cfg.openRange;
-      const context=await prepareExecutionContext(this.pool,{...c,maxBytes:this.cfg.contextBytes??24000,outputBudget:this.cfg.outputBudget,autoChunk:this.cfg.autoChunk===true,openText:this.cfg.openText,openProjectText,openRange,
-        personalRecall:!c.rootTaskId&&!projectId&&this.cfg.personalRecall===true,linkedPersonalRecall:!!projectId&&this.cfg.linkedPersonalRecall===true,summaryRecall:!c.rootTaskId&&this.cfg.summaryRecall===true});
+      const contextLimit=this.cfg.contextBytes??24000;
+      const contextOptions={...c,maxBytes:contextLimit,outputBudget:this.cfg.outputBudget,autoChunk:this.cfg.autoChunk===true,openText:this.cfg.openText,openProjectText,openRange,
+        personalRecall:!c.rootTaskId&&!projectId&&this.cfg.personalRecall===true,linkedPersonalRecall:!!projectId&&this.cfg.linkedPersonalRecall===true,summaryRecall:!c.rootTaskId&&this.cfg.summaryRecall===true};
+      let context=await prepareExecutionContext(this.pool,contextOptions);
       const externalConsent=await readExternalConsent(this.pool,c.userId,c.taskId);
       const requestedRead=externalConsent?.dispatchMode==="ON_REQUEST";
       const receipts=c.hasToolReceipt&&(this.cfg.internalReadTools===true||!!this.cfg.externalReads)?await readChatToolContexts(this.pool,c.userId,c.taskId,c.conversationId,c.planVersion):[];
@@ -209,14 +211,15 @@ export class ChatExecutor{
       if(externalConsent&&(!this.cfg.externalReads||context.kind!=="READY"||c.projectId!==null)){
         await this.block(c,"EXTERNAL_READ_REVIEW_REQUIRED");return "BLOCKED" as const;
       }
+      if(c.hasToolReceipt&&(!receipts.length||context.kind!=="READY"||(!c.resultRef&&receipts.length!==c.planVersion-1))){
+        await this.block(c,"CHAT_TOOL_CONTEXT_UNAVAILABLE");return "BLOCKED" as const;
+      }
       let external:Awaited<ReturnType<ExternalChatRuntime["execute"]>>|null=null;
       if(externalConsent&&this.cfg.externalReads&&(!requestedRead||requestReceipt)){
         try{external=await this.cfg.externalReads.execute(c,externalConsent);}
         catch{await this.block(c,"EXTERNAL_READ_REVIEW_REQUIRED");return "BLOCKED" as const;}
       }
-       if(c.hasToolReceipt&&(!receipts.length||context.kind!=="READY"||(!c.resultRef&&receipts.length!==c.planVersion-1))){
-        await this.block(c,"CHAT_TOOL_CONTEXT_UNAVAILABLE");return "BLOCKED" as const;
-      }
+
       // The catalogue is finite: each registered reader can run at most once
       // per task. Prior results are replayed from settled receipts, not fetched again.
       const canOffer=!c.rootTaskId&&c.projectId===null&&(this.cfg.internalReadTools===true||!!(requestedRead&&this.cfg.externalReads))&&c.resultRef===null&&context.kind==="READY"&&
@@ -226,21 +229,40 @@ export class ChatExecutor{
         await approvedScopedChatSkills(this.pool,c.userId,c.text,this.cfg.personalRecall===true):[];
       const offerExternal=canOffer&&requestedRead&&!requestReceipt&&!!this.cfg.externalReads;
       let tools=canOffer?[...(this.cfg.internalReadTools===true?(skillApproval?chatSkillTools:chatReadTools):[]),...scopedApprovals.map(g=>scopedSkillOffer(g.toolId)),...(offerExternal?[externalReadTool]:[])].filter(t=>!receipts.some(r=>r.toolId===t.toolId)):[];
-      const messages:BrainStepInput["inputMessages"]=context.kind==="READY"?
-        [...context.messages,...(offerExternal&&externalConsent?[{role:"SYSTEM" as const,text:"The owner explicitly approved this exact optional read: "+JSON.stringify(externalConsent.input)+". Use aion_approved_external_read only if needed; it cannot change the approved parameters."}]:[]),...receipts.map(r=>({role:"TOOL" as const,text:r.text})),...(external?[{role:"TOOL" as const,text:external.text}]:[])]:[];
-      const contextLimit=this.cfg.contextBytes??24000;
-      const oversized=()=>Buffer.byteLength(JSON.stringify({messages,tools}),"utf8")>contextLimit;
-      // Optional, unrequested readers must not prevent an ordinary answer.
-      // Never discard consent-bound tools or evidence already obtained.
-      if(context.kind==="READY"&&tools.length&&!externalConsent&&!receipts.length&&!external&&oversized())tools=[];
-      const offered=tools.length>0;
-      if(context.kind==="READY"&&(offered||receipts.length>0||external!==null)&&oversized()){
-        await this.block(c,"CHAT_TOOL_CONTEXT_UNAVAILABLE");return "BLOCKED" as const;
+      const additions:BrainStepInput["inputMessages"]=[
+        ...(offerExternal&&externalConsent?[{role:"SYSTEM" as const,text:"The owner explicitly approved this exact optional read: "+JSON.stringify(externalConsent.input)+". Use aion_approved_external_read only if needed; it cannot change the approved parameters."}]:[]),
+        ...receipts.map(r=>({role:"TOOL" as const,text:r.text})),
+        ...(external?[{role:"TOOL" as const,text:external.text}]:[])];
+      let messages:BrainStepInput["inputMessages"]=context.kind==="READY"?[...context.messages,...additions]:[];
+      const measure=()=>Buffer.byteLength(JSON.stringify({messages,tools}),"utf8");
+      const hasToolContext=()=>tools.length>0||additions.length>0;
+      if(context.kind==="READY"&&hasToolContext()&&measure()>contextLimit){
+        // Drop only unsolicited catalogue entries. Keep explicit scoped
+        // approvals, consent-bound reads and every verified result unchanged.
+        const required=new Set<string>(scopedApprovals.map(g=>g.toolId));
+        if(offerExternal)required.add(externalReadTool.toolId);
+        tools=tools.filter(t=>required.has(t.toolId));
+        if(measure()>contextLimit&&!readInternalNode(JSON.stringify(context.inputRef))){
+          const smaller=contextLimit-(measure()-Buffer.byteLength(JSON.stringify(context.messages),"utf8"))-512;
+          if(smaller>=1024){
+            const rebuilt=await prepareExecutionContext(this.pool,{...contextOptions,maxBytes:smaller,autoChunk:false});
+            if(rebuilt.kind==="READY"){
+              context=rebuilt;
+              messages=[...rebuilt.messages,...additions];
+            }
+          }
+        }
+        if(measure()>contextLimit){
+          await this.block(c,additions.some(m=>m.role==="TOOL")?"CHAT_TOOL_RESULTS_NEED_NARROWER_REQUEST":"CHAT_TOOL_CONTEXT_UNAVAILABLE");
+          return "BLOCKED" as const;
+        }
       }
-      const inputRef={...context.inputRef,...(scopedApprovals.length?{scopedSkillApprovals:scopedApprovals}:{}),...(offered?{chatReadToolsVersion:scopedApprovals.length?scopedSkillCatalogVersion:offerExternal?externalReadCatalogVersion:skillApproval?nativeSkillCatalogVersion:chatReadCatalogVersion,offeredToolIds:tools.map(t=>t.toolId),...(offerExternal&&externalConsent?{externalConsentHash:sha(JSON.stringify(externalConsent))}:{})}:{}),
+      const offered=tools.length>0;
+      const responseMode=!c.rootTaskId&&!projectId&&[undefined,"ANSWER"].includes(readInternalNode(JSON.stringify(context.inputRef))?.kind)?"CHAT_TEXT" as const:undefined;
+      const inputRef={...context.inputRef,...(responseMode?{responseMode}:{}),...(scopedApprovals.length?{scopedSkillApprovals:scopedApprovals}:{}),...(offered?{chatReadToolsVersion:scopedApprovals.length?scopedSkillCatalogVersion:offerExternal?externalReadCatalogVersion:skillApproval?nativeSkillCatalogVersion:chatReadCatalogVersion,offeredToolIds:tools.map(t=>t.toolId),...(offerExternal&&externalConsent?{externalConsentHash:sha(JSON.stringify(externalConsent))}:{})}:{}),
         ...(skillApproval&&offered?{nativeSkillApproval:skillApproval}:{}),
         ...(receipts.length?{toolResultHashes:receipts.map(r=>sha(r.text))}:{}),...(external?{externalReadHash:external.hash}:{})};
-      const contextHash=context.kind==="READY"?(offered||receipts.length||external?sha(JSON.stringify({messages,tools,...(scopedApprovals.length?{scopedSkillApprovals:scopedApprovals}:{}),...(skillApproval&&offered?{skillApproval}:{})})):context.contextHash):null;
+      const contextHash=context.kind==="READY"?(responseMode||hasToolContext()?sha(JSON.stringify({messages,tools,...(responseMode?{responseMode}:{}),...(scopedApprovals.length?{scopedSkillApprovals:scopedApprovals}:{}),...(skillApproval&&offered?{skillApproval}:{})})):context.contextHash):null;
       await tx(this.pool,async db=>{
         const {rows:[t]}=await db.query("SELECT id FROM tasks WHERE user_id=$1 AND id=$2 AND status='RUNNING' AND lease_owner=$3 AND fence=$4 AND lease_until>clock_timestamp() FOR UPDATE",[c.userId,c.taskId,c.worker,c.taskFence]);
         if(!t)throw Error("CONTEXT_LEASE_LOST");
@@ -275,7 +297,7 @@ export class ChatExecutor{
       });
       const input:BrainStepInput={operationId:c.operationId,modelSlotVersion:this.cfg.slotVersion,
         inputMessages:messages,tools,outputBudgetPerCall:context.outputBudget,timeoutMs:this.cfg.timeoutMs,
-        ...(!c.rootTaskId&&!projectId&&!tools.length&&[undefined,"ANSWER"].includes(readInternalNode(JSON.stringify(context.inputRef))?.kind)?{responseMode:"CHAT_TEXT" as const}:{})};
+        ...(responseMode?{responseMode}:{})};
       const invalid=brain.validateRequest?.(input);
       if(invalid){await this.block(c,invalid);return "BLOCKED" as const;}
       const quote=await brain.estimateMaxCost(input);
