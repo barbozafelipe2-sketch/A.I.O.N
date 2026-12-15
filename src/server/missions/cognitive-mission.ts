@@ -3,7 +3,7 @@ import {plannerOutput,planningCatalog,resolvePlanningPage,planCatalogPage,planSu
 import {missionTools,missionStepInput,artifactDraft,artifactChapterDraft,needsApproval,type MissionTool,type PreparedTool,type ContextFragment} from "./mission-tool-contract.js";
 import {STEP_CONTEXT_BUDGET_BYTES,digestPayloadBudget,utf8Bytes,sliceUtf8,planContextSegments,fragmentLabel,digestInstruction,compactKeyList} from "./context-segments.js";
 import {OBJECTIVE_FRAGMENT_KEY,objectiveText,objectivePromptText,isSegmentedObjective,planObjectiveSegments,missionPromptPrefix} from "./objective-text.js";
-import {parseChapterOutline,isChapterOutlineShape,assembleArtifactChapters,ARTIFACT_ASSEMBLY_MAX_BYTES} from "./artifact-chapters.js";
+import {parseChapterOutline,isChapterOutlineShape,assembleArtifactChapters,planArtifactVolumes,ARTIFACT_ASSEMBLY_MAX_BYTES} from "./artifact-chapters.js";
 import {missionApprovalHash,verifiedMissionToolText} from "./mission-tool-runtime.js";
 import {createHash,randomUUID} from "node:crypto";
 import {z} from "zod";
@@ -425,18 +425,56 @@ export async function advanceCognitiveMission(pool:AuthPool,ownerSub:string,task
     if(node.kind==="TOOL"){
       const input=inputSchema.parse(JSON.parse(step.input_ref));
       if(!input.tool||input.prepared)return finish("BLOCKED","MISSION_TOOL_SCOPE");
-      const p:PreparedTool={spec:input.tool,operationId:randomUUID()};
+      const prepared:PreparedTool={spec:input.tool,operationId:randomUUID()};
       if(input.tool.kind==="artifact"){
         // Chapter steps are the ones the outline replan created for ONE
         // draft (keys "<draft>_ch_<n>" sharing a single prefix): they take
         // the deterministic chapter-assembly path with its hash manifest.
         // Every other dependency set keeps the multi-draft path, which
         // inlines small values and references larger ones by source.
-        const chaptered=dependencies.length>1&&dependencies.every(d=>/_ch_[0-9]+$/.test(d.key))&&
+        const volumeStep=/^avx_[0-9a-f]{24}_[0-9]{2}$/.test(node.key);
+        const chaptered=(dependencies.length>1||(volumeStep&&dependencies.length===1))&&dependencies.every(d=>/_ch_[0-9]+$/.test(d.key))&&
           new Set(dependencies.map(d=>d.key.replace(/_ch_[0-9]+$/,""))).size===1;
         if(chaptered){
-          try{const assembled=assembleArtifactChapters(input.tool.format,dependencies);p.value=assembled.value;p.assembly=assembled.manifest;}
-          catch{return finish("PARTIAL","MISSION_ARTIFACT_CHAPTER_INVALID");}
+          try{
+            const spec=input.tool;
+            const volumes=spec.format==="docx"||spec.format==="pdf"?planArtifactVolumes(spec.format,dependencies):[];
+            if(volumes.length>1){
+              const suffix="."+spec.format;
+              const hasSuffix=spec.name.toLowerCase().endsWith(suffix);
+              const stem=hasSuffix?spec.name.slice(0,-suffix.length):spec.name;
+              const volumeNodes=volumes.map((chapterKeys,index):GraphStep=>{
+                const label=" — Volume "+(index+1)+" de "+volumes.length;
+                const prefix=stem.slice(0,120-label.length-(hasSuffix?suffix.length:0)).replace(/[\uD800-\uDBFF]$/,"");
+                return {...node,key:"avx_"+hash(node.key).slice(0,24)+"_"+String(index+1).padStart(2,"0"),dependsOn:chapterKeys,
+                  instruction:input.instruction,tool:{...spec,name:prefix+label+(hasSuffix?suffix:"")}};
+              });
+              const volumeKeys=volumeNodes.map(volume=>volume.key);
+              const remaining:GraphStep[]=validated.plan.steps.filter(x=>x.key!==node.key).map(x=>{
+                const prior=inputSchema.parse(JSON.parse(byKey.get(x.key)!.input_ref));
+                return {...x,dependsOn:x.dependsOn.flatMap(dep=>dep===node.key?volumeKeys:[dep]),
+                  instruction:prior.instruction,...(prior.tool?{tool:prior.tool}:{}),
+                  ...(prior.contextFragments?{contextFragments:prior.contextFragments}:{})};
+              });
+              const graph=[...remaining,...volumeNodes];
+              const plain=graph.map(({instruction:_,tool:__,contextFragments:___,...step})=>step);
+              if(utf8Bytes(JSON.stringify(graph))>2_000_000||validateObjectivePlan({schemaVersion:1,steps:plain}).kind!=="VALID"){
+                return finish("PARTIAL","MISSION_ARTIFACT_VOLUME_GRAPH_LIMIT");
+              }
+              const carried=new Map(steps.filter(x=>x.status==="DONE").map(x=>[key(version,x),x]));
+              await savePlan(db,h,version+1,p.id,graph,carried,"MISSION_ARTIFACT_VOLUMES_PLANNED");
+              await db.query("UPDATE tasks SET active_plan_version=$3 WHERE user_id=$1 AND id=$2",[h.user_id,h.id,version+1]);
+              return finish("QUEUED","MISSION_ARTIFACT_VOLUMES_PLANNED");
+            }
+            const assembled=assembleArtifactChapters(spec.format,dependencies,{allowSingleVolumeChapter:volumeStep});
+            prepared.value=assembled.value;
+            prepared.assembly=assembled.manifest;
+          }catch(error){
+            if(error instanceof Error&&["ARTIFACT_VOLUME_COUNT_LIMIT","ARTIFACT_VOLUME_CHAPTER_LIMIT"].includes(error.message))
+              return finish("PARTIAL",error.message);
+            if(error instanceof Error&&["ARTIFACT_CHAPTER_INVALID","ARTIFACT_ASSEMBLY_TOO_LARGE"].includes(error.message))return finish("PARTIAL","MISSION_ARTIFACT_CHAPTER_INVALID");
+            throw error;
+          }
         }else{
           try{
             if(!dependencies.length||dependencies.length>8)throw Error("DRAFT_REQUIRED");
@@ -444,19 +482,19 @@ export async function advanceCognitiveMission(pool:AuthPool,ownerSub:string,task
             // An outline that was never chaptered is not an artifact value
             // (json drafts are exempt: there the shape can be real content).
             if(dependencies.length===1&&input.tool.format!=="json"&&isChapterOutlineShape(value))throw Error("DRAFT_REQUIRED");
-            if(dependencies.length>1||dependencyBytes>100000||utf8Bytes(JSON.stringify({...p,value}))>100000){
-              p.artifactSources=dependencies.map(draft=>{
+            if(dependencies.length>1||dependencyBytes>100000||utf8Bytes(JSON.stringify({...prepared,value}))>100000){
+              prepared.artifactSources=dependencies.map(draft=>{
                 const src=byKey.get(draft.key);
                 const childId=src&&inputSchema.parse(JSON.parse(src.input_ref)).childId;
                 if(!childId||!src?.output_ref||src.kind!=="COGNITIVE")throw Error("DRAFT_REQUIRED");
                 return {childId,messageId:src.output_ref,sha256:missionDraftHash(draft.text),bytes:utf8Bytes(draft.text)};
               });
-            }else p.value=value;
+            }else prepared.value=value;
           }catch{return finish("PARTIAL",dependencyBytes>100000?"MISSION_CONTEXT_LIMIT":"MISSION_ARTIFACT_DRAFT_INVALID");}
         }
       }
-      if(Buffer.byteLength(JSON.stringify(p),"utf8")>(input.tool.kind==="artifact"&&p.assembly?ARTIFACT_ASSEMBLY_MAX_BYTES:100000))return finish("PARTIAL","MISSION_TOOL_INPUT_LIMIT");
-      await db.query("UPDATE steps SET status='WAITING',input_ref=$3,version=version+1 WHERE user_id=$1 AND id=$2 AND status='READY'",[h.user_id,step.id,JSON.stringify({...input,prepared:p})]);
+      if(Buffer.byteLength(JSON.stringify(prepared),"utf8")>(input.tool.kind==="artifact"&&prepared.assembly?ARTIFACT_ASSEMBLY_MAX_BYTES:100000))return finish("PARTIAL","MISSION_TOOL_INPUT_LIMIT");
+      await db.query("UPDATE steps SET status='WAITING',input_ref=$3,version=version+1 WHERE user_id=$1 AND id=$2 AND status='READY'",[h.user_id,step.id,JSON.stringify({...input,prepared})]);
       return finish(needsApproval(input.tool)?"WAITING_APPROVAL":"QUEUED",needsApproval(input.tool)?"MISSION_TOOL_APPROVAL_REQUIRED":"MISSION_TOOL_PREPARED");
     }
     const prompt=promptPrefix+JSON.stringify(dependencies);

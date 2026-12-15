@@ -97,9 +97,10 @@ function paragraphChapter(raw: string): string[] {
 export function assembleArtifactChapters(
   format: string,
   chapters: readonly { key: string; text: string }[],
+  options?: { allowSingleVolumeChapter?: boolean },
 ): { value: unknown; manifest: ArtifactAssemblyManifest } {
   if (!isChapterableFormat(format)) throw Error("ARTIFACT_CHAPTER_INVALID");
-  if (chapters.length < 2 || chapters.length > MAX_ARTIFACT_CHAPTERS) {
+  if (chapters.length < (options?.allowSingleVolumeChapter ? 1 : 2) || chapters.length > MAX_ARTIFACT_CHAPTERS) {
     throw Error("ARTIFACT_CHAPTER_INVALID");
   }
   const manifestChapters = chapters.map((c) => ({
@@ -152,4 +153,35 @@ export function assembleArtifactChapters(
       consolidatedBytes,
     },
   };
+}
+
+/** Plan bounded, ordered PDF/DOCX volumes from complete chapters. Limits
+ * sit below the codec inspection cap and leave file/rendering overhead.
+ * An individual chapter is never cut, discarded or duplicated. */
+export function planArtifactVolumes(
+  format: string,
+  chapters: readonly { key: string; text: string }[],
+): string[][] {
+  if ((format !== "docx" && format !== "pdf") || !chapters.length ||
+      chapters.length > MAX_ARTIFACT_CHAPTERS) throw Error("ARTIFACT_VOLUME_FORMAT");
+  const maxVolumeBytes = 384_000;
+  const maxVolumes = 32;
+  const volumes: string[][] = [];
+  let bytes = 2, paragraphs = 0;
+  for (const chapter of chapters) {
+    const items = paragraphChapter(chapter.text);
+    if (!items.length || items.some(item => !item.trim())) throw Error("ARTIFACT_CHAPTER_INVALID");
+    const size = utf8Bytes(JSON.stringify(items)) - 1;
+    if (size + 2 > maxVolumeBytes) throw Error("ARTIFACT_VOLUME_CHAPTER_LIMIT");
+    if (!volumes.length || bytes + size > maxVolumeBytes || paragraphs + items.length > 256) {
+      if (volumes.length >= maxVolumes) throw Error("ARTIFACT_VOLUME_COUNT_LIMIT");
+      volumes.push([]);
+      bytes = 2;
+      paragraphs = 0;
+    }
+    volumes.at(-1)!.push(chapter.key);
+    bytes += size;
+    paragraphs += items.length;
+  }
+  return volumes;
 }

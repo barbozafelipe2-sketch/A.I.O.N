@@ -1,4 +1,5 @@
 import type { AuthPool } from "../auth/identity.js";
+import { readBrainUsageEvidence } from "../models/brain-usage-evidence.js";
 import { summarizeMissionMetrics } from "./mission-metrics.js";
 
 /**
@@ -11,8 +12,8 @@ import { summarizeMissionMetrics } from "./mission-metrics.js";
  * (the projection requires complete attempt sets per mission).
  *
  * Honest gaps, by construction:
- * - Token usage has no persisted per-attempt source in the schema, so
- *   input/output tokens are reported as null (unknown) — never zero.
+ * - Token usage is read from confirmed brain attempts only. Missing or malformed
+ *   input/output counts are reported as null (unknown) — never zero.
  * - Confirmed cost comes from `cost_ledger` CHARGE rows per attempt; an
  *   attempt without a CHARGE row has unknown cost (null), and an
  *   UNCERTAIN attempt's cost is null by the projection's own contract.
@@ -26,7 +27,7 @@ import { summarizeMissionMetrics } from "./mission-metrics.js";
  */
 
 type MissionRow = { id: string; created_at: Date | string; updated_at: Date | string; status: string };
-type AttemptRow = { id: string; task_id: string; status: string };
+type AttemptRow = { id: string; task_id: string; status: string; brain_usage_ref:string|null };
 type ChargeRow = { attempt_id: string; confirmed: string | number | null; estimated: string | number | null };
 
 const ms = (value: Date | string) => (value instanceof Date ? value.getTime() : new Date(value).getTime());
@@ -51,7 +52,9 @@ export async function readMissionMetrics(
   }
   const missionIds = missions.map((m) => m.id);
   const { rows: attempts } = await pool.query<AttemptRow>(
-    `SELECT a.id, m.id AS task_id, a.status FROM operation_attempts a
+    `SELECT a.id, m.id AS task_id, a.status,
+            CASE WHEN a.status='CONFIRMED' AND o.tool_id='brain.generate' THEN a.usage_ref END AS brain_usage_ref
+       FROM operation_attempts a
        JOIN operations o ON o.id = a.operation_id AND o.user_id = a.user_id
        JOIN tasks t ON t.id = o.task_id AND t.user_id = o.user_id
        JOIN tasks m ON m.user_id = t.user_id AND m.kind = 'MISSION'
@@ -104,14 +107,17 @@ export async function readMissionMetrics(
       outcome: m.status as "COMPLETED" | "FAILED" | "CANCELLED",
       attemptCoverageComplete: (terminalByMission.get(m.id) ?? 0) > 0 && (openByMission.get(m.id) ?? 0) === 0,
     })),
-    attempts: terminal.map((a) => ({
+    attempts: terminal.map((a) => {
+      const usage=readBrainUsageEvidence(a.brain_usage_ref);
+      return {
       attemptId: a.id,
       missionId: a.task_id,
       outcome: a.status as "CONFIRMED" | "FAILED" | "UNCERTAIN",
       confirmedMicrousd: a.status === "UNCERTAIN" ? null : charges.get(a.id)?.confirmed ?? null,
       estimatedMicrousd: a.status === "UNCERTAIN" ? null : charges.get(a.id)?.estimated ?? null,
-      inputTokens: null,
-      outputTokens: null,
-    })),
+      inputTokens: usage?.input ?? null,
+      outputTokens: usage?.output ?? null,
+      };
+    }),
   });
 }

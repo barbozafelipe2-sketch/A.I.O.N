@@ -10,7 +10,7 @@ import {PostgresControls} from "../budget/postgres-controls.js";
 import {DurableDispatch} from "../budget/durable-dispatch.js";
 import {netlifyIndependentJournal} from "../journal/blob-journal.js";
 import {produce,readPrivate,submission} from "../artifacts/delivery.js";
-import {executeWorkspaceWrite,prepareWorkspaceWrite,missionWriteEnabled,reconcileDriveCreate,reconcileBoundCalendarCreate,reconcileBoundGmailSend} from "../integrations/workspace/hosted-write.js";
+import {executeWorkspaceWrite,prepareWorkspaceWrite,missionWriteEnabled,reconcileDriveCreate,reconcileBoundCalendarCreate,reconcileBoundGmailSend,reconcileAcceptedWorkspaceWrite} from "../integrations/workspace/hosted-write.js";
 import {grant,oauthServices,settings} from "../integrations/workspace/oauth.js";
 import {composeImageSlot} from "../media/gateway-image.js";
 import {renderImage} from "../media/image.js";
@@ -333,25 +333,31 @@ async function verifyWorkspaceReceipt(pool:AuthPool,user:string,p:PreparedTool){
 }
 
 /** Reconcile only previously attempted writes with exact provider identities.
- * Drive binds operation and content; Calendar binds deterministic event and payload.
+ * Readbacks bind to the accepted identity and exact approved payload.
  * Legacy events without the binding stay uncertain. No second write is issued.
  */
 async function recoverBoundWorkspaceReceipt(rt:Runtime,pool:AuthPool,user:string,p:PreparedTool,env:Record<string,string|undefined>){
   if(p.spec.kind!=="workspace_write"||!p.approval||!missionToolsEnabled(env)||!missionWriteEnabled(p.spec.input,env))return null;
   const {input}=p.spec;
-  if(input.action!=="drive.createText"&&input.action!=="calendar.create"&&input.action!=="gmail.send")return null;
   const {sessionSecret,appOrigin,ownerGoogleSub,oauthEncryptionKeys}=rt.config;
   if(!sessionSecret||!ownerGoogleSub)return null;
-  const cfg=settings(input.action==="drive.createText"?"drive":input.action==="calendar.create"?"calendar":"gmail",appOrigin,oauthEncryptionKeys);
-  if(!cfg)return null;
   const sessionId=p.approval.sessionId;
-  const oauth=grant(pool,user,ownerGoogleSub,sessionId,sessionSecret,cfg);
   try{
     const scope={userId:user,sessionId,secret:sessionSecret};
+    if(input.action==="github.createIssue"){
+      const checked=await reconcileAcceptedWorkspaceWrite(pool,scope,p.operationId,input,async()=>{throw Error("WORKSPACE_CONFIG");},env);
+      return checked.state==="CONFIRMED"?verifyWorkspaceReceipt(pool,user,p):null;
+    }
+    const service=oauthServices.parse(input.action.split(".")[0]);
+    const cfg=settings(service,appOrigin,oauthEncryptionKeys);
+    if(!cfg)return null;
+    const oauth=grant(pool,user,ownerGoogleSub,sessionId,sessionSecret,cfg);
+    const access=()=>oauth.access("write");
     const outcome=input.action==="drive.createText"?
-      await reconcileDriveCreate(pool,scope,p.operationId,input,()=>oauth.access()):
-      input.action==="calendar.create"?await reconcileBoundCalendarCreate(pool,scope,p.operationId,input,()=>oauth.access("write")):
-      await reconcileBoundGmailSend(pool,scope,p.operationId,input,()=>oauth.access("write"));
+      await reconcileDriveCreate(pool,scope,p.operationId,input,access):
+      input.action==="calendar.create"?await reconcileBoundCalendarCreate(pool,scope,p.operationId,input,access):
+      input.action==="gmail.send"?await reconcileBoundGmailSend(pool,scope,p.operationId,input,access):
+      await reconcileAcceptedWorkspaceWrite(pool,scope,p.operationId,input,access,env);
     return outcome.state==="CONFIRMED"?verifyWorkspaceReceipt(pool,user,p):null;
   }catch{
     // Unavailable consent/provider or missing local evidence cannot clear uncertainty.

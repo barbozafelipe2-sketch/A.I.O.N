@@ -6,7 +6,7 @@ const uuid=z.string().uuid();
 export const missionTools=z.array(missionTool);
 export const toolApproval=z.object({approvalId:uuid.optional(),sessionId:uuid,expiresAt:z.number().int().positive(),paramsHash:z.string().regex(/^[a-f0-9]{64}$/)}).strict();
 const artifactDraftRef=z.object({childId:uuid,messageId:uuid,sha256:z.string().regex(/^[a-f0-9]{64}$/),bytes:z.number().int().positive().safe()}).strict();
-const artifactAssembly=z.object({chapters:z.array(z.object({key:z.string().min(1).max(80),sha256:z.string().regex(/^[a-f0-9]{64}$/),bytes:z.number().int().nonnegative().safe()}).strict()).min(2).max(64),
+const artifactAssembly=z.object({chapters:z.array(z.object({key:z.string().min(1).max(80),sha256:z.string().regex(/^[a-f0-9]{64}$/),bytes:z.number().int().nonnegative().safe()}).strict()).min(1).max(64),
   consolidatedSha256:z.string().regex(/^[a-f0-9]{64}$/),consolidatedBytes:z.number().int().nonnegative().safe()}).strict();
 export type ArtifactAssembly=z.infer<typeof artifactAssembly>;
 export const preparedTool=z.object({spec:missionTool,operationId:uuid,budgetQuoteMicrousd:z.number().int().positive().safe().optional(),value:z.unknown().optional(),artifactSource:artifactDraftRef.optional(),artifactSources:z.array(artifactDraftRef).min(1).max(8).optional(),approval:toolApproval.optional(),assembly:artifactAssembly.optional()}).strict();

@@ -1,7 +1,7 @@
 import {createHash,createHmac,randomUUID,timingSafeEqual} from "node:crypto";
 import {z} from "zod";
 import type {AuthPool} from "../../auth/identity.js";
-import {buildUrl,checked,requestJson,IntegrationReadError,executeGitHubIssueWrite,makeGoogleReadTransport} from "../hosted-read.js";
+import {buildUrl,checked,requestJson,IntegrationReadError,executeGitHubIssueWrite,makeGoogleReadTransport,githubAcceptedIssue,readAcceptedGitHubIssue} from "../hosted-read.js";
 import {buildSendMessageRequest,sendGmailMessage,buildGetMessageRequest,listGmailMessages,encodeSubject} from "./gmail.js";
 import {buildCreateEventRequest,projectCalendarEvent,listCalendarEvents,type CalendarEventSummary} from "./calendar.js";
 import {canonicalInstant,type GoogleApiTransport} from "./google-api.js";
@@ -135,7 +135,8 @@ export async function executeWorkspaceWrite(pool:AuthPool,scope:WriteScope,appro
       let result:WriteReceipt;
       if(input.action==="github.createIssue"){
         buildCreateIssueRequest(input.repo,input.issue);
-        const data=await executeGitHubIssueWrite(input.repo,input.issue,guard,env);
+        const data=await executeGitHubIssueWrite(input.repo,input.issue,guard,env,identity=>
+          recordAcceptedWrite(pool,scope,operationId,input,{kind:"GITHUB_ISSUE_ACCEPTED_V1",identity}));
         result={state:"CONFIRMED",fileId:String(data.number),providerRef:input.repo.toLowerCase()+"#"+data.number,responseHash:data.responseHash};
       }else{
         const isGmail=input.action==="gmail.send";
@@ -197,11 +198,7 @@ export async function executeWorkspaceWrite(pool:AuthPool,scope:WriteScope,appro
       if(!verified)throw new IntegrationReadError("INVALID_RESPONSE");
       result=verified;
     }else if(input.action==="docs.appendText"){
-      const revisionSchema=z.object({documentId:id,revisionId:z.string().min(1).max(512),
-        body:z.object({content:z.array(z.object({endIndex:z.number().int().positive().safe(),
-          paragraph:z.object({elements:z.array(z.object({textRun:z.object({content:z.string()}).optional()}))}).optional()})).min(1)})});
-      const query={fields:"documentId,revisionId,body(content(endIndex,paragraph(elements(textRun(content)))))"};
-      const current=revisionSchema.parse(await get(docs,"v1/documents/"+target,query));
+      const current=revisionSchema.parse(await get(docs,"v1/documents/"+target,docsRevisionQuery));
       if(current.documentId!==target||!current.body.content.at(-1)?.paragraph)throw new IntegrationReadError("DENIED");
       await authorizeProviderWrite();
       const data=z.object({documentId:id,replies:z.array(z.unknown()).length(1),writeControl:z.object({requiredRevisionId:z.string().min(1).max(512)})})
@@ -209,29 +206,10 @@ export async function executeWorkspaceWrite(pool:AuthPool,scope:WriteScope,appro
           headers:{...auth,"content-type":"application/json"},body:JSON.stringify({writeControl:{requiredRevisionId:current.revisionId},requests:[{insertText:{endOfSegmentLocation:{},text:input.text}}]})})));
       const revision=data.writeControl.requiredRevisionId;
       if(data.documentId!==target||revision===current.revisionId)throw new IntegrationReadError("INVALID_RESPONSE");
-      const readToken=z.string().min(1).max(8192).parse(await access());
-      const verified=revisionSchema.parse(checked(await requestJson(buildUrl(docs,"v1/documents/"+target,query),{
-        method:"GET",headers:{authorization:"Bearer "+readToken,accept:"application/json"}
-      })));
-      // Docs offsets count UTF-16 code units. Appending to the body occurs
-      // before its terminal newline; only contiguous plain text can prove it.
-      if(verified.documentId!==target||verified.revisionId!==revision||
-        verified.body.content.at(-1)!.endIndex-current.body.content.at(-1)!.endIndex!==input.text.length)
-        throw new IntegrationReadError("INVALID_RESPONSE");
-      const wanted=input.text+"\n";
-      let tail="";
-      proof: for(let i=verified.body.content.length-1;i>=0&&tail.length<wanted.length;i--){
-        const elements=verified.body.content[i]!.paragraph?.elements;
-        if(!elements)break;
-        for(let j=elements.length-1;j>=0&&tail.length<wanted.length;j--){
-          const part=elements[j]!.textRun?.content;
-          if(part===undefined)break proof;
-          tail=(part+tail).slice(-wanted.length);
-        }
-      }
-      if(tail!==wanted)throw new IntegrationReadError("INVALID_RESPONSE");
-      result=receipt(target,revision,{kind:"DOCS_EXACT_APPEND_READBACK",operationId,documentId:target,
-        previousRevision:current.revisionId,revision,appendSha256:digest(input.text)});
+      const accepted=docsAppendAcceptance.parse({kind:"DOCS_ACCEPTED_V1",previousRevision:current.revisionId,
+        previousEndIndex:current.body.content.at(-1)!.endIndex,revision});
+      await recordAcceptedWrite(pool,scope,operationId,input,accepted);
+      result=await verifyAcceptedDocsAppend(operationId,input,accepted,access);
     }else{
       await authorizeProviderWrite();
       const data=z.object({spreadsheetId:id,updates:z.object({updatedRange:z.string().min(1).max(512),updatedRows:z.number().int().nonnegative(),updatedCells:z.number().int().nonnegative()})})
@@ -239,33 +217,9 @@ export async function executeWorkspaceWrite(pool:AuthPool,scope:WriteScope,appro
           method:"POST",headers:{...auth,"content-type":"application/json"},body:JSON.stringify({majorDimension:"ROWS",values:input.values})})));
       if(data.spreadsheetId!==target||data.updates.updatedRows!==input.values.length||data.updates.updatedCells!==input.values.length*input.values[0]!.length)throw new IntegrationReadError("INVALID_RESPONSE");
       const range=data.updates.updatedRange;
-      const rectangle=/^('(?:[^']|'')+'|[^'!]+)!([A-Z]{1,3})([1-9][0-9]{0,8})(?::([A-Z]{1,3})([1-9][0-9]{0,8}))?$/.exec(range);
-      if(!rectangle)throw new IntegrationReadError("INVALID_RESPONSE");
-      const [,sheet,startColumn,startRow,endColumn=startColumn,endRow=startRow]=rectangle;
-      const sheetTitle=sheet!.startsWith("'")?sheet!.slice(1,-1).replace(/''/g,"'"):sheet!;
-      const columnIndex=(value:string)=>[...value].reduce((index,letter)=>index*26+letter.charCodeAt(0)-64,0)-1;
-      const left=columnIndex(startColumn!),top=Number(startRow)-1;
-      const height=input.values.length,width=input.values[0]!.length;
-      if(columnIndex(endColumn!)-left+1!==width||Number(endRow)-top!==height)
-        throw new IntegrationReadError("INVALID_RESPONSE");
-      const literal=z.union([
-        z.object({stringValue:z.string()}).strict().transform(value=>value.stringValue),
-        z.object({numberValue:z.number()}).strict().transform(value=>value.numberValue),
-        z.object({boolValue:z.boolean()}).strict().transform(value=>value.boolValue),
-        z.object({}).strict().transform(()=>""),
-      ]);
-      const gridResponse=z.object({spreadsheetId:id,sheets:z.array(z.object({properties:z.object({title:z.string()}),
-        data:z.array(z.object({startRow:z.number().int().nonnegative().default(0),startColumn:z.number().int().nonnegative().default(0),
-          rowData:z.array(z.object({values:z.array(z.object({userEnteredValue:literal.optional()})).max(width).optional()})).max(height).optional()})).length(1)})).length(1)});
-      const readToken=z.string().min(1).max(8192).parse(await access());
-      const readback=gridResponse.parse(checked(await requestJson(buildUrl(sheets,"v4/spreadsheets/"+target,{
-        ranges:range,fields:"spreadsheetId,sheets(properties(title),data(startRow,startColumn,rowData(values(userEnteredValue))))"
-      }),{method:"GET",headers:{authorization:"Bearer "+readToken,accept:"application/json"}})));
-      const actual=readback.sheets[0]!,grid=actual.data[0]!;
-      if(readback.spreadsheetId!==target||actual.properties.title!==sheetTitle||grid.startRow!==top||grid.startColumn!==left||
-        input.values.some((row,i)=>row.some((expected,j)=>(grid.rowData?.[i]?.values?.[j]?.userEnteredValue??"")!==expected)))
-        throw new IntegrationReadError("INVALID_RESPONSE");
-      result=receipt(target,range,{kind:"SHEETS_EXACT_RAW_READBACK",operationId,spreadsheetId:target,range,valuesSha256:digest(JSON.stringify(input.values))});
+      const accepted=sheetAppendAcceptance.parse({kind:"SHEETS_ACCEPTED_V1",range});
+      await recordAcceptedWrite(pool,scope,operationId,input,accepted);
+      result=await verifyAcceptedSheetAppend(operationId,input,accepted,access);
     }
     await finish(pool,scope.userId,operationId,"CONFIRMED",result);
     return {state:"CONFIRMED",receipt:result};
@@ -275,6 +229,110 @@ export async function executeWorkspaceWrite(pool:AuthPool,scope:WriteScope,appro
     await finish(pool,scope.userId,operationId,dispatched?"UNCERTAIN":"DENIED").catch(()=>undefined);
     throw e;
   }
+}
+
+
+  const revisionSchema=z.object({documentId:id,revisionId:z.string().min(1).max(512),
+    body:z.object({content:z.array(z.object({endIndex:z.number().int().positive().safe(),
+      paragraph:z.object({elements:z.array(z.object({textRun:z.object({content:z.string()}).optional()}))}).optional()})).min(1)})});
+  const docsRevisionQuery={fields:"documentId,revisionId,body(content(endIndex,paragraph(elements(textRun(content)))))"};
+
+const docsAppendAcceptance=z.object({kind:z.literal("DOCS_ACCEPTED_V1"),previousRevision:z.string().min(1).max(512),
+  previousEndIndex:z.number().int().positive().safe(),revision:z.string().min(1).max(512)}).strict()
+  .refine(data=>data.revision!==data.previousRevision);
+const sheetAppendAcceptance=z.object({kind:z.literal("SHEETS_ACCEPTED_V1"),range:z.string().min(1).max(512)}).strict();
+const githubIssueAcceptance=z.object({kind:z.literal("GITHUB_ISSUE_ACCEPTED_V1"),identity:githubAcceptedIssue}).strict();
+type DocsAppendInput=Extract<WorkspaceWriteInput,{action:"docs.appendText"}>;
+type SheetsAppendInput=Extract<WorkspaceWriteInput,{action:"sheets.appendRows"}>;
+async function recordAcceptedWrite(pool:AuthPool,scope:WriteScope,operationId:string,input:WorkspaceWriteInput,accepted:unknown){
+  const result=await pool.query(`UPDATE api_idempotency SET response_ref=$5
+    WHERE user_id=$1 AND route_key=$2 AND request_id=$3 AND payload_hash=$4
+      AND status='PENDING' AND response_ref IS NULL RETURNING request_id`,
+    [scope.userId,route,operationId,fingerprint(input),JSON.stringify(accepted)]);
+  if(result.rows.length!==1)throw new IntegrationReadError("INVALID_RESPONSE");
+}
+async function verifyAcceptedDocsAppend(operationId:string,input:DocsAppendInput,accepted:z.infer<typeof docsAppendAcceptance>,access:()=>Promise<string>){
+  const {fileId:target}=input,{revision}=accepted;
+  const readToken=z.string().min(1).max(8192).parse(await access());
+  const verified=revisionSchema.parse(checked(await requestJson(buildUrl(docs,"v1/documents/"+target,docsRevisionQuery),{
+    method:"GET",headers:{authorization:"Bearer "+readToken,accept:"application/json"}
+  })));
+  // Docs offsets count UTF-16 code units. Appending to the body occurs
+  // before its terminal newline; only contiguous plain text can prove it.
+  if(verified.documentId!==target||verified.revisionId!==revision||
+    verified.body.content.at(-1)!.endIndex-accepted.previousEndIndex!==input.text.length)
+    throw new IntegrationReadError("INVALID_RESPONSE");
+  const wanted=input.text+"\n";
+  let tail="";
+  proof: for(let i=verified.body.content.length-1;i>=0&&tail.length<wanted.length;i--){
+    const elements=verified.body.content[i]!.paragraph?.elements;
+    if(!elements)break;
+    for(let j=elements.length-1;j>=0&&tail.length<wanted.length;j--){
+      const part=elements[j]!.textRun?.content;
+      if(part===undefined)break proof;
+      tail=(part+tail).slice(-wanted.length);
+    }
+  }
+  if(tail!==wanted)throw new IntegrationReadError("INVALID_RESPONSE");
+  return receipt(target,revision,{kind:"DOCS_EXACT_APPEND_READBACK",operationId,documentId:target,
+    previousRevision:accepted.previousRevision,revision,appendSha256:digest(input.text)});
+}
+async function verifyAcceptedSheetAppend(operationId:string,input:SheetsAppendInput,accepted:z.infer<typeof sheetAppendAcceptance>,access:()=>Promise<string>){
+  const {fileId:target}=input,{range}=accepted;
+  const rectangle=/^('(?:[^']|'')+'|[^'!]+)!([A-Z]{1,3})([1-9][0-9]{0,8})(?::([A-Z]{1,3})([1-9][0-9]{0,8}))?$/.exec(range);
+  if(!rectangle)throw new IntegrationReadError("INVALID_RESPONSE");
+  const [,sheet,startColumn,startRow,endColumn=startColumn,endRow=startRow]=rectangle;
+  const sheetTitle=sheet!.startsWith("'")?sheet!.slice(1,-1).replace(/''/g,"'"):sheet!;
+  const columnIndex=(value:string)=>[...value].reduce((index,letter)=>index*26+letter.charCodeAt(0)-64,0)-1;
+  const left=columnIndex(startColumn!),top=Number(startRow)-1;
+  const height=input.values.length,width=input.values[0]!.length;
+  if(columnIndex(endColumn!)-left+1!==width||Number(endRow)-top!==height)
+    throw new IntegrationReadError("INVALID_RESPONSE");
+  const literal=z.union([
+    z.object({stringValue:z.string()}).strict().transform(value=>value.stringValue),
+    z.object({numberValue:z.number()}).strict().transform(value=>value.numberValue),
+    z.object({boolValue:z.boolean()}).strict().transform(value=>value.boolValue),
+    z.object({}).strict().transform(()=>""),
+  ]);
+  const gridResponse=z.object({spreadsheetId:id,sheets:z.array(z.object({properties:z.object({title:z.string()}),
+    data:z.array(z.object({startRow:z.number().int().nonnegative().default(0),startColumn:z.number().int().nonnegative().default(0),
+      rowData:z.array(z.object({values:z.array(z.object({userEnteredValue:literal.optional()})).max(width).optional()})).max(height).optional()})).length(1)})).length(1)});
+  const readToken=z.string().min(1).max(8192).parse(await access());
+  const readback=gridResponse.parse(checked(await requestJson(buildUrl(sheets,"v4/spreadsheets/"+target,{
+    ranges:range,fields:"spreadsheetId,sheets(properties(title),data(startRow,startColumn,rowData(values(userEnteredValue))))"
+  }),{method:"GET",headers:{authorization:"Bearer "+readToken,accept:"application/json"}})));
+  const actual=readback.sheets[0]!,grid=actual.data[0]!;
+  if(readback.spreadsheetId!==target||actual.properties.title!==sheetTitle||grid.startRow!==top||grid.startColumn!==left||
+    input.values.some((row,i)=>row.some((expected,j)=>(grid.rowData?.[i]?.values?.[j]?.userEnteredValue??"")!==expected)))
+    throw new IntegrationReadError("INVALID_RESPONSE");
+  return receipt(target,range,{kind:"SHEETS_EXACT_RAW_READBACK",operationId,spreadsheetId:target,range,valuesSha256:digest(JSON.stringify(input.values))});
+}
+
+/** Exact provider recovery only for operations with a durable acceptance marker. */
+export async function reconcileAcceptedWorkspaceWrite(pool:AuthPool,scope:WriteScope,operationId:string,raw:unknown,
+  access:()=>Promise<string>,env:Record<string,string|undefined>){
+  if(!z.string().uuid().safeParse(operationId).success)throw new IntegrationReadError("DENIED");
+  const input=workspaceWriteInput.parse(raw);
+  if(!missionWriteEnabled(input,env))throw new IntegrationReadError("DENIED");
+  const payloadHash=fingerprint(input),{readBound,currentStatus}=boundWrite(pool,scope,operationId,payloadHash);
+  const record=await readBound();
+  if((record.status!=="PENDING"&&record.status!=="UNCERTAIN")||!record.response_ref)return currentStatus();
+  const marker:unknown=JSON.parse(record.response_ref);
+  let result:WriteReceipt,kind:string;
+  if(input.action==="docs.appendText"){
+    const accepted=docsAppendAcceptance.safeParse(marker);if(!accepted.success)return currentStatus();
+    result=await verifyAcceptedDocsAppend(operationId,input,accepted.data,access);kind="DOCS_EXACT_APPEND_READBACK";
+  }else if(input.action==="sheets.appendRows"){
+    const accepted=sheetAppendAcceptance.safeParse(marker);if(!accepted.success)return currentStatus();
+    result=await verifyAcceptedSheetAppend(operationId,input,accepted.data,access);kind="SHEETS_EXACT_RAW_READBACK";
+  }else if(input.action==="github.createIssue"){
+    const accepted=githubIssueAcceptance.safeParse(marker);if(!accepted.success)return currentStatus();
+    const data=await readAcceptedGitHubIssue(input.repo,input.issue,accepted.data.identity,env);
+    result={state:"CONFIRMED",fileId:String(data.number),providerRef:input.repo.toLowerCase()+"#"+data.number,responseHash:data.responseHash};
+    kind="GITHUB_EXACT_ISSUE_READBACK";
+  }else return currentStatus();
+  return await settleReconciledWrite(pool,scope,operationId,payloadHash,result,kind)
+    ?{state:"CONFIRMED",receipt:result}:currentStatus();
 }
 
 const driveCreateReadbackFields="id,name,mimeType,trashed,ownedByMe,shared,parents,appProperties,sha256Checksum,size";

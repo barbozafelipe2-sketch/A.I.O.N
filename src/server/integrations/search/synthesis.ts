@@ -1,5 +1,6 @@
 import {z} from "zod";
 import type {PublicSearchEvidence} from "./public-evidence.js";
+import {claimReviews,cleanClaimReviews,type ClaimReview} from "./claim-evidence.js";
 
 // Search synthesis (Fase 05): turn a model answer into a cited synthesis
 // whose every source is verified against the projected public evidence.
@@ -10,10 +11,11 @@ const MAX_TEXT=16384;
 const answerSchema=z.object({
   text:z.string().min(1).max(MAX_TEXT),
   citations:z.array(z.object({url:z.string().url().max(2048),title:z.string().max(512).optional()}).strict()).max(64),
+  claims:claimReviews.optional(),
 }).strict();
 
 export type CitedSynthesis=
-  |{status:"CITED";text:string;sources:{title:string;url:string;publishedAt:string|null}[]}
+  |{status:"CITED";text:string;sources:{title:string;url:string;publishedAt:string|null}[];claims?:ClaimReview[]}
   |{status:"NO_SOURCES"}
   |{status:"UNCITED";unknownUrls:string[]};
 
@@ -33,5 +35,7 @@ export function buildCitedSynthesis(evidence:PublicSearchEvidence,raw:unknown):C
     return [{title:source.title,url:source.url,publishedAt:source.publishedAt}];
   });
   if(!sources.length)return {status:"UNCITED",unknownUrls:[]};
-  return {status:"CITED",text:clean(answer.text),sources};
+  const text=clean(answer.text);
+  const claims=cleanClaimReviews(text,new Set(sources.map(x=>x.url)),answer.claims);
+  return {status:"CITED",text,sources,...(claims?.length?{claims}:{})};
 }

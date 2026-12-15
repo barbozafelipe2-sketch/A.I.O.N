@@ -3,7 +3,7 @@ import {useState} from "react";
 
 type Proposal={id:string;query:string;expires:number;signature:string;maxMicros:number;model:string};
 type Row={id:string;created:string;amount:string|null;status:string};
-type Evidence={searchedAt:string;sources:{url:string;title:string}[];synthesis?:{status:"CITED";text:string;sources:{url:string;title:string}[]}};
+type Evidence={searchedAt:string;sources:{url:string;title:string}[];synthesis?:{status:"CITED";text:string;sources:{url:string;title:string}[];claims?:{text:string;urls:string[];proof?:{url:string}}[]}};
 const endpoint="/api/v1/public-search";
 const usd=(n:number)=>new Intl.NumberFormat("pt-BR",{style:"currency",currency:"USD",maximumFractionDigits:6}).format(n/1000000);
 const messages:Record<string,string>={
@@ -91,7 +91,13 @@ export function PublicSearch({csrfToken,files}:{csrfToken:string;files:boolean})
         {result.value.synthesis?.status==="CITED"&&<section className="rounded border border-slate-600 p-3">
           <h3 className="font-semibold">Síntese da pesquisa</h3>
           <p className="whitespace-pre-wrap break-words">{result.value.synthesis.text}</p>
-          <small>Citações conferidas contra as fontes retornadas; conteúdo externo não validado como fato.</small>
+          <small>Citações conferidas contra as fontes retornadas. Encontrar o mesmo trecho não comprova a afirmação.</small>
+          {(result.value.synthesis.claims?.length??0)>0&&<ul className="mt-2 grid gap-2" aria-label="Evidências por afirmação">
+            {result.value.synthesis.claims!.map((item,index)=><li key={index}>
+              <p>{item.text}</p><small>{item.proof?"Trecho literal encontrado no excerto retornado.":item.urls.length?"Fonte vinculada; sem trecho literal confirmado.":"Sem fonte vinculada a este trecho."}</small>
+              {item.urls.map((url,n)=><a key={url} href={url} target="_blank" rel="noopener noreferrer" className="ml-2 underline">Fonte {n+1}</a>)}
+            </li>)}
+          </ul>}
         </section>}
         {result.value.sources.map(s=><a key={s.url} className="break-words underline" href={s.url} target="_blank" rel="noopener noreferrer">{s.title} · {new URL(s.url).hostname}</a>)}
         {files&&<><button type="button" onClick={()=>void run(()=>save("docx"))}>Gerar Word das fontes</button>

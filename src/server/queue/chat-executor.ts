@@ -11,6 +11,7 @@ import {appendConversationEvent,lockConversation} from "../chat/events.js";
 import type {DurableJournal,JournalEntry,LateReceiptInput} from "../journal/journal.js";
 import {BrainStepResult,type BrainAdapter,type BrainStepInput,type BrainStepOutput} from "../models/brain-adapter.js";
 import type {Wake} from "./outbox.js";
+import {writeBrainUsageEvidence} from "../models/brain-usage-evidence.js";
 import {parkBudget} from "./pre-effect-recovery.js";
 import type {OpenText} from "../chat/context.js";
 import {prepareExecutionContext,readInternalNode,validChunkSummary,type OpenRange} from "../chat/chunk-context.js";
@@ -372,12 +373,25 @@ export class ChatExecutor{
     }
     if(receipt?.metadata.resultHash!==metadata.resultHash)throw Error("RESULT_RECEIPT_MISMATCH");
     await this.dispatch.settle(ref);
+    const usageRef=writeBrainUsageEvidence(staged.result.usage,metadata.resultHash);
     return tx(this.pool,async db=>{
       const {rows:[scope]}=await db.query<{conversation_id:string;project_id:string|null;root_task_id:string|null}>("SELECT conversation_id,project_id,root_task_id FROM tasks WHERE user_id=$1 AND id=$2 AND kind='CHAT'",[userId,taskId]);
       if(!scope?.conversation_id||!await lockConversation(db,userId,scope.conversation_id))throw Error("CONVERSATION_MISSING");
       const {rows:[task]}=await db.query<{status:string;source_message_id:string;result_ref:string|null;revision_of_response_id:string|null;active_plan_version:number;cancel_requested_at:Date|null;pause_requested_at:Date|null}>(
         "SELECT status,source_message_id,result_ref,acceptance->>'revisionOfResponseId' AS revision_of_response_id,active_plan_version,cancel_requested_at,pause_requested_at FROM tasks WHERE user_id=$1 AND id=$2 AND kind='CHAT' AND project_id IS NOT DISTINCT FROM $3::uuid FOR UPDATE",[userId,taskId,scope.project_id]);
       if(!task)throw Error("TASK_MISSING");
+      if(usageRef!==null){
+        // Retry-safe and bound to the exact settled brain attempt. Keep this
+        // in the reply transaction so an interrupted projection is recoverable.
+        const {rows:usageRows}=await db.query(`
+          UPDATE operation_attempts a SET usage_ref=$5 FROM operations o
+          WHERE a.user_id=$1 AND a.operation_id=$2 AND a.attempt_no=$3 AND a.reservation_id=$4
+            AND a.status='CONFIRMED' AND (a.usage_ref IS NULL OR a.usage_ref=$5)
+            AND o.user_id=a.user_id AND o.id=a.operation_id AND o.task_id=$6 AND o.tool_id='brain.generate'
+          RETURNING a.id
+        `,[userId,ref.operationId,ref.attemptNo,ref.reservationId,usageRef,taskId]);
+        if(usageRows.length!==1)throw Error("BRAIN_USAGE_EVIDENCE_CONFLICT");
+      }
       if(task.active_plan_version!==row.plan_version||["COMPLETED","PARTIAL","QUEUED"].includes(task.status))return "ALREADY_COMMITTED" as const;
       if(!["RUNNING","RECONCILING"].includes(task.status)||(!task.cancel_requested_at&&task.pause_requested_at))return "RECONCILING" as const;
       const {rows:[proof]}=await db.query<{id:string;step_id:string;step_status:string}>(`

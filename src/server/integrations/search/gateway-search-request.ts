@@ -20,6 +20,7 @@ type SearchRequest=Readonly<{
   max_tool_calls:number;
   store:false;
   stream:false;
+  include?:readonly ["web_search_call.results"];
 }>;
 
 type PreparedSearch=
@@ -55,6 +56,7 @@ export function prepareGatewaySearchRequest(
     model:plan.modelId,input,tools:[{type:"web_search"}],tool_choice:"required",
     max_output_tokens:plan.maxOutputTokens,max_tool_calls:plan.maxToolCalls,
     store:false,stream:false,
+    ...(process.env.AION_SEARCH_PROVIDER_EXCERPTS==="1"?{include:["web_search_call.results"] as const}:{}),
   };
   if(Buffer.byteLength(JSON.stringify(body),"utf8")+ENVELOPE_ALLOWANCE>tariff.maxInitialInputTokens){
     return {status:"BLOCKED",reason:"INPUT_BUDGET_EXCEEDED"};

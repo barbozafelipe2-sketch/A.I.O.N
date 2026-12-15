@@ -161,7 +161,7 @@ export async function sources(pool:AuthPool,user:string,id:string){
   // Old evidence has no synthesis; only revalidated, cited text can be shown.
   if(data.synthesis?.status==="CITED"){
     try{
-      const synthesis=buildCitedSynthesis(evidence,{text:data.synthesis.text,citations:data.synthesis.sources.map((s:{url:string})=>({url:s.url}))});
+      const synthesis=buildCitedSynthesis(evidence,{text:data.synthesis.text,citations:data.synthesis.sources.map((s:{url:string})=>({url:s.url})),...(data.synthesis.claims?{claims:data.synthesis.claims}:{})});
       if(synthesis.status==="CITED")return {...evidence,synthesis};
     }catch{/* leave the verified sources available */}
   }

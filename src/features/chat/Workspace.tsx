@@ -1,4 +1,5 @@
 import {useEffect,useState} from "react";
+import {IntegrationStatus} from "./IntegrationStatus.js";
 import {WorkspaceReceiptReview} from "./WorkspaceReceiptReview.js";
 
 const labels={drive:"Drive (JSON)",docs:"Google Docs",sheets:"Google Sheets",gmail:"Gmail",calendar:"Google Calendar",contacts:"Google Contacts"};
@@ -6,7 +7,7 @@ const isExport=(service:keyof typeof labels)=>service==="drive"||service==="docs
 type Consent="NONE"|"READ_ONLY"|"READ_WRITE"|"APP_FILES"|"RECONNECT";
 type Target={service:keyof typeof labels;connected:boolean;folder:string|null;consent:Consent;separateWriteConsent:boolean;missionWriteConfigured:boolean};
 const endpoint="/api/v1/workspace";
-export function Workspace({csrfToken,task}:{csrfToken:string;task?:string}){
+export function Workspace({csrfToken,task,showProviderStatus=false}:{csrfToken:string;task?:string;showProviderStatus?:boolean}){
   const [targets,setTargets]=useState<Target[]>([]),[busy,setBusy]=useState(false);
   const [notice,setNotice]=useState(""),[saved,setSaved]=useState<{task:string;id:string;receipt:string}>();
   useEffect(()=>{
@@ -40,9 +41,10 @@ export function Workspace({csrfToken,task}:{csrfToken:string;task?:string}){
     }catch{setNotice("Resposta indisponível. Confira o estado no Google.");}
     finally{setBusy(false);}
   }
-  if(!targets.length)return null;
+  if(!targets.length&&!showProviderStatus)return null;
   return <fieldset disabled={busy} className="grid gap-2">
-    <legend>Google · conexões e exportação de fontes</legend>
+    <legend>{showProviderStatus?"Integrações e recibos":"Google · conexões e exportação de fontes"}</legend>
+    {showProviderStatus&&<IntegrationStatus/>}
     <p>Cada serviço pede consentimento separado. Gmail e Agenda começam por leitura; escrita pede uma nova autorização no Google. Drive, Docs e Sheets acessam arquivos autorizados para o app.</p>
     {targets.map(t=><div key={t.service} className="flex flex-wrap gap-2">
       <strong>{labels[t.service]}</strong>

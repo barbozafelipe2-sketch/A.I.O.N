@@ -2,6 +2,7 @@
 // approved Gateway. Takes an already received result: no transport or retries.
 import {projectPublicSearch,type PublicSearchEvidence} from "./public-evidence.js";
 import {buildCitedSynthesis,type CitedSynthesis} from "./synthesis.js";
+import {compareClaimExcerpts,type ClaimReview} from "./claim-evidence.js";
 
 function record(value:unknown):Record<string,unknown>|null{
   return value!==null&&typeof value==="object"&&!Array.isArray(value)
@@ -62,7 +63,21 @@ export function projectGatewaySynthesis(body:unknown,evidence:PublicSearchEviden
   if(evidence.status!=="SOURCES_AVAILABLE")return {status:"NO_SOURCES"};
   const result=record(body);
   if(result?.status!=="completed"||!Array.isArray(result.output)||result.output.length>64)return {...unavailable,unknownUrls:[]};
-  const parts:string[]=[],citations:{url:string}[]=[];
+  const parts:string[]=[],citations:{url:string}[]=[],claims:ClaimReview[]=[];
+  const excerpts=new Map<string,string[]>();
+  const approvedUrls=new Set(evidence.sources.map(x=>x.url));
+  for(const raw of result.output){
+    const call=record(raw);
+    if(call?.type!=="web_search_call"||call.status!=="completed"||!Array.isArray(call.results))continue;
+    for(const rawResult of call.results.slice(0,16)){
+      const hit=record(rawResult);
+      if(hit?.type!=="text"||typeof hit.snippet!=="string"||hit.snippet.length>1600)continue;
+      const normalized=projectPublicSearch({status:"COMPLETED",searchedAt:evidence.searchedAt,sources:[{url:hit.url,title:"Source"}]});
+      if(normalized.status!=="SOURCES_AVAILABLE")continue;
+      const url=normalized.sources[0]!.url, bucket=excerpts.get(url)??[];
+      if(approvedUrls.has(url)&&bucket.length<4){bucket.push(hit.snippet);excerpts.set(url,bucket);}
+    }
+  }
   let size=0;
   for(const raw of result.output){
     const item=record(raw);
@@ -73,20 +88,27 @@ export function projectGatewaySynthesis(body:unknown,evidence:PublicSearchEviden
       if(part?.type!=="output_text"||typeof part.text!=="string"||!part.text.trim()||!Array.isArray(part.annotations)||part.annotations.length>32)
         return {...unavailable,unknownUrls:[]};
       const partCitations:{url:string}[]=[];
+      const positions:{url:string;start:number;end:number}[]=[];
       for(const rawAnnotation of part.annotations){
         const annotation=record(rawAnnotation);
         if(annotation?.type!=="url_citation"||typeof annotation.url!=="string")continue;
         const normalized=projectPublicSearch({status:"COMPLETED",searchedAt:evidence.searchedAt,sources:[{url:annotation.url,title:annotation.title}]});
         if(normalized.status!=="SOURCES_AVAILABLE")return {...unavailable,unknownUrls:[]};
-        partCitations.push({url:normalized.sources[0]!.url});
+        const url=normalized.sources[0]!.url;
+        partCitations.push({url});
+        const start=annotation.start_index,end=annotation.end_index;
+        if(typeof start==="number"&&typeof end==="number"&&Number.isSafeInteger(start)&&Number.isSafeInteger(end)&&start>=0&&end>start&&end<=part.text.length){
+          positions.push({url,start,end});
+        }
       }
       if(!partCitations.length||citations.length+partCitations.length>64)return {...unavailable,unknownUrls:[]};
       size+=part.text.length+1;
       if(size>16384)return {...unavailable,unknownUrls:[]};
       parts.push(part.text);citations.push(...partCitations);
+      claims.push(...compareClaimExcerpts(part.text,positions,excerpts).slice(0,24-claims.length));
     }
   }
   if(!parts.length)return {...unavailable,unknownUrls:[]};
-  const synthesis=buildCitedSynthesis(evidence,{text:parts.join("\n"),citations});
+  const synthesis=buildCitedSynthesis(evidence,{text:parts.join("\n"),citations,claims});
   return synthesis.status==="CITED"?synthesis:{status:"UNCITED",unknownUrls:[]};
 }

@@ -202,33 +202,30 @@ export async function executeGitHubRead(input:IntegrationReadInput,config:GitHub
 
 /** Dedicated GitHub App token for one allowlisted repository and issue
  * creation only. No broad token, repository mutation or retry on ambiguity. */
-export async function executeGitHubIssueWrite(repoName:string,issue:unknown,beforeEffect:()=>Promise<void>,env:Record<string,string|undefined>=process.env){
+export const githubAcceptedIssue=z.object({id:z.number().int().positive().safe(),node_id:z.string().min(1).max(512),
+    number:z.number().int().positive().safe(),repository_url:z.string().max(512),pull_request:z.never().optional()});
+type IssueIdentity=z.infer<typeof githubAcceptedIssue>;
+async function issueRepoToken(repoName:string,env:Record<string,string|undefined>,issues:"read"|"write"){
   if(env.AION_MISSION_GITHUB_WRITE_ENABLED!=="1")throw new IntegrationReadError("DENIED");
   const config=githubReadConfig(env),allowlist=githubWriteAllowlistFromEnv(env);
   const repo=config?.repos.find(r=>r.name.toLowerCase()===repoName.toLowerCase());
   if(!config||!repo||!githubWriteAllowed(allowlist,repoName))throw new IntegrationReadError("DENIED");
-  const requested={metadata:"read",issues:"write"};
+  const requested={metadata:"read",issues};
   const raw=checked(await requestJson(buildUrl(githubOrigin,"app/installations/"+config.installation+"/access_tokens"),{
     method:"POST",headers:{...ghHeaders,authorization:"Bearer "+appJwt(config),"content-type":"application/json"},
     body:JSON.stringify({repository_ids:[repo.id],permissions:requested})}));
   const issued=z.object({token:tokenString,permissions:z.record(z.string(),z.string()),repositories:z.array(z.object({id:z.number().int(),full_name:z.string()})).length(1)}).parse(raw);
   if(issued.repositories[0]!.id!==repo.id||issued.repositories[0]!.full_name.toLowerCase()!==repo.name.toLowerCase()||
-    issued.permissions.issues!=="write"||issued.permissions.metadata!=="read"||Object.keys(issued.permissions).some(k=>!Object.hasOwn(requested,k)))throw new IntegrationReadError("DENIED");
+    issued.permissions.issues!==issues||issued.permissions.metadata!=="read"||Object.keys(issued.permissions).some(k=>!Object.hasOwn(requested,k)))throw new IntegrationReadError("DENIED");
+  return {repo,headers:{...ghHeaders,authorization:"Bearer "+issued.token}};
+}
+async function verifyRemoteIssue(repo:{id:number;name:string},headers:Record<string,string>,issue:unknown,accepted:IssueIdentity){
   const request=buildCreateIssueRequest(repo.name,issue);
   const approved=z.object({title:z.string(),body:z.string().optional(),labels:z.array(z.string()).optional()}).strict().parse(request.body);
-  const headers={...ghHeaders,authorization:"Bearer "+issued.token};
-  const issueIdentity=z.object({id:z.number().int().positive().safe(),node_id:z.string().min(1).max(512),
-    number:z.number().int().positive().safe(),repository_url:z.string().max(512),pull_request:z.never().optional()});
   const expectedRepo=buildUrl(githubOrigin,"repos/"+repo.name).toString().toLowerCase();
-  await beforeEffect();
-  const response=await requestJson(buildUrl(githubOrigin,request.path),{method:"POST",headers:{...headers,"content-type":"application/json"},body:JSON.stringify(approved)});
-  const accepted=issueIdentity.parse(checked(response));
   if(accepted.repository_url.toLowerCase()!==expectedRepo)throw new IntegrationReadError("INVALID_RESPONSE");
-
-  // This only proves the exact issue returned by this POST. Never search
-  // by title/body to justify completion when the remote identity was lost.
   const rawIssue=checked(await requestJson(buildUrl(githubOrigin,request.path+"/"+accepted.number),{method:"GET",headers}));
-  const found=issueIdentity.extend({title:z.string().max(256),body:z.string().max(16384).nullable(),
+  const found=githubAcceptedIssue.extend({title:z.string().max(256),body:z.string().max(16384).nullable(),
     labels:z.array(z.object({name:z.string().min(1).max(64)})).max(100)}).parse(rawIssue);
   const setKey=(values:string[])=>JSON.stringify([...new Set(values)].sort());
   if(found.id!==accepted.id||found.node_id!==accepted.node_id||found.number!==accepted.number||
@@ -238,6 +235,21 @@ export async function executeGitHubIssueWrite(repoName:string,issue:unknown,befo
   const responseHash=createHash("sha256").update(JSON.stringify({provider:"github",repositoryId:repo.id,issueId:found.id,
     nodeId:found.node_id,number:found.number,title:found.title,body:found.body??"",labels:setKey(found.labels.map(l=>l.name))}),"utf8").digest("hex");
   return {number:found.number,responseHash};
+}
+export async function readAcceptedGitHubIssue(repoName:string,issue:unknown,accepted:IssueIdentity,env:Record<string,string|undefined>){
+  const {repo,headers}=await issueRepoToken(repoName,env,"read");
+  return verifyRemoteIssue(repo,headers,issue,accepted);
+}
+export async function executeGitHubIssueWrite(repoName:string,issue:unknown,beforeEffect:()=>Promise<void>,env:Record<string,string|undefined>=process.env,
+  onAccepted?:(accepted:IssueIdentity)=>Promise<void>){
+  const {repo,headers}=await issueRepoToken(repoName,env,"write"),request=buildCreateIssueRequest(repo.name,issue);
+  const expectedRepo=buildUrl(githubOrigin,"repos/"+repo.name).toString().toLowerCase();
+  await beforeEffect();
+  const response=await requestJson(buildUrl(githubOrigin,request.path),{method:"POST",headers:{...headers,"content-type":"application/json"},body:JSON.stringify(request.body)});
+  const accepted=githubAcceptedIssue.parse(checked(response));
+  if(accepted.repository_url.toLowerCase()!==expectedRepo)throw new IntegrationReadError("INVALID_RESPONSE");
+  await onAccepted?.(accepted);
+  return verifyRemoteIssue(repo,headers,issue,accepted);
 }
 
 export function integrationErrorCode(error:unknown):IntegrationReadError["code"]{

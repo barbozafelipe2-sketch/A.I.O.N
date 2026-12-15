@@ -1,3 +1,4 @@
+import { Workspace } from "../chat/Workspace.js";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import {NativeSkillControl} from "./NativeSkillControl.js";
 import {
@@ -134,6 +135,7 @@ export function SettingsPane({ csrfToken, onSettings }: { csrfToken: string; onS
           </button>
         </form>
       )}
+      <Workspace csrfToken={csrfToken} showProviderStatus/>
       <NativeSkillControl csrfToken={csrfToken}/>
     </section>
   );
