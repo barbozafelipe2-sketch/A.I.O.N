@@ -99,7 +99,21 @@ export async function recoverHostedChat(rt:Runtime,env:Record<string,string|unde
   const s=await resolve(rt,env);
   if(!s)return "DISABLED";
   const recovered=await sweepHostedQueue(s);
-  const {rows:effects}=await s.pool.query<{id:string}>(`SELECT id FROM tasks WHERE user_id=$1 AND kind='MISSION' AND authorized_scope='{"objectiveExecutor":"COGNITIVE_MISSION_V1","effect":"NONE"}'::jsonb AND (status='RECONCILING' OR (status='RUNNING' AND lease_owner LIKE 'aion-mission-tool-%' AND lease_until<=clock_timestamp())) ORDER BY updated_at LIMIT 4`,[s.ownerId]);
+  // Rotate recovery polls durably. A pending provider or missing receipt can
+  // leave updated_at unchanged indefinitely and must not occupy every sweep.
+  // This schedules read/reconcile attempts only; it grants no execution lease.
+  const {rows:effects}=await s.pool.query<{id:string}>(`
+    WITH due AS (
+      SELECT id FROM tasks WHERE user_id=$1 AND kind='MISSION'
+        AND authorized_scope='{"objectiveExecutor":"COGNITIVE_MISSION_V1","effect":"NONE"}'::jsonb
+        AND (status='RECONCILING' OR (status='RUNNING' AND lease_owner LIKE 'aion-mission-tool-%' AND lease_until<=clock_timestamp()))
+        AND (last_served_at IS NULL OR last_served_at<=clock_timestamp()-INTERVAL '90 seconds')
+      ORDER BY last_served_at NULLS FIRST,updated_at,id
+      LIMIT 4 FOR UPDATE SKIP LOCKED
+    )
+    UPDATE tasks t SET last_served_at=clock_timestamp()
+    FROM due WHERE t.user_id=$1 AND t.id=due.id RETURNING t.id
+  `,[s.ownerId]);
   for(const effect of effects){try{await recoverMissionTool(rt,s.ownerId,effect.id,{env});}catch{recovered.failed++;}}
   if(missionToolsEnabled(env)){
     try{

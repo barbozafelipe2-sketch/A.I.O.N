@@ -17,7 +17,8 @@ const common=z.object({required:z.boolean(),input:z.unknown(),paramsHash:digest,
   version:z.literal(1).optional(),expiresAt:z.number().optional(),maxCostMicrousd:z.number().nonnegative().optional()});
 const detailSchema=z.object({id,title:z.string(),status:z.string(),reason_code:z.string().nullable(),
   active_plan_version:z.number(),result_ref:z.string().nullable(),steps:z.array(z.object({
-    id,step_key:z.string(),kind:z.string(),status:z.string(),output_ref:z.string().nullable(),approval:common.optional()
+    id,step_key:z.string(),kind:z.string(),status:z.string(),output_ref:z.string().nullable(),approval:common.optional(),
+    runner_wait:z.enum(["PROVIDER_RESULT_OR_COST","ACCEPTANCE_UNKNOWN"]).nullish()
   }))});
 const proofSchema=z.object({kind:z.enum(["artifact","workspace_write","runner","image"]),operationId:id,paramsHash:digest,
   proofKind:z.enum(["PRIVATE_ARTIFACT_DIGEST","AUTHENTICATED_WORKSPACE_RECEIPT"]).optional(),
@@ -266,7 +267,9 @@ export function CognitiveMissionDesk({csrfToken}:{csrfToken:string}){
         const pending=active.status==="WAITING_APPROVAL"?step.approval:undefined;
         const usable=pending?.id&&pending.nonce&&pending.version&&pending.expiresAt!==undefined&&pending.expiresAt>Date.now();
         return <li key={step.id} className="space-y-2 rounded-lg border border-slate-700 p-3">
-          <p>{step.step_key} · {label(step.status)}</p>
+          <p>{step.step_key} · {step.runner_wait==="PROVIDER_RESULT_OR_COST"?label("WAITING_EXTERNAL"):label(step.status)}</p>
+          {step.runner_wait==="PROVIDER_RESULT_OR_COST"&&<p className="text-sm text-amber-200">A Netlify aceitou o job. O AION aguarda o resultado e o recibo de custo, sem reenviar.</p>}
+          {step.runner_wait==="ACCEPTANCE_UNKNOWN"&&<p className="text-sm text-amber-200">Ainda não há confirmação de que a Netlify aceitou o job. O AION tenta recuperar o registro, sem reenviar.</p>}
           {recorded&&<div className="text-sm text-slate-300">
             <p>{recorded.proofKind==="PRIVATE_ARTIFACT_DIGEST"?"Recibo registrado: arquivo privado verificado por digest":
               recorded.proofKind==="AUTHENTICATED_WORKSPACE_RECEIPT"?"Recibo autenticado registrado; não verifica o conteúdo externo final":"Recibo histórico registrado."}</p>

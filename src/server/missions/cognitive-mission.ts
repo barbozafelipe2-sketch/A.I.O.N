@@ -286,7 +286,20 @@ export async function advanceCognitiveMission(pool:AuthPool,ownerSub:string,task
 }
 export async function cognitiveMissionView(pool:AuthPool,userId:string,id:string){
   const {rows:[h]}=await pool.query<{id:string;title:string;status:string;reason_code:string|null;active_plan_version:number;result_ref:string|null}>("SELECT id,title,status,reason_code,active_plan_version,result_ref FROM tasks WHERE user_id=$1 AND id=$2 AND kind='MISSION' AND authorized_scope=$3::jsonb",[userId,id,scope]);if(!h)return null;
-  const {rows:steps}=await pool.query<{id:string;step_key:string;kind:string;status:string;output_ref:string|null;input_ref:string}>("SELECT s.id,s.step_key,s.kind,s.status,s.output_ref,s.input_ref FROM steps s JOIN plan_versions p ON p.user_id=s.user_id AND p.id=s.plan_version_id AND p.task_id=s.task_id WHERE s.user_id=$1 AND s.task_id=$2 AND p.version_no=$3 ORDER BY s.created_at,s.step_key",[userId,id,h.active_plan_version]);
+  const {rows:steps}=await pool.query<{id:string;step_key:string;kind:string;status:string;output_ref:string|null;input_ref:string;
+    runner_wait:"PROVIDER_RESULT_OR_COST"|"ACCEPTANCE_UNKNOWN"|null}>(`
+    SELECT s.id,s.step_key,s.kind,s.status,s.output_ref,s.input_ref,
+      CASE WHEN s.kind='TOOL' AND s.status IN ('RUNNING','RECONCILING') THEN (
+        SELECT CASE WHEN o.provider_ref ~ '^[A-Za-z0-9][A-Za-z0-9_-]{0,199}$' THEN 'PROVIDER_RESULT_OR_COST'
+          WHEN o.provider_ref='runner:pending:' || o.id::text THEN 'ACCEPTANCE_UNKNOWN' END
+        FROM operations o WHERE o.user_id=s.user_id AND o.task_id=s.task_id AND o.step_id=s.id
+          AND o.tool_id='mission.runner' AND o.status IN ('DISPATCHING','UNCERTAIN')
+          AND o.provider_ref IS NOT NULL
+        ORDER BY o.updated_at DESC,o.id LIMIT 1
+      ) END AS runner_wait
+    FROM steps s JOIN plan_versions p ON p.user_id=s.user_id AND p.id=s.plan_version_id AND p.task_id=s.task_id
+    WHERE s.user_id=$1 AND s.task_id=$2 AND p.version_no=$3 ORDER BY s.created_at,s.step_key
+  `,[userId,id,h.active_plan_version]);
   return {...h,steps:steps.map(({input_ref,...step})=>{
     if(step.kind!=="TOOL"||step.status!=="WAITING")return {...step,approval:undefined};
     const p=inputSchema.parse(JSON.parse(input_ref)).prepared;
