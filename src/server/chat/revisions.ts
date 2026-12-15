@@ -28,7 +28,7 @@ const terminal="('COMPLETED','PARTIAL','BLOCKED','FAILED','CANCELLED')";
 /** An immutable revision is a new request. It never mutates old messages
  * or replays previous operations. The conversation lock serializes edits,
  * regenerations and normal admission; replay is checked before staleness. */
-export function makeChatRevision(deps:{pool:AuthPool;allowStoredText?:boolean;allowProjectChat?:boolean;expectedProjectId?:string|null;authenticate(req:Request):Promise<{userId:string;csrfValid:boolean}|null>}){
+export function makeChatRevision(deps:{pool:AuthPool;allowStoredText?:boolean;allowProjectChat?:boolean;expectedProjectId?:string|null;checkNew?(db:Pick<AuthPool,"query">,projectId:string|null):Promise<string|null>;authenticate(req:Request):Promise<{userId:string;csrfValid:boolean}|null>}){
   return async(req:Request,targetId:string,action:Action)=>{
     if(req.method!=="POST")return response({code:"METHOD_NOT_ALLOWED"},405);
     try{
@@ -39,7 +39,6 @@ export function makeChatRevision(deps:{pool:AuthPool;allowStoredText?:boolean;al
       const raw=await body(req),parsed=(action==="EDIT"?editSchema:regenerateSchema).safeParse(raw);
       if(!parsed.success)throw new RevisionError(400,"INVALID_REVISION");
       const data:RequestData=parsed.data,userId=principal.userId;
-      if(data.contentRef&&!deps.allowStoredText)throw new RevisionError(422,"REFERENCES_NOT_SUPPORTED");
       const route=action==="EDIT"?"POST /api/v1/chat/revisions":"POST /api/v1/chat/regenerate";
       const hash=createHash("sha256").update(JSON.stringify([action,targetId,data.expectedVersion,data.text??null,data.contentRef??null])).digest("hex");
       const db=await deps.pool.connect();
@@ -53,7 +52,6 @@ export function makeChatRevision(deps:{pool:AuthPool;allowStoredText?:boolean;al
         if(!scope||!await lockConversation(db,userId,scope.conversation_id))throw new RevisionError(404,"MESSAGE_NOT_FOUND");
         const conversationId=scope.conversation_id,projectId=scope.project_id;
         if(deps.expectedProjectId!==undefined&&projectId!==deps.expectedProjectId)throw new RevisionError(404,"MESSAGE_NOT_FOUND");
-        if(projectId&&deps.allowProjectChat===false)throw new RevisionError(503,"PROJECT_CHAT_NOT_ENABLED");
         if(projectId){
           const {rows:[project]}=await db.query<{id:string}>("SELECT id FROM projects WHERE user_id=$1 AND id=$2 AND status='ACTIVE' FOR SHARE",[userId,projectId]);
           if(!project)throw new RevisionError(404,"MESSAGE_NOT_FOUND");
@@ -62,8 +60,12 @@ export function makeChatRevision(deps:{pool:AuthPool;allowStoredText?:boolean;al
         if(prior){
           if(prior.payload_hash!==hash)throw new RevisionError(409,"IDEMPOTENCY_CONFLICT");
           if(!prior.response_ref)throw Error("REVISION_RECEIPT_MISSING");
-          await db.query("COMMIT");return response(JSON.parse(prior.response_ref) as Receipt,202);
+          await db.query("COMMIT");return Response.json(JSON.parse(prior.response_ref) as Receipt,{status:202,headers:{"cache-control":"no-store","x-aion-internal-replay":"1"}});
         }
+        if(projectId&&deps.allowProjectChat===false)throw new RevisionError(503,"PROJECT_CHAT_NOT_ENABLED");
+        const unavailable=await deps.checkNew?.(db,projectId);
+        if(unavailable)throw new RevisionError(503,unavailable);
+        if(data.contentRef&&!deps.allowStoredText)throw new RevisionError(422,"REFERENCES_NOT_SUPPORTED");
         const {rows:[target]}=await db.query<Source>("SELECT id,seq,role,status,version,reply_to_id,content_text,content_ref FROM messages WHERE user_id=$1 AND conversation_id=$2 AND project_id IS NOT DISTINCT FROM $4 AND id=$3 FOR UPDATE",[userId,conversationId,targetId,projectId]);
         if(!target||target.role!==(action==="EDIT"?"USER":"ASSISTANT"))throw new RevisionError(404,"MESSAGE_NOT_FOUND");
         if(target.version!==data.expectedVersion)throw new RevisionError(409,"REVISION_VERSION_CHANGED");

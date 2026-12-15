@@ -2,14 +2,15 @@ import type {Config} from "@netlify/functions";
 import {z} from "zod";
 import {fail,newRequestId,ok,requireSession,safeHandler} from "../../src/server/http/handler.js";
 import {hasRecentReauth,verifyCsrfToken} from "../../src/server/auth/session.js";
-import {lowerMissionBudget,readMissionBudget} from "../../src/server/budget/mission-policy.js";
+import {changeMissionBudget,readMissionBudget} from "../../src/server/budget/mission-policy.js";
 
 const update=z.object({missionId:z.string().uuid(),expectedVersion:z.number().int().min(0).max(2147483647),
-  limitMicrousd:z.number().int().nonnegative().safe()}).strict();
+  limitMicrousd:z.number().int().nonnegative().safe(),
+  increaseConsent:z.object({approved:z.literal(true),previousLimitMicrousd:z.number().int().nonnegative().safe()}).strict().optional()}).strict();
 const conflicts=new Set(["MISSION_BUDGET_VERSION_CHANGED","MISSION_BUDGET_CLOSED",
-  "MISSION_BUDGET_INCREASE_FORBIDDEN","MISSION_BUDGET_COMMITTED"]);
+  "MISSION_BUDGET_INCREASE_FORBIDDEN","MISSION_BUDGET_INCREASE_NOT_APPROVED","MISSION_BUDGET_COMMITTED"]);
 
-/** Owner-only read and restrictive change; no provider call or approval bypass. */
+/** Owner-only read and explicit versioned change; no provider call or approval bypass. */
 export default safeHandler("/api/v1/budget/mission",async(req:Request):Promise<Response>=>{
   const requestId=newRequestId();
   if(req.method!=="GET"&&req.method!=="PATCH")return fail(405,"METHOD_NOT_ALLOWED","GET or PATCH required",false,requestId);
@@ -28,7 +29,7 @@ export default safeHandler("/api/v1/budget/mission",async(req:Request):Promise<R
     if(!verifyCsrfToken(rt.config.sessionSecret??"",session.id,req.headers.get("x-csrf-token")))
       return fail(403,"CSRF_INVALID","invalid CSRF token",false,requestId);
     if(!hasRecentReauth(session,Date.now()))return fail(403,"REAUTH_REQUIRED","recent authentication required",false,requestId);
-    // A strict cap is applied before decoding; the body has only three scalars.
+    // A strict cap is applied before decoding; includes only policy data and optional increase consent.
     const reader=req.body?.getReader();
     if(!reader)return fail(400,"SCHEMA_INVALID","invalid request",false,requestId);
     const parts:Uint8Array[]=[];let bytes=0;
@@ -42,7 +43,7 @@ export default safeHandler("/api/v1/budget/mission",async(req:Request):Promise<R
     try{body=JSON.parse(Buffer.concat(parts.map(p=>Buffer.from(p))).toString("utf8"));}catch{return fail(400,"SCHEMA_INVALID","invalid request",false,requestId);}
     const parsed=update.safeParse(body);
     if(!parsed.success)return fail(400,"SCHEMA_INVALID","invalid request",false,requestId);
-    return ok(await lowerMissionBudget(pool,{...parsed.data,userId:principal.userId,session,defaultLimit}),requestId);
+    return ok(await changeMissionBudget(pool,{...parsed.data,userId:principal.userId,session,defaultLimit}),requestId);
   }catch(error){
     const code=error instanceof Error?error.message:"";
     if(code==="MISSION_NOT_FOUND")return fail(404,code,"mission not found",false,requestId);

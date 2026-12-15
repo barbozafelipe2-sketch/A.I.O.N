@@ -1,4 +1,6 @@
 import pg from "pg";
+import { randomUUID } from "node:crypto";
+import { logEvent } from "../observability/log.js";
 import type { AuthPool } from "./identity.js";
 
 /** Netlify Database supplies NETLIFY_DB_URL to Functions. No provisioning. */
@@ -20,6 +22,9 @@ export function makeAuthPool(connectionString: string): AuthPool {
   };
   const pool = new Pool({connectionString: url.toString(), ssl:{rejectUnauthorized:true},
     max:2, connectionTimeoutMillis:5000, idleTimeoutMillis:10000, statement_timeout:8000, query_timeout:9000});
-  pool.on("error", () => {});
+  // pg emits idle socket failures outside any request. Never log the error,
+  // its driver message, or the connection data even when diagnostics are enabled.
+  pool.on("error", () => logEvent({requestId:randomUUID(),event:"auth.pool.error",
+    outcome:"error",errorCode:"AUTH_DB_IDLE_CLIENT_ERROR"}));
   return pool;
 }

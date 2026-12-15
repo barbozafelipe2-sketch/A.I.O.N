@@ -14,6 +14,7 @@ interface AdmissionDependencies {
   externalReadSession?:{id:string;expiresAt:number};
   allowProjectChat?:boolean;
   expectedProjectId?:string|null;
+  checkNew?(db:DbClient,projectId:string|null):Promise<string|null>;
   authenticate(request: Request): Promise<{ userId: string; csrfValid: boolean } | null>;
 }
 interface Receipt {
@@ -35,7 +36,7 @@ class AdmissionError extends Error {
   constructor(readonly status: number, readonly code: string) { super(code); }
 }
 
-async function readRequest(request: Request, allowStoredText: boolean) {
+async function readRequest(request: Request, urlProject?:string|null) {
   if (request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
     throw new AdmissionError(415, "EXPECTED_JSON");
   }
@@ -71,10 +72,10 @@ async function readRequest(request: Request, allowStoredText: boolean) {
   }
   const rawFiles=value.attachmentIds===undefined?[]:value.attachmentIds;
   const rawReply=value.replyToId;
-  if((value.contentRef!==undefined&&(!allowStoredText||typeof value.contentRef!=="string"||!uuid.test(value.contentRef)))||
+  if((value.contentRef!==undefined&&(typeof value.contentRef!=="string"||!uuid.test(value.contentRef)))||
      !Array.isArray(rawFiles)||rawFiles.length>4||rawFiles.some(id=>typeof id!=="string"||!uuid.test(id))||
      (rawReply!==undefined&&(typeof rawReply!=="string"||!uuid.test(rawReply)))||
-     ((rawFiles.length>0||rawReply!==undefined)&&(!allowStoredText||value.contentRef!==undefined)))
+     ((rawFiles.length>0||rawReply!==undefined)&&value.contentRef!==undefined))
     throw new AdmissionError(422,"REFERENCES_NOT_SUPPORTED");
   const files=(rawFiles as string[]).map(id=>id.toLowerCase());
   if(new Set(files).size!==files.length)throw new AdmissionError(422,"REFERENCES_NOT_SUPPORTED");
@@ -88,7 +89,10 @@ async function readRequest(request: Request, allowStoredText: boolean) {
   if (value.projectId !== undefined && (typeof value.projectId !== "string" || !uuid.test(value.projectId))) {
     throw new AdmissionError(400, "INVALID_MESSAGE");
   }
-  const projectId = typeof value.projectId === "string" ? value.projectId.toLowerCase() : null;
+  const bodyProject=typeof value.projectId==="string"?value.projectId.toLowerCase():undefined;
+  if(urlProject!==undefined&&bodyProject!==undefined&&bodyProject!==urlProject)
+    throw new AdmissionError(422,"PROJECT_SCOPE_MISMATCH");
+  const projectId=urlProject??bodyProject??null;
   const contentRef = typeof value.contentRef === "string" ? value.contentRef.toLowerCase() : null;
   if (contentRef ? value.text !== undefined : (typeof value.text !== "string" || !value.text.trim() || value.text.includes(String.fromCharCode(0)))) {
     throw new AdmissionError(400, "INVALID_MESSAGE");
@@ -99,7 +103,8 @@ async function readRequest(request: Request, allowStoredText: boolean) {
   return { clientMessageId: value.clientMessageId.toLowerCase(), text: typeof value.text === "string" ? value.text : null, contentRef, projectId,files,replyToId,externalRead:external?.data??null };
 }
 
-async function accept(client: DbClient, userId: string, input: Awaited<ReturnType<typeof readRequest>>, externalSession?:AdmissionDependencies['externalReadSession']): Promise<Receipt> {
+async function accept(client: DbClient, userId: string, input: Awaited<ReturnType<typeof readRequest>>, deps:AdmissionDependencies): Promise<{receipt:Receipt;replayed:boolean}> {
+  const {externalReadSession:externalSession}=deps;
   const { clientMessageId, text, contentRef, projectId } = input;
   // The projectId occupies the fourth hash slot: for Main Chat it is null,
   // so Main payload hashes are identical to the pre-project contract.
@@ -133,8 +138,15 @@ async function accept(client: DbClient, userId: string, input: Awaited<ReturnTyp
       if (!previous.response_ref) throw new Error("Missing admission receipt");
       const receipt = JSON.parse(previous.response_ref) as Receipt;
       await client.query("COMMIT");
-      return receipt;
+      return {receipt,replayed:true};
     }
+    // Replays need the same authenticated scope and payload, not permission
+    // to create another task. Apply current rollout/dispatch gates only now.
+    if(projectId&&deps.allowProjectChat===false)throw new AdmissionError(503,"PROJECT_CHAT_NOT_ENABLED");
+    const unavailable=await deps.checkNew?.(client,projectId);
+    if(unavailable)throw new AdmissionError(503,unavailable);
+    if((contentRef||input.files.length||input.replyToId)&&!deps.allowStoredText)throw new AdmissionError(422,"REFERENCES_NOT_SUPPORTED");
+    if(input.externalRead&&(!externalSession||externalSession.expiresAt<=Date.now()))throw new AdmissionError(403,"EXTERNAL_READ_APPROVAL_REQUIRED");
     if (contentRef) {
       // The stored-text manifest must match the admission scope exactly:
       // project turns resolve only files filed under that project, Main
@@ -179,7 +191,7 @@ async function accept(client: DbClient, userId: string, input: Awaited<ReturnTyp
       VALUES ($1,$2,$3,$4,$5,'COMPLETE')
     `, [userId, route, clientMessageId, hash, JSON.stringify(receipt)]);
     await client.query("COMMIT");
-    return receipt;
+    return {receipt,replayed:false};
   } catch (error) {
     await client.query("ROLLBACK");
     throw error;
@@ -197,13 +209,11 @@ export function makeChatAdmission(deps: AdmissionDependencies) {
       const principal = await deps.authenticate(request);
       if (!principal) return response({ code: "UNAUTHENTICATED" }, 401);
       if (!principal.csrfValid) return response({ code: "FORBIDDEN" }, 403);
-      const input = await readRequest(request, deps.allowStoredText === true);
-      if(input.projectId&&deps.allowProjectChat===false)throw new AdmissionError(503,"PROJECT_CHAT_NOT_ENABLED");
-      if(deps.expectedProjectId!==undefined&&input.projectId!==deps.expectedProjectId)throw new AdmissionError(422,"PROJECT_SCOPE_MISMATCH");
-      if(input.externalRead&&(!deps.externalReadSession||deps.externalReadSession.expiresAt<=Date.now()))throw new AdmissionError(403,"EXTERNAL_READ_APPROVAL_REQUIRED");
+      const input=await readRequest(request,deps.expectedProjectId);
       const client = await deps.pool.connect();
       try {
-        return response(await accept(client, principal.userId, input,deps.externalReadSession), 202);
+        const {receipt,replayed}=await accept(client,principal.userId,input,deps);
+        return Response.json(receipt,{status:202,headers:{"cache-control":"no-store",...(replayed?{"x-aion-internal-replay":"1"}:{})}});
       } finally {
         client.release();
       }

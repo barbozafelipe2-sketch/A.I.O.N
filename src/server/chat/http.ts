@@ -38,24 +38,24 @@ export async function chatHttp(req: Request, waitUntil?: (work:Promise<unknown>)
   const projectRaw=url.searchParams.get("projectId");
   if(url.searchParams.getAll("projectId").length>1||(projectRaw!==null&&!uuid.test(projectRaw)))return fail(400,"INVALID_PROJECT","invalid project scope",false,requestId);
   const projectId=projectRaw?.toLowerCase()??null;
-  if(projectId&&(process.env.AION_PROJECTS_ENABLED!=="1"||!(await pool.query("SELECT id FROM projects WHERE user_id=$1 AND id=$2 AND status='ACTIVE'",[userId,projectId])).rows.length))
+  if(req.method==="GET"&&projectId&&(process.env.AION_PROJECTS_ENABLED!=="1"||!(await pool.query("SELECT id FROM projects WHERE user_id=$1 AND id=$2 AND status='ACTIVE'",[userId,projectId])).rows.length))
     return fail(404,"NOT_FOUND","project unavailable",false,requestId);
   const pilot=ownerChatPilotEnabled()&&!paidExecutionEnabled();
-  const readAdmission=async()=>{
-    if(projectId&&!projectChatEnabled())return {state:"PROJECT_CHAT_NOT_ENABLED" as const};
+  const readAdmission=async(scope=projectId,db:Pick<typeof pool,"query">=pool)=>{
+    if(scope&&(pilot||!projectChatEnabled()))return {state:"PROJECT_CHAT_NOT_ENABLED" as const};
     if(rt.config.appEnv!=="production")return {state:"CHAT_RUNTIME_PENDING" as const,issue:"ENVIRONMENT" as const};
     const issue=platformExecutorConfigIssue(rt.config.modelBrainId);
     if(issue)return {state:"CHAT_RUNTIME_PENDING" as const,issue};
-    if(!paidExecutionEnabled()&&(!pilot||projectId||!await lookupOwner(pool,userId,rt.config.ownerGoogleSub??"")))
+    if(!paidExecutionEnabled()&&(!pilot||scope||!await lookupOwner(db,userId,rt.config.ownerGoogleSub??"")))
       return {state:"CHAT_NOT_HOMOLOGATED" as const};
     try{
-      const {rows:[control]}=await pool.query<{dispatch_enabled:boolean}>(
+      const {rows:[control]}=await db.query<{dispatch_enabled:boolean}>(
         "SELECT dispatch_enabled FROM system_controls WHERE user_id=$1",[userId]);
       return {state:control?.dispatch_enabled?"READY" as const:"DISPATCH_PAUSED" as const};
     }catch{return {state:"CHAT_RUNTIME_PENDING" as const,issue:"ACCOUNT_CONTROL_READ" as const};}
   };
-  async function readAndReportAdmission(){
-    const decision=await readAdmission();
+  async function readAndReportAdmission(scope=projectId,db:Pick<typeof pool,"query">=pool){
+    const decision=await readAdmission(scope,db);
     // A successful history GET can still disable the composer. Log only the
     // enumerated reason and correlation id, never cookie, environment values,
     // owner/project identifiers or message content.
@@ -69,14 +69,18 @@ export async function chatHttp(req: Request, waitUntil?: (work:Promise<unknown>)
     if (!verifyCsrfToken(rt.config.sessionSecret,session.id,req.headers.get("x-csrf-token"))) {
       return fail(403,"CSRF_INVALID","invalid CSRF token",false,requestId);
     }
-    // Refuse rather than accepting a message the configured worker cannot send.
-    const {state:admission}=await readAndReportAdmission();
-    if(admission!=="READY")return fail(503,admission,"chat execution is not enabled",true,requestId);
     const externalReadSession=!pilot&&externalChatReadsEnabled()&&!projectId&&!revision&&req.headers.get('origin')===rt.config.appOrigin&&hasRecentReauth(session,Date.now())&&session.reauthenticatedAt!==null?{id:session.id,expiresAt:session.reauthenticatedAt+REAUTH_WINDOW_MS}:undefined;
-    const deps={pool,externalReadSession,allowProjectChat:projectChatEnabled(),...(revision||projectId?{expectedProjectId:projectId}:{}),allowStoredText:!pilot&&process.env.AION_STORED_TEXT_ENABLED==="1"&&Boolean(uploadService(rt)),authenticate:async()=>({userId,csrfValid:true})};
+    const checkNew=async(db:Pick<typeof pool,"query">,scope:string|null)=>{
+      const {state}=await readAndReportAdmission(scope,db);
+      return state==="READY"?null:state;
+    };
+    const deps={pool,externalReadSession,checkNew,
+      ...(revision||projectId?{expectedProjectId:projectId}:{}),
+      allowStoredText:!pilot&&process.env.AION_STORED_TEXT_ENABLED==="1"&&Boolean(uploadService(rt)),
+      authenticate:async()=>({userId,csrfValid:true})};
     const response=revision?await makeChatRevision(deps)(req,revision[1]!,revision[2]==="revisions"?"EDIT":"REGENERATE"):await makeChatAdmission(deps)(req);
     const data = await response.json() as {code?:string};
-    if(response.status===202){
+    if(response.status===202&&response.headers.get("x-aion-internal-replay")!=="1"){
       const publish=publishHostedQueue(rt,userId).then(outcome=>{
         logEvent({requestId,event:"chat.wake.publication",outcome});
       },()=>{

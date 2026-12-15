@@ -68,10 +68,17 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
   const scoped=useCallback((path:string)=>projectId?path+(path.includes("?")?"&":"?")+"projectId="+encodeURIComponent(projectId):path,[projectId]);
   const [pending,setPending]=useState<Pending|null>(()=>{try{const s=sessionStorage.getItem(storageKey);return s?JSON.parse(s) as Pending:null;}catch{return null;}});
   const reauthDraftKey=storageKey+".reauth";
+  const tabDraftKey=storageKey+".draft";
   const [draft,setDraft]=useState(()=>{
-    try{return sessionStorage.getItem(reauthDraftKey)??pending?.text??"";}catch{return pending?.text??"";}
+    try{return sessionStorage.getItem(reauthDraftKey)??sessionStorage.getItem(tabDraftKey)??pending?.text??"";}catch{return pending?.text??"";}
   });
   useEffect(()=>{try{sessionStorage.removeItem(reauthDraftKey);}catch{/* this tab may not permit storage */}},[reauthDraftKey]);
+  useEffect(()=>{
+    try{
+      if(draft&&new TextEncoder().encode(draft).byteLength<=24000)sessionStorage.setItem(tabDraftKey,draft);
+      else sessionStorage.removeItem(tabDraftKey);
+    }catch{/* text remains editable even if storage fails */}
+  },[draft,tabDraftKey]);
   const [messages,setMessages]=useState<Message[]>([]);
   const [segments,setSegments]=useState<Record<string,{generationId:string;text:string;after:number;hasMore:boolean;version:number}>>({});
   const reading=useRef(new Set<string>());
@@ -224,8 +231,9 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
     }finally{flight.current=false;if(mounted.current)setBusy(false);}
   }
   async function submit(e:FormEvent<HTMLFormElement>){
-    e.preventDefault();if(!enabled||flight.current||!draft.trim())return;
+    e.preventDefault();if(flight.current||!draft.trim())return;
     const prior=pending?.text===draft?pending:null;
+    if(!enabled&&(!prior||reauthRequired))return;
     const clientMessageId=prior?.clientMessageId??secureRequestId();
     if(!clientMessageId){setError(requestIdUnavailable);return;}
     const p=prior??{text:draft,clientMessageId};
@@ -454,7 +462,7 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
       <textarea id="aion-message" aria-describedby={!enabled?"aion-draft-status":undefined} placeholder={enabled?"Digite sua mensagem ou fale...":"Escreva um rascunho…"} rows={1} value={draft} disabled={busy} onChange={e=>setDraft(e.target.value)} className="rounded-lg border border-slate-600 bg-slate-900 p-3"/>
       <div className="flex gap-2">
       <button type="button" disabled={!enabled||busy||!sttSupported} aria-pressed={listening} onClick={toggleMic} title={sttSupported?"Falar: a fala vira texto editável antes de enviar":"Voz indisponível neste navegador — digite a mensagem"} className="rounded-lg border border-slate-600 p-2 disabled:opacity-50" aria-label={listening?"Parar gravação":"Falar"}><Icon name="mic"/></button>
-      <button type="submit" disabled={!enabled||busy||!draft.trim()} className="flex-1 rounded-lg bg-sky-500 p-2 disabled:opacity-50" aria-label={busy?"Enviando…":pending?.text===draft?"Tentar novamente":"Enviar"}>{busy?"…":pending?.text===draft?"↻":<Icon name="send"/>}</button>
+      <button type="submit" disabled={busy||!draft.trim()||(!enabled&&(pending?.text!==draft||reauthRequired))} className="flex-1 rounded-lg bg-sky-500 p-2 disabled:opacity-50" aria-label={busy?"Enviando…":pending?.text===draft?"Conferir envio anterior":"Enviar"}>{busy?"…":pending?.text===draft?"↻":<Icon name="send"/>}</button>
       </div>
     </form>
   </section>;

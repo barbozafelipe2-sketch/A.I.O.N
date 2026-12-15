@@ -44,17 +44,19 @@ function project(row:State,defaultLimit:number){
   return {missionId:row.mission_id,policyId:row.policy_id,version,
     limitMicrousd:limit,spentMicrousd:spent,reservedMicrousd:reserved,
     remainingMicrousd:limit-committed,configuredCeilingMicrousd:configured,
-    status:row.status,canLower:!["COMPLETED","CANCELLED","FAILED"].includes(row.status)};
+    status:row.status,canLower:!["COMPLETED","CANCELLED","FAILED"].includes(row.status),
+    canIncrease:limit<configured&&!["COMPLETED","CANCELLED","FAILED"].includes(row.status)};
 }
 export async function readMissionBudget(pool:AuthPool,userId:string,missionId:string,defaultLimit:number){
   return project(await state(pool,userId,missionId),defaultLimit);
 }
-/** Restrictive owner control only. It cannot raise a ceiling or release a hold.
- * Serialized with reservations by system_controls; every revision is retained.
- * Integrate with the dispatch policy-version checks before making this route live. */
-export async function lowerMissionBudget(pool:AuthPool,input:{
+/** An owner can lift a previously reduced mission limit within the configured
+ * ceiling. This changes only the mission's policy and bucket limit. Neither
+ * approved provider limits nor daily/monthly budget and holds are touched. */
+export async function changeMissionBudget(pool:AuthPool,input:{
   userId:string; missionId:string; session:SessionRecord; expectedVersion:number;
   limitMicrousd:number; defaultLimit:number;
+  increaseConsent?:{approved:true;previousLimitMicrousd:number};
 }){
   const {userId,missionId,session}=input;
   if(session.userId!==userId)throw Error("REAUTH_REQUIRED");
@@ -72,7 +74,11 @@ export async function lowerMissionBudget(pool:AuthPool,input:{
     const prior=project(row,input.defaultLimit);
     if(prior.version!==input.expectedVersion)throw Error("MISSION_BUDGET_VERSION_CHANGED");
     if(!prior.canLower)throw Error("MISSION_BUDGET_CLOSED");
-    if(limit>prior.limitMicrousd)throw Error("MISSION_BUDGET_INCREASE_FORBIDDEN");
+    const increasing=limit>prior.limitMicrousd;
+    if(limit>prior.configuredCeilingMicrousd)throw Error("MISSION_BUDGET_INCREASE_FORBIDDEN");
+    if(increasing&&(!input.increaseConsent||input.increaseConsent.approved!==true||
+      input.increaseConsent.previousLimitMicrousd!==prior.limitMicrousd))
+      throw Error("MISSION_BUDGET_INCREASE_NOT_APPROVED");
     if(limit<prior.spentMicrousd+prior.reservedMicrousd)throw Error("MISSION_BUDGET_COMMITTED");
     if(limit===prior.limitMicrousd&&row.policy_id!==null){
       await db.query("COMMIT");
@@ -83,11 +89,12 @@ export async function lowerMissionBudget(pool:AuthPool,input:{
       "INSERT INTO budget_limits(user_id,scope,scope_ref,period_key,limit_microusd,effective_from,version) VALUES($1,'MISSION',$2,NULL,$3,$4,$5) RETURNING id",
       [userId,missionId,limit,row.now,prior.version+1]);
     if(!created)throw Error("MISSION_BUDGET_INTEGRITY");
-    await db.query("UPDATE budget_buckets SET limit_microusd=LEAST(limit_microusd,$3),version=version+1 WHERE user_id=$1 AND scope='MISSION' AND bucket_key=$2",[userId,missionId,limit]);
+    await db.query("UPDATE budget_buckets SET limit_microusd=$3,version=version+1 WHERE user_id=$1 AND scope='MISSION' AND bucket_key=$2",[userId,missionId,limit]);
     await db.query(`
       INSERT INTO audit_events(user_id,actor_type,actor_id,event_type,resource_type,resource_id,safe_metadata,occurred_at)
-      VALUES($1::uuid,'OWNER',$1::text,'MISSION_BUDGET_LOWERED','TASK',$2,$3::jsonb,clock_timestamp())
-    `,[userId,missionId,JSON.stringify({from:prior.limitMicrousd,to:limit,version:prior.version+1,policyId:created.id})]);
+      VALUES($1::uuid,'OWNER',$1::text,$3,'TASK',$2,$4::jsonb,clock_timestamp())
+    `,[userId,missionId,increasing?"MISSION_BUDGET_INCREASED":"MISSION_BUDGET_LOWERED",
+      JSON.stringify({from:prior.limitMicrousd,to:limit,version:prior.version+1,policyId:created.id})]);
     const result=project(await state(db,userId,missionId),input.defaultLimit);
     if(result.policyId!==created.id||result.limitMicrousd!==limit)throw Error("MISSION_BUDGET_INTEGRITY");
     await db.query("COMMIT");

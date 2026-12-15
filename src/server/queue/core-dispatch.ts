@@ -1,3 +1,4 @@
+import {queueFailure} from "./recovery-window.js";
 import {missionToolsEnabled} from "../missions/mission-tool-runtime.js";
 import {advanceCognitiveMission,cognitiveMissionEnabled,cognitiveMissionScope} from "../missions/cognitive-mission.js";
 import {projectChatEnabled} from "../chat/project-execution.js";
@@ -112,6 +113,7 @@ export async function dispatchCoreTurn(input:{
     useLocal&&env.AION_ROUTINE_WORKER_ENABLED==="1",
     internalObjectiveScopes.map(scope=>JSON.stringify(scope)),objectives,maxCandidates,projectChatEnabled(env),!!publishChat&&cognitiveMissionEnabled(env),JSON.stringify(cognitiveMissionScope),!!publishMissionTool&&cognitiveMissionEnabled(env)&&missionToolsEnabled(env)]);
   let advanced=0,failed=0,wake:WakeResult="EMPTY",attemptedChat=false,attemptedTool=false;
+  const failures:Record<string,number>={};
   for(const row of rows){
     if(advanced>=maxRounds)break;
     try{
@@ -144,7 +146,7 @@ export async function dispatchCoreTurn(input:{
           break;
         }
       }
-    }catch{failed++;}
+    }catch(error){failed++;const kind=queueFailure(error);failures[kind]=(failures[kind]??0)+1;}
   }
-  return {advanced,failed,wake};
+  return {advanced,failed,wake,...(failed?{failures}:{})};
 }

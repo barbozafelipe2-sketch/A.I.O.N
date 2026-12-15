@@ -1,3 +1,4 @@
+import {queueFailure,recoveryWindow} from "./recovery-window.js";
 import {AsyncWorkloadsClient} from "@netlify/async-workloads";
 import {executeMissionTool,recoverMissionTool,missionToolWake,missionToolsEnabled,resumeMissionToolBudget} from "../missions/mission-tool-runtime.js";
 import type {AuthPool} from "../auth/identity.js";
@@ -11,7 +12,7 @@ import {dispatchCoreTurn,sharedCoreDispatchEnabled} from "./core-dispatch.js";
 
 /** Re-open only the same version of a queued event after its transport
  * acknowledgement has aged out. A duplicate delivered event remains fenced. */
-export async function redriveLostWakes(pool:AuthPool,userId:string,accountChatOnly=false){
+export async function redriveLostWakes(pool:Pick<AuthPool,"query">,userId:string,accountChatOnly=false){
   const {rows}=await pool.query(`
     WITH due AS (
       SELECT o.id FROM outbox o JOIN tasks t ON t.user_id=o.user_id AND t.id=o.aggregate_id
@@ -92,16 +93,17 @@ export async function runHostedCoreTurn(rt:Runtime,env:Record<string,string|unde
 type Services=NonNullable<Awaited<ReturnType<typeof resolve>>>;
 type RecoveryServices=Pick<Services,"pool"|"ownerId"|"limits">&{executor:Pick<Services["executor"],"recover">};
 const recoveryDefaults={resume:resumePreEffect,expire:recoverExpiredChat,redrive:redriveLostWakes};
-export async function sweepHostedQueue(s:RecoveryServices,{resume,expire,redrive}=recoveryDefaults,accountChatOnly=false){
-  const counts={attempted:0,failed:0};
-  const deadline=performance.now()+8_000;
-  const hasTime=()=>performance.now()<deadline;
+export async function sweepHostedQueue(s:RecoveryServices,{resume,expire,redrive}=recoveryDefaults,accountChatOnly=false,window=recoveryWindow()){
+  const failures:Record<string,number>={};
+  const counts={attempted:0,failed:0,failures};
+  const fail=(error?:unknown)=>{counts.failed++;const key=error===undefined?"WINDOW_ELAPSED":queueFailure(error);failures[key]=(failures[key]??0)+1;};
+  const hasTime=window.hasTime;
   // Rotate recovery candidates independently of result. A pending receipt or
   // an unaffordable step cannot permanently pin the head of a small batch.
   async function processBatch(predicate:string,visit:(id:string)=>Promise<unknown>){
-    if(!hasTime()){counts.failed++;return;}
+    if(!hasTime()){fail();return;}
     let rows:{id:string}[];
-    try{({rows}=await s.pool.query<{id:string}>(`
+    try{({rows}=await window.query<{id:string}>(s.pool,`
       WITH due AS (
         SELECT t.id FROM tasks t WHERE t.user_id=$1 AND t.kind='CHAT'
           AND (NOT $2::boolean OR (t.project_id IS NULL AND t.root_task_id IS NULL))
@@ -113,22 +115,24 @@ export async function sweepHostedQueue(s:RecoveryServices,{resume,expire,redrive
       UPDATE tasks t SET last_served_at=clock_timestamp()
       FROM due WHERE t.user_id=$1 AND t.id=due.id RETURNING t.id
     `,[s.ownerId,accountChatOnly]));}
-    catch{counts.failed++;return;}
+    catch(error){fail(error);return;}
     for(const {id} of rows){
-      if(!hasTime()){counts.failed++;break;}
+      if(!hasTime()){fail();break;}
       counts.attempted++;
-      try{await visit(id);}catch{counts.failed++;}
+      try{await visit(id);}catch(error){fail(error);}
     }
   }
   await processBatch("t.status='RUNNING' AND t.lease_owner LIKE 'aion-chat-%' AND t.lease_until<=clock_timestamp()",async id=>{
-    if(!await resume(s.pool,s.ownerId,id,s.limits))await expire(s.pool,s.ownerId,id);
+    if(!await resume(s.pool,s.ownerId,id,s.limits)){
+      if(hasTime())await expire(s.pool,s.ownerId,id);else fail();
+    }
   });
   await processBatch("t.status='WAITING_BUDGET' AND t.pause_requested_at IS NULL AND t.cancel_requested_at IS NULL",
     id=>resume(s.pool,s.ownerId,id,s.limits));
   await processBatch("t.status='RECONCILING' AND EXISTS(SELECT 1 FROM checkpoints c WHERE c.user_id=t.user_id AND c.task_id=t.id)",
     id=>s.executor.recover(id));
-  if(hasTime()){try{await redrive(s.pool,s.ownerId,accountChatOnly);}catch{counts.failed++;}}
-  else counts.failed++;
+  if(hasTime()){try{await redrive({query:<T>(sql:string,params:unknown[]=[])=>window.query<T>(s.pool,sql,params)},s.ownerId,accountChatOnly);}catch(error){fail(error);}}
+  else fail();
   return counts;
 }
 /** Scheduled maintenance shares the same SQL outbox, claims, receipt recovery
@@ -138,17 +142,28 @@ export async function recoverHostedChat(rt:Runtime,env:Record<string,string|unde
   if(!platformExecutorEnabled(env)&&!pilot)return "DISABLED";
   const s=await resolve(rt,env);
   if(!s)return "DISABLED";
-  const recovered=await sweepHostedQueue(s,recoveryDefaults,pilot);
+  const window=recoveryWindow();
+  const recovered=await sweepHostedQueue(s,recoveryDefaults,pilot,window);
+  const fail=(error?:unknown)=>{
+    recovered.failed++;
+    const key=error===undefined?"WINDOW_ELAPSED":queueFailure(error);
+    recovered.failures[key]=(recovered.failures[key]??0)+1;
+  };
+  // Handlers that are already admitted must settle/return. The window is
+  // enforced between handlers and in this module's own SQL selectors.
+  const canStart=()=>{if(window.hasTime())return true;fail();return false;};
   if(pilot){
     // Shared dispatch is reserved for the full runtime. Recover only private
     // account chat and use its normal outbox; never invoke the mission sweep.
-    const published=publish?await publishChatWake(rt,s.ownerId,env):"EMPTY";
+    const published=publish&&canStart()?await publishChatWake(rt,s.ownerId,env).catch(error=>{fail(error);return "EMPTY" as const;}):"EMPTY";
+    if(recovered.failed)console.warn("AION_QUEUE_RECOVERY_PARTIAL",recovered.failures);
     return recovered.failed?"RECOVERY_PARTIAL":published;
   }
   // Rotate recovery polls durably. A pending provider or missing receipt can
   // leave updated_at unchanged indefinitely and must not occupy every sweep.
   // This schedules read/reconcile attempts only; it grants no execution lease.
-  const {rows:effects}=await s.pool.query<{id:string}>(`
+  try{if(canStart()){
+  const {rows:effects}=await window.query<{id:string}>(s.pool,`
     WITH due AS (
       SELECT id FROM tasks WHERE user_id=$1 AND kind='MISSION'
         AND authorized_scope='{"objectiveExecutor":"COGNITIVE_MISSION_V1","effect":"NONE"}'::jsonb
@@ -163,15 +178,29 @@ export async function recoverHostedChat(rt:Runtime,env:Record<string,string|unde
     UPDATE tasks t SET last_served_at=clock_timestamp()
     FROM due WHERE t.user_id=$1 AND t.id=due.id RETURNING t.id
   `,[s.ownerId]);
-  for(const effect of effects){try{await recoverMissionTool(rt,s.ownerId,effect.id,{env});}catch{recovered.failed++;}}
-  if(missionToolsEnabled(env)){
-    try{
-      const {rows:waiting}=await s.pool.query<{id:string}>(`SELECT id FROM tasks WHERE user_id=$1 AND kind='MISSION' AND status='WAITING_BUDGET'
-        AND reason_code='INSUFFICIENT_BUDGET' AND pause_requested_at IS NULL AND cancel_requested_at IS NULL ORDER BY updated_at,id LIMIT 4`,[s.ownerId]);
-      for(const {id} of waiting){try{await resumeMissionToolBudget(rt,s.ownerId,id,env);}catch{recovered.failed++;}}
-    }catch{recovered.failed++;}
+  for(const effect of effects){
+    if(!canStart())break;
+    try{await recoverMissionTool(rt,s.ownerId,effect.id,{env});}catch(error){fail(error);}
   }
-  const published=publish?await publishHostedQueue(rt,s.ownerId,env):"EMPTY";
+  }}catch(error){fail(error);}
+  if(missionToolsEnabled(env)&&canStart()){
+    try{
+      const {rows:waiting}=await window.query<{id:string}>(s.pool,`WITH due AS (
+        SELECT id FROM tasks WHERE user_id=$1 AND kind='MISSION' AND status='WAITING_BUDGET'
+          AND reason_code='INSUFFICIENT_BUDGET' AND pause_requested_at IS NULL AND cancel_requested_at IS NULL
+          AND (last_served_at IS NULL OR last_served_at<=clock_timestamp()-interval '30 seconds')
+        ORDER BY last_served_at NULLS FIRST,updated_at,id LIMIT 4 FOR UPDATE SKIP LOCKED
+      )
+      UPDATE tasks t SET last_served_at=clock_timestamp()
+      FROM due WHERE t.user_id=$1 AND t.id=due.id RETURNING t.id`,[s.ownerId]);
+      for(const {id} of waiting){
+        if(!canStart())break;
+        try{await resumeMissionToolBudget(rt,s.ownerId,id,env);}catch(error){fail(error);}
+      }
+    }catch(error){fail(error);}
+  }
+  const published=publish&&canStart()?await publishHostedQueue(rt,s.ownerId,env).catch(error=>{fail(error);return "EMPTY" as const;}):"EMPTY";
+  if(recovered.failed)console.warn("AION_QUEUE_RECOVERY_PARTIAL",recovered.failures);
   return recovered.failed?"RECOVERY_PARTIAL":published;
 }
 

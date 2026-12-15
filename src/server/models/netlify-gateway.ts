@@ -2,7 +2,7 @@ import {z} from "zod";
 import {BrainUsage,CognitiveOutput,parseBrainStepResult,type BrainAdapter,type BrainStepInput,type BrainStepOutput} from "./brain-adapter.js";
 
 type Price={version:string;inputPerMillionMicros:number;outputPerMillionMicros:number;maxInputTokens:number;maxOutputTokens:number};
-type Config={baseUrl:string;key:string;modelId:string;slotVersion:string;price:Price;homologated:boolean};
+type Config={baseUrl:string;key:string;modelId:string;slotVersion:string;price:Price;homologated:boolean;mode?:"OWNER_PILOT"|"HOMOLOGATED"};
 type Permit=(input:{operationId:string;maxCostMicrousd:number;pricingVersion:string})=>Promise<boolean>;
 const int=z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const usageSchema=z.object({prompt_tokens:int.optional(),completion_tokens:int.optional(),
@@ -14,6 +14,29 @@ const resultSchema=z.object({id:z.string().max(160).optional(),choices:z.array(z
   message:z.object({content:z.string().nullable().optional(),tool_calls:z.array(wireCall).max(8).optional()}).passthrough(),finish_reason:z.string().nullable().optional()
 })).min(1),usage:z.unknown().optional()}).passthrough();
 const proposals=z.object({proposals:z.array(CognitiveOutput).max(32)}).strict();
+// Completion content is capped below by 32 × 16,000 UTF-16 units.
+// Allow the JSON escape expansion plus the provider metadata, while never
+// eagerly buffering an arbitrarily large wire response.
+const RESPONSE_LIMIT_BYTES=4*1024*1024;
+async function boundedResponse(response:Response):Promise<unknown>{
+  if(!response.body)throw Error("GATEWAY_RESPONSE_BODY");
+  const reader=response.body.getReader();
+  const chunks:Buffer[]=[];
+  let bytes=0;
+  try{
+    for(;;){
+      const {value,done}=await reader.read();
+      if(done)break;
+      bytes+=value.byteLength;
+      if(bytes>RESPONSE_LIMIT_BYTES){
+        void reader.cancel().catch(()=>undefined);
+        throw Error("GATEWAY_RESPONSE_LIMIT");
+      }
+      chunks.push(Buffer.from(value));
+    }
+    return JSON.parse(Buffer.concat(chunks,bytes).toString("utf8")) as unknown;
+  }finally{reader.releaseLock();}
+}
 function priceQuote(p:Price,output:number){
   const max=(BigInt(p.maxInputTokens)*BigInt(p.inputPerMillionMicros)+BigInt(output)*BigInt(p.outputPerMillionMicros)+999999n)/1000000n;
   if(max<1n||max>BigInt(Number.MAX_SAFE_INTEGER))return undefined;
@@ -34,7 +57,8 @@ export class NetlifyGatewayBrain implements BrainAdapter {
   async getCapabilities(slot:string){return {supportsCancellation:false,supportedEfforts:slot===this.config.slotVersion?[]:[]};}
   async estimateMaxCost(input:BrainStepInput){
     const p=this.config.price;
-    if(!this.config.homologated||input.modelSlotVersion!==this.config.slotVersion||!p.version||
+    const eligible=this.config.mode==="OWNER_PILOT"?!this.config.homologated:this.config.homologated;
+    if(!eligible||input.modelSlotVersion!==this.config.slotVersion||!p.version||
       ![p.inputPerMillionMicros,p.outputPerMillionMicros,p.maxInputTokens,p.maxOutputTokens,input.outputBudgetPerCall].every(x=>int.safeParse(x).success)||
       p.maxInputTokens<1||input.outputBudgetPerCall<1||input.outputBudgetPerCall>p.maxOutputTokens||input.effort!==undefined)return undefined;
     const maximumMicros=priceQuote(p,input.outputBudgetPerCall);
@@ -82,8 +106,17 @@ export class NetlifyGatewayBrain implements BrainAdapter {
       const response=await this.request(this.endpoint,{method:"POST",redirect:"error",signal,headers:{"content-type":"application/json",authorization:"Bearer "+this.config.key},
         body:spec.body});
       // Any post-dispatch failure is conservative: reconcile; never automatically retry.
-      if(!response.ok)return failure("PROVIDER_RESPONSE_UNCERTAIN","UNCERTAIN");
-      const raw=resultSchema.safeParse(await response.json());
+      if(!response.ok){
+        void response.body?.cancel().catch(()=>undefined);
+        return failure("PROVIDER_RESPONSE_UNCERTAIN","UNCERTAIN");
+      }
+      let payload:unknown;
+      try{payload=await boundedResponse(response);}
+      catch(error){
+        return failure(error instanceof Error&&error.message==="GATEWAY_RESPONSE_LIMIT"?
+          "PROVIDER_RESPONSE_LIMIT":"PROVIDER_RESPONSE_INVALID","UNCERTAIN");
+      }
+      const raw=resultSchema.safeParse(payload);
       if(!raw.success)return failure("PROVIDER_RESPONSE_INVALID","UNCERTAIN");
       const first=raw.data.choices[0]!;
       const usage=this.normalizeUsage(raw.data.usage);

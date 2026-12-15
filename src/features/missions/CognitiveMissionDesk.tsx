@@ -1,3 +1,4 @@
+import {MissionBudgetPanel} from "./MissionBudgetPanel.js";
 import {useEffect,useRef,useState,type FormEvent} from "react";
 import {z} from "zod";
 import {canControlCognitiveMission,cognitiveActions} from "../../shared/mission-controls.js";
@@ -252,6 +253,7 @@ export function CognitiveMissionDesk({csrfToken}:{csrfToken:string}){
     {active&&<section aria-label="Detalhes da missão por objetivo" className="space-y-3">
       <div aria-live="polite"><h4 className="font-semibold">{active.title}</h4>
         <p>{active.status==="RUNNING"&&active.steps.some(step=>step.kind==="TOOL"&&step.status==="RUNNING")?"Ferramenta em execução":label(active.status)} · Plano {active.active_plan_version} · {active.steps.filter(step=>step.status==="DONE").length}/{active.steps.length} etapas registradas</p>
+        <MissionBudgetPanel key={active.id} missionId={active.id} csrfToken={csrfToken}/>
         {active.status==="WAITING_BUDGET"&&<p className="text-amber-200">Aguardando saldo. A recuperação verifica o orçamento antes de retomar.</p>}
         {active.reason_code==="NETLIFY_AGENT_RUNNER_UNAVAILABLE"&&<p className="text-amber-200">Execução de código indisponível no AION. Nenhum novo trabalho de programação foi enviado.</p>}
         {active.status==="RECONCILING"&&<p className="text-amber-200">O resultado ainda não foi confirmado. O efeito não será repetido automaticamente.</p>}
