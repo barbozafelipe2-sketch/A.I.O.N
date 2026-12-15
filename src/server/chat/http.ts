@@ -87,7 +87,27 @@ export async function chatHttp(req: Request, waitUntil?: (work:Promise<unknown>)
     const conversationId=url.searchParams.get("conversationId");
     if (after===null || limit===null || !conversationId || !uuid.test(conversationId)) return fail(400,"INVALID_PAGE","invalid event cursor",false,requestId);
     const page=await readConversationEvents(pool,{userId,conversationId,after,limit,projectId});
-    if(page.kind==="PAGE") return ok(page,requestId);
+    if(page.kind==="PAGE"){
+      // Projection is opt-in so metadata-only callers keep their existing contract.
+      if(url.searchParams.get("projection")!=="1")return ok(page,requestId);
+      const taskIds=page.events.filter(e=>e.eventType.startsWith("TASK_")).map(e=>e.entityId);
+      const messageIds=new Set(page.events.filter(e=>!e.eventType.startsWith("TASK_")).map(e=>e.entityId));
+      if(taskIds.length){
+        const {rows}=await pool.query<{source_message_id:string|null}>(`
+          SELECT DISTINCT source_message_id FROM tasks
+          WHERE user_id=$1 AND conversation_id=$2 AND project_id IS NOT DISTINCT FROM $3::uuid
+            AND id=ANY($4::uuid[]) AND kind='CHAT'
+        `,[userId,conversationId,projectId,taskIds]);
+        for(const task of rows)if(task.source_message_id)messageIds.add(task.source_message_id);
+      }
+      const cursorKey=createHmac("sha256",rt.config.sessionSecret).update("aion:chat-cursor:v1").digest();
+      const projectionRequest=new Request(new URL("/api/v1/chat/messages",url),{method:"GET"});
+      const response=await makeChatHistory({db:pool,cursorKey,projectId,authenticate:async()=>({userId}),
+        replay:{conversationId,messageIds:[...messageIds]}})(projectionRequest);
+      if(!response.ok)return fail(response.status,"PROJECTION_UNAVAILABLE","event projection unavailable",true,requestId);
+      const projection=await response.json() as {messages:unknown[]};
+      return ok({...page,messages:projection.messages},requestId);
+    }
     return fail(page.kind==="NOT_FOUND"?404:page.kind==="RESYNC"?409:400,page.kind,"event cursor unavailable",false,requestId);
   }
   const message=path.match(/^\/api\/v1\/chat\/messages\/([^/]+)\/(content|segments)$/);

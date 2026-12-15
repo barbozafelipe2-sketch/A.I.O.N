@@ -432,7 +432,7 @@ function SharedWithMe(){
   </section>;
 }
 
-export function ProjectsPane({csrfToken,userId}:{csrfToken:string;userId?:string}){
+export function ProjectsPane({csrfToken,userId,preferredName,locale}:{csrfToken:string;userId?:string;preferredName?:string;locale?:string}){
   const [modeFilter,setModeFilter]=useState<ProjectMode|"">("");
   const {state,load}=usePage("/api/v1/projects?status=ACTIVE&limit=30"+(modeFilter?"&mode="+modeFilter:""),parseProjects);
   const [selected,setSelected]=useState<Project|null>(null);
@@ -480,7 +480,7 @@ export function ProjectsPane({csrfToken,userId}:{csrfToken:string;userId?:string
       <ProjectRename key={"rename:"+selected.id} project={{...selected,version:selected.version}} csrfToken={csrfToken}
         onClose={()=>setEditing(false)} onObserved={record} onSaved={p=>{record(p);setEditing(false);}}/>}
     {selected&&(state.status==="ready"||state.status==="loading")&&<ProjectHistory key={"history:"+selected.id} project={selected}/>}
-    {userId&&selected&&state.status==="ready"&&<details key={"project-chat:"+selected.id} className="mt-5 border-t border-slate-600 pt-4"><summary>Chat de {selected.name}</summary><PersistentChat key={selected.id} userId={userId} projectId={selected.id} csrfToken={csrfToken}/></details>}
+    {userId&&selected&&state.status==="ready"&&<details key={"project-chat:"+selected.id} className="mt-5 border-t border-slate-600 pt-4"><summary>Chat de {selected.name}</summary><PersistentChat key={selected.id} userId={userId} projectId={selected.id} csrfToken={csrfToken} preferredName={preferredName} locale={locale}/></details>}
     {selected&&(state.status==="ready"||state.status==="loading")&&<ProjectMemories key={"memory:"+selected.id} projectId={selected.id} csrfToken={csrfToken}/>}
     {selected&&(state.status==="ready"||state.status==="loading")&&<ProjectShare key={"share:"+selected.id} project={selected} csrfToken={csrfToken}/>}
     <SharedWithMe/>

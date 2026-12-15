@@ -49,9 +49,8 @@ export async function prepareCodeReview(input:unknown,adapter:Runner|null,signal
 
   const {req,adapter:runner}=reviewRequest(input,adapter);
   return runBound(runner,req,signal,async stop=>{
-    let cancellation:Promise<boolean>|undefined;
-    const cancel=()=>{cancellation=Promise.resolve().then(()=>runner.cancel(req.operation)).then(()=>true,()=>false);};
-    stop.addEventListener("abort",cancel,{once:true});
+    // A local abort is not an owner cancellation. The durable mission
+    // recovery path handles explicit STOP against a persisted provider ID.
     const execute=async()=>{
       if(lifecycle)await lifecycle.beforeStart();
       stop.throwIfAborted();
@@ -69,10 +68,6 @@ export async function prepareCodeReview(input:unknown,adapter:Runner|null,signal
       const value=await verifyExistingCodeReview(req,runner,jobId,pr,stop);
       return {value,receiptHash:digest(JSON.stringify(value))};
     };
-    const outcome=await execute().then(value=>({ok:true as const,value}),error=>({ok:false as const,error}));
-    stop.removeEventListener("abort",cancel);
-    if(cancellation && !await cancellation)throw Error("CANCEL_UNCONFIRMED");
-    if(!outcome.ok)throw outcome.error;
-    return outcome.value;
+    return execute();
   });
 }

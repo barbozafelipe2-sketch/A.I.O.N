@@ -21,7 +21,7 @@ const inputClass = "block w-full rounded border border-slate-500 bg-slate-900 px
 const TIMEZONES = ["America/New_York", "America/Sao_Paulo", "America/Chicago", "America/Los_Angeles", "Europe/Lisbon", "Europe/London", "UTC"];
 const LOCALES = ["pt-BR", "en-US", "es-ES"];
 
-export function SettingsPane({ csrfToken }: { csrfToken: string }) {
+export function SettingsPane({ csrfToken, onSettings }: { csrfToken: string; onSettings?: (settings: UserSettings) => void }) {
   const [settings, setSettings] = useState<UserSettings | null>(null);
   const [status, setStatus] = useState<"loading" | "ready" | "unavailable" | "saving">("loading");
   const [notice, setNotice] = useState("");
@@ -33,6 +33,7 @@ export function SettingsPane({ csrfToken }: { csrfToken: string }) {
 
   function apply(next: UserSettings) {
     setSettings(next);
+    onSettings?.(next);
     setName(next.preferredName);
     setTimezone(next.timezone);
     setLocale(next.locale);

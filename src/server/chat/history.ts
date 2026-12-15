@@ -11,9 +11,10 @@ type ReadDependencies = {
   authenticate(request: Request): Promise<{ userId: string } | null>;
   cursorKey: Uint8Array;
   projectId?:string|null;
+  replay?:{conversationId:string;messageIds:string[]};
 };
 
-// Read-only candidate; no events cursor or hosted route registration.
+// Shared, owner-scoped projection for the history snapshot and event catch-up.
 export function makeChatHistory(deps: ReadDependencies) {
   if (deps.cursorKey.byteLength < 32) throw new Error("CHAT_HISTORY_CURSOR_KEY_REQUIRED");
   const key = Buffer.from(deps.cursorKey);
@@ -38,12 +39,13 @@ export function makeChatHistory(deps: ReadDependencies) {
       const { userId } = principal;
       const projectId=deps.projectId??null;
       if(projectId&&!(await deps.db.query("SELECT id FROM projects WHERE user_id=$1 AND id=$2 AND status='ACTIVE'",[userId,projectId])).rows.length)return response({code:"NOT_FOUND"},404);
-      const { rows: [conversation] } = await deps.db.query<{ id: string }>(
-        "SELECT id FROM conversations WHERE user_id=$1 AND kind='MAIN'", [userId]);
+      const { rows: [conversation] } = await deps.db.query<{ id: string; event_seq:number }>(
+        "SELECT id,event_seq FROM conversations WHERE user_id=$1 AND kind='MAIN'", [userId]);
       if (!conversation) {
         return cursor === null ? response({ conversationId: null, messages: [], nextCursor: null }) :
           response({ code: "INVALID_CURSOR" }, 400);
       }
+      if(deps.replay&&deps.replay.conversationId!==conversation.id)return response({code:"INVALID_CURSOR"},409);
       let before: number | null = null;
       if (cursor !== null) {
         const data = Buffer.from(cursor, "base64url");
@@ -52,6 +54,7 @@ export function makeChatHistory(deps: ReadDependencies) {
           return response({ code: "INVALID_CURSOR" }, 400);
         }
       }
+      const replay=deps.replay;
       const { rows } = await deps.db.query<Row>(`
         SELECT m.id,m.seq,m.role,m.status,m.project_id,m.reply_to_id,m.revision_of_id,m.content_ref,m.generation_id,m.version,m.created_at,m.updated_at,
           CASE WHEN m.content_ref IS NULL AND m.generation_id IS NULL AND char_length(m.content_text)<=4000 THEN m.content_text ELSE NULL END AS content_text,
@@ -60,12 +63,13 @@ export function makeChatHistory(deps: ReadDependencies) {
           (SELECT t.reason_code FROM tasks t WHERE t.user_id=m.user_id AND t.source_message_id=m.id AND t.kind='CHAT' AND t.project_id IS NOT DISTINCT FROM m.project_id ORDER BY t.created_at DESC,t.id DESC LIMIT 1) AS task_reason,
           (EXISTS(SELECT 1 FROM messages n WHERE n.user_id=m.user_id AND n.conversation_id=m.conversation_id AND n.project_id IS NOT DISTINCT FROM m.project_id AND n.revision_of_id=m.id) OR EXISTS(SELECT 1 FROM messages n WHERE n.user_id=m.user_id AND n.conversation_id=m.conversation_id AND n.project_id IS NOT DISTINCT FROM m.project_id AND n.role='USER' AND n.revision_of_id=m.reply_to_id)) AS superseded
         FROM messages m WHERE m.user_id=$1 AND m.conversation_id=$2 AND m.project_id IS NOT DISTINCT FROM $5::uuid AND (m.project_id IS NULL OR EXISTS(SELECT 1 FROM projects p WHERE p.user_id=m.user_id AND p.id=m.project_id AND p.status='ACTIVE')) AND ($3::int IS NULL OR m.seq < $3)
+        ${replay?"AND m.id=ANY($6::uuid[])":""}
         ORDER BY m.seq DESC LIMIT $4
-      `, [userId, conversation.id, before, limit + 1,projectId]);
-      const page = rows.slice(0, limit);
+      `, [userId, conversation.id, before, replay?replay.messageIds.length:limit + 1,projectId,...(replay?[replay.messageIds]:[])]);
+      const page = replay ? rows : rows.slice(0, limit);
       const oldest = page.at(-1);
       let nextCursor: string | null = null;
-      if (rows.length > limit && oldest) {
+      if (!replay && rows.length > limit && oldest) {
         const seqData = Buffer.alloc(4);
         seqData.writeUInt32BE(oldest.seq);
         nextCursor = Buffer.concat([seqData, tag(userId, conversation.id, oldest.seq)]).toString("base64url");
@@ -81,7 +85,7 @@ export function makeChatHistory(deps: ReadDependencies) {
           contentDeferred: privateContent, generationId: row.generation_id, taskStatus: row.task_status, taskReason: publicChatTaskReason(row.task_reason), superseded: row.superseded,
         };
       });
-      return response({ conversationId: conversation.id, messages, nextCursor });
+      return response({ conversationId: conversation.id, eventAfter:conversation.event_seq, messages, nextCursor });
     } catch {
       return response({ code: "HISTORY_UNAVAILABLE" }, 503);
     }

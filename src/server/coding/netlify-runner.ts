@@ -24,6 +24,8 @@ export interface RunnerTransport {
    * An absent or mismatched report cannot settle a mission reservation. */
   readRunCost?(operation: string, pullRequest: number, signal: AbortSignal): Promise<unknown>;
   cancelRun(operation: string, signal: AbortSignal): Promise<void>;
+  /** Explicit owner stop for a durably accepted job; no forecast or implicit timeout. */
+  stopAcceptedRun?(operation:string,jobId:string,signal:AbortSignal):Promise<"cancelled"|"done"|"error"|"archived">;
   inspectPullRequest(repo: string, pr: number, signal: AbortSignal): Promise<unknown>;
   reviewCommit(input: { diff: string; sha: string; signal: AbortSignal }): Promise<"APPROVED" | "CHANGES_REQUESTED">;
 }

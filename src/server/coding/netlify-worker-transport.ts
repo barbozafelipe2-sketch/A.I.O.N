@@ -185,8 +185,16 @@ export class NetlifyWorkerTransport implements RunnerTransport {
 
   async cancelRun(operation: string, signal: AbortSignal): Promise<void> {
     const context = this.byOperation.get(operation);
-    if (!context) return; // nothing was dispatched through this process
-    await this.call("/v1/runs/stop", { operation }, signal);
+    if (!context) throw Error("RUNNER_CANCEL_UNCONFIRMED");
+    await this.stopAcceptedRun(operation, context.jobId, signal);
+  }
+
+  async stopAcceptedRun(operation: string, jobId: string, signal: AbortSignal) {
+    const raw = await this.call("/v1/runs/stop", { operation, jobId }, signal);
+    const stopped = z.object({operation:z.string().uuid(),jobId:z.string(),
+      providerState:z.enum(["cancelled","done","error","archived"])}).strict().parse(raw);
+    if (stopped.operation !== operation || stopped.jobId !== jobId) throw Error("RUNNER_CANCEL_SCOPE");
+    return stopped.providerState;
   }
 
   async inspectPullRequest(repo: string, pr: number, signal: AbortSignal): Promise<unknown> {

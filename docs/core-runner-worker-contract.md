@@ -146,7 +146,7 @@ treats the number alone as proof.
 | `/v1/runs/inspect` | verified proof (scope/history/diff) for a known PR | `inspectPullRequest` |
 | `/v1/runs/review` | deterministic scope verdict for a verified head/diff | `reviewCommit` |
 | `/v1/runs/cost` | billing-backed cost report or `RUNNER_COST_PENDING` | `readRunCost` |
-| `/v1/runs/stop` | `agents:stop` for the recorded job of an operation | `cancelRun` |
+| `/v1/runs/stop` | owner-requested stop for the exact operation and saved job ID, followed by provider-state verification | `stopAcceptedRun` |
 
 `inspectPullRequest` and `reviewCommit` resolve their context
 (operation, job, branch, base) from runs created or recovered via
@@ -175,6 +175,14 @@ result bound to the exact verified head, and checks that the workflow file
 matches the one at the authorized base. Missing or running checks wait;
 a non-success result preserves billing and evidence but is not accepted
 as a completed mission. A successful scope review does not replace CI.
+
+A local timeout or pause never sends STOP. A signed request for an
+owner-cancelled mission can stop only its durably accepted job. The worker
+persists a single stop intent before invoking the CLI, then observes the
+provider state; on an ambiguous response it only observes, never resends.
+A stopped job without a PR has no automatic settlement contract here.
+Execution termination is recorded separately and the reservation stays
+pending for reconciliation rather than assuming zero cost.
 
 ## Homologation requirements (before any real dispatch)
 

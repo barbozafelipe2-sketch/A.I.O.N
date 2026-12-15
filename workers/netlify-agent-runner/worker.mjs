@@ -516,16 +516,36 @@ async function handleCost(cfg, body) {
 }
 
 async function handleStop(cfg, body) {
-  if (!body || typeof body.operation !== "string" || !uuid.test(body.operation)) throw Error("INVALID_JOB_REQUEST");
+  if (!body || typeof body.operation !== "string" || !uuid.test(body.operation) ||
+      typeof body.jobId !== "string" || !jobIdRe.test(body.jobId)) throw Error("INVALID_JOB_REQUEST");
   const dir = operationDir(cfg, body.operation);
   const record = readJson(join(dir, "job.json"));
-  if (!record) {
-    if (existsSync(join(dir, "intent.json"))) throw Error("RUNNER_CANCEL_UNCERTAIN");
-    return { status: 200, body: { operation: body.operation, state: "NOT_DISPATCHED" } };
+  if (!record || record.jobId !== body.jobId) throw Error("RUNNER_CANCEL_SCOPE");
+  const intent = readJson(join(dir, "intent.json"));
+  if (!intent || intent.dispatchDigest !== record.dispatchDigest) throw Error("RUNNER_CANCEL_SCOPE");
+  const terminal = new Set(["done", "error", "cancelled", "archived"]);
+  const response = task => ({ status: 200, body: {
+    operation: body.operation, jobId: record.jobId, providerState: task.state,
+  } });
+  const observe = async () => {
+    const { task } = await cliShow(cfg, record.jobId);
+    if (task.branch !== intent.branch) throw Error("RUNNER_CANCEL_SCOPE");
+    return task;
+  };
+  const current = await observe();
+  if (terminal.has(current.state)) return response(current);
+  try {
+    writeDurableNew(join(dir, "stop-intent.json"), JSON.stringify({ operation: body.operation, jobId: record.jobId }));
+  } catch (error) {
+    if (error?.code === "EEXIST") throw Error("RUNNER_CANCEL_UNCONFIRMED");
+    throw error;
   }
+  // At-most-once stop: a lost response is resolved by observing this job,
+  // never by submitting stop again. This record is not billing evidence.
   await cli(cfg, ["agents:stop", record.jobId, "--project", cfg.project, "--json"]);
-  const { task } = await cliShow(cfg, record.jobId);
-  return { status: 200, body: { operation: body.operation, jobId: record.jobId, providerState: task.state } };
+  const task = await observe();
+  if (!terminal.has(task.state)) throw Error("RUNNER_CANCEL_UNCONFIRMED");
+  return response(task);
 }
 
 const routes = {

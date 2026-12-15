@@ -1,7 +1,7 @@
 import {Icon,Avatar,Mark} from "./Visual.js";
 import {Overview,useOverview} from "./Overview.js";
 import "./console.css";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { RoutineDesk } from "./features/routines/RoutineDesk.js";
 import { MissionDesk } from "./features/missions/MissionDesk.js";
 import { MissionProofPane } from "./features/missions/MissionProofPane.js";
@@ -10,6 +10,7 @@ import { PersistentChat } from "./features/chat/PersistentChat.js";
 import { NotificationsPane } from "./features/notifications/NotificationsPane.js";
 import { LibraryPane } from "./features/library/LibraryPane.js";
 import { SettingsPane } from "./features/settings/SettingsPane.js";
+import { loadSettings, type UserSettings } from "./features/settings/settings-client.js";
 import { onServiceWorkerUpdate } from "./features/pwa/register-service-worker.js";
 
 import { readSession, type SessionState } from "./features/session-state.js";
@@ -35,8 +36,32 @@ type Page=keyof typeof pages;
 function Workspace({session}:{session:Extract<SessionState,{kind:"authenticated"}>}){
  const {userId,csrfToken,missionProofEnabled,searchEnabled,exportEnabled,libraryEnabled}=session;
  const [focus,setFocus]=useState<Page>("chat"),[open,toggle]=useState(false);
- const key="aion.profile."+userId;
- const [name,rename]=useState(()=>{try{return localStorage.getItem(key)||"Barboza"}catch{return "Barboza"}});
+ const [preferences,setPreferences]=useState<UserSettings|null>(null);
+ const applyPreferences=useCallback((next:UserSettings)=>{
+  setPreferences(current=>!current||next.version>=current.version?next:current);
+ },[]);
+ useEffect(()=>{
+  let request:AbortController|undefined;
+  function refresh(){
+   if(request||document.visibilityState!=="visible")return;
+   const active=new AbortController();
+   request=active;
+   void loadSettings(active.signal).then(settings=>{
+    if(!active.signal.aborted&&settings)applyPreferences(settings);
+   }).finally(()=>{if(request===active)request=undefined;});
+  }
+  refresh();
+  window.addEventListener("focus",refresh);
+  window.addEventListener("online",refresh);
+  document.addEventListener("visibilitychange",refresh);
+  return ()=>{
+   request?.abort();
+   window.removeEventListener("focus",refresh);
+   window.removeEventListener("online",refresh);
+   document.removeEventListener("visibilitychange",refresh);
+  };
+ },[applyPreferences]);
+ const name=preferences?.preferredName||"Barboza",locale=preferences?.locale;
  const [online,setOnline]=useState(navigator.onLine);
  const [applyUpdate,setApplyUpdate]=useState<(()=>void)|null>(null);
  useEffect(()=>onServiceWorkerUpdate(apply=>setApplyUpdate(()=>apply)),[]);
@@ -69,19 +94,18 @@ function Workspace({session}:{session:Extract<SessionState,{kind:"authenticated"
    <div className="connection"><i className={online?"live":"offline"}/>{online?"Online":"Offline"}<small>Sessão privada</small></div>
   </nav>
   <div hidden={!inChat} className="chatArea">
-   <PersistentChat mission={wide&&running?{name:data.rows?.find(r=>r.id===running.routineId)?.name??"Missão "+running.id.slice(0,6),progress:running.progress!,open:()=>go("missions")}:undefined} userId={userId} csrfToken={csrfToken} preferredName={name} searchEnabled={searchEnabled} exportEnabled={exportEnabled}/>
+   <PersistentChat mission={wide&&running?{name:data.rows?.find(r=>r.id===running.routineId)?.name??"Missão "+running.id.slice(0,6),progress:running.progress!,open:()=>go("missions")}:undefined} userId={userId} csrfToken={csrfToken} preferredName={name} locale={locale} searchEnabled={searchEnabled} exportEnabled={exportEnabled}/>
   </div>
   {inChat&&wide&&<Overview data={data} go={go}/>}
   {!inChat&&<div className="desk" key={focus}>
    <button onClick={()=>go("chat")}>← Chat</button><h1>{pages[focus]}</h1>
    {focus==="routines"&&<RoutineDesk csrfToken={csrfToken}/>}
    {focus==="memory"&&<MemoryDesk csrfToken={csrfToken}/>}
-   {focus==="projects"&&<ProjectsPane csrfToken={csrfToken} userId={userId}/>}
+   {focus==="projects"&&<ProjectsPane csrfToken={csrfToken} userId={userId} preferredName={name} locale={locale}/>}
    {focus==="library"&&libraryEnabled&&<LibraryPane/>}
    {focus==="missions"&&<><MissionDesk csrfToken={csrfToken}/>{missionProofEnabled&&<MissionProofPane/>}</>}
    {focus==="alerts"&&<><p>{alerts?alerts.length+" missões pausadas ou bloqueadas.":data.jobs===null?"Missões indisponíveis.":"Consultando…"}</p><Overview data={data} go={go}/><NotificationsPane csrfToken={csrfToken}/></>}
-   {focus==="settings"&&<><section><label>Nome neste dispositivo<input value={name} maxLength={32} onChange={e=>rename(e.target.value)}/></label>
-   <button onClick={()=>{const value=name.trim()||"Barboza";rename(value);try{localStorage.setItem(key,value)}catch{/* session only */}go("chat")}}>Salvar e voltar</button></section><SettingsPane csrfToken={csrfToken}/></>}
+   {focus==="settings"&&<SettingsPane csrfToken={csrfToken} onSettings={applyPreferences}/>}
    {focus==="help"&&<section>Use o clipe para abrir seus arquivos privados. O microfone transcreve sua fala para revisão antes do envio. Em Missões, acompanhe as etapas e pause ou retome uma execução. Para revisar autorizações, abra Rotinas.</section>}
   </div>}
  </main>

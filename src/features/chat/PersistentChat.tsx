@@ -7,7 +7,7 @@ import {buildGreeting,markGreetingShown,shouldShowGreeting} from "./greeting.js"
 import {createSpeechPlayer,isSpeechSynthesisSupported} from "../voice/speech-synthesis.js";
 import {appendTranscript,createSpeechSession,isSpeechRecognitionSupported,type SpeechSession} from "../voice/speech-recognition.js";
 type Message={id:string;seq:number;version:number;role:string;status:string;preview:string|null;contentText:string|null;contentDeferred:boolean;generationId?:string|null;taskStatus?:string|null;taskReason?:string|null;revisionOfId?:string|null;superseded?:boolean;replyToId?:string|null};
-type History={conversationId:string|null;messages:Message[];nextCursor:string|null;admissionEnabled:boolean;admissionState?:string;admissionDiagnostic?:string;canActivateDispatch?:boolean;storedTextEnabled?:boolean};
+type History={conversationId:string|null;eventAfter?:number;messages:Message[];nextCursor:string|null;admissionEnabled:boolean;admissionState?:string;admissionDiagnostic?:string;canActivateDispatch?:boolean;storedTextEnabled?:boolean};
 const runtimeIssueText:ReadonlyMap<string,string>=new Map([
   ["ENVIRONMENT","Este ambiente não está configurado para enviar mensagens."],
   ["GATEWAY_CREDENTIAL","O servidor não recebeu a credencial do AI Gateway."],
@@ -24,7 +24,7 @@ async function api<T>(path:string,init?:RequestInit):Promise<T>{
   if(!res.ok||body.data===undefined)throw Error(body.error?.code??"REQUEST_UNAVAILABLE");
   return body.data;
 }
-export function PersistentChat({userId,csrfToken,preferredName,searchEnabled,exportEnabled,mission,projectId}:{projectId?:string;mission?:{name:string;progress:number;open:()=>void};searchEnabled?:boolean;exportEnabled?:boolean;userId:string;csrfToken:string;preferredName?:string}){
+export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnabled,exportEnabled,mission,projectId}:{projectId?:string;mission?:{name:string;progress:number;open:()=>void};searchEnabled?:boolean;exportEnabled?:boolean;userId:string;csrfToken:string;preferredName?:string;locale?:string}){
   const storageKey="aion.pending."+userId+(projectId?"."+projectId:"");
   const scoped=useCallback((path:string)=>projectId?path+(path.includes("?")?"&":"?")+"projectId="+encodeURIComponent(projectId):path,[projectId]);
   const [pending,setPending]=useState<Pending|null>(()=>{try{const s=sessionStorage.getItem(storageKey);return s?JSON.parse(s) as Pending:null;}catch{return null;}});
@@ -50,26 +50,36 @@ export function PersistentChat({userId,csrfToken,preferredName,searchEnabled,exp
   const sttSupported=isSpeechRecognitionSupported();
   const [historyStatus,setHistoryStatus]=useState<"loading"|"ready"|"unavailable">("loading");
   const latestHistory=useRef(0);
+  const snapshotEpoch=useRef(0);
+  const replay=useRef<{id:string;after:number}|null>(null);
+  const lastSnapshotAt=useRef(0);
   const flight=useRef(false);
   const storedIds=useRef(new Map<string,string>());
   const mounted=useRef(false);
   const viewport=useRef<HTMLElement>(null);
   const refreshInFlight=useRef(false);
   const lastRefreshAt=useRef(0);
-  const load=useCallback(async(older?:string,background=false)=>{
+  const load=useCallback(async(older?:string,background=false,resync=false)=>{
     const sequence=older?null:++latestHistory.current;
+    const epoch=snapshotEpoch.current;
     try{
       const data=await api<History>(scoped("/api/v1/chat/messages"+(older?"?cursor="+encodeURIComponent(older):"")));
-      if(!mounted.current||(sequence!==null&&sequence!==latestHistory.current))return;
+      if(!mounted.current||snapshotEpoch.current!==epoch||(sequence!==null&&sequence!==latestHistory.current))return;
+      if(resync)snapshotEpoch.current++;
       setMessages(current=>{
-        const byId=new Map(current.map(m=>[m.id,m]));
+        const byId=new Map((resync?[]:current).map(m=>[m.id,m]));
         for(const m of data.messages){
           const prior=byId.get(m.id);
           if(!prior||m.version>prior.version||(sequence!==null&&m.version===prior.version))byId.set(m.id,m);
         }
         return [...byId.values()].sort((a,b)=>a.seq-b.seq);
       });
-      if(older||messages.length===0)setCursor(data.nextCursor);
+      if(older||resync||messages.length===0)setCursor(data.nextCursor);
+      if(sequence!==null){
+        lastSnapshotAt.current=Date.now();
+        if(!data.conversationId)replay.current=null;
+        else if(Number.isSafeInteger(data.eventAfter)&&(resync||replay.current?.id!==data.conversationId))replay.current={id:data.conversationId,after:data.eventAfter!};
+      }
       if(sequence!==null){setEnabled(data.admissionEnabled);setAdmission({state:data.admissionState,diagnostic:data.admissionDiagnostic,canActivate:data.canActivateDispatch});setStoredEnabled(Boolean(data.storedTextEnabled));setHistoryStatus("ready");}
       if(!background)setError("");
     }catch(e){
@@ -79,6 +89,42 @@ export function PersistentChat({userId,csrfToken,preferredName,searchEnabled,exp
     }
   },[messages.length,scoped]);
   const initial=useRef(load);initial.current=load;
+  const refreshRecent=useCallback(async()=>{
+    if(!replay.current){await initial.current(undefined,true);return;}
+    const generation=latestHistory.current;
+    // Drain a bounded number of pages per refresh. Unread events remain behind the cursor.
+    for(let n=0;n<4;n++){
+      const anchor=replay.current;
+      if(!anchor||!mounted.current||latestHistory.current!==generation||flight.current)return;
+      try{
+        const params=new URLSearchParams({conversationId:anchor.id,after:String(anchor.after),limit:"25",projection:"1"});
+        const page=await api<{after:number;hasMore:boolean;messages:Message[]}>(scoped("/api/v1/chat/events?"+params));
+        if(!mounted.current||latestHistory.current!==generation||replay.current!==anchor||flight.current)return;
+        if(!Number.isSafeInteger(page.after)||page.after<anchor.after||!Array.isArray(page.messages))return;
+        setMessages(current=>{
+          const byId=new Map(current.map(m=>[m.id,m]));
+          for(const message of page.messages){
+            const prior=byId.get(message.id);
+            if(!prior||message.version>=prior.version)byId.set(message.id,message);
+          }
+          return [...byId.values()].sort((a,b)=>a.seq-b.seq);
+        });
+        replay.current={id:anchor.id,after:page.after};
+        if(!page.hasMore||page.after===anchor.after)break;
+      }catch(error){
+        if(mounted.current&&latestHistory.current===generation&&replay.current===anchor){
+          if(error instanceof Error&&(error.message==="RESYNC"||error.message==="NOT_FOUND")){
+            await initial.current(undefined,true,true);
+          }else if(Date.now()-lastSnapshotAt.current>=60000){
+            await initial.current(undefined,true);
+          }
+        }
+        return;
+      }
+    }
+    // Recheck admission, which can change without producing a chat event.
+    if(Date.now()-lastSnapshotAt.current>=60000)await initial.current(undefined,true);
+  },[scoped]);
   useEffect(()=>{mounted.current=true;void initial.current().catch(()=>{});return()=>{mounted.current=false;};},[]);
   const outstanding=messages.some(m=>m.role==="USER"&&["QUEUED","RUNNING","RECONCILING","RETRY_SCHEDULED"].includes(m.taskStatus??""));
   useEffect(()=>{
@@ -89,7 +135,7 @@ export function PersistentChat({userId,csrfToken,preferredName,searchEnabled,exp
       if(now-lastRefreshAt.current<1500)return;
       lastRefreshAt.current=now;
       refreshInFlight.current=true;
-      void initial.current(undefined,true).catch(()=>{}).finally(()=>{refreshInFlight.current=false;});
+      void refreshRecent().catch(()=>{}).finally(()=>{refreshInFlight.current=false;});
     };
     // Check passive deliveries even when this tab did not start a task.
     const timer=window.setInterval(refresh,outstanding?15000:45000);
@@ -102,7 +148,7 @@ export function PersistentChat({userId,csrfToken,preferredName,searchEnabled,exp
       window.removeEventListener("focus",refresh);
       window.removeEventListener("online",refresh);
     };
-  },[outstanding]);
+  },[outstanding,refreshRecent]);
   async function activateDispatch(){
     if(projectId||!admission.canActivate||flight.current)return;
     flight.current=true;setBusy(true);
@@ -135,14 +181,15 @@ export function PersistentChat({userId,csrfToken,preferredName,searchEnabled,exp
   function toggleMic(){
     if(listening){speechSession.current?.stop();return;}
     if(!sttSupported)return;
-    if(!speechSession.current)speechSession.current=createSpeechSession({onFinal:text=>setDraft(current=>appendTranscript(current,text)),onError:()=>{setListening(false);setError("Não consegui captar o áudio. Você pode digitar a mensagem.");},onEnd:()=>setListening(false)});
+    if(speechSession.current?.isListening())return;
+    speechSession.current=createSpeechSession({lang:locale,onFinal:text=>setDraft(current=>appendTranscript(current,text)),onError:()=>{setListening(false);setError("Não consegui captar o áudio. Você pode digitar a mensagem.");},onEnd:()=>setListening(false)});
     if(speechSession.current.start())setListening(true);else setError("Voz indisponível neste navegador. Você pode digitar a mensagem.");
   }
   function toggleSpeak(m:Message){
     if(speakingId===m.id){speechPlayer.current.stop();setSpeakingId(null);return;}
     const text=segments[m.id]?.text??m.contentText??"";
     if(!text)return;
-    if(speechPlayer.current.speak(text,{onEnd:()=>setSpeakingId(null)}))setSpeakingId(m.id);
+    if(speechPlayer.current.speak(text,{lang:locale,onEnd:()=>setSpeakingId(null)}))setSpeakingId(m.id);
   }
   async function sendStored(artifactId:string){
     if(!enabled||!storedEnabled||flight.current)return;

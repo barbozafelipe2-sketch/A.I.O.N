@@ -179,7 +179,14 @@ export async function executeWorkspaceWrite(pool:AuthPool,scope:WriteScope,appro
       await authorizeProviderWrite();
       const data=z.object({id,mimeType:z.literal("text/plain")}).parse(checked(await requestJson(buildUrl(drive,"upload/drive/v3/files",{uploadType:"multipart",fields:"id,mimeType"}),{
         method:"POST",headers:{...auth,"content-type":"multipart/related; boundary="+boundary},body})));
-      result=receipt(data.id,data.id,data);
+      // A POST acknowledgement is not proof that the intended private text exists.
+      const readToken=z.string().min(1).max(8192).parse(await access());
+      const readback=checked(await requestJson(buildUrl(drive,"drive/v3/files/"+data.id,{
+        fields:driveCreateReadbackFields
+      }),{method:"GET",headers:{authorization:"Bearer "+readToken,accept:"application/json"}}));
+      const verified=verifiedDriveCreateReceipt(readback,data.id,operationId,input);
+      if(!verified)throw new IntegrationReadError("INVALID_RESPONSE");
+      result=verified;
     }else if(input.action==="docs.appendText"){
       const current=z.object({documentId:id,revisionId:z.string().min(1).max(512)}).parse(await get(docs,"v1/documents/"+target,{fields:"documentId,revisionId"}));
       if(current.documentId!==target)throw new IntegrationReadError("DENIED");
@@ -207,6 +214,7 @@ export async function executeWorkspaceWrite(pool:AuthPool,scope:WriteScope,appro
   }
 }
 
+const driveCreateReadbackFields="id,name,mimeType,trashed,ownedByMe,shared,parents,appProperties,sha256Checksum,size";
 const driveReceiptFile=z.object({id,name:z.string(),mimeType:z.literal("text/plain"),trashed:z.literal(false),ownedByMe:z.literal(true),shared:z.literal(false),
   parents:z.array(id).length(1),appProperties:z.object({aionOperation:z.string().uuid()}),
   sha256Checksum:z.string().regex(/^[a-f0-9]{64}$/),size:z.string().regex(/^[0-9]{1,16}$/)});
@@ -276,7 +284,7 @@ export async function reconcileDriveCreate(pool:AuthPool,scope:WriteScope,operat
   if(list.incompleteSearch!==false||list.nextPageToken||list.files.length!==1)return currentStatus();
   const fileId=list.files[0]!.id;
   const file=checked(await requestJson(buildUrl(drive,"drive/v3/files/"+fileId,{
-    fields:"id,name,mimeType,trashed,ownedByMe,shared,parents,appProperties,sha256Checksum,size"
+    fields:driveCreateReadbackFields
   }),{method:"GET",headers}));
   const found=verifiedDriveCreateReceipt(file,fileId,operationId,input);
   if(!found)return currentStatus();

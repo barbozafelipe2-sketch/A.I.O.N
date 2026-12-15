@@ -503,8 +503,8 @@ const finishedRunnerJob=z.object({
 export async function recoverMissionTool(rt:Runtime,user:string,task:string,
   deps:{runnerTransport?:RunnerTransport;env?:Record<string,string|undefined>}={}){
   const pool=rt.authPool;if(!pool)return false;
-  const {rows:[row]}=await pool.query<{step_id:string;input_ref:string;plan_id:string;operation_id:string;status:string;provider_ref:string|null;reservation_id:string|null;manifest_ref:string|null;task_fence:number;step_fence:number;worker:string|null;epoch:number}>(`
-    SELECT s.id AS step_id,s.input_ref,s.plan_version_id AS plan_id,o.id AS operation_id,o.status,o.provider_ref,r.id AS reservation_id,cp.manifest_ref,t.fence AS task_fence,s.fence AS step_fence,t.lease_owner AS worker,c.control_epoch AS epoch
+  const {rows:[row]}=await pool.query<{step_id:string;input_ref:string;plan_id:string;operation_id:string;status:string;provider_ref:string|null;reservation_id:string|null;manifest_ref:string|null;task_fence:number;step_fence:number;worker:string|null;epoch:number;reason_code:string|null;cancel_requested_at:Date|null}>(`
+    SELECT s.id AS step_id,s.input_ref,s.plan_version_id AS plan_id,o.id AS operation_id,o.status,o.provider_ref,r.id AS reservation_id,cp.manifest_ref,t.fence AS task_fence,s.fence AS step_fence,t.lease_owner AS worker,c.control_epoch AS epoch,t.reason_code,t.cancel_requested_at
     FROM tasks t JOIN system_controls c ON c.user_id=t.user_id JOIN plan_versions pv ON pv.user_id=t.user_id AND pv.task_id=t.id AND pv.version_no=t.active_plan_version
     JOIN steps s ON s.user_id=t.user_id AND s.task_id=t.id AND s.plan_version_id=pv.id AND s.kind='TOOL' AND s.status IN ('RUNNING','RECONCILING')
     JOIN operations o ON o.user_id=t.user_id AND o.task_id=t.id AND o.step_id=s.id
@@ -556,6 +556,44 @@ export async function recoverMissionTool(rt:Runtime,user:string,task:string,
                 [user,task,row.step_id,p.operationId,paramsHash,p.approval.approvalId,marker,jobId]);
               if(saved)row.provider_ref=jobId;
             }
+          }
+          if(row.reason_code==="RUNNER_STOP_CONFIRMED_COST_PENDING")return false;
+          if(row.cancel_requested_at&&transport.stopAcceptedRun&&
+            /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,199}$/.test(row.provider_ref)){
+            const jobId=row.provider_ref;
+            // Re-read the owner's committed request and exact operation;
+            // no network call under SQL locks. The private worker durably
+            // deduplicates the stop against this same operation/provider ID.
+            const pending=await pool.query(`SELECT o.id FROM tasks t JOIN operations o ON o.user_id=t.user_id AND o.task_id=t.id
+              WHERE t.user_id=$1 AND t.id=$2 AND t.authorized_scope=$3::jsonb
+                AND t.cancel_requested_at IS NOT NULL AND t.reason_code IS DISTINCT FROM 'RUNNER_STOP_CONFIRMED_COST_PENDING'
+                AND o.id=$4 AND o.step_id=$5 AND o.provider_ref=$6 AND o.params_hash=$7
+                AND o.tool_id='mission.runner' AND o.status IN ('DISPATCHING','UNCERTAIN')`,
+              [user,task,scope,p.operationId,row.step_id,jobId,paramsHash]);
+            if(!pending.rows.length)return false;
+            if(row.status==="DISPATCHING")await dispatch.markUncertain({userId:user,operationId:p.operationId,attemptNo:1,reservationId:row.reservation_id});
+            const state=await transport.stopAcceptedRun(p.operationId,jobId,signal).catch(error=>{
+              if(error instanceof Error&&error.message==="RUNNER_CANCEL_UNCONFIRMED")return null;
+              throw error;
+            });
+            if(state===null)return false;
+            if(state!=="done"){
+              await tx(pool,async db=>{
+                const {rows:[current]}=await db.query<{status:string}>(`SELECT t.status FROM tasks t
+                  JOIN operations o ON o.user_id=t.user_id AND o.task_id=t.id
+                  WHERE t.user_id=$1 AND t.id=$2 AND t.authorized_scope=$3::jsonb
+                    AND t.cancel_requested_at IS NOT NULL AND t.reason_code IS DISTINCT FROM 'RUNNER_STOP_CONFIRMED_COST_PENDING'
+                    AND o.id=$4 AND o.step_id=$5 AND o.provider_ref=$6 AND o.params_hash=$7
+                    AND o.tool_id='mission.runner' AND o.status IN ('DISPATCHING','UNCERTAIN')
+                  FOR UPDATE OF t,o`,[user,task,scope,p.operationId,row.step_id,jobId,paramsHash]);
+                if(!current)return;
+                await db.query("UPDATE tasks SET reason_code='RUNNER_STOP_CONFIRMED_COST_PENDING',version=version+1 WHERE user_id=$1 AND id=$2",[user,task]);
+                await event(db,user,task,current.status,current.status,"RUNNER_STOP_"+state.toUpperCase(),p.operationId);
+              });
+              return false;
+            }
+            // The provider had already finished. Reconcile its usual result
+            // and bill; the owner request cannot undo the completed effect.
           }
           const result=/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,199}$/.test(row.provider_ref)?await transport.readRunResult({
             operation:p.operationId,jobId:row.provider_ref,repo,branch,baseSha,signal,
