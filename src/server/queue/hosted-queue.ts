@@ -100,7 +100,7 @@ export async function recoverHostedChat(rt:Runtime,env:Record<string,string|unde
   if(!s)return "DISABLED";
   const recovered=await sweepHostedQueue(s);
   const {rows:effects}=await s.pool.query<{id:string}>(`SELECT id FROM tasks WHERE user_id=$1 AND kind='MISSION' AND authorized_scope='{"objectiveExecutor":"COGNITIVE_MISSION_V1","effect":"NONE"}'::jsonb AND (status='RECONCILING' OR (status='RUNNING' AND lease_owner LIKE 'aion-mission-tool-%' AND lease_until<=clock_timestamp())) ORDER BY updated_at LIMIT 4`,[s.ownerId]);
-  for(const effect of effects){try{await recoverMissionTool(rt,s.ownerId,effect.id);}catch{recovered.failed++;}}
+  for(const effect of effects){try{await recoverMissionTool(rt,s.ownerId,effect.id,{env});}catch{recovered.failed++;}}
   if(missionToolsEnabled(env)){
     try{
       const {rows:waiting}=await s.pool.query<{id:string}>(`SELECT id FROM tasks WHERE user_id=$1 AND kind='MISSION' AND status='WAITING_BUDGET'

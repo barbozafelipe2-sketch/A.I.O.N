@@ -2,7 +2,8 @@ import {missionApprovalCeiling,missionImageQuote} from "../../src/server/mission
 import {prepareRunnerOperatorPlan,readRunnerOperatorTarget} from "../../src/server/coding/operator-plan.js";
 import {createHmac,timingSafeEqual} from "node:crypto";
 import {cognitiveCancelStates,cognitiveMissionHoldTransition} from "../../src/shared/mission-controls.js";
-import {netlifyRunnerCapability,netlifyRunnerUnavailable} from "../../src/server/coding/netlify-runner.js";
+import {composeCodeRunner,netlifyRunnerCapability,netlifyRunnerUnavailable} from "../../src/server/coding/netlify-runner.js";
+import {createNetlifyWorkerTransport} from "../../src/server/coding/netlify-worker-transport.js";
 import {approveMissionTool,missionToolsEnabled} from "../../src/server/missions/mission-tool-runtime.js";
 import type {Config} from "@netlify/functions";
 import {z} from "zod";
@@ -28,6 +29,11 @@ export default safeHandler(base,async req=>{
   const {rt,principal,session}=auth.authed,pool=rt.authPool,user=principal.userId;
   if(!pool||!rt.config.sessionSecret)return deny(503,"MISSION_STORAGE_UNAVAILABLE");
   const operator=readRunnerOperatorTarget();
+  const canQueue=paidExecutionEnabled()&&sharedCoreDispatchEnabled(rt.config.appEnv,process.env)&&
+    process.env.AION_HOSTED_CHAT_RECOVERY_ENABLED==="1"&&process.env.AION_ROUTINE_SWEEP_ENABLED==="1";
+  const runnerTransport=canQueue&&missionToolsEnabled()&&process.env.AION_RUNNER_HOMOLOGATED==="1"
+    ?createNetlifyWorkerTransport()??undefined:undefined;
+  const runner=runnerTransport?.readRunResult?composeCodeRunner(rt,process.env,runnerTransport):null;
   const match=/^\/api\/v1\/missions\/cognitive\/([0-9a-f-]{36})(\/cancel|\/approve-tool|\/pause|\/resume)?$/i.exec(url.pathname);
   const target=z.string().uuid().safeParse(match?.[1]);
   const approvalRoute=z.string().uuid().safeParse(/^\/api\/v1\/approvals\/([0-9a-f-]{36})\/decision$/i.exec(url.pathname)?.[1]);
@@ -35,11 +41,10 @@ export default safeHandler(base,async req=>{
     const {rows:items}=await pool.query<{id:string;title:string;status:string}>(`SELECT id,title,status FROM tasks
       WHERE user_id=$1 AND kind='MISSION' AND authorized_scope=$2::jsonb ORDER BY updated_at DESC,id DESC LIMIT 20`,
       [user,JSON.stringify(cognitiveMissionScope)]);
-    const canQueue=paidExecutionEnabled()&&sharedCoreDispatchEnabled(rt.config.appEnv,process.env)&&
-      process.env.AION_HOSTED_CHAT_RECOVERY_ENABLED==="1"&&process.env.AION_ROUTINE_SWEEP_ENABLED==="1";
     const toolGate=canQueue&&missionToolsEnabled();
     const imageQuote=toolGate?missionImageQuote(process.env,rt.config.modelImageId??undefined):null;
-    return ok({items,canQueue,runner:netlifyRunnerCapability,runnerOperator:operator?{repo:operator.repo,model:operator.model}:null,recentReauth:hasRecentReauth(session,Date.now()),
+    return ok({items,canQueue,runner:runner?undefined:netlifyRunnerCapability,
+      runnerInApp:runner?{repo:runner.repository,allowedFiles:[...runner.allowedFiles],maxCeiling:rt.config.budget.missionLimitMicrousd}:null,runnerOperator:operator?{repo:operator.repo,model:operator.model}:null,recentReauth:hasRecentReauth(session,Date.now()),
       tools:{image:imageQuote&&imageQuote.ceiling<=rt.config.budget.missionLimitMicrousd?imageQuote:null,artifact:toolGate&&process.env.AION_F07_ARTIFACTS_ENABLED==="1"&&Number(process.versions.node.split(".")[0])>=24,
         docs:toolGate&&process.env.AION_INTEGRATION_WRITES_ENABLED==="1"&&process.env.AION_MISSION_WORKSPACE_ZERO_COST_HOMOLOGATED==="1",
         gmail:toolGate&&process.env.AION_INTEGRATION_WRITES_ENABLED==="1"&&process.env.AION_MISSION_WORKSPACE_ZERO_COST_HOMOLOGATED==="1"&&process.env.AION_MISSION_GMAIL_WRITE_ENABLED==="1",
@@ -54,7 +59,7 @@ export default safeHandler(base,async req=>{
     const steps=view.steps.map(step=>{
       if(!step.approval?.required||expiresAt<=Date.now())return step;
       const kind=step.approval.input.kind;
-      if(kind!=="workspace_write"&&kind!=="image"&&!(kind==="runner"&&process.env.AION_RUNNER_HOMOLOGATED==="1"))return step;
+      if(kind!=="workspace_write"&&kind!=="image"&&!(kind==="runner"&&runner))return step;
       const nonce=approvalNonce(secret,user,session.id,target.data,step.id,step.approval.paramsHash,expiresAt);
       return {...step,approval:{...step.approval,id:approvalId(nonce),version:1,maxCostMicrousd:missionApprovalCeiling(step.approval.input),expiresAt,nonce}};
     });
@@ -137,7 +142,14 @@ export default safeHandler(base,async req=>{
   // — the default everywhere — admission keeps the exact historical 503.
   // Admission alone dispatches nothing: planning, exact owner approval,
   // the durable capability gate and composition still gate every run.
-  if(data.data.tools?.some(tool=>tool.kind==="runner")&&process.env.AION_RUNNER_HOMOLOGATED!=="1")return fail(503,netlifyRunnerUnavailable,"Netlify Agent Runner is not enabled for in-app dispatch",false,rid);
+  for(const tool of data.data.tools??[]){
+    if(tool.kind!=="runner")continue;
+    if(!runner)return fail(503,netlifyRunnerUnavailable,"Netlify Agent Runner is not configured for in-app dispatch",false,rid);
+    const request=tool.request;
+    if(request.repo!==runner.repository||request.ceiling<=0||request.ceiling>rt.config.budget.missionLimitMicrousd||
+      !request.actions.includes("open-pr")||new Set(request.files).size!==request.files.length||
+      !request.files.every(file=>runner.allowedFiles.has(file)))return deny(400,"RUNNER_SCOPE_INVALID");
+  }
   if(data.data.tools?.length&&!missionToolsEnabled())return deny(503,"MISSION_TOOLS_DISABLED");
   const id=await createCognitiveMission(pool,user,raw);if(!id)return deny(409,"MISSION_CONFLICT");
   await publishHostedQueue(rt,user).catch(()=>undefined);

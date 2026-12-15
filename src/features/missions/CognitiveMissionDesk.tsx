@@ -10,6 +10,7 @@ const listSchema=z.object({canQueue:z.boolean(),recentReauth:z.boolean(),tools:z
   runner:z.object({provider:z.literal("NETLIFY_AGENT_RUNNER"),agent:z.literal("CLAUDE_CODE"),state:z.literal("BLOCKED"),
     reason:z.enum(["RUNTIME_CONTRACT_NOT_VERIFIED","AUTONOMOUS_DISPATCH_PROHIBITED"]),
     operatorLaunch:z.literal("EXPLICIT_PER_TASK").optional(),automatedObservation:z.literal("READ_ONLY_KNOWN_AUTHORIZED_RUN").optional(),supportedOperatorSurfaces:z.tuple([z.literal("NETLIFY_DASHBOARD"),z.literal("NETLIFY_CLI")])}).optional(),
+  runnerInApp:z.object({repo:z.string(),allowedFiles:z.array(z.string()).min(1).max(48),maxCeiling:z.number().int().nonnegative().safe()}).nullish(),
   runnerOperator:z.object({repo:z.string(),model:z.string()}).nullish(),
   items:z.array(z.object({id,title:z.string(),status:z.string()})).max(20)});
 const common=z.object({required:z.boolean(),input:z.unknown(),paramsHash:digest,id:id.optional(),nonce:digest.optional(),
@@ -20,7 +21,11 @@ const detailSchema=z.object({id,title:z.string(),status:z.string(),reason_code:z
   }))});
 const proofSchema=z.object({kind:z.enum(["artifact","workspace_write","runner","image"]),operationId:id,paramsHash:digest,
   proofKind:z.enum(["PRIVATE_ARTIFACT_DIGEST","AUTHENTICATED_WORKSPACE_RECEIPT"]).optional(),
-  value:z.object({id:id.optional(),name:z.string().optional(),fileId:z.string().optional(),responseHash:digest.optional(),sha256:digest.optional()})});
+  actualMicrousd:z.number().int().nonnegative().safe().optional(),
+  value:z.object({id:id.optional(),name:z.string().optional(),fileId:z.string().optional(),responseHash:digest.optional(),sha256:digest.optional(),
+    jobId:z.string().max(200).optional(),pr:z.number().int().positive().optional(),sha:z.string().regex(/^[a-f0-9]{40}$/).optional(),
+    resultBranch:z.string().max(200).optional(),checks:z.enum(["PASSED","FAILED","NOT_RUN"]).optional(),
+    review:z.enum(["APPROVED","CHANGES_REQUESTED"]).optional()})});
 const labels:Record<string,string>={QUEUED:"Na fila",RUNNING:"Em execução",WAITING_USER:"Aguardando você",WAITING_APPROVAL:"Aguardando aprovação",
   WAITING_EXTERNAL:"Aguardando ferramenta externa",WAITING_BUDGET:"Aguardando saldo",RETRY_SCHEDULED:"Nova tentativa agendada",
   RECONCILING:"Conferindo resultado, sem reexecutar",PAUSED:"Pausada",BLOCKED:"Bloqueada",PARTIAL:"Entrega parcial",
@@ -36,7 +41,7 @@ async function api(path:string,csrf:string,options:{body?:unknown;signal?:AbortS
 }
 function message(error:unknown){
   if(error instanceof MissionError){
-    if(error.code==="NETLIFY_AGENT_RUNNER_UNAVAILABLE")return "O AION não inicia trabalhos no Agent Runner. A execução é manual, com autorização específica, sem nova tentativa automática.";
+    if(error.code==="NETLIFY_AGENT_RUNNER_UNAVAILABLE")return "O Runner não está disponível neste ambiente. Nenhum novo trabalho foi iniciado.";
     if(error.code==="REAUTH_REQUIRED")return "Confirme sua conta com o Google e volte para atualizar a missão.";
     if(error.status===409||error.code==="INVALID_APPROVAL_NONCE")return "A missão ou a aprovação mudou. Atualize e confira os dados antes de tentar de novo.";
     if(error.status===401||error.status===403)return "Sua sessão não permite esta ação. Entre novamente para continuar.";
@@ -134,6 +139,18 @@ export function CognitiveMissionDesk({csrfToken}:{csrfToken:string}){
         tools.push({kind:"workspace_write",input});
       }catch{setNotice("Confira o JSON e a ação selecionada.");return;}
     }
+    if(tool==="runner"){
+      const target=catalog.runnerInApp;
+      const branch=String(form.get("runnerBranch")??"").trim(),baseSha=String(form.get("runnerBaseSha")??"").trim().toLowerCase();
+      const budget=String(form.get("runnerCeiling")??"").trim();
+      const files=form.getAll("runnerFile").map(String);
+      const ceiling=/^[1-9]\d{0,14}$/.test(budget)?Number(budget):0;
+      if(!target||!/^aion\/[a-z0-9-]{1,64}$/.test(branch)||!/^[a-f0-9]{40}$/.test(baseSha)||
+        !Number.isSafeInteger(ceiling)||ceiling<1||ceiling>target.maxCeiling||!files.length||!files.every(file=>target.allowedFiles.includes(file))){
+        setNotice("Confira branch, SHA, arquivos e valor da reserva do Runner.");return;
+      }
+      tools.push({kind:"runner",request:{repo:target.repo,branch,baseSha,files,objective,actions:["edit","open-pr"],ceiling}});
+    }
     requestId.current??=crypto.randomUUID();
     void send(base,{clientRequestId:requestId.current,title,objective,criteria,approve:true,...(tools.length?{tools}:{})},data=>{
       const taskId=z.object({taskId:id}).parse(data).taskId;
@@ -191,8 +208,8 @@ export function CognitiveMissionDesk({csrfToken}:{csrfToken:string}){
         <label className="block">Título<input className={field} maxLength={200} name="title" required/></label>
         <label className="block">Objetivo<textarea className={field} rows={3} maxLength={2000} name="objective" required/></label>
         <label className="block">Critérios de entrega, um por linha<textarea className={field} rows={3} maxLength={8016} name="criteria" required/></label>
-        {(catalog.tools.artifact||catalog.tools.docs||catalog.tools.gmail||catalog.tools.calendar||catalog.tools.github||catalog.tools.image)&&<label className="block">Capacidade opcional<select className={field} value={tool} onChange={e=>setTool(e.target.value)}>
-          <option value="none">Apenas texto e análise</option>{catalog.tools.artifact&&<option value="artifact">Gerar arquivo privado</option>}{catalog.tools.docs&&<option value="docs">Acrescentar texto a um Google Doc</option>}{catalog.tools.gmail&&<option value="gmail">Enviar e-mail</option>}{catalog.tools.calendar&&<option value="calendar">Criar evento privado</option>}{catalog.tools.github&&<option value="github">Criar issue no GitHub</option>}{catalog.tools.image&&<option value="image">Gerar ou editar imagem privada</option>}
+        {(catalog.tools.artifact||catalog.tools.docs||catalog.tools.gmail||catalog.tools.calendar||catalog.tools.github||catalog.tools.image||catalog.runnerInApp)&&<label className="block">Capacidade opcional<select className={field} value={tool} onChange={e=>setTool(e.target.value)}>
+          <option value="none">Apenas texto e análise</option>{catalog.tools.artifact&&<option value="artifact">Gerar arquivo privado</option>}{catalog.tools.docs&&<option value="docs">Acrescentar texto a um Google Doc</option>}{catalog.tools.gmail&&<option value="gmail">Enviar e-mail</option>}{catalog.tools.calendar&&<option value="calendar">Criar evento privado</option>}{catalog.tools.github&&<option value="github">Criar issue no GitHub</option>}{catalog.tools.image&&<option value="image">Gerar ou editar imagem privada</option>}{catalog.runnerInApp&&<option value="runner">Solicitar revisão de código no Runner</option>}
         </select></label>}
         {catalog.tools&&tool==="artifact"&&<div className="space-y-2">
           <label className="block">Formato<select className={field} name="format">{["pdf","docx","pptx","xlsx","zip","csv","json"].map(f=><option key={f}>{f}</option>)}</select></label>
@@ -203,6 +220,14 @@ export function CognitiveMissionDesk({csrfToken}:{csrfToken:string}){
           <label className="block">ID do Google Doc<input className={field} name="fileId" maxLength={200} required/></label>
           <label className="block">Texto exato a acrescentar<textarea className={field} name="appendText" maxLength={20000} required/></label>
           <p className="text-sm text-slate-300">Nenhuma escrita é autorizada pela criação. Revise a solicitação se ela for proposta.</p>
+        </div>}
+        {tool==="runner"&&catalog.runnerInApp&&<div className="space-y-2">
+          <p className="text-sm">Repositório autorizado: <code>{catalog.runnerInApp.repo}</code>. A aprovação posterior vale para um único job. Não autoriza merge nem publicação em produção.</p>
+          <label className="block">Branch-base<input className={field} name="runnerBranch" placeholder="aion/minha-revisao" maxLength={69} required/></label>
+          <label className="block">SHA completo da base<input className={field} name="runnerBaseSha" minLength={40} maxLength={40} required/></label>
+          <fieldset className="space-y-1"><legend>Arquivos permitidos</legend>{catalog.runnerInApp.allowedFiles.map(file=><label key={file} className="block"><input type="checkbox" name="runnerFile" value={file}/> <code>{file}</code></label>)}</fieldset>
+          <label className="block">Reserva máxima no A.I.O.N. (microdólares)<input className={field} name="runnerCeiling" inputMode="numeric" maxLength={15} required/></label>
+          <p className="text-sm text-slate-300">1.000.000 microdólares = US$ 1. A reserva não é um teto de cobrança imposto pela Netlify.</p>
         </div>}
         {tool==="image"&&catalog.tools.image&&<div className="space-y-2"><label className="block">Nome da imagem<input className={field} name="imageName" maxLength={100} required/></label><label className="block">Prompt exato<textarea className={field} name="imagePrompt" maxLength={8000} required/></label><label className="block">SHA-256 da imagem existente (opcional; preencher transforma em edição)<input className={field} name="imageOriginal" maxLength={64}/></label><p className="text-sm">Cotação estimada: {catalog.tools.image.ceiling} microdólares. Aprovação posterior obrigatória.</p></div>}
         {(tool==="gmail"||tool==="calendar"||tool==="github")&&<div className="space-y-2">
@@ -246,6 +271,13 @@ export function CognitiveMissionDesk({csrfToken}:{csrfToken:string}){
             <p>{recorded.proofKind==="PRIVATE_ARTIFACT_DIGEST"?"Recibo registrado: arquivo privado verificado por digest":
               recorded.proofKind==="AUTHENTICATED_WORKSPACE_RECEIPT"?"Recibo autenticado registrado; não verifica o conteúdo externo final":"Recibo histórico registrado."}</p>
             <p>Operação: <code>{recorded.operationId}</code></p>
+            {recorded.kind==="runner"&&recorded.value.jobId&&<div>
+              <p>Job Netlify: <code>{recorded.value.jobId}</code>{recorded.value.pr?<> · PR #{recorded.value.pr}</>:null}</p>
+              {recorded.value.resultBranch&&<p>Branch de resultado: <code>{recorded.value.resultBranch}</code></p>}
+              {recorded.value.sha&&<p className="break-all">Commit verificado: <code>{recorded.value.sha}</code></p>}
+              <p>Verificações: {recorded.value.checks==="NOT_RUN"?"não executadas":recorded.value.checks??"sem evidência"} · revisão de escopo: {recorded.value.review??"sem evidência"}.</p>
+              {recorded.actualMicrousd!==undefined&&<p>Custo contabilizado: {recorded.actualMicrousd} microdólares.</p>}
+            </div>}
             {(recorded.value.name||recorded.value.fileId)&&<p>Resultado: {recorded.value.name??recorded.value.fileId}</p>}
             {(recorded.value.sha256||recorded.value.responseHash)&&<code className="break-all">{recorded.value.sha256??recorded.value.responseHash}</code>}
           </div>}
