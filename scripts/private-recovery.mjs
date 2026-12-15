@@ -52,8 +52,30 @@ async function create(key,data){
 }
 const capsule=createPrivateBackupCapsule({create,get:key=>readBoundedEvidenceBytes(join(root,key),ARCHIVE_ENVELOPE_MAX_BYTES)},
  Buffer.from(z.string().regex(/^[a-fA-F0-9]{64}$/).parse(env("KEY_HEX")),"hex"));
+// The provider returns only one page by default. DR must not seal a partial
+// object listing (or replay only part of the independent revocation tail).
+// Keep this full enumeration scoped to the bounded operator run, not live handlers.
+async function listRecoveryBlobs(source,{prefix}={}){
+ const blobs=[],seen=new Set();
+ let listedBytes=0;
+ for await(const page of source.list({...(prefix===undefined?{}:{prefix}),paginate:true})){
+  check(Array.isArray(page?.blobs),"DR_BLOB_LIST_INVALID");
+  for(const blob of page.blobs){
+   const key=blob?.key;
+   check(typeof key==="string"&&key.length>0&&(prefix===undefined||key.startsWith(prefix)),"DR_BLOB_LIST_INVALID");
+   check(!seen.has(key),"DR_BLOB_LIST_DUPLICATE");
+   listedBytes+=Buffer.byteLength(key,"utf8")+64;
+   check(listedBytes<=limit,"CAPSULE_TOO_LARGE");
+   seen.add(key);
+   blobs.push(blob);
+  }
+ }
+ return {blobs};
+}
 function store(siteID,name){
- return getStore({name,siteID,token:env("TOKEN"),consistency:"strong"});
+ const source=getStore({name,siteID,token:env("TOKEN"),consistency:"strong"});
+ return {get:source.get.bind(source),set:source.set.bind(source),delete:source.delete.bind(source),
+  list:options=>listRecoveryBlobs(source,options)};
 }
 async function connect(){
  const url=new URL(env("DATABASE_URL"));
