@@ -184,7 +184,7 @@ export async function handleHostedEvent(name:string,data:unknown,env:Record<stri
   // composePlatformExecutor disables project, mission and tool paths in the pilot.
   if(!hostedChatEnabled(env))return "DISABLED";
   const outcome=await s.executor.consume(wake.data);
-  if(outcome==="COMPLETED"||outcome==="PARTIAL"||outcome==="BLOCKED"||outcome==="CONTINUE_QUEUED"||outcome==="WAITING_BUDGET"){
+  if(outcome==="COMPLETED"||outcome==="PARTIAL"||outcome==="BLOCKED"||outcome==="CONTINUE_QUEUED"||outcome==="WAITING_BUDGET"||outcome==="CANCELLED"){
     const next=await publishHostedQueue(rt,s.ownerId,env);
     if(next==="EMPTY"&&env.AION_COGNITIVE_MISSIONS_ENABLED==="1")await publishHostedQueue(rt,s.ownerId,env);
   }

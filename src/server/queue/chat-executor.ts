@@ -174,11 +174,16 @@ export class ChatExecutor{
   private async block(c:Claim,reason:string){
     await tx(this.pool,async db=>{
       if(!await lockConversation(db,c.userId,c.conversationId))throw Error("CONVERSATION_MISSING");
-      await db.query("UPDATE tasks SET status='BLOCKED',reason_code=$5,lease_owner=NULL,lease_until=NULL,version=version+1 WHERE user_id=$1 AND id=$2 AND lease_owner=$3 AND fence=$4 AND status='RUNNING'",
+      const {rows:[task]}=await db.query<{version:number}>("UPDATE tasks SET status='BLOCKED',reason_code=$5,lease_owner=NULL,lease_until=NULL,version=version+1,updated_at=clock_timestamp() WHERE user_id=$1 AND id=$2 AND lease_owner=$3 AND fence=$4 AND status='RUNNING' RETURNING version",
         [c.userId,c.taskId,c.worker,c.taskFence,reason]);
+      if(!task)return;
       await db.query("UPDATE steps SET status='WAITING',lease_owner=NULL,lease_until=NULL,version=version+1 WHERE user_id=$1 AND id=$2 AND lease_owner=$3 AND fence=$4 AND status='RUNNING'",
         [c.userId,c.stepId,c.worker,c.stepFence]);
-      if(c.resultRef)await db.query("UPDATE messages SET status='PARTIAL',version=version+1 WHERE user_id=$1 AND id=$2 AND status='STREAMING' AND EXISTS(SELECT 1 FROM tasks WHERE user_id=$1 AND id=$3 AND fence=$4 AND status='BLOCKED')",[c.userId,c.resultRef,c.taskId,c.taskFence]);
+      if(c.resultRef){
+        const {rows:[m]}=await db.query<{version:number}>("UPDATE messages SET status='PARTIAL',version=version+1,updated_at=clock_timestamp() WHERE user_id=$1 AND id=$2 AND conversation_id=$3 AND project_id IS NOT DISTINCT FROM $4::uuid AND status='STREAMING' RETURNING version",[c.userId,c.resultRef,c.conversationId,c.projectId]);
+        if(m)await appendConversationEvent(db,{userId:c.userId,conversationId:c.conversationId,eventType:"MESSAGE_PARTIAL",entityId:c.resultRef,entityVersion:m.version});
+      }
+      await appendConversationEvent(db,{userId:c.userId,conversationId:c.conversationId,eventType:"TASK_BLOCKED",entityId:c.taskId,entityVersion:task.version});
     });
   }
   /** A wake is a claim check, never a permission or an arbitrary prompt.
@@ -336,7 +341,7 @@ export class ChatExecutor{
         "SELECT status,source_message_id,result_ref,acceptance->>'revisionOfResponseId' AS revision_of_response_id,active_plan_version,cancel_requested_at,pause_requested_at FROM tasks WHERE user_id=$1 AND id=$2 AND kind='CHAT' AND project_id IS NOT DISTINCT FROM $3::uuid FOR UPDATE",[userId,taskId,scope.project_id]);
       if(!task)throw Error("TASK_MISSING");
       if(task.active_plan_version!==row.plan_version||["COMPLETED","PARTIAL","QUEUED"].includes(task.status))return "ALREADY_COMMITTED" as const;
-      if(!["RUNNING","RECONCILING"].includes(task.status)||task.cancel_requested_at||task.pause_requested_at)return "RECONCILING" as const;
+      if(!["RUNNING","RECONCILING"].includes(task.status)||(!task.cancel_requested_at&&task.pause_requested_at))return "RECONCILING" as const;
       const {rows:[proof]}=await db.query<{id:string;step_id:string;step_status:string}>(`
         SELECT o.id,o.step_id,s.status AS step_status FROM operations o JOIN budget_reservations r ON r.operation_id=o.id AND r.user_id=o.user_id
         JOIN steps s ON s.user_id=o.user_id AND s.id=o.step_id AND s.task_id=o.task_id
@@ -346,6 +351,27 @@ export class ChatExecutor{
       if(!proof)throw Error("SETTLEMENT_PROOF_REQUIRED");
       if(proof.step_status==="DONE")return "ALREADY_COMMITTED" as const;
       if(!["RUNNING","RECONCILING"].includes(proof.step_status))return "RECONCILING" as const;
+      if(task.cancel_requested_at){
+        // Provider cancellation is not supported. A settled receipt closes
+        // local work only; no new output, tool effect, or continuation.
+        const {rows:[open]}=await db.query(`SELECT 1 FROM operations o
+          WHERE o.user_id=$1 AND o.task_id=$2 AND (o.status IN ('DISPATCHING','UNCERTAIN') OR EXISTS(
+            SELECT 1 FROM budget_reservations r WHERE r.user_id=o.user_id AND r.operation_id=o.id
+              AND r.status IN ('HELD','UNCERTAIN'))) LIMIT 1`,[userId,taskId]);
+        if(open)return "RECONCILING" as const;
+        const {rows:[stopped]}=await db.query<{version:number}>(`UPDATE tasks SET status='CANCELLED',
+          reason_code='CHAT_STOPPED_AFTER_SETTLEMENT',lease_owner=NULL,lease_until=NULL,
+          fence=fence+1,version=version+1,updated_at=clock_timestamp()
+          WHERE user_id=$1 AND id=$2 RETURNING version`,[userId,taskId]);
+        if(!stopped)throw Error("TASK_MISSING");
+        await db.query("UPDATE steps SET status='DONE',lease_owner=NULL,lease_until=NULL,fence=fence+1,version=version+1 WHERE user_id=$1 AND id=$2",[userId,proof.step_id]);
+        if(task.result_ref){
+          const {rows:[m]}=await db.query<{version:number}>("UPDATE messages SET status='PARTIAL',version=version+1,updated_at=clock_timestamp() WHERE user_id=$1 AND id=$2 AND conversation_id=$3 AND project_id IS NOT DISTINCT FROM $4::uuid AND status='STREAMING' RETURNING version",[userId,task.result_ref,scope.conversation_id,scope.project_id]);
+          if(m)await appendConversationEvent(db,{userId,conversationId:scope.conversation_id,eventType:"MESSAGE_PARTIAL",entityId:task.result_ref,entityVersion:m.version});
+        }
+        await appendConversationEvent(db,{userId,conversationId:scope.conversation_id,eventType:"TASK_RECOVERED",entityId:taskId,entityVersion:stopped.version});
+        return "CANCELLED" as const;
+      }
       const missionActive=!scope.root_task_id||(this.cfg.cognitiveMissions===true&&(await db.query("SELECT id FROM tasks WHERE user_id=$1 AND id=$2 AND kind='MISSION' AND status='QUEUED' AND cancel_requested_at IS NULL AND pause_requested_at IS NULL",[userId,scope.root_task_id])).rows.length===1);
       const projectActive=scope.project_id===null||(this.cfg.projectChat===true&&
         (await db.query("SELECT id FROM projects WHERE user_id=$1 AND id=$2 AND status='ACTIVE' FOR SHARE",[userId,scope.project_id])).rows.length===1);

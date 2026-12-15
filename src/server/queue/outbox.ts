@@ -95,8 +95,8 @@ export async function recoverExpiredChat(pool:AuthPool,userId:string,taskId:stri
     const control=await db.query("SELECT user_id FROM system_controls WHERE user_id=$1 FOR UPDATE",[userId]);
     const {rows:[scope]}=await db.query<{conversation_id:string}>("SELECT conversation_id FROM tasks WHERE user_id=$1 AND id=$2 AND kind='CHAT'",[userId,taskId]);
     if(!scope?.conversation_id||!await lockConversation(db,userId,scope.conversation_id))return "STALE" as const;
-    const {rows:[task]}=await db.query<{version:number}>(`
-      SELECT version FROM tasks WHERE user_id=$1 AND id=$2 AND kind='CHAT' AND conversation_id=$3
+    const {rows:[task]}=await db.query<{version:number;cancel_requested_at:Date|null}>(`
+      SELECT version,cancel_requested_at FROM tasks WHERE user_id=$1 AND id=$2 AND kind='CHAT' AND conversation_id=$3
       AND status='RUNNING' AND lease_owner LIKE 'aion-chat-%' AND lease_until<=clock_timestamp() FOR UPDATE
     `,[userId,taskId,scope.conversation_id]);
     if(!task)return "STALE" as const;
@@ -117,19 +117,20 @@ export async function recoverExpiredChat(pool:AuthPool,userId:string,taskId:stri
         AND NOT EXISTS (SELECT 1 FROM checkpoints cp WHERE cp.task_id=o.task_id)
       FOR UPDATE OF s,o,r,a`,[userId,taskId])).rows[0] : undefined;
     if(hold) await releaseLockedHold(db,userId,hold.id);
-    const next=hold?"BLOCKED":evidence?.has_operations===false?"QUEUED":"RECONCILING";
+    const stopped=Boolean(task.cancel_requested_at)&&(!!hold||evidence?.has_operations===false);
+    const next=stopped?"CANCELLED":hold?"BLOCKED":evidence?.has_operations===false?"QUEUED":"RECONCILING";
     const {rows:[updated]}=await db.query<{version:number;cancel_requested_at:Date|null;pause_requested_at:Date|null}>(`
       UPDATE tasks SET status=$3::varchar,reason_code=$4,lease_owner=NULL,lease_until=NULL,fence=fence+1,
         version=version+1,updated_at=clock_timestamp()
       WHERE user_id=$1 AND id=$2 RETURNING version,cancel_requested_at,pause_requested_at
-    `,[userId,taskId,next,hold?"PRE_DISPATCH_HOLD_RELEASED":next==="QUEUED"?"LEASE_EXPIRED_NO_OPERATION":"EFFECT_RECONCILIATION_REQUIRED"]);
+    `,[userId,taskId,next,stopped?"CHAT_STOPPED_BEFORE_DISPATCH":hold?"PRE_DISPATCH_HOLD_RELEASED":next==="QUEUED"?"LEASE_EXPIRED_NO_OPERATION":"EFFECT_RECONCILIATION_REQUIRED"]);
     if(!updated)throw Error("RECOVERY_LOST_TASK");
-    await db.query("UPDATE steps SET status=$3::varchar,lease_owner=NULL,lease_until=NULL,fence=fence+1,version=version+1 WHERE user_id=$1 AND task_id=$2 AND status='RUNNING'",[userId,taskId,hold?"WAITING":next==="QUEUED"?"READY":"RECONCILING"]);
+    await db.query("UPDATE steps SET status=$3::varchar,lease_owner=NULL,lease_until=NULL,fence=fence+1,version=version+1 WHERE user_id=$1 AND task_id=$2 AND status='RUNNING'",[userId,taskId,stopped||hold?"WAITING":next==="QUEUED"?"READY":"RECONCILING"]);
     if(next==="QUEUED"&&!updated.cancel_requested_at&&!updated.pause_requested_at){
       const key="CHAT_WAKE:"+taskId+":"+updated.version;
       await db.query("INSERT INTO outbox(user_id,event_type,aggregate_id,event_key,payload) VALUES($1,'CHAT_WAKE',$2,$3,$4::jsonb) ON CONFLICT(event_key) DO NOTHING",[userId,taskId,key,JSON.stringify({schemaVersion:1,taskId,expectedVersion:updated.version})]);
     }
-    await appendConversationEvent(db,{userId,conversationId:scope.conversation_id,eventType:hold?"TASK_BLOCKED":next==="QUEUED"?"TASK_RECOVERED":"TASK_RECONCILING",entityId:taskId,entityVersion:updated.version});
+    await appendConversationEvent(db,{userId,conversationId:scope.conversation_id,eventType:stopped?"TASK_RECOVERED":hold?"TASK_BLOCKED":next==="QUEUED"?"TASK_RECOVERED":"TASK_RECONCILING",entityId:taskId,entityVersion:updated.version});
     await db.query("INSERT INTO audit_events(user_id,actor_type,event_type,resource_type,resource_id,safe_metadata,occurred_at) VALUES($1,'SYSTEM','CHAT_LEASE_RECOVERY','TASK',$2,$3::jsonb,clock_timestamp())",[userId,taskId,JSON.stringify({status:next,version:updated.version})]);
     return next;
   });

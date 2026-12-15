@@ -92,12 +92,24 @@ export async function chatHttp(req: Request, waitUntil?: (work:Promise<unknown>)
     if(!rt.config.ownerGoogleSub||!await lookupOwner(pool,userId,rt.config.ownerGoogleSub))
       return fail(403,"OWNER_REQUIRED","owner session required",false,requestId);
     const admission=await readAdmission();
-    const queue=await pool.query<{queued:boolean;running:boolean;review:boolean;budget:boolean}>(`
+    const queue=await pool.query<{queued:boolean;running:boolean;review:boolean;budget:boolean;expiredLease:boolean;confirmedReply:boolean;staleWake:boolean}>(`
       SELECT
         EXISTS(SELECT 1 FROM tasks WHERE user_id=$1 AND kind='CHAT' AND project_id IS NULL AND root_task_id IS NULL AND status='QUEUED') AS queued,
         EXISTS(SELECT 1 FROM tasks WHERE user_id=$1 AND kind='CHAT' AND project_id IS NULL AND root_task_id IS NULL AND status='RUNNING') AS running,
         EXISTS(SELECT 1 FROM tasks WHERE user_id=$1 AND kind='CHAT' AND project_id IS NULL AND root_task_id IS NULL AND status='RECONCILING') AS review,
-        EXISTS(SELECT 1 FROM tasks WHERE user_id=$1 AND kind='CHAT' AND project_id IS NULL AND root_task_id IS NULL AND status='WAITING_BUDGET') AS budget
+        EXISTS(SELECT 1 FROM tasks WHERE user_id=$1 AND kind='CHAT' AND project_id IS NULL AND root_task_id IS NULL AND status='WAITING_BUDGET') AS budget,
+        EXISTS(SELECT 1 FROM tasks WHERE user_id=$1 AND kind='CHAT' AND project_id IS NULL AND root_task_id IS NULL
+          AND status='RUNNING' AND lease_until<=clock_timestamp()) AS "expiredLease",
+        EXISTS(SELECT 1 FROM tasks t JOIN messages m ON m.user_id=t.user_id AND m.id=t.result_ref
+          AND m.conversation_id=t.conversation_id AND m.reply_to_id=t.source_message_id AND m.project_id IS NULL
+          WHERE t.user_id=$1 AND t.kind='CHAT' AND t.project_id IS NULL AND t.root_task_id IS NULL
+            AND t.status='COMPLETED' AND m.role='ASSISTANT' AND m.status='COMPLETE') AS "confirmedReply",
+        EXISTS(SELECT 1 FROM tasks t JOIN outbox o ON o.user_id=t.user_id AND o.aggregate_id=t.id
+          WHERE t.user_id=$1 AND t.kind='CHAT' AND t.project_id IS NULL AND t.root_task_id IS NULL
+            AND t.status='QUEUED' AND t.cancel_requested_at IS NULL AND t.pause_requested_at IS NULL
+            AND o.event_type IN ('CHAT_ACCEPTED','CHAT_WAKE')
+            AND t.version=CASE WHEN o.event_type='CHAT_ACCEPTED' THEN 1 ELSE (o.payload->>'expectedVersion')::int END
+            AND o.published_at<=clock_timestamp()-interval '3 minutes') AS "staleWake"
     `,[userId]);
     // This probe observes SQL only. An admitted chat does not establish that
     // the model or worker actually completed a live request.
@@ -173,9 +185,24 @@ export async function chatHttp(req: Request, waitUntil?: (work:Promise<unknown>)
   }
   const task=path.match(/^\/api\/v1\/tasks\/([^/]+)$/);
   if(task && uuid.test(task[1]!)) {
-    const {rows:[row]}=await pool.query<{id:string;status:string;version:number;reasonCode:string|null;resultRef:string|null}>(
-      'SELECT id,status,version,reason_code AS "reasonCode",result_ref AS "resultRef" FROM tasks WHERE user_id=$1 AND id=$2 AND project_id IS NOT DISTINCT FROM $4::uuid AND kind=$3 AND (project_id IS NULL OR EXISTS(SELECT 1 FROM projects p WHERE p.user_id=tasks.user_id AND p.id=tasks.project_id AND p.status=\'ACTIVE\'))',[userId,task[1],"CHAT",projectId]);
-    return row?ok({...row,reasonCode:publicChatTaskReason(row.reasonCode)},requestId):fail(404,"NOT_FOUND","task not found",false,requestId);
+    const {rows:[row]}=await pool.query<{id:string;status:string;version:number;reasonCode:string|null;resultRef:string|null;cancelRequested:boolean;costPending:boolean;costSettled:boolean}>(`
+      SELECT t.id,t.status,t.version,t.reason_code AS "reasonCode",t.result_ref AS "resultRef",
+        t.cancel_requested_at IS NOT NULL AS "cancelRequested",
+        EXISTS(SELECT 1 FROM operations o WHERE o.user_id=t.user_id AND o.task_id=t.id AND
+          (o.status IN ('DISPATCHING','UNCERTAIN') OR EXISTS(SELECT 1 FROM budget_reservations r
+           WHERE r.user_id=o.user_id AND r.operation_id=o.id AND r.status IN ('HELD','UNCERTAIN')))) AS "costPending",
+        EXISTS(SELECT 1 FROM operations o JOIN budget_reservations r ON r.user_id=o.user_id AND r.operation_id=o.id
+          WHERE o.user_id=t.user_id AND o.task_id=t.id AND r.status='SETTLED') AS "costSettled"
+      FROM tasks t WHERE t.user_id=$1 AND t.id=$2 AND t.project_id IS NOT DISTINCT FROM $4::uuid AND t.kind=$3
+        AND (t.project_id IS NULL OR EXISTS(SELECT 1 FROM projects p WHERE p.user_id=t.user_id AND p.id=t.project_id AND p.status='ACTIVE'))
+    `,[userId,task[1],"CHAT",projectId]);
+    if(!row)return fail(404,"NOT_FOUND","task not found",false,requestId);
+    const {cancelRequested,costPending,costSettled,...known}=row;
+    return ok({...known,reasonCode:publicChatTaskReason(row.reasonCode),cancellation:{
+      local:row.status==="CANCELLED"?"STOPPED":cancelRequested?"REQUESTED":"NOT_REQUESTED",
+      provider:cancelRequested||row.status==="CANCELLED"?"NOT_CONFIRMED":"NOT_REQUESTED",
+      cost:costPending?"PENDING":costSettled?"SETTLED":"NO_SETTLEMENT"
+    }},requestId);
   }
   return fail(404,"NOT_FOUND","route not found",false,requestId);
 }
