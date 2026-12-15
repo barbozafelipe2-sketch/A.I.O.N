@@ -1,8 +1,8 @@
-# Fase 09 — métricas locais por missão
+# Fase 09 — métricas por missão
 
 Adaptação do bloco F09-003 do arquivo de propostas. O resumo mede as missões concluídas na janela de início inclusivo e fim exclusivo, contando tentativas em separado. O p95 usa nearest-rank; sem amostra não inventa valor. Somente custos confirmados entram. Se faltam tentativas ou valores, o total fica desconhecido em vez de virar zero. Registros conflitantes ou sem vínculo são rejeitados.
 
-O chamador deverá selecionar um conjunto autorizado do mesmo proprietário e obter cobertura e valores do diário e do ledger; dados arbitrários do cliente não são uma fonte de métricas. Não há painel, cron, chamada de modelo, trabalho noturno, coleta hospedada ou publicação nesta entrega.
+O endpoint autenticado de operações lê do PostgreSQL as tentativas diretas da missão e as de chats filhos no mesmo escopo. Os custos confirmados vêm do ledger. Os tokens ficam desconhecidos porque ainda não há uma fonte persistida por tentativa. A existência desse caminho não comprova execução hospedada.
 
 Provas deste bloco: quatro testes locais com dados sintéticos e TypeScript estrito. Continuam abertos: amostras reais, briefing autorizado, teste de repouso de 24 h e restauração integrada de banco e objetos.
 

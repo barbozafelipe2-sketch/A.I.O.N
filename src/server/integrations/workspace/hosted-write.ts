@@ -3,7 +3,7 @@ import {z} from "zod";
 import type {AuthPool} from "../../auth/identity.js";
 import {buildUrl,checked,requestJson,IntegrationReadError,executeGitHubIssueWrite,makeGoogleReadTransport} from "../hosted-read.js";
 import {buildSendMessageRequest,sendGmailMessage,buildGetMessageRequest,listGmailMessages,encodeSubject} from "./gmail.js";
-import {buildCreateEventRequest,createCalendarEvent,listCalendarEvents,type CalendarEventSummary} from "./calendar.js";
+import {buildCreateEventRequest,projectCalendarEvent,listCalendarEvents,type CalendarEventSummary} from "./calendar.js";
 import {canonicalInstant,type GoogleApiTransport} from "./google-api.js";
 import {buildCreateIssueRequest} from "../github/github.js";
 
@@ -139,7 +139,7 @@ export async function executeWorkspaceWrite(pool:AuthPool,scope:WriteScope,appro
         result={state:"CONFIRMED",fileId:String(data.number),providerRef:input.repo.toLowerCase()+"#"+data.number,responseHash:data.responseHash};
       }else{
         const isGmail=input.action==="gmail.send";
-        const request=isGmail?buildSendMessageRequest(input.message):buildCreateEventRequest(input.event);
+        const request=isGmail?buildSendMessageRequest(input.message):boundCalendarCreateRequest(operationId,input);
         const transport:GoogleApiTransport={async request(call){
           if(call.service!==request.service||call.method!=="POST"||call.path!==request.path||JSON.stringify(call.body)!==JSON.stringify(request.body))throw new IntegrationReadError("DENIED");
           const token=z.string().min(1).max(8192).parse(await access());
@@ -151,9 +151,10 @@ export async function executeWorkspaceWrite(pool:AuthPool,scope:WriteScope,appro
           const data=await sendGmailMessage(transport,input.message);
           result={state:"CONFIRMED",fileId:id.parse(data.id),providerRef:data.threadId,responseHash:data.responseHash};
         }else{
-          const data=await createCalendarEvent(transport,input.event);
-          if(data.status==="cancelled"||data.start!==input.event.start||data.end!==input.event.end||data.summary!==input.event.summary)throw new IntegrationReadError("INVALID_RESPONSE");
-          result={state:"CONFIRMED",fileId:id.parse(data.id),providerRef:"primary:"+data.id,responseHash:data.responseHash};
+          checked(await transport.request(request));
+          const found=await readBoundCalendarEvent(operationId,input,access);
+          if(!found)throw new IntegrationReadError("INVALID_RESPONSE");
+          result=found;
         }
       }
       await finish(pool,scope.userId,operationId,"CONFIRMED",result);
@@ -292,7 +293,44 @@ export async function reconcileDriveCreate(pool:AuthPool,scope:WriteScope,operat
     ?{state:"CONFIRMED",receipt:found}:currentStatus();
 }
 
-/** Calendar create read-back: the create path itself only confirms an event
+/** Calendar IDs allow lowercase base32hex characters. An operation UUID
+ * encoded as hex stays in that alphabet and is stable across recovery. */
+function calendarOperationEventId(operationId:string){
+  return "aion"+z.string().uuid().parse(operationId).replace(/-/g,"").toLowerCase();
+}
+function boundCalendarCreateRequest(operationId:string,input:z.infer<typeof calendarReconcileInput>){
+  const request=buildCreateEventRequest(input.event);
+  return {...request,body:{...(request.body as Record<string,unknown>),id:calendarOperationEventId(operationId),
+    extendedProperties:{private:{aionPayload:fingerprint(input)}}}};
+}
+const calendarBinding=z.object({description:z.string().optional(),
+  extendedProperties:z.object({private:z.object({aionPayload:z.string()})})}).passthrough();
+async function readBoundCalendarEvent(operationId:string,input:z.infer<typeof calendarReconcileInput>,access:()=>Promise<string>){
+  const eventId=calendarOperationEventId(operationId);
+  const transport=makeGoogleReadTransport("calendar",access);
+  const raw=checked(await transport.request({service:"calendar",method:"GET",path:"calendar/v3/calendars/primary/events/"+eventId}));
+  const binding=calendarBinding.safeParse(raw);
+  if(!binding.success||binding.data.extendedProperties.private.aionPayload!==fingerprint(input)||
+    (binding.data.description??"")!==(input.event.description??""))return null;
+  const event=projectCalendarEvent(raw);
+  if(event.id!==eventId||!event.organizerSelf||event.status!=="confirmed"||event.allDay||
+    event.summary!==input.event.summary||event.start!==input.event.start||event.end!==input.event.end||event.attendeeCount!==0)return null;
+  return receipt(eventId,"primary:"+eventId,{eventId,operationId,kind:"CALENDAR_EXACT_READBACK",payloadHash:fingerprint(input)});
+}
+export async function reconcileBoundCalendarCreate(pool:AuthPool,scope:WriteScope,operationId:string,raw:unknown,access:()=>Promise<string>){
+  calendarOperationEventId(operationId);
+  const input=calendarReconcileInput.parse(raw),payloadHash=fingerprint(input);
+  const {readBound,currentStatus}=boundWrite(pool,scope,operationId,payloadHash);
+  const record=await readBound();
+  if(record.status!=="UNCERTAIN"&&record.status!=="PENDING")return currentStatus();
+  const found=await readBoundCalendarEvent(operationId,input,access);
+  if(!found)return currentStatus();
+  return await settleReconciledWrite(pool,scope,operationId,payloadHash,found,"CALENDAR_EXACT_READBACK")
+    ?{state:"CONFIRMED",receipt:found}:currentStatus();
+}
+
+/** Historical candidate matcher; do not use this for live mission settlement.
+ * Calendar create read-back: the create path itself only confirms an event
  * whose status/summary/start/end match the request exactly, so the same
  * triple is the reconciliation standard. Anything but exactly one matching
  * live event in the exact window leaves the effect UNCERTAIN. */

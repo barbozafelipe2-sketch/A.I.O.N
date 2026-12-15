@@ -10,7 +10,7 @@ import {PostgresControls} from "../budget/postgres-controls.js";
 import {DurableDispatch} from "../budget/durable-dispatch.js";
 import {netlifyIndependentJournal} from "../journal/blob-journal.js";
 import {produce,readPrivate,submission} from "../artifacts/delivery.js";
-import {executeWorkspaceWrite,prepareWorkspaceWrite,missionWriteEnabled,reconcileDriveCreate} from "../integrations/workspace/hosted-write.js";
+import {executeWorkspaceWrite,prepareWorkspaceWrite,missionWriteEnabled,reconcileDriveCreate,reconcileBoundCalendarCreate} from "../integrations/workspace/hosted-write.js";
 import {grant,oauthServices,settings} from "../integrations/workspace/oauth.js";
 import {composeImageSlot} from "../media/gateway-image.js";
 import {renderImage} from "../media/image.js";
@@ -196,6 +196,43 @@ async function stageLiveReceipt(pool:AuthPool,c:Row,p:PreparedTool,manifest:stri
     return true;
   });
 }
+const runnerJobId=/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,199}$/;
+const runnerWaitObserved=Symbol("RUNNER_WAIT_OBSERVED");
+const runnerPendingCodes=new Set(["RUNNER_JOB_PENDING","RUNNER_JOB_RUNNING","RUNNER_COST_PENDING","RUNNER_RESULT_INCOMPLETE","RUNNER_CHECKS_PENDING"]);
+function runnerPending(error:unknown):boolean{return error instanceof Error&&runnerPendingCodes.has(error.message);}
+type RunnerWaitBinding={user:string;task:string;step:string;plan:string;operation:string;paramsHash:string;jobId:string;taskFence:number;stepFence:number};
+async function parkAcceptedRunner(pool:AuthPool,b:RunnerWaitBinding,liveClaim?:{worker:string;epoch:number}){
+  if(!runnerJobId.test(b.jobId))return false;
+  return tx(pool,async db=>{
+    await db.query("SELECT user_id FROM system_controls WHERE user_id=$1 FOR UPDATE",[b.user]);
+    const claimClause=liveClaim?
+      `t.status='RUNNING' AND s.status='RUNNING' AND t.lease_owner=$11 AND s.lease_owner=$11
+        AND t.lease_until>clock_timestamp() AND s.lease_until>clock_timestamp()
+        AND c.dispatch_enabled AND c.control_epoch=$12`:
+      `(t.status='RECONCILING' OR (t.status='RUNNING' AND t.lease_owner LIKE 'aion-mission-tool-%'
+        AND t.lease_until<=clock_timestamp()))
+        AND (s.status='RECONCILING' OR (s.status='RUNNING' AND s.lease_until<=clock_timestamp()))`;
+    const {rows:[row]}=await db.query<{status:string}>(`
+      SELECT t.status FROM tasks t
+      JOIN system_controls c ON c.user_id=t.user_id
+      JOIN plan_versions pv ON pv.user_id=t.user_id AND pv.task_id=t.id AND pv.version_no=t.active_plan_version
+      JOIN steps s ON s.user_id=t.user_id AND s.task_id=t.id AND s.plan_version_id=pv.id
+      JOIN operations o ON o.user_id=t.user_id AND o.task_id=t.id AND o.step_id=s.id
+      WHERE t.user_id=$1 AND t.id=$2 AND s.id=$3 AND pv.id=$4 AND t.authorized_scope=$5::jsonb
+        AND o.id=$6 AND o.params_hash=$7 AND o.provider_ref=$8 AND o.tool_id='mission.runner'
+        AND o.status IN ('DISPATCHING','UNCERTAIN') AND t.fence=$9 AND s.fence=$10
+        AND t.cancel_requested_at IS NULL AND t.pause_requested_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM checkpoints cp WHERE cp.user_id=s.user_id AND cp.step_id=s.id AND cp.checkpoint_no=1)
+        AND (${claimClause}) FOR UPDATE OF t,s,o`,
+      [b.user,b.task,b.step,b.plan,scope,b.operation,b.paramsHash,b.jobId,b.taskFence,b.stepFence,...(liveClaim?[liveClaim.worker,liveClaim.epoch]:[])]);
+    if(!row)return false;
+    await db.query("UPDATE steps SET status='RECONCILING',lease_owner=NULL,lease_until=NULL,version=version+1 WHERE user_id=$1 AND id=$2",[b.user,b.step]);
+    await db.query("UPDATE tasks SET status='WAITING_EXTERNAL',reason_code='RUNNER_PROVIDER_PENDING',lease_owner=NULL,lease_until=NULL,version=version+1 WHERE user_id=$1 AND id=$2",[b.user,b.task]);
+    await event(db,b.user,b.task,row.status,"WAITING_EXTERNAL","RUNNER_PROVIDER_PENDING",b.operation);
+    return true;
+  });
+}
+
 async function project(pool:AuthPool,user:string,task:string,step:string,record:Stored){
   return tx(pool,async db=>{
     await db.query("SELECT user_id FROM system_controls WHERE user_id=$1 FOR UPDATE",[user]);
@@ -292,20 +329,25 @@ async function verifyWorkspaceReceipt(pool:AuthPool,user:string,p:PreparedTool){
   return {operationId:p.operationId,...checked.data};
 }
 
-/** Reconcile only a previously attempted Drive create. The provider read-back
- * binds the operation property, exact private folder, name, length and SHA-256.
- * No other workspace action may borrow Drive's proof or trigger another write.
+/** Reconcile only previously attempted creates with exact provider identities.
+ * Drive binds operation and content; Calendar binds deterministic event and payload.
+ * Legacy events without the binding stay uncertain. No second write is issued.
  */
-async function recoverDriveWorkspaceReceipt(rt:Runtime,pool:AuthPool,user:string,p:PreparedTool,env:Record<string,string|undefined>){
-  if(p.spec.kind!=="workspace_write"||p.spec.input.action!=="drive.createText"||!p.approval||!missionToolsEnabled(env)||!missionWriteEnabled(p.spec.input,env))return null;
+async function recoverBoundWorkspaceReceipt(rt:Runtime,pool:AuthPool,user:string,p:PreparedTool,env:Record<string,string|undefined>){
+  if(p.spec.kind!=="workspace_write"||!p.approval||!missionToolsEnabled(env)||!missionWriteEnabled(p.spec.input,env))return null;
+  const {input}=p.spec;
+  if(input.action!=="drive.createText"&&input.action!=="calendar.create")return null;
   const {sessionSecret,appOrigin,ownerGoogleSub,oauthEncryptionKeys}=rt.config;
   if(!sessionSecret||!ownerGoogleSub)return null;
-  const cfg=settings("drive",appOrigin,oauthEncryptionKeys);
+  const cfg=settings(input.action==="drive.createText"?"drive":"calendar",appOrigin,oauthEncryptionKeys);
   if(!cfg)return null;
   const sessionId=p.approval.sessionId;
   const oauth=grant(pool,user,ownerGoogleSub,sessionId,sessionSecret,cfg);
   try{
-    const outcome=await reconcileDriveCreate(pool,{userId:user,sessionId,secret:sessionSecret},p.operationId,p.spec.input,()=>oauth.access());
+    const scope={userId:user,sessionId,secret:sessionSecret};
+    const outcome=input.action==="drive.createText"?
+      await reconcileDriveCreate(pool,scope,p.operationId,input,()=>oauth.access()):
+      await reconcileBoundCalendarCreate(pool,scope,p.operationId,input,()=>oauth.access("write"));
     return outcome.state==="CONFIRMED"?verifyWorkspaceReceipt(pool,user,p):null;
   }catch{
     // Unavailable consent/provider or missing local evidence cannot clear uncertainty.
@@ -357,7 +399,7 @@ export async function executeMissionTool(rt:Runtime,user:string,wake:MissionTool
   const p=prepared(c.input_ref),paramsHash=missionToolHash(p),tool={id:effectKind(p.spec),paramsHash};
   const journal=netlifyIndependentJournal(),controls=new PostgresControls(pool,rt.config.budget),dispatch=new DurableDispatch(pool,journal,undefined,tool);
   const lease={worker:c.worker,taskFence:c.fence,stepFence:c.step_fence};
-  let reservationId:string|undefined,quoteAmount:number|undefined,authorized=false,stored=false;
+  let reservationId:string|undefined,quoteAmount:number|undefined,acceptedRunnerJobId:string|undefined,authorized=false,stored=false;
   try{
     const quote=preflight(p,env);quoteAmount=quote;
     if(p.spec.kind==="image"&&(p.spec.slot!==rt.config.modelImageId||quote>rt.config.budget.missionLimitMicrousd))throw Error("IMAGE_DISABLED");
@@ -459,6 +501,7 @@ export async function executeMissionTool(rt:Runtime,user:string,wake:MissionTool
               AND tool_id='mission.runner' AND status IN ('DISPATCHING','UNCERTAIN')
               AND provider_ref=$6 RETURNING id`,[...binding,intent,jobId]);
             if(!saved)throw Error("RUNNER_JOB_ID_NOT_PERSISTED");
+            acceptedRunnerJobId=jobId;
           },
         });
         const report=await transport.readRunCost(p.operationId,run.pr,AbortSignal.timeout(15_000));
@@ -480,7 +523,13 @@ export async function executeMissionTool(rt:Runtime,user:string,wake:MissionTool
     if(stored)return false;
     if(reservationId){
       const ref={userId:user,operationId:p.operationId,attemptNo:1,reservationId};
-      if(authorized){await dispatch.markUncertain(ref).catch(()=>undefined);return false;}
+      if(authorized){
+        if(p.spec.kind==="runner"&&acceptedRunnerJobId&&runnerPending(error)&&await parkAcceptedRunner(pool,{
+          user,task,step:c.step_id,plan:c.plan_id,operation:p.operationId,paramsHash,jobId:acceptedRunnerJobId,
+          taskFence:c.fence,stepFence:c.step_fence,
+        },{worker:c.worker,epoch:c.epoch}).catch(()=>false))return false;
+        await dispatch.markUncertain(ref).catch(()=>undefined);return false;
+      }
       try{await controls.releaseBeforeDispatch(user,reservationId);}catch{return false;}
     }else{
       const {rows}=await pool.query("SELECT id FROM budget_reservations WHERE user_id=$1 AND operation_id=$2",[user,p.operationId]);
@@ -510,7 +559,7 @@ export async function recoverMissionTool(rt:Runtime,user:string,task:string,
     JOIN operations o ON o.user_id=t.user_id AND o.task_id=t.id AND o.step_id=s.id
     LEFT JOIN budget_reservations r ON r.user_id=o.user_id AND r.operation_id=o.id AND r.attempt_no=1
     LEFT JOIN checkpoints cp ON cp.user_id=s.user_id AND cp.step_id=s.id AND cp.checkpoint_no=1
-    WHERE t.user_id=$1 AND t.id=$2 AND t.authorized_scope=$3::jsonb AND (t.status='RECONCILING' OR (t.status='RUNNING' AND t.lease_owner LIKE 'aion-mission-tool-%' AND t.lease_until<=clock_timestamp()))
+    WHERE t.user_id=$1 AND t.id=$2 AND t.authorized_scope=$3::jsonb AND (t.status='RECONCILING' OR (t.status='WAITING_EXTERNAL' AND o.tool_id='mission.runner') OR (t.status='RUNNING' AND t.lease_owner LIKE 'aion-mission-tool-%' AND t.lease_until<=clock_timestamp()))
     LIMIT 1
   `,[user,task,scope]);
   if(!row)return false;
@@ -525,7 +574,7 @@ export async function recoverMissionTool(rt:Runtime,user:string,task:string,
     if(p.spec.kind==="workspace_write"){
       value=(await verifyWorkspaceReceipt(pool,user,p))??undefined;
       if(value===undefined&&row.operation_id===p.operationId){
-        value=(await recoverDriveWorkspaceReceipt(rt,pool,user,p,deps.env??process.env))??undefined;
+        value=(await recoverBoundWorkspaceReceipt(rt,pool,user,p,deps.env??process.env))??undefined;
       }
       if(value!==undefined)proofKind="AUTHENTICATED_WORKSPACE_RECEIPT";
     }else if(p.spec.kind==="artifact"){
@@ -595,13 +644,19 @@ export async function recoverMissionTool(rt:Runtime,user:string,task:string,
             // The provider had already finished. Reconcile its usual result
             // and bill; the owner request cannot undo the completed effect.
           }
-          const result=/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,199}$/.test(row.provider_ref)?await transport.readRunResult({
+          const parkObserved=async()=>{
+            if(row.provider_ref&&runnerJobId.test(row.provider_ref))
+              await parkAcceptedRunner(pool,{user,task,step:row.step_id,plan:row.plan_id,operation:p.operationId,
+                paramsHash,jobId:row.provider_ref,taskFence:row.task_fence,stepFence:row.step_fence});
+          };
+          const result=runnerJobId.test(row.provider_ref)?await transport.readRunResult({
             operation:p.operationId,jobId:row.provider_ref,repo,branch,baseSha,signal,
-          }).catch((error:unknown)=>{
-            if(error instanceof Error&&["RUNNER_JOB_RUNNING","RUNNER_JOB_NOT_DONE","RUNNER_COST_PENDING","RUNNER_RESULT_INCOMPLETE"].includes(error.message))
-              return null; // Leave the existing operation in reconciliation.
+          }).catch(async (error:unknown)=>{
+            if(runnerPending(error)){await parkObserved();return runnerWaitObserved;}
+            if(error instanceof Error&&error.message==="RUNNER_JOB_NOT_DONE")return null;
             throw error;
           }):null;
+          if(result===runnerWaitObserved)return false;
           const found=finishedRunnerJob.safeParse(result);
           if(found.success){
             const f=found.data;
@@ -610,8 +665,8 @@ export async function recoverMissionTool(rt:Runtime,user:string,task:string,
             const reportedCost={operation:f.operation,pullRequest:f.pullRequest,actualMicrousd:f.actualMicrousd};
             actualMicrousd=verifiedRunnerCost(reportedCost,p.operationId,f.pullRequest,missionApprovalCeiling(p.spec));
             const verified=await verifyExistingCodeReview({kind:"runner",owner:user,operation:p.operationId,
-              deadline:p.approval?.expiresAt??0,...p.spec.request},adapter,f.jobId,f.pullRequest,signal,f.review).catch(error=>{
-              if(error instanceof Error&&error.message==="RUNNER_CHECKS_PENDING")return null;
+              deadline:p.approval?.expiresAt??0,...p.spec.request},adapter,f.jobId,f.pullRequest,signal,f.review).catch(async error=>{
+              if(error instanceof Error&&error.message==="RUNNER_CHECKS_PENDING"){await parkObserved();return null;}
               throw error;
             });
             if(!verified)return false;
@@ -630,15 +685,20 @@ export async function recoverMissionTool(rt:Runtime,user:string,task:string,
       manifest=JSON.stringify(record);
       const valid=await tx(pool,async db=>{
         await db.query("SELECT user_id FROM system_controls WHERE user_id=$1 FOR UPDATE",[user]);
-        const {rows:[current]}=await db.query<{fence:number;provider_ref:string|null}>(`SELECT s.fence,o.provider_ref FROM tasks t
+        const {rows:[current]}=await db.query<{fence:number;provider_ref:string|null;task_status:string}>(`SELECT s.fence,o.provider_ref,t.status AS task_status FROM tasks t
           JOIN plan_versions pv ON pv.user_id=t.user_id AND pv.task_id=t.id AND pv.version_no=t.active_plan_version
           JOIN steps s ON s.user_id=t.user_id AND s.task_id=t.id AND s.plan_version_id=pv.id
           JOIN operations o ON o.user_id=t.user_id AND o.task_id=t.id AND o.step_id=s.id
           WHERE t.user_id=$1 AND t.id=$2 AND t.authorized_scope=$3::jsonb AND s.id=$4 AND pv.id=$5 AND o.id=$6 AND o.params_hash=$7
             AND o.status IN ('DISPATCHING','UNCERTAIN') AND s.status IN ('RUNNING','RECONCILING') AND s.fence=$8
-            AND (t.status='RECONCILING' OR (t.status='RUNNING' AND t.lease_owner LIKE 'aion-mission-tool-%' AND t.lease_until<=clock_timestamp()))
+            AND (t.status='RECONCILING' OR (t.status='WAITING_EXTERNAL' AND o.tool_id='mission.runner') OR (t.status='RUNNING' AND t.lease_owner LIKE 'aion-mission-tool-%' AND t.lease_until<=clock_timestamp()))
           FOR UPDATE OF t,s,o`,[user,task,scope,row.step_id,row.plan_id,p.operationId,paramsHash,row.step_fence]);
         if(!current||(runnerGate&&current.provider_ref!==row.provider_ref))return false;
+        if(current.task_status==="WAITING_EXTERNAL"){
+          if(!runnerGate)return false;
+          await db.query("UPDATE tasks SET status='RECONCILING',reason_code='RUNNER_RESULT_RECONCILING',version=version+1 WHERE user_id=$1 AND id=$2",[user,task]);
+          await event(db,user,task,"WAITING_EXTERNAL","RECONCILING","RUNNER_RESULT_RECONCILING",p.operationId);
+        }
         const inserted=await db.query("INSERT INTO checkpoints(user_id,task_id,step_id,plan_version_id,fence,checkpoint_no,manifest_ref) VALUES($1,$2,$3,$4,$5,1,$6) ON CONFLICT(step_id,checkpoint_no) DO NOTHING RETURNING id",[user,task,row.step_id,row.plan_id,row.step_fence,manifest]);
         if(runnerGate&&inserted.rows.length===1)
           await runnerGate.reconcile(p.operationId,hash(JSON.stringify(record.receipt.value)),db);

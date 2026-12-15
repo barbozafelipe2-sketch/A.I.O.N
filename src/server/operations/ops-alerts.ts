@@ -20,8 +20,9 @@ import type { ProactivityPreferences } from "./proactive-guard.js";
  */
 
 const nonNegativeInt = (raw: string | undefined): number | null => {
-  if (raw === undefined || raw.trim() === "") return null;
-  const value = Number(raw);
+  const decimal = raw?.trim();
+  if (!decimal || !/^[0-9]+$/.test(decimal)) return null;
+  const value = Number(decimal);
   return Number.isSafeInteger(value) && value >= 0 ? value : null;
 };
 

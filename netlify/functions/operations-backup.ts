@@ -9,6 +9,7 @@ import {
 } from "../../src/server/operations/backup-automation.js";
 
 const base = "/api/v1/operations/backup";
+const snapshotContract = { kind: "METADATA_INVENTORY", recoverableBackup: false } as const;
 
 /** GET/POST /api/v1/operations/backup (Fase 09).
  *  GET returns the latest stored snapshot manifest; POST triggers one
@@ -48,7 +49,7 @@ export function createOperationsBackupHttp({
     if (req.method === "GET") {
       if (url.search) return fail(400, "INVALID_QUERY", "backup query unavailable", false, requestId);
       const latest = await deps.catalog.latest();
-      return ok({ latest }, requestId, { "cache-control": "private, no-store" });
+      return ok({ latest, snapshotContract }, requestId, { "cache-control": "private, no-store" });
     }
     if (req.method !== "POST") {
       return fail(405, "METHOD_NOT_ALLOWED", "GET or POST required", false, requestId);
@@ -72,6 +73,7 @@ export function createOperationsBackupHttp({
     }
     return ok(
       {
+        snapshotContract,
         ran: outcome.ran,
         reason: outcome.reason ?? null,
         snapshotId: outcome.snapshotId ?? null,

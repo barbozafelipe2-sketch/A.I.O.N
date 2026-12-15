@@ -106,7 +106,10 @@ export async function recoverHostedChat(rt:Runtime,env:Record<string,string|unde
     WITH due AS (
       SELECT id FROM tasks WHERE user_id=$1 AND kind='MISSION'
         AND authorized_scope='{"objectiveExecutor":"COGNITIVE_MISSION_V1","effect":"NONE"}'::jsonb
-        AND (status='RECONCILING' OR (status='RUNNING' AND lease_owner LIKE 'aion-mission-tool-%' AND lease_until<=clock_timestamp()))
+        AND (status='RECONCILING' OR (status='WAITING_EXTERNAL' AND EXISTS(SELECT 1 FROM operations o
+          WHERE o.user_id=tasks.user_id AND o.task_id=tasks.id AND o.tool_id='mission.runner'
+            AND o.status IN ('DISPATCHING','UNCERTAIN','CONFIRMED') AND o.provider_ref ~ '^[A-Za-z0-9][A-Za-z0-9_-]{0,199}$'))
+          OR (status='RUNNING' AND lease_owner LIKE 'aion-mission-tool-%' AND lease_until<=clock_timestamp()))
         AND (last_served_at IS NULL OR last_served_at<=clock_timestamp()-INTERVAL '90 seconds')
       ORDER BY last_served_at NULLS FIRST,updated_at,id
       LIMIT 4 FOR UPDATE SKIP LOCKED

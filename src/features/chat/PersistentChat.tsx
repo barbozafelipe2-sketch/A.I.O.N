@@ -17,6 +17,19 @@ const runtimeIssueText:ReadonlyMap<string,string>=new Map([
   ["PRICE_CONFIGURATION","A configuração de preços ou limites do modelo está incompleta."],
   ["ACCOUNT_CONTROL_READ","O servidor não conseguiu consultar o estado de execução da conta."],
 ]);
+const requestIdUnavailable="Não consegui criar um identificador seguro. Abra o A.I.O.N. em um navegador atualizado e tente de novo.";
+function secureRequestId():string|null{
+  const source=globalThis.crypto;
+  try{if(typeof source?.randomUUID==="function")return source.randomUUID();}catch{/* try browser CSPRNG below */}
+  try{
+    if(typeof source?.getRandomValues!=="function")return null;
+    const bytes=source.getRandomValues(new Uint8Array(16));
+    bytes[6]=(bytes[6]!&0x0f)|0x40;
+    bytes[8]=(bytes[8]!&0x3f)|0x80;
+    const hex=Array.from(bytes,byte=>byte.toString(16).padStart(2,"0")).join("");
+    return hex.slice(0,8)+"-"+hex.slice(8,12)+"-"+hex.slice(12,16)+"-"+hex.slice(16,20)+"-"+hex.slice(20);
+  }catch{return null;}
+}
 type Pending={clientMessageId:string;text:string};
 async function api<T>(path:string,init?:RequestInit):Promise<T>{
   const res=await fetch(path,{credentials:"same-origin",cache:"no-store",...init});
@@ -151,11 +164,13 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
   },[outstanding,refreshRecent]);
   async function activateDispatch(){
     if(projectId||!admission.canActivate||flight.current)return;
+    const clientRequestId=activationId.current??secureRequestId();
+    if(!clientRequestId){setError(requestIdUnavailable);return;}
+    activationId.current=clientRequestId;
     flight.current=true;setBusy(true);
-    activationId.current??=crypto.randomUUID();
     try{
       await api("/api/v1/control/dispatch",{method:"POST",headers:{"content-type":"application/json","x-csrf-token":csrfToken},
-        body:JSON.stringify({enabled:true,clientRequestId:activationId.current,reason:"Owner enabled dispatch from chat"})});
+        body:JSON.stringify({enabled:true,clientRequestId,reason:"Owner enabled dispatch from chat"})});
       activationId.current=null;
       await load();
     }catch(e){
@@ -166,7 +181,10 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
   }
   async function submit(e:FormEvent<HTMLFormElement>){
     e.preventDefault();if(!enabled||flight.current||!draft.trim())return;
-    const p=pending?.text===draft?pending:{text:draft,clientMessageId:crypto.randomUUID()};
+    const prior=pending?.text===draft?pending:null;
+    const clientMessageId=prior?.clientMessageId??secureRequestId();
+    if(!clientMessageId){setError(requestIdUnavailable);return;}
+    const p=prior??{text:draft,clientMessageId};
     if(new TextEncoder().encode(JSON.stringify(p)).byteLength>24000){setError("Esta mensagem excede o transporte atual. Use Arquivos privados para enviar um texto em partes.");return;}
     flight.current=true;setBusy(true);setPending(p);setError("");
     try{sessionStorage.setItem(storageKey,JSON.stringify(p));}catch{/* retry still works in this tab */}
@@ -194,8 +212,11 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
   async function sendStored(artifactId:string){
     if(!enabled||!storedEnabled||flight.current)return;
     const key="aion.stored."+userId+"."+artifactId;
-    let clientMessageId=storedIds.current.get(artifactId)??crypto.randomUUID();
-    try{const saved=sessionStorage.getItem(key);if(saved)clientMessageId=saved;else sessionStorage.setItem(key,clientMessageId);}catch{/* keep the ID in this tab */}
+    let clientMessageId=storedIds.current.get(artifactId);
+    try{clientMessageId=sessionStorage.getItem(key)??clientMessageId;}catch{/* keep the ID in this tab */}
+    clientMessageId=clientMessageId??secureRequestId()??undefined;
+    if(!clientMessageId){setError(requestIdUnavailable);return;}
+    try{sessionStorage.setItem(key,clientMessageId);}catch{/* keep the ID in this tab */}
     storedIds.current.set(artifactId,clientMessageId);
     flight.current=true;setBusy(true);setError("");
     try{await api("/api/v1/chat/messages",{method:"POST",headers:{"content-type":"application/json","x-csrf-token":csrfToken},body:JSON.stringify({clientMessageId,contentRef:artifactId})});await load();}
@@ -214,11 +235,17 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
     if(!enabled||flight.current)return;
     const key=JSON.stringify([m.id,m.version,action,text??null]);
     // Store only a stable request ID and digest, not another plaintext copy.
-    const digest=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(key))),n=>n.toString(16).padStart(2,"0")).join("");
-    if(flight.current)return;
+    let digest:string;
+    try{
+      digest=Array.from(new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256",new TextEncoder().encode(key))),n=>n.toString(16).padStart(2,"0")).join("");
+    }catch{if(mounted.current)setError(requestIdUnavailable);return;}
+    if(!mounted.current||flight.current)return;
     const cacheKey="aion.revision."+userId+"."+digest;
-    let clientMessageId=revisionIds.current.get(digest)??crypto.randomUUID();
-    try{clientMessageId=sessionStorage.getItem(cacheKey)??clientMessageId;sessionStorage.setItem(cacheKey,clientMessageId);}catch{/* retain in memory */}
+    let clientMessageId=revisionIds.current.get(digest);
+    try{clientMessageId=sessionStorage.getItem(cacheKey)??clientMessageId;}catch{/* retain in memory */}
+    clientMessageId=clientMessageId??secureRequestId()??undefined;
+    if(!clientMessageId){setError(requestIdUnavailable);return;}
+    try{sessionStorage.setItem(cacheKey,clientMessageId);}catch{/* retain in memory */}
     revisionIds.current.set(digest,clientMessageId);
     const body=JSON.stringify({clientMessageId,expectedVersion:m.version,...(action==="revisions"?{text}:{})});
     if(new TextEncoder().encode(body).byteLength>24000){setError("Texto extenso: use upload em partes para uma nova revisão.");return;}
