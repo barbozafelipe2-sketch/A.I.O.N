@@ -100,3 +100,21 @@
 .running span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .running progress{grid-column:1/-1;width:100%;height:12px;accent-color:#00afff}
 @media(max-width:365px){.console header .profile{display:none}}
+
+/* Keep the primary conversation and composer prominent; mission data is separate from any message. */
+.updateBanner{display:flex;align-items:center;justify-content:space-between;gap:.75rem;padding:.45rem .85rem}
+.updateBanner button{white-space:nowrap;color:#72dcff;text-decoration:underline}
+.running>div{min-width:0}
+.running strong,.running small{display:block;text-align:left;overflow-wrap:anywhere}
+.running>button{align-self:start;color:#78dfff;border-radius:999px;border:1px solid #31567f;padding:.35rem .65rem}
+.running .mission-counts{grid-column:1/-1;margin:0}
+.chat-privacy-tools{color:#8fb5d8;font-size:.8rem}
+.chat-privacy-tools>summary{cursor:pointer;width:max-content}
+@media(max-width:900px){.running{padding:.55rem .65rem;gap:.25rem .5rem}.chat-privacy-tools{margin-inline:.5rem}}
+
+.message-actions{display:inline-block;margin-top:.35rem;margin-inline-end:.6rem;font-size:.8rem;color:#8fb5d8}
+.message-actions>summary{cursor:pointer}
+.message-actions>button{display:block}
+
+.console.has-update{grid-template-rows:var(--top) auto minmax(0,1fr)}
+.console>.updateBanner{grid-column:1/-1;grid-row:2;margin:0;background:#071528;border-bottom:1px solid #244362}

@@ -24,10 +24,28 @@ function approvalId(nonce:string){
 const base="/api/v1/missions/cognitive";
 export default safeHandler(base,async req=>{
   const rid=newRequestId(),url=new URL(req.url),deny=(status:number,code:string)=>fail(status,code,"Cognitive mission unavailable",status>=500,rid);
-  if(!cognitiveMissionEnabled()||url.search)return deny(404,"NOT_FOUND");
+  const overview=req.method==="GET"&&url.pathname===base&&url.search==="?overview=1";
+  if(!cognitiveMissionEnabled()||(url.search&&!overview))return deny(404,"NOT_FOUND");
   const auth=await requireSession(req,rid);if("response" in auth)return auth.response;
   const {rt,principal,session}=auth.authed,pool=rt.authPool,user=principal.userId;
   if(!pool||!rt.config.sessionSecret)return deny(503,"MISSION_STORAGE_UNAVAILABLE");
+  if(overview){
+    const {rows:items}=await pool.query(`
+      SELECT t.id,t.title,t.status,p.total,p.done,p.running,p.waiting
+      FROM tasks t LEFT JOIN LATERAL (
+        SELECT count(*)::int AS total,count(*) FILTER (WHERE s.status='DONE')::int AS done,
+          count(*) FILTER (WHERE s.status='RUNNING')::int AS running,
+          count(*) FILTER (WHERE s.status IN ('WAITING','RECONCILING'))::int AS waiting
+        FROM plan_versions v JOIN steps s ON s.user_id=v.user_id AND s.task_id=v.task_id AND s.plan_version_id=v.id
+        WHERE v.user_id=t.user_id AND v.task_id=t.id AND v.version_no=t.active_plan_version AND s.status<>'SUPERSEDED'
+      ) p ON true
+      WHERE t.user_id=$1 AND t.kind='MISSION' AND t.project_id IS NULL AND t.authorized_scope=$2::jsonb
+        AND t.status IN ('QUEUED','RUNNING','RECONCILING','WAITING_INPUT','WAITING_APPROVAL','WAITING_BUDGET','WAITING_EXTERNAL','PAUSED','BLOCKED')
+      ORDER BY CASE WHEN t.status='RUNNING' THEN 0 WHEN t.status='RECONCILING' THEN 1 ELSE 2 END,t.updated_at DESC,t.id
+      LIMIT 12
+    `,[user,JSON.stringify(cognitiveMissionScope)]);
+    return ok({items},rid,{"cache-control":"private, no-store"});
+  }
   const operator=readRunnerOperatorTarget();
   const canQueue=paidExecutionEnabled()&&sharedCoreDispatchEnabled(rt.config.appEnv,process.env)&&
     process.env.AION_HOSTED_CHAT_RECOVERY_ENABLED==="1"&&process.env.AION_ROUTINE_SWEEP_ENABLED==="1";

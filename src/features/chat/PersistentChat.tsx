@@ -63,7 +63,7 @@ async function api<T>(path:string,init?:RequestInit):Promise<T>{
   if(!res.ok||body.data===undefined)throw Error(body.error?.code??"REQUEST_UNAVAILABLE");
   return body.data;
 }
-export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnabled,exportEnabled,mission,projectId}:{projectId?:string;mission?:{name:string;progress:number;open:()=>void};searchEnabled?:boolean;exportEnabled?:boolean;userId:string;csrfToken:string;preferredName?:string;locale?:string}){
+export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnabled,exportEnabled,mission,projectId}:{projectId?:string;mission?:{name:string;status:string;progress?:number;done?:number;total?:number;running?:number;waiting?:number;open:()=>void};searchEnabled?:boolean;exportEnabled?:boolean;userId:string;csrfToken:string;preferredName?:string;locale?:string}){
   const storageKey="aion.pending."+userId+(projectId?"."+projectId:"");
   const scoped=useCallback((path:string)=>projectId?path+(path.includes("?")?"&":"?")+"projectId="+encodeURIComponent(projectId):path,[projectId]);
   const [pending,setPending]=useState<Pending|null>(()=>{try{const s=sessionStorage.getItem(storageKey);return s?JSON.parse(s) as Pending:null;}catch{return null;}});
@@ -407,15 +407,23 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
         {segments[m.id]&&segments[m.id]?.generationId===m.generationId?segments[m.id]?.text:m.contentText??m.preview??""}
         {m.contentDeferred&&(!segments[m.id]||segments[m.id]?.generationId!==m.generationId||segments[m.id]?.hasMore||segments[m.id]?.version!==m.version||m.status==="STREAMING")&&<button className="block text-sky-300" type="button" onClick={()=>void expand(m)}>{segments[m.id]?"Carregar mais da resposta":"Abrir conteúdo"}</button>}
         {m.superseded?<small className="block text-slate-400">Versão anterior preservada</small>:m.revisionOfId?<small className="block text-sky-300">Versão revisada</small>:null}
-        {enabled&&!busy&&!m.superseded&&m.role==="USER"&&["COMPLETED","PARTIAL","BLOCKED","FAILED","CANCELLED"].includes(m.taskStatus??"")&&<button type="button" className="block text-sky-300" onClick={()=>void beginEdit(m)}>Editar (criar nova versão)</button>}
-        {enabled&&!busy&&!m.superseded&&m.role==="ASSISTANT"&&["COMPLETE","PARTIAL"].includes(m.status)&&<button type="button" className="block text-sky-300" onClick={()=>void revise(m,"regenerate")}>Regenerar (nova execução)</button>}
+        {enabled&&!busy&&!m.superseded&&((m.role==="USER"&&["COMPLETED","PARTIAL","BLOCKED","FAILED","CANCELLED"].includes(m.taskStatus??""))||
+          (m.role==="ASSISTANT"&&["COMPLETE","PARTIAL"].includes(m.status)))&&
+          <details className="message-actions"><summary aria-label="Opções da mensagem">Mais opções</summary>
+            {m.role==="USER"?<button type="button" onClick={()=>void beginEdit(m)}>Editar em nova versão</button>:
+              <button type="button" onClick={()=>void revise(m,"regenerate")}>Regenerar (nova execução)</button>}
+          </details>}
         {ttsSupported&&m.role==="ASSISTANT"&&(segments[m.id]?.text??m.contentText)&&<button type="button" className="block text-sky-300" onClick={()=>toggleSpeak(m)}><Icon name="sound"/>{speakingId===m.id?"Parar leitura":"Ouvir resposta"}</button>}
         <small className="block text-slate-400">{taskStatusLabels[m.taskStatus??m.status]??(m.taskStatus??m.status)}{m.taskReason==="CONTEXT_CHUNK_NEXT"?" — Processando trechos do texto original":m.taskReason==="CHUNK_OUTPUT_REQUIRES_REVIEW"?" — Texto preservado; consolidação incompleta":m.taskReason==="CONTEXT_REQUIRES_CHUNKING"?" — Entrada requer processamento em partes":m.taskReason==="RESPONSE_CONTINUATION"?" · Continuando resposta":m.taskReason==="CHAT_REFERENCE_CHANGED"||m.taskReason==="CHAT_REFERENCE_NOT_FOUND"?" · Um texto foi removido ou mudou de versão":m.taskReason==="CHAT_REFERENCE_TOO_LARGE"||m.taskReason==="CHAT_TOOL_RESULTS_NEED_NARROWER_REQUEST"?" · Use textos menores ou uma consulta mais específica":""}</small></div></li>)}
     </ol>
-    {mission&&<button className="running" onClick={mission.open}>
-      <span>Missão em andamento · {mission.name}</span><b>{mission.progress}%</b>
-      <progress max={100} value={mission.progress}/>
-    </button>}
+    {mission&&<section className="running" aria-label="Acompanhamento de missão">
+      <div><strong>{mission.name}</strong><small>{mission.status}{mission.total&&mission.done!==undefined?" · "+mission.done+"/"+mission.total+" etapas concluídas":""}</small></div>
+      <button type="button" onClick={mission.open}>Ver missão</button>
+      {mission.progress!==undefined&&<progress max={100} value={mission.progress} aria-label="Etapas do plano concluídas"/>}
+      {((mission.running??0)>0||(mission.waiting??0)>0)&&<small className="mission-counts">
+        {mission.running??0} em execução · {mission.waiting??0} aguardando
+      </small>}
+    </section>}
     {edit&&<div className="grid gap-2 rounded-lg border border-slate-600 p-3">
       <label htmlFor="aion-edit">Revisar mensagem — original preservado</label>
       <textarea id="aion-edit" rows={4} value={edit.text} disabled={busy} onChange={e=>setEdit({...edit,text:e.target.value})} className="rounded-lg bg-slate-900 p-3"/>
@@ -425,8 +433,8 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
     <div ref={uploads} className="extras">
     {!projectId&&<PrivateUploads userId={userId} csrfToken={csrfToken} onSend={enabled&&storedEnabled&&!busy?sendStored:undefined}/>}
     {!projectId&&searchEnabled&&<PublicSearch csrfToken={csrfToken} files={!!exportEnabled}/>}
+    {!projectId&&<details className="chat-privacy-tools"><summary>Ferramentas de privacidade</summary><PrivateSecretScan key={userId} csrfToken={csrfToken}/></details>}
     </div>
-    {!projectId&&<PrivateSecretScan key={userId} csrfToken={csrfToken}/>}
     {historyStatus==="loading"&&<p id="aion-draft-status" role="status" className="mx-2 shrink-0">Consultando o histórico privado…</p>}
     {historyStatus==="unavailable"&&<p id="aion-draft-status" role="status" className="mx-2 shrink-0 text-amber-200">Não foi possível confirmar o acesso ao histórico agora. O envio está pausado. <button type="button" className="underline" onClick={()=>void load().catch(()=>{})}>Tentar novamente</button></p>}
     {historyStatus==="ready"&&!enabled&&<div className="mx-2 shrink-0 rounded-xl border border-amber-400/40 px-3 py-2 text-amber-200"><p id="aion-draft-status" role="status">{

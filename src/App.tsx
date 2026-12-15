@@ -1,5 +1,5 @@
 import {Icon,Avatar,Mark} from "./Visual.js";
-import {Overview,useOverview} from "./Overview.js";
+import {Overview,useOverview,missionLabels} from "./Overview.js";
 import "./console.css";
 import { useCallback, useEffect, useState } from "react";
 import { RoutineDesk } from "./features/routines/RoutineDesk.js";
@@ -67,8 +67,8 @@ function Workspace({session}:{session:Extract<SessionState,{kind:"authenticated"
  const [applyUpdate,setApplyUpdate]=useState<(()=>void)|null>(null);
  useEffect(()=>onServiceWorkerUpdate(apply=>setApplyUpdate(()=>apply)),[]);
  const wide=useWideViewport(),inChat=focus==="chat";
- const data=useOverview((inChat&&wide)||focus==="alerts");
- const running=data.jobs?.find(m=>m.status==="RUNNING"&&m.progress!==undefined);
+ const data=useOverview(inChat||focus==="alerts");
+ const running=data.jobs?.find(m=>m.status==="RUNNING"||m.status==="RECONCILING")??data.jobs?.[0];
  const alerts=data.jobs?.filter(m=>m.status==="BLOCKED"||m.status==="PAUSED");
  useEffect(()=>{
   function sync(){setOnline(navigator.onLine)}
@@ -78,7 +78,7 @@ function Workspace({session}:{session:Extract<SessionState,{kind:"authenticated"
  },[]);
  function go(p:Page){setFocus(p);toggle(false)}
  function link(p:Page){return <button key={p} onClick={()=>go(p)} aria-pressed={focus===p}><Icon name={p}/>{pages[p]}{p==="missions"&&!!data.jobs?.length&&<b>{data.jobs.length}</b>}</button>}
- return <main className="console">
+ return <main className={"console"+(applyUpdate?" has-update":"")}>
   <header>
    <button aria-label="Menu" className="hamb" aria-expanded={open} onClick={()=>toggle(!open)}><Icon name="menu"/></button>
    <button className="brand" onClick={()=>go("chat")}><Mark/><span>A.I.O.N.<small>Seu Agente Inteligente, Sempre ao Seu Lado</small></span></button>
@@ -95,7 +95,7 @@ function Workspace({session}:{session:Extract<SessionState,{kind:"authenticated"
    <div className="connection"><i className={online?"live":"offline"}/>{online?"Online":"Offline"}<small>Sessão privada</small></div>
   </nav>
   <div hidden={!inChat} className="chatArea">
-   <PersistentChat mission={wide&&running?{name:data.rows?.find(r=>r.id===running.routineId)?.name??"Missão "+running.id.slice(0,6),progress:running.progress!,open:()=>go("missions")}:undefined} userId={userId} csrfToken={csrfToken} preferredName={name} locale={locale} searchEnabled={searchEnabled} exportEnabled={exportEnabled}/>
+   <PersistentChat mission={running?{name:running.title??data.rows?.find(r=>r.id===running.routineId)?.name??"Missão "+running.id.slice(0,6),status:missionLabels[running.status]??running.status,progress:running.progress,done:running.done,total:running.total,running:running.running,waiting:running.waiting,open:()=>go("missions")}:undefined} userId={userId} csrfToken={csrfToken} preferredName={name} locale={locale} searchEnabled={searchEnabled} exportEnabled={exportEnabled}/>
   </div>
   {inChat&&wide&&<Overview data={data} go={go}/>}
   {!inChat&&<div className="desk" key={focus}>
