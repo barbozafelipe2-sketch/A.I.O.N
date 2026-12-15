@@ -1,0 +1,492 @@
+// A.I.O.N. — private Netlify Agent Runner worker.
+//
+// Standalone Node process for a PRIVATE host. It is never a Netlify
+// Function, never imported by the app, and never runs anywhere the
+// official Netlify CLI is not installed and authenticated: the CLI is
+// the only provider surface this worker uses, and only through fixed
+// argv calls (agents:create / agents:show / agents:stop), with no
+// shell, no undocumented endpoint, no merge and no deploy/publish.
+//
+// Scope is closed: one operation (code_review), one authorized
+// repository, the job's allowed files only. Before any create, the
+// worker records a durable dispatch intent; after the CLI answers, it
+// persists and returns the real job ID immediately (it never waits
+// for a pull request). An intent without a job ID is an uncertain
+// dispatch: it is reported as such and create is never retried for
+// that operation. Cost is reported only from operator-deposited,
+// verifiable billing evidence; otherwise it stays PENDING — never
+// zero, and neither an estimate nor a timeout is a spending cap (the
+// cap remains the capability gate's ceiling on the A.I.O.N. side).
+//
+// Integration contract: docs/core-runner-worker-contract.md.
+
+import { execFile } from "node:child_process";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { existsSync, fsyncSync, mkdirSync, openSync, closeSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { join } from "node:path";
+
+// ---------------------------------------------------------------- config
+
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const jobIdRe = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,199}$/;
+const repoRe = /^[\w.-]+\/[\w.-]+$/;
+const branchRe = /^aion\/[a-z0-9-]{1,64}$/;
+const shaRe = /^[a-f0-9]{40}$/;
+const fileRe = /^(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*$/;
+const modelRe = /^claude-[a-z0-9.-]*sonnet[a-z0-9.-]*$/;
+const providerStates = new Set(["new", "running", "done", "error", "cancelled", "archived"]);
+
+function configFromEnv(env) {
+  const fail = (name) => { throw Error("WORKER_CONFIG_" + name); };
+  const url = env.AION_WORKER_BIND_URL; // informational only; bind uses host/port below
+  const host = env.AION_WORKER_HOST || "127.0.0.1";
+  const port = Number(env.AION_WORKER_PORT || "8791");
+  if (!Number.isInteger(port) || port < 1 || port > 65535) fail("PORT");
+  const secret = env.AION_WORKER_SHARED_SECRET || "";
+  if (secret.length < 32) fail("SHARED_SECRET");
+  const project = env.AION_RUNNER_PROJECT_ID || "";
+  if (!uuid.test(project)) fail("PROJECT_ID");
+  const model = env.AION_RUNNER_MODEL || "";
+  if (!modelRe.test(model)) fail("MODEL");
+  const repository = env.AION_WORKER_REPOSITORY || "";
+  if (!repoRe.test(repository)) fail("REPOSITORY");
+  let allowedFiles;
+  try { allowedFiles = JSON.parse(env.AION_WORKER_ALLOWED_FILES || ""); } catch { fail("ALLOWED_FILES"); }
+  if (!Array.isArray(allowedFiles) || allowedFiles.length < 1 || allowedFiles.length > 48 ||
+      !allowedFiles.every((f) => typeof f === "string" && f.length <= 240 && fileRe.test(f))) fail("ALLOWED_FILES");
+  const dataDir = env.AION_WORKER_DATA_DIR || "";
+  if (!dataDir.startsWith("/")) fail("DATA_DIR");
+  const cloneDir = env.AION_WORKER_CLONE_DIR || "";
+  if (!cloneDir.startsWith("/")) fail("CLONE_DIR");
+  return { host, port, secret, project, model, repository, allowedFiles: new Set(allowedFiles), dataDir, cloneDir, url };
+}
+
+const sha256 = (data) => createHash("sha256").update(data).digest("hex");
+const nowIso = () => new Date().toISOString();
+
+// ------------------------------------------------------- durable journal
+
+function fsyncDir(dir) {
+  const fd = openSync(dir, "r");
+  try { fsyncSync(fd); } finally { closeSync(fd); }
+}
+function writeDurableNew(path, data) {
+  // Exclusive create: fails if the record already exists. This is the
+  // single-intent guard — an existing intent is never overwritten.
+  const fd = openSync(path, "wx", 0o600);
+  try { writeFileSync(fd, data); fsyncSync(fd); } finally { closeSync(fd); }
+  fsyncDir(join(path, ".."));
+}
+function writeDurableReplace(path, data) {
+  const tmp = path + ".tmp-" + process.pid + "-" + Date.now();
+  const fd = openSync(tmp, "wx", 0o600);
+  try { writeFileSync(fd, data); fsyncSync(fd); } finally { closeSync(fd); }
+  renameSync(tmp, path);
+  fsyncDir(join(path, ".."));
+}
+function readJson(path) {
+  try { return JSON.parse(readFileSync(path, "utf8")); } catch { return null; }
+}
+function operationDir(cfg, operation) {
+  const dir = join(cfg.dataDir, operation);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  return dir;
+}
+
+// ------------------------------------------------------------ fixed argv
+
+function runFixed(command, args, { cwd, timeout, maxBuffer = 4 * 1024 * 1024, binary = false } = {}) {
+  return new Promise((resolve, reject) => {
+    execFile(command, args, {
+      cwd, timeout, maxBuffer, shell: false, encoding: binary ? undefined : "utf8",
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_NO_REPLACE_OBJECTS: "1" },
+      stdio: ["ignore", "pipe", "pipe"],
+    }, (error, stdout, stderr) => {
+      if (error) {
+        const err = Error(command.toUpperCase() + "_CLI_FAILED");
+        err.detail = String(stderr || error.message).slice(0, 500);
+        reject(err);
+      } else resolve(stdout);
+    });
+  });
+}
+const cli = (cfg, args) => runFixed("netlify", args, { timeout: 90000 });
+const git = (cfg, args, binary = false) => runFixed("git",
+  ["--no-replace-objects", "-c", "core.hooksPath=/dev/null", ...args],
+  { cwd: cfg.cloneDir, timeout: 120000, maxBuffer: 16 * 1024 * 1024, binary });
+
+// ------------------------------------------------------- provider (CLI)
+
+async function cliCreate(cfg, job) {
+  const prompt = [
+    "A.I.O.N. code_review operation " + job.operation + ".",
+    "Work ONLY on branch " + job.branch + ", starting from commit " + job.baseSha + " of " + job.repo + ".",
+    "Objective: " + job.objective,
+    "You may create or modify ONLY these files:",
+    ...job.files.map((f) => "- " + f),
+    "Open a pull request from " + job.branch + " with the changes. Do not merge.",
+    "Do not deploy or publish anything. Do not modify any other file.",
+  ].join("\n");
+  if (prompt.length > 20000) throw Error("PROMPT_TOO_LARGE");
+  const raw = await cli(cfg, ["agents:create", "--agent", "claude", "--model", cfg.model,
+    "--branch", job.branch, "--prompt", prompt, "--project", cfg.project, "--json"]);
+  let task;
+  try { task = JSON.parse(raw); } catch { throw Error("CLI_RESPONSE_INVALID"); }
+  if (!task || typeof task.id !== "string" || !jobIdRe.test(task.id)) throw Error("CLI_JOB_ID_INVALID");
+  return { task, raw };
+}
+
+function validateTask(cfg, task, jobId) {
+  if (!task || task.id !== jobId || !providerStates.has(task.state)) throw Error("TASK_ID_OR_STATE_INVALID");
+  if (uuid.test(cfg.project) && task.site_id !== undefined && task.site_id !== cfg.project)
+    throw Error("TASK_PROJECT_MISMATCH");
+  return task.state;
+}
+
+async function cliShow(cfg, jobId) {
+  const raw = await cli(cfg, ["agents:show", jobId, "--project", cfg.project, "--json"]);
+  let task;
+  try { task = JSON.parse(raw); } catch { throw Error("CLI_RESPONSE_INVALID"); }
+  validateTask(cfg, task, jobId);
+  return { task, raw };
+}
+
+// ------------------------------------------------- Git evidence (proof)
+
+const validBranch = (v) => typeof v === "string" && /^[A-Za-z0-9_][A-Za-z0-9_./-]{0,199}$/.test(v) &&
+  !v.includes("..") && v.split("/").every((p) => p && !p.startsWith(".") && !p.endsWith(".") && !p.endsWith(".lock"));
+
+async function remoteRef(cfg, name) {
+  if (!validBranch(name)) throw Error("INVALID_REMOTE_REF");
+  const ref = "refs/heads/" + name;
+  const out = await git(cfg, ["ls-remote", "--exit-code", "--refs", "https://github.com/" + cfg.repository + ".git", ref]);
+  const rows = String(out).trim().split("\n");
+  const [sha, actual, ...rest] = rows[0].split("\t");
+  if (rows.length !== 1 || actual !== ref || rest.length || !shaRe.test(sha)) throw Error("REMOTE_REF_NOT_CONFIRMED");
+  return sha;
+}
+
+function checkCloneOrigin(cfg) {
+  const origin = readFileSync(join(cfg.cloneDir, ".git", "config"), "utf8");
+  const accepted = ["https://github.com/" + cfg.repository + ".git", "https://github.com/" + cfg.repository,
+    "git@github.com:" + cfg.repository + ".git", "git@github.com:" + cfg.repository];
+  if (!accepted.some((u) => origin.includes(u))) throw Error("REVIEW_REPOSITORY_MISMATCH");
+}
+
+// Verifies the finished change exactly like scripts/agent-runner-evidence.mjs:
+// provider-reported head confirmed live on GitHub, linear chain from the
+// approved base, every commit's files inside the job scope, non-empty diff.
+async function verifyResult(cfg, { branch, baseSha, files, providerSha }) {
+  if (!validBranch(branch) || !shaRe.test(baseSha) || !shaRe.test(providerSha)) throw Error("RUNNER_RESULT_NOT_VERIFIABLE");
+  checkCloneOrigin(cfg);
+  if (await remoteRef(cfg, branch) !== providerSha) throw Error("RUNNER_HEAD_MISMATCH");
+  await git(cfg, ["fetch", "--no-tags", "origin", "+refs/heads/*:refs/aion-worker-heads/*"]);
+  const chain = String(await git(cfg, ["rev-list", "--parents", "--reverse", "--max-count=33", baseSha + ".." + providerSha, "--"])).trim().split("\n");
+  if (!chain.length || chain.length > 32 || chain[0] === "") throw Error("RUNNER_HISTORY_NOT_VERIFIABLE");
+  const allowed = new Set(files);
+  const changed = new Set();
+  let parent = baseSha;
+  for (const line of chain) {
+    const [commit, previous, ...extra] = line.split(" ");
+    if (!shaRe.test(commit) || previous !== parent || extra.length) throw Error("RUNNER_HISTORY_NOT_LINEAR");
+    const out = String(await git(cfg, ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-relative",
+      "--ignore-submodules=none", "--name-only", "-z", parent, commit, "--"]));
+    if (out && !out.endsWith("\0")) throw Error("GIT_PATH_EVIDENCE_INVALID");
+    for (const path of out.split("\0").slice(0, -1)) {
+      if (!allowed.has(path)) throw Error("RUNNER_FILE_OUT_OF_SCOPE");
+      changed.add(path);
+    }
+    parent = commit;
+  }
+  if (parent !== providerSha || !changed.size) throw Error("RUNNER_NO_VERIFIABLE_CHANGES");
+  const diff = String(await git(cfg, ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-relative",
+    "--ignore-submodules=none", baseSha, providerSha, "--"]));
+  if (!diff.trim()) throw Error("RUNNER_NO_VERIFIABLE_CHANGES");
+  if (await remoteRef(cfg, branch) !== providerSha) throw Error("RUNNER_HEAD_MOVED");
+  return { sha: providerSha, files: [...changed].sort(), diff, diffSha256: sha256(diff), complete: diff.length <= 250000 };
+}
+
+// -------------------------------------------------------------- billing
+
+// Cost exists only as operator-deposited billing evidence in the
+// operation directory. Anything else is PENDING — never zero.
+function readBilling(cfg, operation, jobId) {
+  const bill = readJson(join(operationDir(cfg, operation), "billing.json"));
+  if (!bill || bill.jobId !== jobId) return null;
+  const credits = bill.credits, rate = bill.microusdPerCredit;
+  if (typeof credits !== "number" || !Number.isFinite(credits) || credits < 0) return null;
+  if (!Number.isSafeInteger(rate) || rate <= 0) return null;
+  if (typeof bill.billingReference !== "string" || !bill.billingReference.trim() || bill.billingReference.length > 200) return null;
+  if (!Number.isSafeInteger(bill.pullRequest) || bill.pullRequest <= 0) return null;
+  const actualMicrousd = Math.round(credits * rate);
+  if (!Number.isSafeInteger(actualMicrousd)) return null;
+  return { actualMicrousd, pullRequest: bill.pullRequest, billingReference: bill.billingReference };
+}
+
+function pullRequestFromTask(cfg, task) {
+  const direct = task.pull_request ?? task.pullRequest;
+  if (Number.isSafeInteger(direct) && direct > 0) return direct;
+  for (const key of ["pr_url", "pull_request_url", "url"]) {
+    const value = task[key];
+    if (typeof value === "string") {
+      const match = value.match(new RegExp("^https://github\\.com/" + cfg.repository.replace(/\//g, "\\/") + "/pull/(\\d+)$"));
+      if (match) return Number(match[1]);
+    }
+  }
+  return null;
+}
+
+// ------------------------------------------------------------ validation
+
+function parseCreate(cfg, body) {
+  const fail = () => { throw Error("INVALID_CREATE_REQUEST"); };
+  if (!body || typeof body !== "object") fail();
+  const { operation, repo, branch, baseSha, objective, files } = body;
+  if (typeof operation !== "string" || !uuid.test(operation)) fail();
+  if (repo !== cfg.repository) fail();
+  if (typeof branch !== "string" || !branchRe.test(branch)) fail();
+  if (typeof baseSha !== "string" || !shaRe.test(baseSha)) fail();
+  if (typeof objective !== "string" || !objective.trim() || objective.length > 4000 || objective.includes("\0")) fail();
+  if (!Array.isArray(files) || files.length < 1 || files.length > 48) fail();
+  if (!files.every((f) => typeof f === "string" && f.length <= 240 && fileRe.test(f) && cfg.allowedFiles.has(f))) fail();
+  if (new Set(files).size !== files.length) fail();
+  return { operation, repo, branch, baseSha, objective, files };
+}
+function parseJobRef(cfg, body) {
+  const fail = () => { throw Error("INVALID_JOB_REQUEST"); };
+  if (!body || typeof body !== "object") fail();
+  const { operation, jobId } = body;
+  if (typeof operation !== "string" || !uuid.test(operation)) fail();
+  if (typeof jobId !== "string" || !jobIdRe.test(jobId)) fail();
+  const record = readJson(join(operationDir(cfg, operation), "job.json"));
+  if (!record || record.jobId !== jobId) throw Error("UNKNOWN_JOB");
+  return { operation, jobId, record };
+}
+
+// -------------------------------------------------------------- handlers
+
+async function handleCreate(cfg, body) {
+  const job = parseCreate(cfg, body);
+  const dir = operationDir(cfg, job.operation);
+  const intentPath = join(dir, "intent.json");
+  const dispatchDigest = sha256(JSON.stringify({
+    operation: job.operation, repo: job.repo, branch: job.branch,
+    baseSha: job.baseSha, objective: job.objective, files: job.files,
+  }));
+  const jobPath = join(dir, "job.json");
+  const existingJob = readJson(jobPath);
+  if (existsSync(intentPath)) {
+    const intent = readJson(intentPath);
+    if (!intent || intent.dispatchDigest !== dispatchDigest) throw Error("INTENT_CONFLICT");
+    if (existingJob && jobIdRe.test(existingJob.jobId)) {
+      // Idempotent replay of an accepted create: same ID, never a new job.
+      return { status: 200, body: { operation: job.operation, jobId: existingJob.jobId, state: "ACCEPTED", acceptedAt: existingJob.acceptedAt } };
+    }
+    // Intent recorded, no job ID: the earlier dispatch is uncertain.
+    // Never create again for this operation.
+    return { status: 409, body: { operation: job.operation, state: "UNCERTAIN_DISPATCH", error: "UNCERTAIN_DISPATCH" } };
+  }
+  // The approved base must exist in the authorized repository before
+  // any dispatch is recorded or attempted.
+  checkCloneOrigin(cfg);
+  await git(cfg, ["fetch", "--no-tags", "origin", "+refs/heads/*:refs/aion-worker-heads/*"]);
+  const baseCheck = await git(cfg, ["cat-file", "-e", job.baseSha + "^{commit}"]).then(() => true, () => false);
+  if (!baseCheck) throw Error("RUNNER_BASE_NOT_FOUND");
+  // Durable intent BEFORE agents:create. Exclusive create, fsync'd.
+  writeDurableNew(intentPath, JSON.stringify({
+    operation: job.operation, dispatchDigest, repo: job.repo, branch: job.branch,
+    baseSha: job.baseSha, files: job.files, project: cfg.project, model: cfg.model, at: nowIso(),
+  }));
+  let created;
+  try {
+    created = await cliCreate(cfg, job);
+  } catch (error) {
+    // The provider call may or may not have happened. The intent stays
+    // without a job ID: uncertain dispatch, reported, never retried.
+    return { status: 502, body: { operation: job.operation, state: "UNCERTAIN_DISPATCH", error: "UNCERTAIN_DISPATCH", detail: error.detail || error.message } };
+  }
+  const acceptedAt = nowIso();
+  // Persist the real job ID BEFORE answering. No waiting for any PR.
+  writeDurableReplace(jobPath, JSON.stringify({
+    operation: job.operation, jobId: created.task.id, dispatchDigest,
+    acceptedAt, createRawSha256: sha256(created.raw),
+  }));
+  return { status: 201, body: { operation: job.operation, jobId: created.task.id, state: "ACCEPTED", acceptedAt } };
+}
+
+async function showSeparated(cfg, operation, jobId, record) {
+  const { task } = await cliShow(cfg, jobId);
+  const state = task.state;
+  const billing = readBilling(cfg, operation, jobId);
+  return {
+    operation, jobId,
+    accepted: { jobId, at: record.acceptedAt },
+    provider: { state, branch: task.branch ?? null, resultBranch: task.result_branch ?? null, sha: task.sha ?? null },
+    finished: ["done", "error", "cancelled", "archived"].includes(state),
+    verifiedEvidence: null, // filled only by /result or /inspect verification
+    cost: billing ? { status: "REPORTED", ...billing } : { status: "PENDING" },
+  };
+}
+
+async function handleShow(cfg, body) {
+  const { operation, jobId, record } = parseJobRef(cfg, body);
+  return { status: 200, body: await showSeparated(cfg, operation, jobId, record) };
+}
+
+async function verifiedFor(cfg, operation, jobId, record) {
+  const { task } = await cliShow(cfg, jobId);
+  const state = task.state;
+  if (state === "new" || state === "running") return { state: "running", providerState: state };
+  if (state !== "done") return { state: "failed", providerState: state };
+  const intent = readJson(join(operationDir(cfg, operation), "intent.json"));
+  if (!intent || intent.dispatchDigest !== record.dispatchDigest) throw Error("INTENT_CONFLICT");
+  const resultBranch = task.result_branch;
+  // The A.I.O.N. job contract fixes the working branch; a different
+  // provider result branch is a scope mismatch, never silently adopted.
+  if (typeof resultBranch !== "string" || resultBranch !== intent.branch) throw Error("RUNNER_RESULT_BRANCH_MISMATCH");
+  if (typeof task.sha !== "string" || !shaRe.test(task.sha)) throw Error("RUNNER_RESULT_NOT_VERIFIABLE");
+  const verified = await verifyResult(cfg, { branch: intent.branch, baseSha: intent.baseSha, files: intent.files, providerSha: task.sha });
+  return { state: "done", task, intent, verified };
+}
+
+async function handleResult(cfg, body) {
+  const { operation, jobId, record } = parseJobRef(cfg, body);
+  const found = await verifiedFor(cfg, operation, jobId, record);
+  if (found.state !== "done") return { status: 200, body: { operation, jobId, state: found.state, providerState: found.providerState } };
+  const billing = readBilling(cfg, operation, jobId);
+  const pullRequest = pullRequestFromTask(cfg, found.task) ?? billing?.pullRequest ?? null;
+  if (pullRequest === null) {
+    // Finished and verified, but no verifiable PR number exists yet.
+    return { status: 409, body: { operation, jobId, state: "done", error: "RUNNER_RESULT_INCOMPLETE" } };
+  }
+  if (!billing) {
+    // Cost only settles with verifiable billing evidence. Pending —
+    // never zero — and the finished result is not emitted without it.
+    return { status: 409, body: { operation, jobId, state: "done", error: "RUNNER_COST_PENDING" } };
+  }
+  const review = found.verified.complete ? "APPROVED" : "CHANGES_REQUESTED";
+  return { status: 200, body: {
+    state: "done", operation, jobId, repo: cfg.repository, branch: found.intent.branch,
+    baseSha: found.intent.baseSha, pullRequest, actualMicrousd: billing.actualMicrousd,
+    review, reviewedSha: found.verified.sha,
+  } };
+}
+
+async function handleInspect(cfg, body) {
+  const { operation, jobId, record } = parseJobRef(cfg, body);
+  const pullRequest = body.pullRequest;
+  if (!Number.isSafeInteger(pullRequest) || pullRequest <= 0) throw Error("INVALID_JOB_REQUEST");
+  const found = await verifiedFor(cfg, operation, jobId, record);
+  if (found.state !== "done") throw Error("RUNNER_JOB_NOT_DONE");
+  const v = found.verified;
+  return { status: 200, body: {
+    repo: cfg.repository, branch: found.intent.branch, baseSha: found.intent.baseSha,
+    merged: false, sha: v.sha, files: v.files, diff: v.diff, complete: v.complete, checks: "NOT_RUN",
+  } };
+}
+
+async function handleReview(cfg, body) {
+  const { operation, jobId, record } = parseJobRef(cfg, body);
+  const { sha, diffHash } = body;
+  if (typeof sha !== "string" || !shaRe.test(sha) || typeof diffHash !== "string" || !/^[a-f0-9]{64}$/.test(diffHash))
+    throw Error("INVALID_JOB_REQUEST");
+  const found = await verifiedFor(cfg, operation, jobId, record);
+  if (found.state !== "done") throw Error("RUNNER_JOB_NOT_DONE");
+  // Deterministic scope review only: the verdict covers the exact diff
+  // that verification produced for this head — nothing else is reviewed.
+  if (found.verified.sha !== sha || found.verified.diffSha256 !== diffHash) throw Error("RUNNER_REVIEW_DIFF_MISMATCH");
+  return { status: 200, body: { review: found.verified.complete ? "APPROVED" : "CHANGES_REQUESTED", reviewedSha: sha } };
+}
+
+async function handleCost(cfg, body) {
+  const { operation, jobId } = parseJobRef(cfg, body);
+  const billing = readBilling(cfg, operation, jobId);
+  if (!billing) return { status: 409, body: { operation, jobId, error: "RUNNER_COST_PENDING", cost: { status: "PENDING" } } };
+  if (Number.isSafeInteger(body.pullRequest) && body.pullRequest > 0 && body.pullRequest !== billing.pullRequest)
+    throw Error("RUNNER_COST_SCOPE");
+  return { status: 200, body: { operation, pullRequest: billing.pullRequest, actualMicrousd: billing.actualMicrousd, billingReference: billing.billingReference, accuracy: "REPORTED" } };
+}
+
+async function handleStop(cfg, body) {
+  if (!body || typeof body.operation !== "string" || !uuid.test(body.operation)) throw Error("INVALID_JOB_REQUEST");
+  const dir = operationDir(cfg, body.operation);
+  const record = readJson(join(dir, "job.json"));
+  if (!record) {
+    if (existsSync(join(dir, "intent.json"))) throw Error("RUNNER_CANCEL_UNCERTAIN");
+    return { status: 200, body: { operation: body.operation, state: "NOT_DISPATCHED" } };
+  }
+  await cli(cfg, ["agents:stop", record.jobId, "--project", cfg.project, "--json"]);
+  const { task } = await cliShow(cfg, record.jobId);
+  return { status: 200, body: { operation: body.operation, jobId: record.jobId, providerState: task.state } };
+}
+
+const routes = {
+  "POST /v1/runs": handleCreate,
+  "POST /v1/runs/show": handleShow,
+  "POST /v1/runs/result": handleResult,
+  "POST /v1/runs/inspect": handleInspect,
+  "POST /v1/runs/review": handleReview,
+  "POST /v1/runs/cost": handleCost,
+  "POST /v1/runs/stop": handleStop,
+};
+
+// ------------------------------------------------------------ HTTP + HMAC
+
+function sign(cfg, timestamp, method, path, bodyHash) {
+  return createHmac("sha256", cfg.secret).update(timestamp + "." + method + "." + path + "." + bodyHash).digest("hex");
+}
+function verifyRequest(cfg, req, rawBody) {
+  const ts = req.headers["x-aion-worker-timestamp"];
+  const signature = req.headers["x-aion-worker-signature"];
+  if (typeof ts !== "string" || typeof signature !== "string") return false;
+  const at = Number(ts);
+  if (!Number.isSafeInteger(at) || Math.abs(Date.now() - at) > 300000) return false;
+  const expected = sign(cfg, ts, req.method, req.url, sha256(rawBody));
+  const a = Buffer.from(expected), b = Buffer.from(signature);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+async function main() {
+  const cfg = configFromEnv(process.env);
+  mkdirSync(cfg.dataDir, { recursive: true, mode: 0o700 });
+  if (!existsSync(join(cfg.cloneDir, ".git"))) throw Error("WORKER_CLONE_MISSING");
+  checkCloneOrigin(cfg);
+  await runFixed("netlify", ["--version"], { timeout: 15000 }); // fail closed without the official CLI
+  const server = createServer((req, res) => {
+    const chunks = [];
+    let size = 0;
+    req.on("data", (chunk) => { size += chunk.length; if (size <= 65536) chunks.push(chunk); });
+    req.on("end", async () => {
+      const send = (status, body) => {
+        const raw = Buffer.from(JSON.stringify(body));
+        const ts = String(Date.now());
+        res.writeHead(status, {
+          "content-type": "application/json",
+          "x-aion-worker-timestamp": ts,
+          "x-aion-worker-signature": sign(cfg, ts, "RESPONSE", req.url, sha256(raw)),
+        });
+        res.end(raw);
+      };
+      try {
+        if (size > 65536) return send(413, { error: "BODY_TOO_LARGE" });
+        const rawBody = Buffer.concat(chunks);
+        if (!verifyRequest(cfg, req, rawBody)) return send(401, { error: "UNAUTHENTICATED" });
+        const handler = routes[req.method + " " + req.url];
+        if (!handler) return send(404, { error: "NOT_FOUND" });
+        const body = JSON.parse(rawBody.toString("utf8"));
+        const result = await handler(cfg, body);
+        send(result.status, result.body);
+      } catch (error) {
+        const code = /^[A-Z][A-Z0-9_]{2,60}$/.test(error.message) ? error.message : "WORKER_ERROR";
+        send(error.message === "UNKNOWN_JOB" || error.message === "INVALID_JOB_REQUEST" || error.message === "INVALID_CREATE_REQUEST" ? 400 : 502,
+          { error: code, ...(error.detail ? { detail: error.detail } : {}) });
+      }
+    });
+  });
+  server.listen(cfg.port, cfg.host, () => {
+    console.log(JSON.stringify({ worker: "aion-netlify-agent-runner", host: cfg.host, port: cfg.port, project: cfg.project, repository: cfg.repository }));
+  });
+}
+
+await main();

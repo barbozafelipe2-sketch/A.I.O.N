@@ -1,0 +1,177 @@
+# Netlify Agent Runner — worker integration contract
+
+Status: implemented 2026-12-14 (owner decision of 2026-12-14, audit
+bloco 3/5 — autonomous dispatch restored behind the homologation flag,
+the durable capability gate and an exact owner approval per job; see
+`docs/core-mission-tool-dispatch.md`). This document is the contract
+between the two halves of that dispatch:
+
+- **A.I.O.N. app side** — the capability gate, mission runtime,
+  approval, budget and receipt/recovery logic. The transport client is
+  `src/server/coding/netlify-worker-transport.ts`
+  (`createNetlifyWorkerTransport`), injected by the hosted layer as
+  `deps.runnerTransport` / `composeCodeRunner(rt, env, transport)`.
+- **Worker side** — `workers/netlify-agent-runner/`, a standalone Node
+  process on a private host that runs the official Netlify CLI. It is
+  never a Netlify Function and never part of the app build: the CLI
+  does not exist in the Functions environment, and the operator helper
+  (`scripts/agent-runner-operator.mjs`) is likewise workstation-only.
+
+Nothing here changes a flag or a default. With
+`AION_RUNNER_HOMOLOGATED` off, or without a bound transport, runner
+requests keep failing closed with `NETLIFY_AGENT_RUNNER_UNAVAILABLE`.
+
+## Roles and scope
+
+- One operation only: `code_review` — a runner job whose request
+  carries `actions` including `open-pr`, on the single authorized
+  repository, from an approved `baseSha`, on the job's working branch
+  (`aion/…`), touching only the job's allowed files.
+- The worker's CLI surface is closed to three fixed argv calls, run
+  with `execFile` and `shell: false`:
+  `netlify agents:create --agent claude --model <model> --branch <branch> --prompt <built prompt> --project <projectId> --json`,
+  `netlify agents:show <jobId> --project <projectId> --json`, and
+  `netlify agents:stop <jobId> --project <projectId> --json`
+  (the same documented subcommands the operator helper uses).
+  No shell, no generic command runner, no undocumented endpoint, no
+  merge, no deploy, no publish.
+- The Netlify project is an **isolated** project linked to the
+  authorized repository — never the production app project
+  (`aion-agent`). Its immutable ID (UUID) is configuration, supplied
+  by env on both sides after the owner verifies the project ↔
+  repository link in the Netlify dashboard. This repository contains
+  no such project ID and no worker site; neither is assumed.
+
+## Authorization binding (before any dispatch)
+
+1. App side: `runBound` (capabilities) calls the durable capability
+   gate's `authorizeOnce` with the exact binding
+   `{owner, operation, kind, paramsHash, ceiling, deadline}` and only
+   then invokes the transport. The mission runtime additionally
+   claims the operation (`provider_ref = runner:pending:<operation>`)
+   in `beforeStart`, before `createRun` is called.
+2. Worker side: every request must carry a valid HMAC-SHA256
+   signature (shared secret in server env on both sides; never in the
+   repository) over `timestamp.method.path.sha256(body)`, inside a
+   300-second window. Responses are signed the same way and verified
+   by the client before any payload is trusted.
+3. Worker side, before `agents:create`: the create payload is
+   revalidated against the worker's own configured scope (repository
+   equality, allowed-files subset, branch pattern, base SHA shape,
+   objective bounds) and the approved base commit is confirmed to
+   exist in the authorized repository. Only then is the durable
+   intent recorded (below).
+
+## Durable intent and the real job ID
+
+- Before `agents:create`, the worker writes
+  `<dataDir>/<operation>/intent.json` with an exclusive create
+  (`wx`) plus fsync, containing the digest of the exact dispatch
+  payload (operation, repo, branch, baseSha, objective, files), the
+  project and the model.
+- As soon as the CLI answers, the worker persists
+  `<dataDir>/<operation>/job.json` (atomic replace + fsync) and only
+  then responds `{jobId, state: "ACCEPTED"}`. It never waits for a
+  pull request; the app persists the same ID (`onAccepted`) and the
+  mission finishes later through recovery.
+- A repeated create for the same operation with the same payload
+  returns the recorded job ID (idempotent replay). A recorded intent
+  **without** a job ID is an **uncertain dispatch**: the worker
+  answers `UNCERTAIN_DISPATCH` and never creates again for that
+  operation. A payload that differs from the recorded intent is
+  `INTENT_CONFLICT`. Journal files are never deleted to force a
+  retry; uncertain operations are reconciled by the owner.
+
+## Result states — always separated
+
+The worker never collapses these three states:
+
+1. **Job accepted** — a real provider job ID exists and is persisted
+   on both sides.
+2. **Job finished** — `agents:show` for that same ID reports a
+   terminal provider state (`done`, `error`, `cancelled`, `archived`).
+3. **Verified evidence** — for a `done` job, the worker verifies the
+   change against GitHub refs with fixed git argv calls in its
+   dedicated evidence clone, following the operator evidence model
+   (`scripts/agent-runner-evidence.mjs`): the provider-reported head
+   SHA equals the live `ls-remote` of the job branch; the commit
+   chain from `baseSha` is linear (≤ 32 commits, single parents);
+   every commit touches only the job's allowed files; the diff is
+   non-empty. Checks are reported `NOT_RUN` — the worker runs no CI.
+   The review verdict is a **deterministic scope review** over that
+   verified diff (`APPROVED` only when every check above passes and
+   the diff fits the proof bound; otherwise `CHANGES_REQUESTED`). It
+   is not a semantic code review, and nothing in this contract merges
+   or publishes anything.
+
+`readRunResult` emits the finished-job object the mission runtime
+validates (`state: "done"`, operation, jobId, repo, branch, baseSha,
+pullRequest, actualMicrousd, review, reviewedSha) only when all three
+states hold **and** cost is settled (below). A finished job whose
+result branch differs from the job's working branch is reported as
+`RUNNER_RESULT_BRANCH_MISMATCH` — the branch is never silently
+adopted. (Divergence from the operator flow, where the CLI chooses an
+output branch: the mission contract fixes the working branch in the
+job itself, and `verifyExistingCodeReview` requires the proof branch
+to equal it.)
+
+## Cost — verifiable receipt or pending
+
+- Cost exists only as operator-deposited billing evidence:
+  `<dataDir>/<operation>/billing.json` with `{jobId, pullRequest,
+  credits, billingReference, microusdPerCredit}`. The worker checks
+  the job ID against the recorded job and converts
+  `credits × microusdPerCredit` into `actualMicrousd`, returned with
+  accuracy `REPORTED` and re-verified app-side by
+  `verifiedRunnerCost` against the gate ceiling.
+- Without that evidence, every cost answer is `RUNNER_COST_PENDING`.
+  Cost is **never** reported as zero, an estimate is not a receipt,
+  and neither an estimate nor a timeout is a spending cap — the cap
+  remains the capability gate's `ceiling` on the A.I.O.N. side.
+- A pull-request number is emitted only from a recognized provider
+  field (`pull_request` / `pullRequest` / a `…/pull/<n>` URL for the
+  authorized repository) or from the billing evidence; if neither
+  exists, the result is `RUNNER_RESULT_INCOMPLETE`. A PR number is
+  never invented.
+
+## Endpoints (worker, POST, JSON, HMAC-signed)
+
+| Route | Purpose | Transport method |
+|---|---|---|
+| `/v1/runs` | record intent, `agents:create`, return the real job ID | `createRun` |
+| `/v1/runs/show` | `agents:show` by the recorded ID; separated states | (diagnostics) |
+| `/v1/runs/result` | finished + verified result for recovery | `readRunResult` |
+| `/v1/runs/inspect` | verified proof (scope/history/diff) for a known PR | `inspectPullRequest` |
+| `/v1/runs/review` | deterministic scope verdict for a verified head/diff | `reviewCommit` |
+| `/v1/runs/cost` | billing-backed cost report or `RUNNER_COST_PENDING` | `readRunCost` |
+| `/v1/runs/stop` | `agents:stop` for the recorded job of an operation | `cancelRun` |
+
+`inspectPullRequest` and `reviewCommit` resolve their context
+(operation, job, branch, base) from runs created or recovered via
+`readRunResult` in the same app process — the recovery flow calls
+`readRunResult` before `verifyExistingCodeReview` — and fail closed
+(`RUNNER_INSPECT_CONTEXT_MISSING` / `RUNNER_REVIEW_CONTEXT_MISSING`)
+instead of guessing.
+
+## Configuration (names only; values live in env, never in the repo)
+
+App side: `AION_RUNNER_WORKER_URL`, `AION_RUNNER_WORKER_SECRET`,
+`AION_RUNNER_PROJECT_ID`, `AION_RUNNER_MODEL` — plus the existing
+runner block (`AION_RUNNER_HOMOLOGATED`, `AION_RUNNER_REPOSITORY`,
+`AION_RUNNER_ALLOWED_FILES`, and the isolation attestations).
+Worker side: see `workers/netlify-agent-runner/README.md`.
+
+## Homologation requirements (before any real dispatch)
+
+- Verify the installed CLI's `agents:create` / `agents:show --json`
+  schema against the fields this contract relies on (`id`, `state`,
+  `site_id`, `branch`, `result_branch`, `sha`, and how a pull request
+  is referenced). The dispatch doc already requires this check before
+  any paid use; field names that differ must be reconciled here
+  first, never worked around at runtime.
+- Confirm the isolated project's repository link and that the agent
+  works on the job's branch and opens its PR from it.
+- Run one owner-approved pilot job end to end (create → accepted ID →
+  done → verified evidence → billing-backed cost) with
+  `AION_RUNNER_HOMOLOGATED` still off everywhere except the pilot
+  environment.

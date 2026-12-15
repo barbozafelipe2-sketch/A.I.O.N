@@ -1,0 +1,214 @@
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { z } from "zod";
+import type { RunnerTransport } from "./netlify-runner.js";
+
+/** Hosted-layer transport for the Agent Runner: the A.I.O.N. side of the
+ * private worker in workers/netlify-agent-runner (contract:
+ * docs/core-runner-worker-contract.md).
+ *
+ * The worker is a standalone process on a private host that runs the
+ * official Netlify CLI through fixed argv calls only. This client is
+ * the only A.I.O.N. component that talks to it: every request is
+ * HMAC-signed with a shared secret held in server env on both sides,
+ * and every response signature is verified before the payload is
+ * trusted. The capability gate still authorizes first — runBound only
+ * invokes a transport after authorizeOnce succeeds — and the worker
+ * adds its own durable dispatch intent before any agents:create, so a
+ * create is never issued twice for one operation.
+ *
+ * Honest limits, by construction:
+ * - createRun returns the real job ID as soon as the worker's CLI call
+ *   is accepted; it never waits for a pull request, so the mission
+ *   persists the ID and finishes later through readRunResult/recovery.
+ * - readRunCost only returns a value when the worker holds verifiable
+ *   billing evidence for the job; otherwise it throws
+ *   RUNNER_COST_PENDING. Cost is never reported as zero, and neither
+ *   an estimate nor a timeout acts as a spending cap — the cap is the
+ *   gate's ceiling, enforced by verifiedRunnerCost on this side.
+ * - inspectPullRequest/reviewCommit resolve their context (operation,
+ *   job, branch, base) from runs this process created or recovered via
+ *   readRunResult; without that context they fail closed instead of
+ *   guessing an operation for a pull request or a commit.
+ */
+
+const workerConfig = z.object({
+  url: z.string().url().refine((value) => {
+    const parsed = new URL(value);
+    return parsed.protocol === "https:" ||
+      (parsed.protocol === "http:" && ["127.0.0.1", "localhost", "::1"].includes(parsed.hostname));
+  }),
+  secret: z.string().min(32),
+  project: z.string().uuid(),
+  model: z.string().regex(/^claude-[a-z0-9.-]*sonnet[a-z0-9.-]*$/),
+}).strict();
+
+type WorkerConfig = z.infer<typeof workerConfig>;
+
+interface RunContext {
+  operation: string; jobId: string; repo: string; branch: string; baseSha: string;
+  files: readonly string[]; pullRequest?: number; reviewedSha?: string;
+}
+
+const acceptedJob = z.object({
+  operation: z.string().uuid(),
+  jobId: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,199}$/),
+  state: z.literal("ACCEPTED"),
+}).passthrough();
+
+const costReport = z.object({
+  operation: z.string().uuid(),
+  pullRequest: z.number().int().positive().safe(),
+  actualMicrousd: z.number().int().nonnegative().safe(),
+}).strict();
+
+const errorCode = /^[A-Z][A-Z0-9_]{2,60}$/;
+
+export class NetlifyWorkerTransport implements RunnerTransport {
+  private readonly config: WorkerConfig;
+  private readonly byOperation = new Map<string, RunContext>();
+  private readonly byPullRequest = new Map<string, RunContext>();
+  private readonly byReviewedSha = new Map<string, RunContext>();
+
+  constructor(config: WorkerConfig) { this.config = config; }
+
+  private async call(path: string, payload: Record<string, unknown>, signal: AbortSignal): Promise<unknown> {
+    const body = Buffer.from(JSON.stringify(payload));
+    const timestamp = String(Date.now());
+    const signature = createHmac("sha256", this.config.secret)
+      .update(timestamp + ".POST." + path + "." + createHash("sha256").update(body).digest("hex"))
+      .digest("hex");
+    const response = await fetch(new URL(path, this.config.url), {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-aion-worker-timestamp": timestamp,
+        "x-aion-worker-signature": signature,
+      },
+      body, signal,
+    });
+    const raw = Buffer.from(await response.arrayBuffer());
+    const responseTimestamp = response.headers.get("x-aion-worker-timestamp");
+    const responseSignature = response.headers.get("x-aion-worker-signature");
+    if (!responseTimestamp || !responseSignature) throw Error("RUNNER_WORKER_UNSIGNED_RESPONSE");
+    const expected = createHmac("sha256", this.config.secret)
+      .update(responseTimestamp + ".RESPONSE." + path + "." + createHash("sha256").update(raw).digest("hex"))
+      .digest("hex");
+    const a = Buffer.from(expected), b = Buffer.from(responseSignature);
+    if (a.length !== b.length || !timingSafeEqual(a, b)) throw Error("RUNNER_WORKER_BAD_SIGNATURE");
+    let parsed: unknown;
+    try { parsed = JSON.parse(raw.toString("utf8")); } catch { throw Error("RUNNER_WORKER_RESPONSE_INVALID"); }
+    if (!response.ok) {
+      const code = (parsed as { error?: unknown })?.error;
+      throw Error(typeof code === "string" && errorCode.test(code) ? code : "RUNNER_WORKER_ERROR");
+    }
+    return parsed;
+  }
+
+  private remember(context: RunContext) {
+    this.byOperation.set(context.operation, context);
+    if (context.pullRequest !== undefined)
+      this.byPullRequest.set(context.repo + "#" + context.pullRequest, context);
+    if (context.reviewedSha !== undefined)
+      this.byReviewedSha.set(context.reviewedSha, context);
+  }
+
+  async createRun(input: {
+    repo: string; branch: string; baseSha: string; objective: string;
+    files: readonly string[]; operation: string; signal: AbortSignal;
+  }): Promise<{ jobId: string; pullRequest?: number }> {
+    const raw = await this.call("/v1/runs", {
+      operation: input.operation, repo: input.repo, branch: input.branch,
+      baseSha: input.baseSha, objective: input.objective, files: [...input.files],
+    }, input.signal);
+    const accepted = acceptedJob.parse(raw);
+    if (accepted.operation !== input.operation) throw Error("RUNNER_WORKER_OPERATION_MISMATCH");
+    // Deliberately no pullRequest: the ID is returned as soon as the
+    // provider accepted the job; the PR is recovered later, by ID.
+    this.remember({
+      operation: input.operation, jobId: accepted.jobId, repo: input.repo,
+      branch: input.branch, baseSha: input.baseSha, files: input.files,
+    });
+    return { jobId: accepted.jobId };
+  }
+
+  async readRunResult(input: {
+    operation: string; jobId: string; repo: string; branch: string; baseSha: string; signal: AbortSignal;
+  }): Promise<unknown> {
+    const raw = await this.call("/v1/runs/result", {
+      operation: input.operation, jobId: input.jobId,
+    }, input.signal) as { state?: unknown; pullRequest?: unknown; reviewedSha?: unknown };
+    if (raw?.state !== "done") {
+      throw Error(raw?.state === "running" ? "RUNNER_JOB_RUNNING" : "RUNNER_JOB_NOT_DONE");
+    }
+    // Returned unvalidated on purpose: the caller (mission runtime)
+    // applies the strict finishedRunnerJob schema and scope checks.
+    this.remember({
+      operation: input.operation, jobId: input.jobId, repo: input.repo,
+      branch: input.branch, baseSha: input.baseSha, files: [],
+      pullRequest: typeof raw.pullRequest === "number" ? raw.pullRequest : undefined,
+      reviewedSha: typeof raw.reviewedSha === "string" ? raw.reviewedSha : undefined,
+    });
+    return raw;
+  }
+
+  async readRunCost(operation: string, pullRequest: number, signal: AbortSignal): Promise<unknown> {
+    const context = this.byOperation.get(operation);
+    if (!context) throw Error("RUNNER_COST_CONTEXT_MISSING");
+    const raw = await this.call("/v1/runs/cost", {
+      operation, jobId: context.jobId, pullRequest,
+    }, signal);
+    // Strict shape for verifiedRunnerCost; a pending or mismatched
+    // report throws here or there — it never settles as zero.
+    return costReport.parse(raw);
+  }
+
+  async cancelRun(operation: string, signal: AbortSignal): Promise<void> {
+    const context = this.byOperation.get(operation);
+    if (!context) return; // nothing was dispatched through this process
+    await this.call("/v1/runs/stop", { operation }, signal);
+  }
+
+  async inspectPullRequest(repo: string, pr: number, signal: AbortSignal): Promise<unknown> {
+    const context = this.byPullRequest.get(repo + "#" + pr);
+    if (!context) throw Error("RUNNER_INSPECT_CONTEXT_MISSING");
+    // Raw proof for the caller's strict schema: scope, linear history
+    // and file evidence are verified worker-side against GitHub refs;
+    // checks stay NOT_RUN because the worker runs no CI.
+    return this.call("/v1/runs/inspect", {
+      operation: context.operation, jobId: context.jobId, pullRequest: pr,
+    }, signal);
+  }
+
+  async reviewCommit(input: { diff: string; sha: string; signal: AbortSignal }): Promise<"APPROVED" | "CHANGES_REQUESTED"> {
+    const context = this.byReviewedSha.get(input.sha);
+    if (!context) throw Error("RUNNER_REVIEW_CONTEXT_MISSING");
+    const raw = await this.call("/v1/runs/review", {
+      operation: context.operation, jobId: context.jobId, sha: input.sha,
+      diffHash: createHash("sha256").update(input.diff).digest("hex"),
+    }, input.signal) as { review?: unknown };
+    // Deterministic scope review (see the contract doc): the verdict
+    // covers exactly the verified diff for this head, nothing more.
+    if (raw?.review === "APPROVED" || raw?.review === "CHANGES_REQUESTED") return raw.review;
+    throw Error("RUNNER_WORKER_RESPONSE_INVALID");
+  }
+}
+
+/** Compose the worker transport from server env. Null — the honest
+ * unbound state — unless every coordinate is present and valid:
+ * the private worker URL, the shared secret, the isolated Netlify
+ * project ID linked to the authorized repository, and the supported
+ * Claude Sonnet model. Binding this transport is a hosted-layer
+ * decision (deps.runnerTransport / composeCodeRunner); this factory
+ * changes no flag and no default. */
+export function createNetlifyWorkerTransport(
+  env: Record<string, string | undefined> = process.env,
+): RunnerTransport | null {
+  const parsed = workerConfig.safeParse({
+    url: env.AION_RUNNER_WORKER_URL,
+    secret: env.AION_RUNNER_WORKER_SECRET,
+    project: env.AION_RUNNER_PROJECT_ID,
+    model: env.AION_RUNNER_MODEL,
+  });
+  if (!parsed.success) return null;
+  return new NetlifyWorkerTransport(parsed.data);
+}
