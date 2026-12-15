@@ -265,6 +265,20 @@ export async function changePersonalMemory(
       correcting
         ? [userId, input.memoryId, input.expectedVersion, content]
         : [userId, input.memoryId, input.expectedVersion]);
+    if(updated&&!correcting){
+      // Suppress existing derived summaries, without erasing the conversation.
+      await db.query(`
+        UPDATE context_summaries cs SET valid=false
+        WHERE cs.user_id=$1 AND cs.project_id IS NULL AND cs.valid
+          AND EXISTS (SELECT 1 FROM memory_sources src
+            WHERE src.user_id=$1 AND src.memory_id=$2 AND src.source_type='MESSAGE'
+              AND ((cs.source_manifest->'messageIds') ? src.source_id OR EXISTS (
+                SELECT 1 FROM messages reply WHERE reply.user_id=cs.user_id
+                  AND reply.conversation_id=cs.conversation_id AND reply.project_id IS NULL
+                  AND reply.reply_to_id::text=src.source_id
+                  AND (cs.source_manifest->'messageIds') ? reply.id::text)))
+      `,[userId,input.memoryId]);
+    }
     await db.query("COMMIT");
     return updated ? mapRow(updated) : null;
   } catch (error) {
@@ -297,6 +311,13 @@ export async function readPersonalRecall(
        AND (mem.valid_until IS NULL OR mem.valid_until > clock_timestamp())
        AND ${intactMainMessage("msg")}
        AND src.source_version = msg.version::text
+       AND src.source_type='MESSAGE'
+       AND NOT EXISTS (
+         SELECT 1 FROM memories blocked JOIN memory_sources prior
+           ON prior.user_id=blocked.user_id AND prior.memory_id=blocked.id
+         WHERE blocked.user_id=mem.user_id AND blocked.project_id IS NULL
+           AND blocked.status='DELETED' AND prior.source_type='MESSAGE'
+           AND prior.source_id=src.source_id)
        AND NOT EXISTS (
          SELECT 1 FROM memories successor
          WHERE successor.user_id = mem.user_id

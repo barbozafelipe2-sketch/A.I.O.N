@@ -26,6 +26,11 @@ export async function readProjectRecall(pool:AuthPool,ownerId:string,raw:unknown
       
       WHERE ms.user_id=m.user_id AND ms.memory_id=m.id AND ms.source_type='MESSAGE'
         AND ${intactOwnerMessage}
+        AND NOT EXISTS (SELECT 1 FROM memories blocked JOIN memory_sources prior
+          ON prior.user_id=blocked.user_id AND prior.memory_id=blocked.id
+          WHERE blocked.user_id=m.user_id AND blocked.project_id=m.project_id
+            AND blocked.status='REVOKED' AND prior.source_type='MESSAGE'
+            AND prior.source_id=ms.source_id)
       ORDER BY ms.created_at DESC,ms.id LIMIT 1
     ) source ON true
     WHERE p.user_id=$1 AND p.id=$2 AND p.status='ACTIVE'
@@ -109,6 +114,19 @@ export async function changeProjectMemory(pool:AuthPool,ownerId:string,raw:unkno
           WHERE ms.user_id=m.user_id AND ms.memory_id=m.id AND ms.source_type='MESSAGE' AND ${intactOwnerMessage})))
     RETURNING m.id,m.version,m.status
   `,[owner,x.projectId,x.memoryId,x.expectedVersion,x.content??null]);
+  if(row?.status==="REVOKED"){
+    await db.query(`
+      UPDATE context_summaries cs SET valid=false
+      WHERE cs.user_id=$1 AND cs.project_id=$2 AND cs.valid
+        AND EXISTS (SELECT 1 FROM memory_sources src
+          WHERE src.user_id=$1 AND src.memory_id=$3 AND src.source_type='MESSAGE'
+            AND ((cs.source_manifest->'messageIds') ? src.source_id OR EXISTS (
+              SELECT 1 FROM messages reply WHERE reply.user_id=cs.user_id
+                AND reply.conversation_id=cs.conversation_id AND reply.project_id=cs.project_id
+                AND reply.reply_to_id::text=src.source_id
+                AND (cs.source_manifest->'messageIds') ? reply.id::text)))
+    `,[owner,x.projectId,x.memoryId]);
+  }
   return row??null;
   });
 }
