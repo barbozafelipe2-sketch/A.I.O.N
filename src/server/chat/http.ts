@@ -77,11 +77,33 @@ export async function chatHttp(req: Request, waitUntil?: (work:Promise<unknown>)
     const response=revision?await makeChatRevision(deps)(req,revision[1]!,revision[2]==="revisions"?"EDIT":"REGENERATE"):await makeChatAdmission(deps)(req);
     const data = await response.json() as {code?:string};
     if(response.status===202){
-      const publish=publishHostedQueue(rt,userId).catch(()=>undefined);
+      const publish=publishHostedQueue(rt,userId).then(outcome=>{
+        logEvent({requestId,event:"chat.wake.publication",outcome});
+      },()=>{
+        logEvent({requestId,event:"chat.wake.publication",outcome:"FAILED"});
+      });
       if(waitUntil)waitUntil(publish);else await publish;
     }
     return response.status===202 ? jsonResponse(202,successBody(data,requestId)) :
       fail(response.status,data.code??"ADMISSION_UNAVAILABLE","message not accepted",response.status>=500,requestId);
+  }
+  if (path === "/api/v1/chat/diagnostics") {
+    if(url.search)return fail(400,"INVALID_QUERY","diagnostics does not accept query parameters",false,requestId);
+    if(!rt.config.ownerGoogleSub||!await lookupOwner(pool,userId,rt.config.ownerGoogleSub))
+      return fail(403,"OWNER_REQUIRED","owner session required",false,requestId);
+    const admission=await readAdmission();
+    const queue=await pool.query<{queued:boolean;running:boolean;review:boolean;budget:boolean}>(`
+      SELECT
+        EXISTS(SELECT 1 FROM tasks WHERE user_id=$1 AND kind='CHAT' AND project_id IS NULL AND root_task_id IS NULL AND status='QUEUED') AS queued,
+        EXISTS(SELECT 1 FROM tasks WHERE user_id=$1 AND kind='CHAT' AND project_id IS NULL AND root_task_id IS NULL AND status='RUNNING') AS running,
+        EXISTS(SELECT 1 FROM tasks WHERE user_id=$1 AND kind='CHAT' AND project_id IS NULL AND root_task_id IS NULL AND status='RECONCILING') AS review,
+        EXISTS(SELECT 1 FROM tasks WHERE user_id=$1 AND kind='CHAT' AND project_id IS NULL AND root_task_id IS NULL AND status='WAITING_BUDGET') AS budget
+    `,[userId]);
+    // This probe observes SQL only. An admitted chat does not establish that
+    // the model or worker actually completed a live request.
+    return ok({database:"REACHABLE",admission:admission.state,diagnostic:admission.issue??null,
+      executionMode:paidExecutionEnabled()?"FULL":pilot?"OWNER_PILOT":"DISABLED",
+      runtimeEvidence:"NOT_PROBED",chatQueue:queue.rows[0]},requestId);
   }
   if (path === "/api/v1/chat/messages") {
     const cursorKey = createHmac("sha256",rt.config.sessionSecret).update("aion:chat-cursor:v1").digest();

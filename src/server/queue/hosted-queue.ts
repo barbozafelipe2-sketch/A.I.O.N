@@ -11,17 +11,22 @@ import {dispatchCoreTurn,sharedCoreDispatchEnabled} from "./core-dispatch.js";
 
 /** Re-open only the same version of a queued event after its transport
  * acknowledgement has aged out. A duplicate delivered event remains fenced. */
-export async function redriveLostWakes(pool:AuthPool,userId:string){
+export async function redriveLostWakes(pool:AuthPool,userId:string,accountChatOnly=false){
   const {rows}=await pool.query(`
+    WITH due AS (
+      SELECT o.id FROM outbox o JOIN tasks t ON t.user_id=o.user_id AND t.id=o.aggregate_id
+      WHERE o.user_id=$1 AND o.event_type IN ('CHAT_ACCEPTED','CHAT_WAKE')
+        AND t.kind='CHAT' AND t.status='QUEUED' AND t.available_at<=clock_timestamp()
+        AND t.cancel_requested_at IS NULL AND t.pause_requested_at IS NULL
+        AND (NOT $2::boolean OR (t.project_id IS NULL AND t.root_task_id IS NULL))
+        AND t.version=CASE WHEN o.event_type='CHAT_ACCEPTED' THEN 1 ELSE (o.payload->>'expectedVersion')::int END
+        AND o.published_at<=clock_timestamp()-interval '3 minutes'
+        AND (o.claimed_until IS NULL OR o.claimed_until<=clock_timestamp())
+      ORDER BY o.published_at,o.id LIMIT 16 FOR UPDATE OF o SKIP LOCKED
+    )
     UPDATE outbox o SET published_at=NULL,claimed_until=NULL,last_error='WAKE_REDRIVE'
-    FROM tasks t WHERE o.user_id=$1 AND t.user_id=o.user_id AND t.id=o.aggregate_id
-      AND o.event_type IN ('CHAT_ACCEPTED','CHAT_WAKE')
-      AND t.kind='CHAT' AND t.status='QUEUED' AND t.cancel_requested_at IS NULL AND t.pause_requested_at IS NULL
-      AND t.version=CASE WHEN o.event_type='CHAT_ACCEPTED' THEN 1 ELSE (o.payload->>'expectedVersion')::int END
-      AND o.published_at<=clock_timestamp()-interval '3 minutes'
-      AND (o.claimed_until IS NULL OR o.claimed_until<=clock_timestamp())
-    RETURNING o.id
-  `,[userId]);
+    FROM due WHERE o.user_id=$1 AND o.id=due.id RETURNING o.id
+  `,[userId,accountChatOnly]);
   return rows.length;
 }
 async function resolve(rt:Runtime,env:Record<string,string|undefined>){
@@ -69,36 +74,54 @@ export async function runHostedCoreTurn(rt:Runtime,env:Record<string,string|unde
 type Services=NonNullable<Awaited<ReturnType<typeof resolve>>>;
 type RecoveryServices=Pick<Services,"pool"|"ownerId"|"limits">&{executor:Pick<Services["executor"],"recover">};
 const recoveryDefaults={resume:resumePreEffect,expire:recoverExpiredChat,redrive:redriveLostWakes};
-export async function sweepHostedQueue(s:RecoveryServices,{resume,expire,redrive}=recoveryDefaults){
+export async function sweepHostedQueue(s:RecoveryServices,{resume,expire,redrive}=recoveryDefaults,accountChatOnly=false){
   const counts={attempted:0,failed:0};
-  // A corrupt checkpoint or transient failure must not prevent unrelated,
-  // admitted tasks from being checked. No repeated attempts within this sweep.
-  async function processBatch(query:string,visit:(id:string)=>Promise<unknown>){
+  // Rotate recovery candidates independently of result. A pending receipt or
+  // an unaffordable step cannot permanently pin the head of a small batch.
+  async function processBatch(predicate:string,visit:(id:string)=>Promise<unknown>){
     let rows:{id:string}[];
-    try{({rows}=await s.pool.query<{id:string}>(query,[s.ownerId]));}
+    try{({rows}=await s.pool.query<{id:string}>(`
+      WITH due AS (
+        SELECT t.id FROM tasks t WHERE t.user_id=$1 AND t.kind='CHAT'
+          AND (NOT $2::boolean OR (t.project_id IS NULL AND t.root_task_id IS NULL))
+          AND (t.last_served_at IS NULL OR t.last_served_at<=clock_timestamp()-interval '30 seconds')
+          AND (${predicate})
+        ORDER BY t.last_served_at NULLS FIRST,t.created_at,t.id
+        LIMIT 4 FOR UPDATE OF t SKIP LOCKED
+      )
+      UPDATE tasks t SET last_served_at=clock_timestamp()
+      FROM due WHERE t.user_id=$1 AND t.id=due.id RETURNING t.id
+    `,[s.ownerId,accountChatOnly]));}
     catch{counts.failed++;return;}
     for(const {id} of rows){
       counts.attempted++;
       try{await visit(id);}catch{counts.failed++;}
     }
   }
-  await processBatch("SELECT id FROM tasks WHERE user_id=$1 AND kind='CHAT' AND status='RUNNING' AND lease_owner LIKE 'aion-chat-%' AND lease_until<=clock_timestamp() ORDER BY lease_until LIMIT 4",async id=>{
+  await processBatch("t.status='RUNNING' AND t.lease_owner LIKE 'aion-chat-%' AND t.lease_until<=clock_timestamp()",async id=>{
     if(!await resume(s.pool,s.ownerId,id,s.limits))await expire(s.pool,s.ownerId,id);
   });
-  await processBatch("SELECT id FROM tasks WHERE user_id=$1 AND kind='CHAT' AND status='WAITING_BUDGET' ORDER BY created_at LIMIT 4",
+  await processBatch("t.status='WAITING_BUDGET' AND t.pause_requested_at IS NULL AND t.cancel_requested_at IS NULL",
     id=>resume(s.pool,s.ownerId,id,s.limits));
-  await processBatch("SELECT DISTINCT t.id FROM tasks t JOIN checkpoints c ON c.user_id=t.user_id AND c.task_id=t.id WHERE t.user_id=$1 AND t.kind='CHAT' AND t.status='RECONCILING' LIMIT 4",
+  await processBatch("t.status='RECONCILING' AND EXISTS(SELECT 1 FROM checkpoints c WHERE c.user_id=t.user_id AND c.task_id=t.id)",
     id=>s.executor.recover(id));
-  try{await redrive(s.pool,s.ownerId);}catch{counts.failed++;}
+  try{await redrive(s.pool,s.ownerId,accountChatOnly);}catch{counts.failed++;}
   return counts;
 }
 /** Scheduled maintenance shares the same SQL outbox, claims, receipt recovery
  * and publisher as the SDK recovery event. It never calls the model itself. */
 export async function recoverHostedChat(rt:Runtime,env:Record<string,string|undefined>=process.env,publish=true){
-  if(!platformExecutorEnabled(env))return "DISABLED";
+  const pilot=ownerChatPilotEnabled(env)&&!paidExecutionEnabled(env);
+  if(!platformExecutorEnabled(env)&&!pilot)return "DISABLED";
   const s=await resolve(rt,env);
   if(!s)return "DISABLED";
-  const recovered=await sweepHostedQueue(s);
+  const recovered=await sweepHostedQueue(s,recoveryDefaults,pilot);
+  if(pilot){
+    // Shared dispatch is reserved for the full runtime. Recover only private
+    // account chat and use its normal outbox; never invoke the mission sweep.
+    const published=await publishChatWake(rt,s.ownerId,env);
+    return recovered.failed?"RECOVERY_PARTIAL":published;
+  }
   // Rotate recovery polls durably. A pending provider or missing receipt can
   // leave updated_at unchanged indefinitely and must not occupy every sweep.
   // This schedules read/reconcile attempts only; it grants no execution lease.
