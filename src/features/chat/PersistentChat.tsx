@@ -13,7 +13,18 @@ const taskStatusLabels:Readonly<Record<string,string>>={
   PARTIAL:"Resultado parcial",BLOCKED:"Bloqueada",FAILED:"Falhou",ERROR:"Indisponível",
   CANCELLED:"Interrompida",PAUSED:"Pausada"
 };
-type Message={id:string;seq:number;version:number;role:string;status:string;preview:string|null;contentText:string|null;contentDeferred:boolean;generationId?:string|null;taskStatus?:string|null;taskReason?:string|null;revisionOfId?:string|null;superseded?:boolean;replyToId?:string|null};
+type Message={id:string;seq:number;version:number;role:string;status:string;preview:string|null;contentText:string|null;contentDeferred:boolean;generationId?:string|null;taskStatus?:string|null;taskReason?:string|null;revisionOfId?:string|null;superseded?:boolean;replyToId?:string|null;createdAt?:string|null};
+const messageClock=new Intl.DateTimeFormat("pt-BR",{hour:"2-digit",minute:"2-digit",hourCycle:"h23"});
+const messageDateTime=new Intl.DateTimeFormat("pt-BR",{dateStyle:"short",timeStyle:"short"});
+function MessageTime({createdAt}:{createdAt?:string|null}){
+  // Use only UTC timestamps recorded by the server (never event or client time).
+  if(typeof createdAt!=="string"||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(createdAt))return null;
+  const instant=new Date(createdAt);
+  if(!Number.isFinite(instant.getTime())||instant.toISOString()!==createdAt)return null;
+  const fullLabel=messageDateTime.format(instant);
+  return <time className="block text-xs tabular-nums text-slate-400" dateTime={createdAt}
+    title={fullLabel} aria-label={"Mensagem registrada em "+fullLabel}>{messageClock.format(instant)}</time>;
+}
 // Mirror the server projection for previously loaded messages: a revision
 // changes its predecessor even though only the new row may emit an event.
 function mergeHistory(current:Message[],incoming:Message[],acceptEqualVersion:boolean):Message[]{
@@ -508,6 +519,7 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
               <button type="button" onClick={()=>void revise(m,"regenerate")}>Regenerar (nova execução)</button>}
           </details>}
         {ttsSupported&&m.role==="ASSISTANT"&&(segments[m.id]?.text??m.contentText)&&<button type="button" className="block text-sky-300" onClick={()=>toggleSpeak(m)}><Icon name="sound"/>{speakingId===m.id?"Parar leitura":"Ouvir resposta"}</button>}
+        <MessageTime createdAt={m.createdAt}/>
         <small className="block text-slate-400">{taskStatusLabels[m.taskStatus??m.status]??(m.taskStatus??m.status)}{m.taskReason==="CONTEXT_CHUNK_NEXT"?" — Processando trechos do texto original":m.taskReason==="CHUNK_OUTPUT_REQUIRES_REVIEW"?" — Texto preservado; consolidação incompleta":m.taskReason==="CONTEXT_REQUIRES_CHUNKING"?" — Entrada requer processamento em partes":m.taskReason==="RESPONSE_CONTINUATION"?" · Continuando resposta":m.taskReason==="CHAT_REFERENCE_CHANGED"||m.taskReason==="CHAT_REFERENCE_NOT_FOUND"?" · Um texto foi removido ou mudou de versão":m.taskReason==="CHAT_REFERENCE_TOO_LARGE"||m.taskReason==="CHAT_TOOL_RESULTS_NEED_NARROWER_REQUEST"?" · Use textos menores ou uma consulta mais específica":""}</small></div></li>)}
     </ol>
     {mission&&<section className="running" aria-label="Acompanhamento de missão">
