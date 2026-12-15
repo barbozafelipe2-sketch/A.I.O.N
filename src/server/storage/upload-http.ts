@@ -1,4 +1,7 @@
 import {z} from "zod";
+import {codec} from "../files/codec.js";
+import {libraryEnabled} from "../artifacts/flags.js";
+import {pdfPreviewBytes,pdfPreviewInputBytes} from "../../shared/contracts/pdf-preview.js";
 import {verifyCsrfToken} from "../auth/session.js";
 import {fail,jsonResponse,newRequestId,ok,requireSession} from "../http/handler.js";
 import {successBody} from "../../shared/contracts/api.js";
@@ -22,6 +25,29 @@ async function bounded(req:Request,max:number,exact?:number){
   if(exact!==undefined&&size!==exact)throw new UploadError(400,"LENGTH_MISMATCH");
   const bytes=new Uint8Array(size);let offset=0;for(const c of chunks){bytes.set(c,offset);offset+=c.byteLength;}return bytes;
 }
+function pdfPreviewEnabled(){
+  return process.env.APP_ENV==="production"&&process.env.AION_PDF_TEXT_PREVIEW_ENABLED==="1"&&libraryEnabled();
+}
+async function readPreviewSource(file:{stream:ReadableStream<Uint8Array>;bytes:number;mime:string}){
+  if(file.mime!=="application/pdf"||file.bytes<1||file.bytes>pdfPreviewInputBytes){
+    await file.stream.cancel().catch(()=>undefined);
+    throw new UploadError(file.mime!=="application/pdf"?415:413,file.mime!=="application/pdf"?"PDF_REQUIRED":"PDF_PREVIEW_INPUT_LIMIT");
+  }
+  const data=new Uint8Array(file.bytes),reader=file.stream.getReader();let offset=0;
+  try{
+    for(;;){
+      const chunk=await reader.read();
+      if(chunk.done)break;
+      if(offset+chunk.value.length>data.length)throw Error("PDF_MANIFEST_LENGTH");
+      data.set(chunk.value,offset);offset+=chunk.value.length;
+    }
+    if(offset!==data.length)throw Error("PDF_MANIFEST_LENGTH");
+    return data;
+  }catch{
+    await reader.cancel().catch(()=>undefined);
+    throw new UploadError(503,"PDF_PREVIEW_READ_UNAVAILABLE");
+  }finally{reader.releaseLock();}
+}
 export async function uploadHttp(req:Request){
   const requestId=newRequestId(),auth=await requireSession(req,requestId);
   if("response" in auth)return auth.response;
@@ -36,7 +62,21 @@ export async function uploadHttp(req:Request){
       let body:unknown;try{body=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(await bounded(req,8192)));}catch(e){if(e instanceof UploadError)throw e;throw new UploadError(400,"INVALID_UPLOAD");}
       return jsonResponse(201,successBody(await service.create(userId,body),requestId));
     }
-    if(path==="/api/v1/uploads"&&req.method==="GET")return ok(service.policy,requestId);
+    if(path==="/api/v1/uploads"&&req.method==="GET")return ok({...service.policy,pdfTextPreview:pdfPreviewEnabled()},requestId);
+    const preview=path.match(/^\/api\/v1\/artifacts\/([^/]+)\/pdf-text-preview$/);
+    if(preview&&uuid.safeParse(preview[1]).success&&req.method==="POST"){
+      if(!pdfPreviewEnabled())throw new UploadError(503,"PDF_PREVIEW_NOT_ENABLED");
+      const id=preview[1]!;
+      const file=await service.openAttachment(userId,id);
+      const bytes=await readPreviewSource(file);
+      let text:string;
+      try{({text}=await codec("pdf",{bytes}));}catch{throw new UploadError(422,"PDF_PREVIEW_REJECTED");}
+      const clean=text.trim();
+      if(!clean||clean.includes("\0"))throw new UploadError(422,"PDF_NO_EXTRACTABLE_TEXT");
+      if(Buffer.byteLength(clean,"utf8")>pdfPreviewBytes)throw new UploadError(413,"PDF_PREVIEW_OUTPUT_LIMIT");
+      await service.confirmAccountAttachment(userId,id,file);
+      return ok({text:clean,sha256:file.sha256},requestId,{"cache-control":"private, no-store"});
+    }
     const artifact=path.match(/^\/api\/v1\/artifacts\/([^/]+)\/content$/);
     if(artifact&&uuid.safeParse(artifact[1]).success&&req.method==="GET"){
       try{

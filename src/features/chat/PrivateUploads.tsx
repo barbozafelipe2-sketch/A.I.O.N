@@ -1,7 +1,8 @@
 import {useEffect,useRef,useState} from "react";
+import {pdfPreviewInputBytes} from "../../shared/contracts/pdf-preview.js";
 
 type Upload={uploadId:string;artifactId:string;status:string;expectedBytes:number;partBytes:number;partCount:number;reason?:string|null;
-  purpose?:"CHAT_TEXT"|"ATTACHMENT";confirmed?:{partNo:number;bytes:number;sha256:string}[];expired?:boolean};
+  purpose?:"CHAT_TEXT"|"ATTACHMENT";actualMime?:string|null;confirmed?:{partNo:number;bytes:number;sha256:string}[];expired?:boolean};
 async function call<T>(path:string,csrfToken:string,init?:RequestInit):Promise<T>{
   const controller=new AbortController();
   const timer=window.setTimeout(()=>controller.abort(),path.endsWith("/complete")?45000:25000);
@@ -26,6 +27,22 @@ export function PrivateUploads({userId,csrfToken,onSend,onUploadBusy,onCompariso
   const [selected,setSelected]=useState<{id:string;name:string}[]>([]);
   const [question,setQuestion]=useState("");
   const [textReady,setTextReady]=useState(false);
+  const [pdfPreview,setPdfPreview]=useState<{artifactId:string;text:string}|null>(null);
+  async function previewPdf(artifactId:string){
+    if(running.current)return;
+    running.current=true;setBusy(true);setStatus("");setPdfPreview(null);
+    try{
+      const result=await call<{text:string;sha256:string}>("/api/v1/artifacts/"+encodeURIComponent(artifactId)+"/pdf-text-preview",csrfToken,{method:"POST"});
+      setPdfPreview({artifactId,text:result.text});
+    }catch(e){
+      const c=e instanceof Error?e.message:"";
+      setStatus(c==="PDF_NO_EXTRACTABLE_TEXT"?"O PDF não tem texto extraível. PDFs digitalizados precisam de OCR.":
+        c==="PDF_PREVIEW_OUTPUT_LIMIT"?"O texto passa do limite da prévia. Nenhum trecho foi cortado; use um PDF menor ou envie TXT.":
+        c==="PDF_PREVIEW_NOT_ENABLED"?"A leitura de PDF ainda não está habilitada neste ambiente.":
+        c==="PDF_PREVIEW_INPUT_LIMIT"?"O PDF é maior que o limite de 2 MiB da prévia.":
+        "Não consegui preparar a prévia do PDF. O arquivo original continua guardado.");
+    }finally{running.current=false;setBusy(false);}
+  }
   const request=useRef<{key:string;id:string}|null>(null);
   const [comparisonPending,setComparisonPending]=useState(false);
   async function submitComparison(){
@@ -67,7 +84,7 @@ export function PrivateUploads({userId,csrfToken,onSend,onUploadBusy,onCompariso
   }
   async function upload(selectedFile:File|null=file,selectedPurpose=purpose,resumeId=id){
     if(!selectedFile||running.current)return;
-    running.current=true;setBusy(true);setStatus("");setReady(null);
+    running.current=true;setBusy(true);setStatus("");setReady(null);setPdfPreview(null);
     try{
       let upload:Upload;
       if(resumeId.trim())upload=await call<Upload>("/api/v1/uploads/"+encodeURIComponent(resumeId.trim()),csrfToken);
@@ -111,11 +128,17 @@ export function PrivateUploads({userId,csrfToken,onSend,onUploadBusy,onCompariso
       <label>ID para retomar<input className="w-full rounded border border-slate-600 bg-slate-900" value={id} disabled={busy} onChange={e=>remember(e.target.value)}/></label>
       <button type="button" disabled={busy||!file} onClick={()=>void upload()}>{busy?"Processando…":id?"Retomar upload":"Iniciar upload"}</button>
       <button type="button" disabled={busy||!id||Boolean(ready)} onClick={()=>void cancel()}>Cancelar upload incompleto</button>
-      <button type="button" disabled={busy||!!id} onClick={()=>{remember("");setReady(null);setFile(null);setProgress("");setStatus("");}}>Novo upload</button>
+      <button type="button" disabled={busy||!!id} onClick={()=>{remember("");setReady(null);setFile(null);setProgress("");setStatus("");setPdfPreview(null);}}>Novo upload</button>
       {progress&&<p aria-live="polite">{progress}</p>}{status&&<p role="status">{status}</p>}
       {file&&<p className="text-sm break-words">{file.name}</p>}
       {ready&&<a href={"/api/v1/artifacts/"+ready.artifactId+"/content"} className="text-sky-300">Baixar arquivo privado verificado</a>}
-      {ready&&!textReady&&<p className="text-sm">Arquivo guardado. Ainda não é usado automaticamente como contexto do chat.</p>}
+      {ready&&!textReady&&<p className="text-sm">Arquivo guardado. Nenhum conteúdo foi enviado ao chat.</p>}
+      {ready?.actualMime==="application/pdf"&&ready.expectedBytes<=pdfPreviewInputBytes&&<button type="button" disabled={busy}
+        onClick={()=>void previewPdf(ready.artifactId)}>Ver texto do PDF</button>}
+      {ready?.actualMime==="application/pdf"&&ready.expectedBytes>pdfPreviewInputBytes&&<p className="text-sm">Prévia de texto disponível apenas para PDFs de até 2 MiB.</p>}
+      {ready&&pdfPreview?.artifactId===ready.artifactId&&<label>Texto extraído para revisão. Copie só o que você quiser enviar.
+        <textarea readOnly rows={8} value={pdfPreview.text} className="w-full rounded border border-slate-600 bg-slate-900"/>
+      </label>}
       {ready&&onSend&&textReady&&<button type="button" disabled={busy} onClick={()=>void onSend(ready.artifactId)}>Enviar texto como mensagem ao AION</button>}
       {ready&&onSend&&textReady&&<button type="button" disabled={busy||comparisonPending||selected.length>=4||selected.some(x=>x.id===ready.artifactId)}
         onClick={()=>setSelected(s=>[...s,{id:ready.artifactId,name:file?.name??"Texto privado"}])}>Adicionar à comparação</button>}

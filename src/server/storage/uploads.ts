@@ -23,7 +23,8 @@ export const accountTextManifestSql=`SELECT u.id FROM uploads u
   JOIN artifact_versions v ON v.user_id=a.user_id AND v.artifact_id=a.id AND v.id=a.current_version_id
   WHERE u.user_id=$1 AND a.id=$2 AND a.status='READY' AND u.status='READY'
     AND u.purpose='CHAT_TEXT' AND v.status='READY' AND v.storage_key='manifest:'||u.id::text`;
-export const accountAttachmentManifestSql=`SELECT u.id FROM uploads u
+export const accountAttachmentManifestSql=`SELECT u.id,v.sha256,v.byte_size::text AS version_bytes,v.mime_type
+  FROM uploads u
   JOIN users owner ON owner.id=u.user_id AND owner.status='ACTIVE'
   JOIN artifacts a ON a.user_id=u.user_id AND a.id=u.artifact_id AND a.project_id IS NULL
   JOIN artifact_versions v ON v.user_id=a.user_id AND v.artifact_id=a.id AND v.id=a.current_version_id
@@ -100,7 +101,7 @@ export class UploadService{
     return {uploadId:id,artifactId:r.artifact_id,status:r.status,purpose:r.purpose,expired:r.expired,reason:r.failure_reason,
       expectedBytes:Number(r.expected_bytes),partBytes:m.partBytes,partCount:m.partCount,
       confirmed:confirmed.map(p=>({partNo:p.part_no,bytes:Number(p.byte_size),sha256:p.sha256})),
-      ...(r.status==="READY"?{contentRef:r.artifact_id,sha256:m.sha256}:{} )};
+      ...(r.status==="READY"?{contentRef:r.artifact_id,sha256:m.sha256,actualMime:r.actual_mime}:{} )};
   }
   async put(userId:string,id:string,n:number,bytes:Uint8Array,claimedHash:string){
     if(!hash.safeParse(claimedHash).success||digest(bytes)!==claimedHash)deny(400,"PART_HASH_MISMATCH");
@@ -248,7 +249,7 @@ export class UploadService{
       await this.pool.query<{id:string;sha256?:string;version_bytes?:string;mime_type?:string}>(accountAttachmentManifestSql,[userId,artifactId]);
     if(!u)throw new UploadError(404,"CONTENT_NOT_FOUND");
     const r=await row(this.pool,userId,u.id),m=manifest(r),ps=await parts(this.pool,userId,u.id);
-    if(projectId&&(u.sha256!==m.sha256||Number(u.version_bytes)!==m.bytes||u.mime_type!==r.actual_mime||
+    if((u.sha256!==m.sha256||Number(u.version_bytes)!==m.bytes||u.mime_type!==r.actual_mime||
       !r.actual_mime||!/^[a-z0-9][a-z0-9!#%+._-]*\/[a-z0-9][a-z0-9!#%+._-]*$/i.test(r.actual_mime)))
       deny(503,"MANIFEST_INVALID");
     if(!m.sha256||!r.actual_mime||m.bytes!==Number(r.expected_bytes)||ps.length!==m.partCount||ps.some((p,i)=>p.part_no!==i+1||p.storage_key!==privateObjectKey({userId,objectId:u.id,partNo:p.part_no},p.sha256)||Number(p.byte_size)!==expectedPart(r,m,p.part_no)))deny(503,"MANIFEST_INVALID");
@@ -263,6 +264,11 @@ export class UploadService{
       }catch{controller.error(new Error("PRIVATE_CONTENT_UNAVAILABLE"));}
     }});
     return {stream,bytes:m.bytes!,sha256:m.sha256!,mime:r.actual_mime!};
+  }
+  async confirmAccountAttachment(userId:string,artifactId:string,expected:{sha256:string;bytes:number;mime:string}){
+    const {rows:[u]}=await this.pool.query<{sha256:string;version_bytes:string;mime_type:string}>(accountAttachmentManifestSql,[userId,artifactId]);
+    if(!u||u.sha256!==expected.sha256||Number(u.version_bytes)!==expected.bytes||u.mime_type!==expected.mime)
+      throw new UploadError(409,"PDF_REFERENCE_CHANGED");
   }
   /** Read only the verified blob parts covering the requested original bytes. */
   async readTextRange(userId:string,artifactId:string,offset:number,length:number,sourceHash:string,projectId?:string){
