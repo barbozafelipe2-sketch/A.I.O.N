@@ -453,18 +453,20 @@ const routes = {
 
 // ------------------------------------------------------------ HTTP + HMAC
 
-function sign(cfg, timestamp, method, path, bodyHash) {
-  return createHmac("sha256", cfg.secret).update(timestamp + "." + method + "." + path + "." + bodyHash).digest("hex");
+function sign(cfg, fields) {
+  return createHmac("sha256", cfg.secret).update(JSON.stringify(["aion-runner-v2", ...fields])).digest("hex");
 }
 function verifyRequest(cfg, req, rawBody) {
   const ts = req.headers["x-aion-worker-timestamp"];
+  const requestId = req.headers["x-aion-worker-request-id"];
   const signature = req.headers["x-aion-worker-signature"];
-  if (typeof ts !== "string" || typeof signature !== "string") return false;
+  if (typeof ts !== "string" || typeof signature !== "string" || typeof requestId !== "string" || !uuid.test(requestId)) return null;
   const at = Number(ts);
-  if (!Number.isSafeInteger(at) || Math.abs(Date.now() - at) > 300000) return false;
-  const expected = sign(cfg, ts, req.method, req.url, sha256(rawBody));
+  if (!Number.isSafeInteger(at) || Math.abs(Date.now() - at) > 300000) return null;
+  const bodyHash=sha256(rawBody);
+  const expected = sign(cfg, ["request",ts,requestId,req.method,req.url,cfg.project,cfg.model,bodyHash]);
   const a = Buffer.from(expected), b = Buffer.from(signature);
-  return a.length === b.length && timingSafeEqual(a, b);
+  return a.length === b.length && timingSafeEqual(a, b) ? {requestId,bodyHash} : null;
 }
 
 async function main() {
@@ -478,20 +480,27 @@ async function main() {
     let size = 0;
     req.on("data", (chunk) => { size += chunk.length; if (size <= 65536) chunks.push(chunk); });
     req.on("end", async () => {
+      let verified=null;
       const send = (status, body) => {
         const raw = Buffer.from(JSON.stringify(body));
         const ts = String(Date.now());
         res.writeHead(status, {
           "content-type": "application/json",
-          "x-aion-worker-timestamp": ts,
-          "x-aion-worker-signature": sign(cfg, ts, "RESPONSE", req.url, sha256(raw)),
+          "cache-control": "no-store",
+          ...(verified?{
+            "x-aion-worker-timestamp": ts,
+            "x-aion-worker-request-id": verified.requestId,
+            "x-aion-worker-signature": sign(cfg, ["response",ts,verified.requestId,req.url,cfg.project,cfg.model,
+              status,verified.bodyHash,sha256(raw)]),
+          }:{}),
         });
         res.end(raw);
       };
       try {
         if (size > 65536) return send(413, { error: "BODY_TOO_LARGE" });
         const rawBody = Buffer.concat(chunks);
-        if (!verifyRequest(cfg, req, rawBody)) return send(401, { error: "UNAUTHENTICATED" });
+        verified=verifyRequest(cfg, req, rawBody);
+        if (!verified) return send(401, { error: "UNAUTHENTICATED" });
         const handler = routes[req.method + " " + req.url];
         if (!handler) return send(404, { error: "NOT_FOUND" });
         const body = JSON.parse(rawBody.toString("utf8"));
@@ -500,7 +509,7 @@ async function main() {
       } catch (error) {
         const code = /^[A-Z][A-Z0-9_]{2,60}$/.test(error.message) ? error.message : "WORKER_ERROR";
         send(error.message === "UNKNOWN_JOB" || error.message === "INVALID_JOB_REQUEST" || error.message === "INVALID_CREATE_REQUEST" ? 400 : 502,
-          { error: code, ...(error.detail ? { detail: error.detail } : {}) });
+          { error: code });
       }
     });
   });

@@ -52,9 +52,12 @@ requests keep failing closed with `NETLIFY_AGENT_RUNNER_UNAVAILABLE`.
    in `beforeStart`, before `createRun` is called.
 2. Worker side: every request must carry a valid HMAC-SHA256
    signature (shared secret in server env on both sides; never in the
-   repository) over `timestamp.method.path.sha256(body)`, inside a
-   300-second window. Responses are signed the same way and verified
-   by the client before any payload is trusted.
+   repository). Protocol v2 signs a JSON array binding the timestamp,
+   unique request ID, method, path, configured project/model and exact
+   body hash. The response signature additionally binds the original
+   request ID and body hash, the HTTP status and the response hash.
+   Both sides reject timestamps outside a 300-second window. Upgrade
+   the app and worker together; v1 responses are not accepted.
 3. Worker side, before `agents:create`: the create payload is
    revalidated against the worker's own configured scope (repository
    equality, allowed-files subset, branch pattern, base SHA shape,

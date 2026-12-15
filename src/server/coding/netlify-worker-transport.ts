@@ -1,4 +1,4 @@
-import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import type { RunnerTransport } from "./netlify-runner.js";
 
@@ -74,14 +74,17 @@ export class NetlifyWorkerTransport implements RunnerTransport {
   private async call(path: string, payload: Record<string, unknown>, signal: AbortSignal): Promise<unknown> {
     const body = Buffer.from(JSON.stringify(payload));
     const timestamp = String(Date.now());
+    const requestId = randomUUID();
+    const bodyHash = createHash("sha256").update(body).digest("hex");
     const signature = createHmac("sha256", this.config.secret)
-      .update(timestamp + ".POST." + path + "." + createHash("sha256").update(body).digest("hex"))
+      .update(JSON.stringify(["aion-runner-v2","request",timestamp,requestId,"POST",path,this.config.project,this.config.model,bodyHash]))
       .digest("hex");
     const response = await fetch(new URL(path, this.config.url), {
       method: "POST",
       headers: {
         "content-type": "application/json",
         "x-aion-worker-timestamp": timestamp,
+        "x-aion-worker-request-id": requestId,
         "x-aion-worker-signature": signature,
       },
       body, signal, redirect: "error", cache: "no-store",
@@ -90,8 +93,12 @@ export class NetlifyWorkerTransport implements RunnerTransport {
     const responseTimestamp = response.headers.get("x-aion-worker-timestamp");
     const responseSignature = response.headers.get("x-aion-worker-signature");
     if (!responseTimestamp || !responseSignature) throw Error("RUNNER_WORKER_UNSIGNED_RESPONSE");
+    const signedAt=Number(responseTimestamp);
+    if (response.headers.get("x-aion-worker-request-id")!==requestId || !Number.isSafeInteger(signedAt) ||
+        Math.abs(Date.now()-signedAt)>300000) throw Error("RUNNER_WORKER_RESPONSE_SCOPE");
     const expected = createHmac("sha256", this.config.secret)
-      .update(responseTimestamp + ".RESPONSE." + path + "." + createHash("sha256").update(raw).digest("hex"))
+      .update(JSON.stringify(["aion-runner-v2","response",responseTimestamp,requestId,path,this.config.project,
+        this.config.model,response.status,bodyHash,createHash("sha256").update(raw).digest("hex")]))
       .digest("hex");
     const a = Buffer.from(expected), b = Buffer.from(responseSignature);
     if (a.length !== b.length || !timingSafeEqual(a, b)) throw Error("RUNNER_WORKER_BAD_SIGNATURE");
