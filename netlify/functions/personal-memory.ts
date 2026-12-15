@@ -1,6 +1,8 @@
 import type {Config} from "@netlify/functions";
 import {z} from "zod";
-import {verifyCsrfToken} from "../../src/server/auth/session.js";
+import {createHash} from "node:crypto";
+import {scanSecrets} from "../../src/server/skills/native-contracts.js";
+import {hasRecentReauth,verifyCsrfToken} from "../../src/server/auth/session.js";
 import {fail,newRequestId,ok,requireSession,safeHandler} from "../../src/server/http/handler.js";
 import {
   changePersonalMemory,confirmPersonalMemory,listPersonalMemories,
@@ -34,7 +36,7 @@ export function createPersonalMemoryHttp({enabled=()=>process.env.AION_PERSONAL_
     const denied=(status:number,code:string)=>fail(status,code,"personal memory request unavailable",status>=500,requestId);
     if(!enabled())return denied(404,"NOT_FOUND");
     const url=new URL(req.url);
-    const action=/^\/api\/v1\/memory(?:\/(propose|confirm|correct|forget|consolidate|synthesis|search))?$/.exec(url.pathname)?.[1];
+    const action=/^\/api\/v1\/memory(?:\/(propose|confirm|correct|forget|consolidate|synthesis|search|export))?$/.exec(url.pathname)?.[1];
     if(url.pathname!=="/api/v1/memory"&&!action)return denied(404,"NOT_FOUND");
     const isPost=action!==undefined&&action!=="search";
     if(req.method!==(isPost?"POST":"GET"))return denied(405,"METHOD_NOT_ALLOWED");
@@ -62,6 +64,28 @@ export function createPersonalMemoryHttp({enabled=()=>process.env.AION_PERSONAL_
       if(req.headers.get("origin")!==url.origin||!rt.config.sessionSecret||
         !verifyCsrfToken(rt.config.sessionSecret,session.id,req.headers.get("x-csrf-token")))
         return denied(403,"CSRF_INVALID");
+      if(action==="export"){
+        if(url.search)return denied(400,"INVALID_QUERY");
+        if(!hasRecentReauth(session,Date.now()))return denied(403,"REAUTH_REQUIRED");
+        // Use the existing owner-scoped recall projection, without raw sources.
+        const windowSize=50;
+        const rows=await readPersonalRecall(pool,userId,{limit:windowSize});
+        const items=rows.flatMap(item=>scanSecrets({text:item.content}).totalFindings===0?[{
+          id:item.id,category:item.category,type:item.type,content:item.content,version:item.version,
+          confirmedAt:item.lastConfirmedAt?.toISOString()??null,
+          source:{messageId:item.sourceId,version:item.sourceVersion},
+        }]:[]);
+        const snapshot=JSON.stringify({schemaVersion:1,scope:"MAIN_PERSONAL_RECALL",maximumRecords:windowSize,
+          archiveComplete:false,blockedBySecretScan:rows.length-items.length,items});
+        if(Buffer.byteLength(snapshot,"utf8")>1_048_576)return denied(413,"EXPORT_LIMIT");
+        return new Response(snapshot,{status:200,headers:{
+          "content-type":"application/json; charset=utf-8",
+          "content-disposition":'attachment; filename="aion-memorias-pessoais.json"',
+          "cache-control":"private, no-store",
+          "x-content-type-options":"nosniff",
+          "content-digest":"sha-256=:"+createHash("sha256").update(snapshot,"utf8").digest("base64")+":",
+        }});
+      }
       let raw:unknown;
       try{raw=await readProjectJson(req);}catch(e){return e instanceof Error&&e.message==="BODY_LIMIT"?denied(413,"BODY_LIMIT"):denied(400,"INVALID_BODY");}
       if(action==="propose"){
@@ -92,4 +116,4 @@ export function createPersonalMemoryHttp({enabled=()=>process.env.AION_PERSONAL_
   });
 }
 export default createPersonalMemoryHttp();
-export const config:Config={path:["/api/v1/memory","/api/v1/memory/propose","/api/v1/memory/confirm","/api/v1/memory/correct","/api/v1/memory/forget","/api/v1/memory/consolidate","/api/v1/memory/synthesis","/api/v1/memory/search"]};
+export const config:Config={path:["/api/v1/memory","/api/v1/memory/propose","/api/v1/memory/confirm","/api/v1/memory/correct","/api/v1/memory/forget","/api/v1/memory/consolidate","/api/v1/memory/synthesis","/api/v1/memory/search","/api/v1/memory/export"]};

@@ -282,7 +282,7 @@ export async function readPersonalRecall(
          SELECT 1 FROM project_context_links l JOIN projects p ON p.id=l.project_id AND p.user_id=l.user_id AND p.status='ACTIVE'
          WHERE l.user_id=mem.user_id AND l.project_id=$3 AND l.entity_type='MEMORY'
            AND l.relation='SHARED_CONTEXT' AND l.entity_id=mem.id))
-     ORDER BY mem.last_confirmed_at DESC, mem.created_at DESC
+     ORDER BY mem.last_confirmed_at DESC, mem.created_at DESC, mem.id DESC
      LIMIT $2 ${input.lock?"FOR SHARE OF mem,src,msg":""}`,
     [userId, limit,input.linkedToProject??null]);
   return rows.map(mapRow);

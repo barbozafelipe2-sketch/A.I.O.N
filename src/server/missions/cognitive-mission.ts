@@ -190,9 +190,24 @@ export async function advanceCognitiveMission(pool:AuthPool,ownerSub:string,task
         const allWork=[...priorWork,...work];
         const workKeys=allWork.filter(x=>x.key.startsWith("work_")).map(x=>x.key);
         if(planned.hasMore){
-          const instruction="Continue the planning DAG, adding distinct necessary work. Existing work keys, comma-separated (never redefine; may reference in dependsOn): "+compactKeyList(workKeys)+". Return only JSON {steps:[{key,instruction,dependsOn}],hasMore:boolean}, using work_ keys. Do not repeat a prior subgoal or return an empty page. "+(settings.dynamicTools?plannerToolPrompt(settings.tools??[]):"");
-          if(Buffer.byteLength(instruction,"utf8")>14000)return finish("PARTIAL","MISSION_PLAN_CONTEXT_LIMIT",child.result_ref);
-          return replan([...existing,...work,{key:"plan_page_"+(version+1),kind:"COGNITIVE",priority:5,dependsOn:[k],instruction}],settings.revision,"MISSION_PLAN_PAGE_CONFIRMED");
+          const pageKey="plan_page_"+(version+1);
+          const render=(keys:string)=>"Continue the planning DAG, adding distinct necessary work. "+keys+
+            ". Never redefine an existing key; you may reference it in dependsOn. Return only JSON {steps:[{key,instruction,dependsOn}],hasMore:boolean}, using work_ keys. Do not repeat a prior subgoal or return an empty page. "+
+            (settings.dynamicTools?plannerToolPrompt(settings.tools??[]):"");
+          const fits=(instruction:string)=>utf8Bytes(missionPromptPrefix(h.id,pageKey,
+            objectivePromptText(h.objective,existing.filter(s=>/^objseg_[0-9]+$/.test(s.key)).length),
+            settings.criteria,instruction))+2<=STEP_CONTEXT_BUDGET_BYTES; // include empty dependency JSON
+          let instruction=render("Existing work keys, comma-separated: "+compactKeyList(workKeys));
+          if(!fits(instruction)){
+            // Lossless prefix elision, not a summary: preserve the full list
+            // and keep the stored DAG and dependency validator unchanged.
+            const prefix="work_";
+            if(!workKeys.every(key=>key.startsWith(prefix)))throw Error("MISSION_PLAN_WORK_KEY");
+            instruction=render("Existing work-key suffixes, comma-separated. Restore the prefix work_ to EVERY entry before putting any key in JSON: "+
+              compactKeyList(workKeys.map(key=>key.slice(prefix.length))));
+            if(!fits(instruction))return finish("PARTIAL","MISSION_PLAN_CONTEXT_LIMIT",child.result_ref);
+          }
+          return replan([...existing,...work,{key:pageKey,kind:"COGNITIVE",priority:5,dependsOn:[k],instruction}],settings.revision,"MISSION_PLAN_PAGE_CONFIRMED");
         }
         const extras:GraphStep[]=[],effectKeys:string[]=allWork.filter(x=>x.kind==="TOOL").map(x=>x.key);
         for(const [i,tool] of (settings.dynamicTools?[]:settings.tools??[]).entries()){

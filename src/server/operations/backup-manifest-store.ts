@@ -1,6 +1,6 @@
 import { getStore } from "@netlify/blobs";
 import { z } from "zod";
-import type { BackupManifest } from "./backup-manifest.js";
+import { buildBackupManifest, type BackupManifest } from "./backup-manifest.js";
 import type { ManifestStore } from "./backup-service.js";
 
 /**
@@ -37,6 +37,17 @@ const manifestSchema = z
   })
   .strict();
 
+function verifyManifest(value: unknown, snapshotId: string): BackupManifest {
+  const parsed = manifestSchema.parse(value);
+  const { manifest: expected, problems } = buildBackupManifest(parsed.snapshotId, parsed.createdAt, parsed.entries);
+  if (parsed.snapshotId !== snapshotId || problems.length > 0 ||
+    !Number.isSafeInteger(parsed.totalBytes) || parsed.totalBytes !== expected.totalBytes ||
+    parsed.manifestHash !== expected.manifestHash) {
+    throw Error("BACKUP_MANIFEST_STORE_CORRUPT");
+  }
+  return parsed;
+}
+
 export interface ManifestTextDriver {
   get(key: string): Promise<string | null>;
   set(key: string, value: string): Promise<void>;
@@ -58,7 +69,7 @@ export class BlobsManifestStore implements ManifestStore, SnapshotCatalog {
 
   async put(snapshotId: string, manifest: BackupManifest): Promise<void> {
     if (manifest.snapshotId !== snapshotId) throw Error("BACKUP_MANIFEST_ID_MISMATCH");
-    await this.driver.set(fileKey(snapshotId), JSON.stringify(manifest));
+    await this.driver.set(fileKey(snapshotId), JSON.stringify(verifyManifest(manifest, snapshotId)));
     await this.driver.set(LATEST_KEY, snapshotId);
   }
 
@@ -67,11 +78,10 @@ export class BlobsManifestStore implements ManifestStore, SnapshotCatalog {
     if (raw === null) return null;
     let parsed: BackupManifest;
     try {
-      parsed = manifestSchema.parse(JSON.parse(raw));
+      parsed = verifyManifest(JSON.parse(raw), snapshotId);
     } catch {
       throw Error("BACKUP_MANIFEST_STORE_CORRUPT");
     }
-    if (parsed.snapshotId !== snapshotId) throw Error("BACKUP_MANIFEST_STORE_CORRUPT");
     return parsed;
   }
 

@@ -1,11 +1,11 @@
-import { createSign } from "node:crypto";
+import { createHash, createSign } from "node:crypto";
 import { z } from "zod";
 import type { GoogleApiTransport } from "./workspace/google-api.js";
 import { GoogleApiError, canonicalInstant } from "./workspace/google-api.js";
 import { listGmailMessages,getGmailMessage } from "./workspace/gmail.js";
 import { listCalendarEvents } from "./workspace/calendar.js";
 import { listContacts,getContact } from "./workspace/contacts.js";
-import { listGitHubIssues,getGitHubPull,projectRepo,createGitHubIssue,githubWriteAllowlistFromEnv,githubWriteAllowed,type GitHubTransport } from "./github/github.js";
+import { listGitHubIssues,getGitHubPull,projectRepo,buildCreateIssueRequest,githubWriteAllowlistFromEnv,githubWriteAllowed,type GitHubTransport } from "./github/github.js";
 import type { OAuthService } from "./workspace/oauth.js";
 
 const tokenString=z.string().min(1).max(8192);
@@ -214,12 +214,30 @@ export async function executeGitHubIssueWrite(repoName:string,issue:unknown,befo
   const issued=z.object({token:tokenString,permissions:z.record(z.string(),z.string()),repositories:z.array(z.object({id:z.number().int(),full_name:z.string()})).length(1)}).parse(raw);
   if(issued.repositories[0]!.id!==repo.id||issued.repositories[0]!.full_name.toLowerCase()!==repo.name.toLowerCase()||
     issued.permissions.issues!=="write"||issued.permissions.metadata!=="read"||Object.keys(issued.permissions).some(k=>!Object.hasOwn(requested,k)))throw new IntegrationReadError("DENIED");
-  const transport:GitHubTransport={async request(req){
-    if(req.method!=="POST"||req.path!=="repos/"+repo.name+"/issues"||req.query!==undefined)throw new IntegrationReadError("DENIED");
-    await beforeEffect();
-    return requestJson(buildUrl(githubOrigin,req.path),{method:"POST",headers:{...ghHeaders,authorization:"Bearer "+issued.token,"content-type":"application/json"},body:JSON.stringify(req.body)});
-  }};
-  return createGitHubIssue(transport,repo.name,issue,allowlist);
+  const request=buildCreateIssueRequest(repo.name,issue);
+  const approved=z.object({title:z.string(),body:z.string().optional(),labels:z.array(z.string()).optional()}).strict().parse(request.body);
+  const headers={...ghHeaders,authorization:"Bearer "+issued.token};
+  const issueIdentity=z.object({id:z.number().int().positive().safe(),node_id:z.string().min(1).max(512),
+    number:z.number().int().positive().safe(),repository_url:z.string().max(512),pull_request:z.never().optional()});
+  const expectedRepo=buildUrl(githubOrigin,"repos/"+repo.name).toString().toLowerCase();
+  await beforeEffect();
+  const response=await requestJson(buildUrl(githubOrigin,request.path),{method:"POST",headers:{...headers,"content-type":"application/json"},body:JSON.stringify(approved)});
+  const accepted=issueIdentity.parse(checked(response));
+  if(accepted.repository_url.toLowerCase()!==expectedRepo)throw new IntegrationReadError("INVALID_RESPONSE");
+
+  // This only proves the exact issue returned by this POST. Never search
+  // by title/body to justify completion when the remote identity was lost.
+  const rawIssue=checked(await requestJson(buildUrl(githubOrigin,request.path+"/"+accepted.number),{method:"GET",headers}));
+  const found=issueIdentity.extend({title:z.string().max(256),body:z.string().max(16384).nullable(),
+    labels:z.array(z.object({name:z.string().min(1).max(64)})).max(100)}).parse(rawIssue);
+  const setKey=(values:string[])=>JSON.stringify([...new Set(values)].sort());
+  if(found.id!==accepted.id||found.node_id!==accepted.node_id||found.number!==accepted.number||
+    found.repository_url.toLowerCase()!==expectedRepo||found.title!==approved.title||
+    (found.body??"")!==(approved.body??"")||setKey(found.labels.map(label=>label.name))!==setKey(approved.labels??[]))
+    throw new IntegrationReadError("INVALID_RESPONSE");
+  const responseHash=createHash("sha256").update(JSON.stringify({provider:"github",repositoryId:repo.id,issueId:found.id,
+    nodeId:found.node_id,number:found.number,title:found.title,body:found.body??"",labels:setKey(found.labels.map(l=>l.name))}),"utf8").digest("hex");
+  return {number:found.number,responseHash};
 }
 
 export function integrationErrorCode(error:unknown):IntegrationReadError["code"]{

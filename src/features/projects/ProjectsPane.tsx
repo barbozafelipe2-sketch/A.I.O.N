@@ -487,10 +487,46 @@ export function ProjectsPane({csrfToken,userId,preferredName,locale}:{csrfToken:
   </section>;
 }
 
+function PersonalMemoryDownload({csrfToken}:{csrfToken:string}){
+  const [state,setState]=useState<"ready"|"working"|"reauth"|"unavailable"|"downloaded">("ready");
+  const flight=useRef(false);
+  async function download(){
+    if(flight.current)return;
+    flight.current=true;setState("working");
+    try{
+      const response=await fetch("/api/v1/memory/export",{method:"POST",credentials:"same-origin",cache:"no-store",
+        headers:{"x-csrf-token":csrfToken}});
+      if(!response.ok){
+        const error=await response.json().catch(()=>null) as {error?:{code?:string}}|null;
+        setState(error?.error?.code==="REAUTH_REQUIRED"?"reauth":"unavailable");
+        return;
+      }
+      if(!response.headers.get("content-digest")){setState("unavailable");return;}
+      const objectUrl=URL.createObjectURL(await response.blob());
+      try{
+        const a=document.createElement("a");
+        a.href=objectUrl;a.download="aion-memorias-pessoais.json";
+        document.body.appendChild(a);
+        try{a.click();}finally{a.remove();}
+      }finally{window.setTimeout(()=>URL.revokeObjectURL(objectUrl),1000);}
+      setState("downloaded");
+    }catch{setState("unavailable");}
+    finally{flight.current=false;}
+  }
+  return <section className="mb-4">
+    <button type="button" disabled={state==="working"} onClick={()=>void download()}>Baixar memórias pessoais recentes (JSON)</button>
+    <p className="text-sm text-slate-400">Até 50 memórias ativas do chat principal. Não inclui dados sensíveis nem é um backup completo.</p>
+    {state==="reauth"&&<a className="underline" href="/api/auth/google/start?return=%2F">Confirme o login e volte a Memória para baixar.</a>}
+    {state==="unavailable"&&<p role="status">A exportação não está disponível agora.</p>}
+    {state==="downloaded"&&<p role="status">Download solicitado ao navegador.</p>}
+  </section>;
+}
+
 export function MemoryDesk({csrfToken}:{csrfToken:string}){
   const {state,load}=usePage("/api/v1/projects?status=ACTIVE&limit=30",parseProjects);
   const [id,select]=useState("");
   return <section>
+    <PersonalMemoryDownload csrfToken={csrfToken}/>
     <label>Projeto
       <select className="block mt-3 w-full rounded-lg bg-slate-900 p-3" value={id} onChange={e=>select(e.target.value)}>
         <option value="">Escolha um projeto</option>

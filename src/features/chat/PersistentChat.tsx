@@ -165,6 +165,12 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
       window.removeEventListener("online",refresh);
     };
   },[outstanding,refreshRecent]);
+  async function refreshAfterAcceptance(notice:string){
+    if(!mounted.current)return;
+    // The mutation has already succeeded. A failed history read does not
+    // invalidate its receipt or make a fresh mutation a safe retry.
+    await load().catch(()=>{if(mounted.current)setError(notice+" Atualize o histórico; não envie de novo.");});
+  }
   async function activateDispatch(){
     if(projectId||!admission.canActivate||flight.current)return;
     const clientRequestId=activationId.current??secureRequestId();
@@ -175,7 +181,7 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
       await api("/api/v1/control/dispatch",{method:"POST",headers:{"content-type":"application/json","x-csrf-token":csrfToken},
         body:JSON.stringify({enabled:true,clientRequestId,reason:"Owner enabled dispatch from chat"})});
       activationId.current=null;
-      await load();
+      await refreshAfterAcceptance("A retomada foi registrada.");
     }catch(e){
       if(mounted.current)setError(e instanceof Error&&e.message==="RECONCILIATION_REQUIRED"
         ?"Há uma execução anterior com resultado não confirmado. Resolva-a antes de retomar."
@@ -195,7 +201,7 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
       await api(scoped("/api/v1/chat/messages"),{method:"POST",headers:{"content-type":"application/json","x-csrf-token":csrfToken},body:JSON.stringify({...p,...(projectId?{projectId}:{})})});
       if(!mounted.current)return;
       try{sessionStorage.removeItem(storageKey);}catch{/* storage unavailable */}
-      setPending(null);setDraft("");await load();
+      setPending(null);setDraft("");await refreshAfterAcceptance("A mensagem foi registrada.");
     }catch{if(mounted.current)setError("Envio não confirmado. Tente novamente com o mesmo identificador.");}
     finally{flight.current=false;if(mounted.current)setBusy(false);}
   }
@@ -222,7 +228,7 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
     try{sessionStorage.setItem(key,clientMessageId);}catch{/* keep the ID in this tab */}
     storedIds.current.set(artifactId,clientMessageId);
     flight.current=true;setBusy(true);setError("");
-    try{await api("/api/v1/chat/messages",{method:"POST",headers:{"content-type":"application/json","x-csrf-token":csrfToken},body:JSON.stringify({clientMessageId,contentRef:artifactId})});await load();}
+    try{await api("/api/v1/chat/messages",{method:"POST",headers:{"content-type":"application/json","x-csrf-token":csrfToken},body:JSON.stringify({clientMessageId,contentRef:artifactId})});await refreshAfterAcceptance("O texto foi registrado.");}
     catch{setError("Envio do texto não confirmado. Retome pelo mesmo arquivo.");}
     finally{flight.current=false;if(mounted.current)setBusy(false);}
   }
@@ -254,7 +260,7 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
     if(new TextEncoder().encode(body).byteLength>24000){setError("Texto extenso: use upload em partes para uma nova revisão.");return;}
     flight.current=true;setBusy(true);setError("");
     try{await api(scoped("/api/v1/chat/messages/"+m.id+"/"+action),{method:"POST",headers:{"content-type":"application/json","x-csrf-token":csrfToken},body});
-      if(mounted.current)setEdit(null);await load();
+      if(mounted.current)setEdit(null);await refreshAfterAcceptance("O pedido de revisão foi registrado.");
     }catch(e){if(mounted.current)setError("Revisão não confirmada: "+(e instanceof Error?e.message:"indisponível")+". Atualize ou repita o mesmo pedido.");}
     finally{flight.current=false;if(mounted.current)setBusy(false);}
   }
