@@ -71,8 +71,9 @@ export function exportValue(kind:Format,messageId:string,text:string):unknown{
   if(rows.length>ROW_MAX)throw Error("EXPORT_LIMIT");
   return kind==="xlsx"?rows:{columns:["Texto"],rows};
 }
-type Message={id:string;generation_id:string;version:number;task_id:string};
-const origin=`SELECT m.id,m.generation_id,m.version,t.id AS task_id FROM messages m
+type Message={id:string;generation_id:string;version:number;task_id:string;has_external_read:boolean};
+const origin=`SELECT m.id,m.generation_id,m.version,t.id AS task_id,
+  COALESCE(t.acceptance ? 'externalRead',false) AS has_external_read FROM messages m
   JOIN tasks t ON t.user_id=m.user_id AND t.conversation_id=m.conversation_id AND t.result_ref=m.id::text AND t.kind='CHAT'
   JOIN users u ON u.id=m.user_id AND u.status='ACTIVE'
   WHERE m.user_id=$1 AND m.id=$2 AND m.project_id IS NOT DISTINCT FROM $3::uuid
@@ -127,6 +128,10 @@ export async function consumeChatExport(pool:AuthPool,ownerSub:string,externalRe
     const projectId=payload.projectId===undefined?null:z.string().uuid().parse(payload.projectId);
     const {rows:[m]}=await pool.query<Message>(origin,[user,payload.message,projectId]);
     if(!m||m.version!==payload.version||m.generation_id!==payload.generation)throw Error("STALE");
+    // Private external reads are currently admitted only in Main Chat.
+    // Do not export a project answer carrying legacy or inconsistent consent,
+    // or substitute a text-only export when its verifier is unavailable.
+    if(m.has_external_read&&(projectId!==null||!externalReadOptions))throw Error("EXPORT_REFERENCE_UNAVAILABLE");
     let text="",after=0;
     for(;;){
       const page=await readChatSegments(pool,{userId:user,messageId:m.id,generationId:m.generation_id,after,limit:16,projectId});
@@ -136,21 +141,18 @@ export async function consumeChatExport(pool:AuthPool,ownerSub:string,externalRe
       if(!page.hasMore)break;
       after=page.after;
     }
-    const current=await pool.query(origin+` AND m.version=$4 AND m.generation_id=$5 AND EXISTS
-      (SELECT 1 FROM system_controls c WHERE c.user_id=m.user_id AND c.dispatch_enabled)`,
-      [user,m.id,projectId,m.version,m.generation_id]);
-    if(!current.rows.length)throw Error("STALE");
-    // Private external references (Fases 02-03): when the hosted layer
-    // composes the verifier, the confirmed reference behind this answer is
-    // opened under the SAME access policy as the original read and appended
-    // as a delimited section. If it can no longer be re-verified, opening
-    // throws and the export fails closed — the private content is never
-    // shipped on a stale authorization and never silently dropped.
-    if(externalReadOptions){
+    if(projectId===null&&externalReadOptions){
       const reference=await openExternalReferenceForExport(pool,user,m.task_id,externalReadOptions);
+      if(!reference&&m.has_external_read)throw Error("EXPORT_REFERENCE_UNAVAILABLE");
       if(reference)text+="\n\n---\nReferências externas privadas (reverificadas na exportação)\nAção: "+
         reference.action+"\nSHA-256: "+reference.hash+"\n\n"+reference.text;
     }
+    // Recheck the owner, project and exact task/version after reference
+    // verification, immediately before producing the private output.
+    const current=await pool.query<Message>(origin+` AND m.version=$4 AND m.generation_id=$5 AND EXISTS
+      (SELECT 1 FROM system_controls c WHERE c.user_id=m.user_id AND c.dispatch_enabled)`,
+      [user,m.id,projectId,m.version,m.generation_id]);
+    if(!current.rows.some(row=>row.task_id===m.task_id&&row.has_external_read===m.has_external_read))throw Error("STALE");
     const identity={id,taskRef:m.task_id,name:"AION-"+m.id+"."+kind};
     if(kind==="json")await produceChatJsonExport(pool,user,identity,{messageId:m.id,text},projectId);
     else await produce(pool,user,{...identity,kind,source:"generate",value:exportValue(kind,m.id,text)},projectId);

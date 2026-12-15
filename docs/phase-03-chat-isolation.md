@@ -57,3 +57,15 @@ flag-gated provenance route (`GET /api/v1/projects/:id/artifacts/:artifactId`,
 `AION_PROJECT_CONTEXT_ENABLED`), covered by same-owner and active-project
 integration tests. Hosted artifact content routes and retention workflows are
 still not considered proven.
+
+## Private reference boundary in chat exports
+
+Project exports do not open Main Chat's external-read receipts. A project
+answer carrying an external-read consent marker is inconsistent with the
+current admission policy and is not exported. In Main Chat, if the source
+has such a marker, the exporter requires the existing verifier to confirm
+the exact receipt and current credential; it must not silently export a
+text-only substitute. An ordinary project answer without a marker remains
+exportable inside its own active project. The worker rechecks the source task,
+message version and project after verifying any reference and before writing
+the artifact. This does not add external reads to project chat.
