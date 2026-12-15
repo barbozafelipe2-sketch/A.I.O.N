@@ -10,7 +10,7 @@ import {PostgresControls} from "../budget/postgres-controls.js";
 import {DurableDispatch} from "../budget/durable-dispatch.js";
 import {netlifyIndependentJournal} from "../journal/blob-journal.js";
 import {produce,readPrivate,submission} from "../artifacts/delivery.js";
-import {executeWorkspaceWrite,prepareWorkspaceWrite,missionWriteEnabled} from "../integrations/workspace/hosted-write.js";
+import {executeWorkspaceWrite,prepareWorkspaceWrite,missionWriteEnabled,reconcileDriveCreate} from "../integrations/workspace/hosted-write.js";
 import {grant,oauthServices,settings} from "../integrations/workspace/oauth.js";
 import {composeImageSlot} from "../media/gateway-image.js";
 import {renderImage} from "../media/image.js";
@@ -287,6 +287,27 @@ async function verifyWorkspaceReceipt(pool:AuthPool,user:string,p:PreparedTool){
   return {operationId:p.operationId,...checked.data};
 }
 
+/** Reconcile only a previously attempted Drive create. The provider read-back
+ * binds the operation property, exact private folder, name, length and SHA-256.
+ * No other workspace action may borrow Drive's proof or trigger another write.
+ */
+async function recoverDriveWorkspaceReceipt(rt:Runtime,pool:AuthPool,user:string,p:PreparedTool,env:Record<string,string|undefined>){
+  if(p.spec.kind!=="workspace_write"||p.spec.input.action!=="drive.createText"||!p.approval||!missionToolsEnabled(env)||!missionWriteEnabled(p.spec.input,env))return null;
+  const {sessionSecret,appOrigin,ownerGoogleSub,oauthEncryptionKeys}=rt.config;
+  if(!sessionSecret||!ownerGoogleSub)return null;
+  const cfg=settings("drive",appOrigin,oauthEncryptionKeys);
+  if(!cfg)return null;
+  const sessionId=p.approval.sessionId;
+  const oauth=grant(pool,user,ownerGoogleSub,sessionId,sessionSecret,cfg);
+  try{
+    const outcome=await reconcileDriveCreate(pool,{userId:user,sessionId,secret:sessionSecret},p.operationId,p.spec.input,()=>oauth.access());
+    return outcome.state==="CONFIRMED"?verifyWorkspaceReceipt(pool,user,p):null;
+  }catch{
+    // Unavailable consent/provider or missing local evidence cannot clear uncertainty.
+    return null;
+  }
+}
+
 async function verifyArtifactReceipt(pool:AuthPool,user:string,task:string,p:PreparedTool){
   if(p.spec.kind!=="artifact")return null;
   let value=p.value;
@@ -498,6 +519,9 @@ export async function recoverMissionTool(rt:Runtime,user:string,task:string,
     let proofKind:"PRIVATE_ARTIFACT_DIGEST"|"AUTHENTICATED_WORKSPACE_RECEIPT"|undefined;
     if(p.spec.kind==="workspace_write"){
       value=(await verifyWorkspaceReceipt(pool,user,p))??undefined;
+      if(value===undefined&&row.operation_id===p.operationId){
+        value=(await recoverDriveWorkspaceReceipt(rt,pool,user,p,deps.env??process.env))??undefined;
+      }
       if(value!==undefined)proofKind="AUTHENTICATED_WORKSPACE_RECEIPT";
     }else if(p.spec.kind==="artifact"){
       value=(await verifyArtifactReceipt(pool,user,task,p))??undefined;
