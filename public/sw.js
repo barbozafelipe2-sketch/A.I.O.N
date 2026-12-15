@@ -24,7 +24,7 @@ self.addEventListener("activate", (event) => {
     caches
       .keys()
       .then((keys) =>
-        Promise.all(keys.filter((key) => key !== SHELL_CACHE).map((key) => caches.delete(key))),
+        Promise.all(keys.filter((key) => /^aion-shell-v[0-9]+$/.test(key) && key !== SHELL_CACHE).map((key) => caches.delete(key))),
       )
       .then(() => self.clients.claim()),
   );

@@ -152,7 +152,9 @@ export async function handleHostedEvent(name:string,data:unknown,env:Record<stri
     return done?"MISSION_TOOL_COMPLETED":"MISSION_TOOL_PENDING_OR_REVIEW";
   }
   if(!wake.success)return "INVALID_EVENT";
-  if(!paidExecutionEnabled(env))return "DISABLED";
+  // Use the chat-only admission policy here, too. resolve() binds the owner;
+  // composePlatformExecutor disables project, mission and tool paths in the pilot.
+  if(!hostedChatEnabled(env))return "DISABLED";
   const outcome=await s.executor.consume(wake.data);
   if(outcome==="COMPLETED"||outcome==="PARTIAL"||outcome==="BLOCKED"||outcome==="CONTINUE_QUEUED"||outcome==="WAITING_BUDGET"){
     const next=await publishHostedQueue(rt,s.ownerId,env);
