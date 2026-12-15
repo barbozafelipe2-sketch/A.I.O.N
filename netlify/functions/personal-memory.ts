@@ -11,6 +11,10 @@ import {
 import {confirmSemanticConsolidation,consolidateConversation,ConsolidationError,listConsolidations} from "../../src/server/memory/consolidation.js";
 import {RetrievalError,searchConversationHistory} from "../../src/server/chat/retrieval.js";
 import {readProjectJson} from "../../src/server/projects/project-json.js";
+import {exportPrivatePage,exportPrivateSnapshot,privateExportQuery} from "../../src/server/memory/private-export.js";
+import {exportPrivateAttachment,privateAttachmentQuery} from "../../src/server/memory/private-attachment.js";
+import {uploadService} from "../../src/server/storage/upload-http.js";
+import {netlifyMemoryRevocations,type MemoryRevocationJournal} from "../../src/server/memory/revocation-journal.js";
 
 const uuid=z.string().uuid();
 const propose=z.object({
@@ -30,7 +34,9 @@ type ServiceError=PersonalMemoryError|ConsolidationError|RetrievalError;
 const isServiceError=(e:unknown):e is ServiceError=>
   e instanceof PersonalMemoryError||e instanceof ConsolidationError||e instanceof RetrievalError;
 
-export function createPersonalMemoryHttp({enabled=()=>process.env.AION_PERSONAL_MEMORY_ENABLED==="1",authenticate=requireSession}={}){
+export function createPersonalMemoryHttp({enabled=()=>process.env.AION_PERSONAL_MEMORY_ENABLED==="1",authenticate=requireSession,revocations}:{
+  enabled?:()=>boolean;authenticate?:typeof requireSession;revocations?:()=>MemoryRevocationJournal
+}={}){
   return safeHandler("/api/v1/memory",async req=>{
     const requestId=newRequestId();
     const denied=(status:number,code:string)=>fail(status,code,"personal memory request unavailable",status>=500,requestId);
@@ -65,6 +71,48 @@ export function createPersonalMemoryHttp({enabled=()=>process.env.AION_PERSONAL_
         !verifyCsrfToken(rt.config.sessionSecret,session.id,req.headers.get("x-csrf-token")))
         return denied(403,"CSRF_INVALID");
       if(action==="export"){
+        if(url.searchParams.get("scope")==="account"){
+          if(!hasRecentReauth(session,Date.now()))return denied(403,"REAUTH_REQUIRED");
+          if([...url.searchParams.keys()].some(k=>url.searchParams.getAll(k).length!==1))return denied(400,"INVALID_QUERY");
+          if(url.searchParams.get("collection")==="attachment"){
+            const input=privateAttachmentQuery.safeParse(Object.fromEntries(url.searchParams));
+            if(!input.success)return denied(400,"INVALID_QUERY");
+            try{
+              const file=await exportPrivateAttachment(pool,uploadService(rt),userId,input.data);
+              if(!file)return denied(404,"NOT_FOUND");
+              const partial=file.offset!==0||file.length!==file.totalBytes;
+              return new Response(Uint8Array.from(file.bytes),{status:partial?206:200,headers:{
+                "content-type":"application/octet-stream",
+                "content-disposition":'attachment; filename="aion-'+input.data.artifactId+'-v'+file.versionNo+'.bin"',
+                "cache-control":"private, no-store","x-content-type-options":"nosniff",
+                "content-length":String(file.length),"accept-ranges":"bytes",
+                ...(partial?{"content-range":"bytes "+file.offset+"-"+(file.offset+file.length-1)+"/"+file.totalBytes}:{}),
+                "x-artifact-version-id":file.versionId,"x-artifact-sha256":file.artifactSha256,
+                "x-next-offset":file.nextOffset===null?"":String(file.nextOffset),
+                "content-digest":"sha-256=:"+Buffer.from(file.sha256,"hex").toString("base64")+":"}});
+            }catch(e){if(e instanceof Error&&e.message==="PRIVATE_ATTACHMENT_RANGE")return denied(416,e.message);
+              if(e instanceof Error&&e.message==="PRIVATE_ATTACHMENT_UNAVAILABLE")return denied(409,e.message);
+              throw e;}
+          }
+          if(url.searchParams.get("collection")==="snapshot"){
+            const format=url.searchParams.get("format")??"json";
+            if((format!=="json"&&format!=="jsonl")||[...url.searchParams.keys()].some(k=>!["scope","collection","format"].includes(k)))return denied(400,"INVALID_QUERY");
+            let body:string;
+            try{body=await exportPrivateSnapshot(pool,userId,format);}catch(e){if(e instanceof Error&&e.message==="PRIVATE_SNAPSHOT_LIMIT")return denied(413,e.message);throw e;}
+            return new Response(body,{headers:{"content-type":format==="jsonl"?"application/x-ndjson; charset=utf-8":"application/json; charset=utf-8",
+              "content-disposition":'attachment; filename="aion-account.'+format+'"',"cache-control":"private, no-store","x-content-type-options":"nosniff",
+              "content-digest":"sha-256=:"+createHash("sha256").update(body,"utf8").digest("base64")+":"}});
+          }
+          const parsed=privateExportQuery.safeParse(Object.fromEntries(url.searchParams));
+          if(!parsed.success||[...url.searchParams.keys()].some(k=>url.searchParams.getAll(k).length!==1))return denied(400,"INVALID_QUERY");
+          const page=await exportPrivatePage(pool,userId,parsed.data);
+          return new Response(page.body,{status:200,headers:{
+            "content-type":parsed.data.format==="jsonl"?"application/x-ndjson; charset=utf-8":"application/json; charset=utf-8",
+            "content-disposition":'attachment; filename="aion-private-'+parsed.data.collection+'.'+parsed.data.format+'"',
+            "cache-control":"private, no-store","x-content-type-options":"nosniff",
+            "content-digest":"sha-256=:"+createHash("sha256").update(page.body,"utf8").digest("base64")+":",
+          }});
+        }
         const format=url.searchParams.get("format")??"json";
         if((format!=="json"&&format!=="jsonl")||url.searchParams.getAll("format").length>1||
           [...url.searchParams.keys()].some(name=>name!=="format"))return denied(400,"INVALID_QUERY");
@@ -113,7 +161,7 @@ export function createPersonalMemoryHttp({enabled=()=>process.env.AION_PERSONAL_
       const parsed=schema.safeParse(raw);if(!parsed.success)return denied(400,"INVALID_BODY");
       const result=action==="confirm"
         ?await confirmPersonalMemory(pool,userId,parsed.data)
-        :await changePersonalMemory(pool,userId,parsed.data);
+        :await changePersonalMemory(pool,userId,parsed.data,action==="forget"?revocations?.():undefined);
       return result?ok(result,requestId):denied(409,"MEMORY_NOT_CONFIRMABLE");
     }catch(e){
       if(isServiceError(e))return denied(e.status,e.code);
@@ -121,5 +169,5 @@ export function createPersonalMemoryHttp({enabled=()=>process.env.AION_PERSONAL_
     }
   });
 }
-export default createPersonalMemoryHttp();
+export default createPersonalMemoryHttp({revocations:netlifyMemoryRevocations});
 export const config:Config={path:["/api/v1/memory","/api/v1/memory/propose","/api/v1/memory/confirm","/api/v1/memory/correct","/api/v1/memory/forget","/api/v1/memory/consolidate","/api/v1/memory/synthesis","/api/v1/memory/search","/api/v1/memory/export"]};

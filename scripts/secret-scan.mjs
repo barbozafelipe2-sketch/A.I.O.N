@@ -19,7 +19,7 @@ import { join, relative, sep } from "node:path";
 
 const ROOT = process.cwd();
 const SKIP_DIRS = new Set(["node_modules", "dist", ".git"]);
-const SKIP_FILES = new Set(["package-lock.json", join("scripts", "secret-scan.mjs")]);
+const SKIP_FILES = new Set(["package-lock.json", "scripts/secret-scan.mjs"]);
 // Inspect ordinary large bundles without unbounded allocation. A file we
 // cannot inspect under this bound is a CI failure, never a clean result.
 const MAX_BYTES = 16 * 1024 * 1024;
@@ -36,7 +36,7 @@ const TOKEN_PATTERNS = [
 ];
 
 const ASSIGNMENT = /(?:SECRET|PASSWORD|PASSWD|TOKEN|API_KEY|PRIVATE_KEY)\s*[:=]\s*["'`]([^"'`\s]{12,})["'`]/g;
-const ALLOWED_VALUE = /fixture|fictional|example|placeholder|changeme|dummy|sample|your[-_]|xxx|process\.env|\$\{/i;
+const ALLOWED_VALUE = /^(?:(?:fixture|fictional|example|placeholder|dummy|sample|your)[-_][a-z0-9_.-]+|changeme|x{12,})$/i;
 
 const findings = [];
 
@@ -63,7 +63,7 @@ function scanFile(path) {
       return;
     }
     const content = buf.subarray(0, bytes);
-    if (content.includes(0)) return; // binary classification unchanged
+    // A NUL byte does not exempt embedded plaintext credentials.
     text = content.toString("utf8");
   } catch {
     findings.push(`${rel}: unable to scan file`);
@@ -91,6 +91,8 @@ function walk(dir) {
       if (!SKIP_DIRS.has(entry.name)) walk(full);
     } else if (entry.isFile() && !SKIP_FILES.has(rel.split(sep).join("/"))) {
       scanFile(full);
+    } else if (entry.isSymbolicLink()) {
+      findings.push(`${rel}: symbolic link outside regular-file scan coverage`);
     }
   }
 }
@@ -103,13 +105,16 @@ function walkDist(dir) {
   let entries;
   try {
     entries = readdirSync(dir, { withFileTypes: true });
-  } catch {
-    return; // no build output locally: CI builds before this step
+  } catch (err) {
+    if (err?.code === "ENOENT" && dir === join(ROOT, "dist")) return;
+    findings.push(`${relative(ROOT,dir)}: unable to scan build directory`);
+    return;
   }
   for (const entry of entries) {
     const full = join(dir, entry.name);
     if (entry.isDirectory()) walkDist(full);
     else if (entry.isFile()) scanFile(full);
+    else findings.push(`${relative(ROOT,full)}: non-regular build entry`);
   }
 }
 walkDist(join(ROOT, "dist"));

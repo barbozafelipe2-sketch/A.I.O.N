@@ -68,9 +68,10 @@ export default safeHandler("/api/v1/control/dispatch", async (req: Request): Pro
     if(parsed.data.enabled&&!permitted)return fail(503,"DISPATCH_ACTIVATION_BLOCKED","paid dispatch not homologated",false,requestId);
     try{
       const result=await new PostgresControls(rt.authPool,rt.config.budget).setDispatch({
-        userId:principal.userId,enabled:parsed.data.enabled,requestId:parsed.data.clientRequestId,reason:parsed.data.reason??null,enablePermitted:permitted});
+        userId:principal.userId,enabled:parsed.data.enabled,requestId:parsed.data.clientRequestId,reason:parsed.data.reason??null,enablePermitted:permitted,session});
       return ok(result,requestId);
     }catch(e){
+      if(e instanceof Error&&e.message==="REAUTH_REQUIRED")return fail(403,e.message,"recent authentication required",false,requestId);
       if(e instanceof Error&&["IDEMPOTENCY_CONFLICT","RECONCILIATION_REQUIRED","DISPATCH_ACTIVATION_BLOCKED"].includes(e.message))return fail(409,e.message,"control change refused",false,requestId);
       throw e;
     }

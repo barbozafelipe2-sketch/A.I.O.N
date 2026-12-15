@@ -3,7 +3,7 @@ import { exportEnabled, libraryEnabled } from "../../src/server/artifacts/flags.
 import type { Config } from "@netlify/functions";
 import { safeHandler } from "../../src/server/http/handler.js";
 import { lookupSessionUser } from "../../src/server/http/runtime.js";
-import { hasRecentReauth, issueCsrfToken, refreshActiveSession } from "../../src/server/auth/session.js";
+import { hasRecentReauth, issueCsrfToken } from "../../src/server/auth/session.js";
 import {
   fail,
   newRequestId,
@@ -22,8 +22,6 @@ export default safeHandler("/api/session", async (req: Request): Promise<Respons
   if ("response" in auth) return auth.response;
   const { rt, session } = auth.authed;
   const now = Date.now();
-  if (!await refreshActiveSession(rt.sessions, session, now))
-    return fail(401, "UNAUTHENTICATED", "valid session required", false, requestId);
   const user = await lookupSessionUser(rt, session.userId);
   if (!user) return fail(401, "UNAUTHENTICATED", "valid session required", false, requestId);
   return ok(

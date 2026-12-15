@@ -67,6 +67,12 @@ const intactSourcesSql = `
       WHERE n.user_id = m.user_id AND n.conversation_id = m.conversation_id
         AND n.project_id IS NOT DISTINCT FROM m.project_id
         AND n.role = 'USER' AND n.revision_of_id = m.reply_to_id)
+    AND NOT EXISTS (
+      SELECT 1 FROM memories blocked JOIN memory_sources src
+        ON src.user_id=blocked.user_id AND src.memory_id=blocked.id
+      WHERE blocked.user_id=m.user_id AND blocked.project_id IS NOT DISTINCT FROM m.project_id
+        AND blocked.status IN ('DELETED','REVOKED') AND src.source_type='MESSAGE'
+        AND src.source_id IN (m.id::text,m.reply_to_id::text))
   ORDER BY m.seq ASC LIMIT 1001`;
 
 function digestOf(rows: readonly SourceRow[]): { content: string; sha256: string } {

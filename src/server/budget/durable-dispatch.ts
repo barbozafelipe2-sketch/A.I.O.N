@@ -1,4 +1,4 @@
-import {validBudgetIntentBuckets} from "./postgres-controls.js";
+import {assertBoundBudgetBuckets,currentMissionPolicyMatches} from "./postgres-controls.js";
 import type {AuthClient,AuthPool} from "../auth/identity.js";
 import {validLateReceipt,verifyEntryHash,type DurableJournal,type JournalEntry} from "../journal/journal.js";
 type Journal=DurableJournal&{getReceipt(operationId:string,attemptNo:number):Promise<JournalEntry|null>};
@@ -85,6 +85,8 @@ export class DurableDispatch{
       const {r,a}=await reservation(db,ref);
       matchPrice(intent,r);
       if(r.status!=="HELD"||a.status!=="RESERVED"||a.dispatch_started_at!==null||a.dispatch_authorized_epoch!==control.control_epoch)return false;
+      const binding=await assertBoundBudgetBuckets(db,ref.userId,r.id,op.id,quote);
+      if(!await currentMissionPolicyMatches(db,ref.userId,binding))return false;
       if((op.tool_id==="mission.workspace_write"||op.tool_id==="mission.runner"||op.tool_id==="mission.image"||op.tool_id.startsWith("capability."))&&(!op.approval_id||!consume))return false;
       if(consume&&!await consume(db,op.approval_id))return false;
       if(usesBrain)await db.query("UPDATE execution_locks SET owner=$1,fence=fence+1,lease_until=NULL,updated_at=clock_timestamp() WHERE lock_name='brain'",[ref.operationId]);
@@ -139,9 +141,7 @@ export class DurableDispatch{
         return {duplicate:true,overrun:actual>receipt.maxCostMicrousd};
       }
       if((usesBrain&&brain?.owner!==op.id)||!["DISPATCHING","UNCERTAIN"].includes(op.status))throw Error("NOT_IN_FLIGHT");
-      const {rows:[intent]}=await db.query<{safe_metadata:{bucketIds:string[];amount:number}}>("SELECT safe_metadata FROM audit_events WHERE user_id=$1 AND resource_id=$2 AND event_type='BUDGET_INTENT'",[ref.userId,ref.reservationId]);
-      const ids=intent?.safe_metadata?.bucketIds;
-      if(!validBudgetIntentBuckets(ids)||intent?.safe_metadata?.amount!==receipt.maxCostMicrousd)throw Error("BUDGET_INTENT_MISSING");
+      const {ids}=await assertBoundBudgetBuckets(db,ref.userId,ref.reservationId,op.id,receipt.maxCostMicrousd);
       // Lock original buckets before locking the reservation.
       for(const id of ids){
         const {rows}=await db.query("SELECT id FROM budget_buckets WHERE user_id=$1 AND id=$2 FOR UPDATE",[ref.userId,id]);

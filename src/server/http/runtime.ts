@@ -1,7 +1,7 @@
 import { loadServerConfig, type ServerConfig } from "../config/env.js";
-import { InMemoryAuthFlowStore, type AuthFlowStore } from "../auth/oidc.js";
+import { InMemoryAuthFlowStore, sha256Hex, type AuthFlowStore } from "../auth/oidc.js";
 import { exchangeGoogleCode, makeGoogleTokenVerifier } from "../auth/google.js";
-import { InMemorySessionStore, createSession, rotateSessions, type SessionStore } from "../auth/session.js";
+import { InMemorySessionStore, createSession, revokeSession, type SessionStore } from "../auth/session.js";
 import { PostgresAuthFlowStore, PostgresSessionStore } from "../auth/postgres.js";
 import { makeAuthPool } from "../auth/pool.js";
 import { issueOwnerSession, lookupOwner, OwnerDenied, type AuthPool, type AuthUser, type OwnerIdentity } from "../auth/identity.js";
@@ -83,14 +83,18 @@ export async function lookupSessionUser(rt: Runtime, id: string): Promise<AuthUs
   if (durableWiringPending(rt)) return undefined;
   return [...rt.users.values()].find(u => u.id === id && u.sub === rt.config.ownerGoogleSub);
 }
-export async function finishOwnerLogin(rt: Runtime, identity: OwnerIdentity, now: number) {
+export async function finishOwnerLogin(rt: Runtime, identity: OwnerIdentity, now: number, previousToken: string | null = null) {
   if (durableWiringPending(rt)) throw new Error("AUTH_DB_REQUIRED");
   const secret = rt.config.sessionSecret ?? "";
-  if (rt.authPool) return issueOwnerSession(rt.authPool, rt.config.ownerGoogleSub ?? "", identity, now, secret);
+  if (rt.authPool) return issueOwnerSession(rt.authPool, rt.config.ownerGoogleSub ?? "", identity, now, secret, previousToken);
   const user = findOrCreateUser(rt, identity);
   if (user.status !== "ACTIVE") throw new OwnerDenied();
-  await rotateSessions(rt.sessions, user.id, now);
-  return createSession(rt.sessions, {userId:user.id,now,secureSecret:secret});
+  if (previousToken) {
+    const previous = await rt.sessions.getByTokenHash(sha256Hex(previousToken));
+    if (previous && previous.userId === user.id) await revokeSession(rt.sessions, previous, now);
+  }
+  return createSession(rt.sessions, {userId:user.id,now,secureSecret:secret,
+    ...(identity.authenticatedAt !== undefined ? {authenticatedAt:identity.authenticatedAt} : {})});
 }
 
 export function googleOidcDeps(rt: Runtime) {

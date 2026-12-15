@@ -87,6 +87,7 @@ export interface VerifiedIdToken {
   subject: string;
   audience: string;
   expiresAt: number; // seconds since epoch, as in the JWT
+  authTime?: number; // signed provider authentication time, in seconds
   nonce?: string;
   email?: string;
   emailVerified?: boolean;
@@ -155,6 +156,7 @@ export async function startLoginFlow(
   // Login only: identity scopes. No Drive/Gmail/Calendar permissions here —
   // service consent is separate (Fase 05).
   url.searchParams.set("scope", "openid email profile");
+  url.searchParams.set("claims", JSON.stringify({id_token:{auth_time:{essential:true}}}));
   url.searchParams.set("state", state);
   url.searchParams.set("nonce", nonce);
   url.searchParams.set("code_challenge", challenge);
@@ -165,7 +167,7 @@ export async function startLoginFlow(
 export async function completeLoginFlow(
   deps: OidcDeps,
   input: { state: string; code: string },
-): Promise<{ issuer: string; subject: string; email?: string; returnPath: string }> {
+): Promise<{ issuer: string; subject: string; email?: string; returnPath: string; authenticatedAt?: number }> {
   const now = (deps.now ?? Date.now)();
   if (!input.state || !input.code) {
     throw new LoginError("STATE_INVALID", "missing state or code");
@@ -219,5 +221,8 @@ export async function completeLoginFlow(
     subject: claims.subject,
     ...(claims.email ? { email: claims.email } : {}),
     returnPath: flow.returnPath,
+    ...(typeof claims.authTime === "number" && Number.isSafeInteger(claims.authTime) && claims.authTime > 0 &&
+      Number.isSafeInteger(claims.authTime * 1000) && claims.authTime * 1000 <= (deps.now ?? Date.now)()
+      ? { authenticatedAt: claims.authTime * 1000 } : {}),
   };
 }

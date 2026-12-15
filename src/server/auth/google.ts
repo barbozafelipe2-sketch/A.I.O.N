@@ -51,6 +51,7 @@ export function makeGoogleTokenVerifier(clientId: string) {
       subject: String(payload.sub),
       audience: Array.isArray(payload.aud) ? String(payload.aud[0]) : String(payload.aud),
       expiresAt: Number(payload.exp),
+      ...(typeof payload.auth_time === "number" && Number.isSafeInteger(payload.auth_time) ? { authTime: payload.auth_time } : {}),
       ...(typeof payload["nonce"] === "string" ? { nonce: payload["nonce"] } : {}),
       ...(typeof payload["email"] === "string" ? { email: payload["email"] } : {}),
       ...(typeof payload["email_verified"] === "boolean"

@@ -3,6 +3,7 @@ import { safeHandler } from "../../src/server/http/handler.js";
 import { capabilityStatus } from "../../src/server/config/env.js";
 import { completeLoginFlow, LoginError } from "../../src/server/auth/oidc.js";
 import { OwnerDenied } from "../../src/server/auth/identity.js";
+import { parseSessionCookie } from "../../src/server/auth/session.js";
 import { safeReturnPath, matchesOidcState, clearOidcStateCookie } from "../../src/server/auth/browser-flow.js";
 import {
   durableWiringPending,
@@ -42,7 +43,8 @@ export default safeHandler("/api/auth/google/callback", async (req: Request): Pr
     const created = await finishOwnerLogin(rt, {
       issuer: identity.issuer, sub: identity.subject,
       ...(identity.email ? { email: identity.email } : {}),
-    }, Date.now());
+      ...(identity.authenticatedAt !== undefined ? { authenticatedAt: identity.authenticatedAt } : {}),
+    }, Date.now(), parseSessionCookie(req.headers.get("cookie")));
     const headers = new Headers({
       location: safeReturnPath(identity.returnPath, rt.config.appOrigin),
       "cache-control": "no-store", "referrer-policy": "no-referrer",

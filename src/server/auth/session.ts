@@ -7,7 +7,7 @@ import { newOpaqueToken, safeEqual, sha256Hex } from "./oidc.js";
  * - The session token is random; only its SHA-256 hash is ever stored.
  * - Cookie: `__Host-aion_session`, Secure, HttpOnly, SameSite=Lax, Path=/,
  *   no Domain. The `__Host-` prefix makes the browser enforce exactly that.
- * - Rotation on login/reauth invalidates the previous session.
+ * - Rotation on login/reauth invalidates only the presented browser session.
  * - CSRF tokens are HMACs bound to the session id — a token minted for one
  *   session is useless for another.
  */
@@ -47,7 +47,10 @@ export class InMemorySessionStore implements SessionStore {
     return s ? { ...s } : null;
   }
   async update(session: SessionRecord): Promise<void> {
-    this.byHash.set(session.tokenHash, { ...session });
+    const row = this.byHash.get(session.tokenHash);
+    if (!row || row.id !== session.id || row.userId !== session.userId) return;
+    row.lastSeenAt = Math.max(row.lastSeenAt, session.lastSeenAt);
+    row.revokedAt = row.revokedAt ?? session.revokedAt;
   }
   async touchIfActive(session: SessionRecord, now: number): Promise<boolean> {
     const row=this.byHash.get(session.tokenHash);
@@ -104,7 +107,7 @@ export function parseSessionCookie(cookieHeader: string | null | undefined): str
 
 export async function createSession(
   store: SessionStore,
-  input: { userId: string; now: number; secureSecret: string },
+  input: { userId: string; now: number; secureSecret: string; authenticatedAt?: number },
 ): Promise<CreatedSession> {
   const token = newOpaqueToken(32);
   const session: SessionRecord = {
@@ -115,7 +118,9 @@ export async function createSession(
     expiresAt: input.now + SESSION_ABSOLUTE_TTL_MS,
     lastSeenAt: input.now,
     revokedAt: null,
-    reauthenticatedAt: input.now,
+    reauthenticatedAt: typeof input.authenticatedAt === "number" && Number.isSafeInteger(input.authenticatedAt) &&
+      input.authenticatedAt > 0 && input.authenticatedAt <= input.now &&
+      input.authenticatedAt + REAUTH_WINDOW_MS > input.now ? input.authenticatedAt : null,
   };
   await store.save(session);
   return {
@@ -125,7 +130,7 @@ export async function createSession(
   };
 }
 
-/** Login/reauth rotation: revoke every previous session of the user. */
+/** Explicit global revocation only; normal browser login must not call this. */
 export async function rotateSessions(
   store: SessionStore,
   userId: string,
@@ -159,7 +164,7 @@ export async function touchSession(
   session: SessionRecord,
   now: number,
 ): Promise<void> {
-  await store.update({ ...session, lastSeenAt: now });
+  if (!await refreshActiveSession(store, session, now)) throw Error("SESSION_NOT_ACTIVE");
 }
 
 /** Never issue refreshed session metadata on a stale, revoked or foreign row. */

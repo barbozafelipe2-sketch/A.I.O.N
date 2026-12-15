@@ -14,11 +14,12 @@ const hooks=registerHooks({resolve(spec,ctx,next){
 }});
 const {createPrivateBackupCapsule,restorePlanDigest}=await import("../src/server/operations/private-backup-capsule.ts");
 const {BlobJournal}=await import("../src/server/journal/blob-journal.ts");
+const {netlifyMemoryRevocations,replayQuarantineMemoryRevocations}=await import("../src/server/memory/revocation-journal.ts");
 hooks.deregister();
 
 const tables=["projects","conversations","messages","message_segments","memories","memory_sources",
  "artifacts","artifact_versions","operations","operation_attempts","cost_ledger",
- "tasks","plan_versions","steps","task_events","checkpoints","budget_reservations","budget_buckets",
+ "tasks","plan_versions","steps","task_events","checkpoints","budget_reservations","budget_buckets","context_summaries","project_context_links","commitments",
  "routines","routine_versions","occurrences","uploads","upload_parts","approvals"];
 const edges=["step_dependencies","routine_condition_states","reservation_buckets","approval_dispatches"];
 const relations=[...tables,...edges];
@@ -150,6 +151,10 @@ function* unpack(data){
 }
 
 async function restore(plan,digest){
+ // Independent source-site revocations must remain stable throughout the
+ // restore; operator attests writers drained before reading its tail.
+ check(env("FREEZE")==="WRITERS_DRAINED","REVOCATION_SOURCE_FREEZE_REQUIRED");
+ const revocations=netlifyMemoryRevocations(store(plan.sourceId,"aion-memory-revocations-v1"));
  const db=await connect();
  const copied=[];
  const stores={BLOBS:store(plan.targetId,"aion-dr-files-"+plan.snapshotId),
@@ -225,6 +230,9 @@ async function restore(plan,digest){
       const found=await db.query("SELECT 1 FROM quarantine.operations WHERE id=$1",[entry.operationId]);
       check(found.rowCount===1,"UNKNOWN_OPERATION");
      }
+     const memoryReplay=await replayQuarantineMemoryRevocations(db,plan.ownerId,revocations);
+     await db.query("CREATE TABLE quarantine.memory_revocations(count integer NOT NULL,sha256 text NOT NULL)");
+     await db.query("INSERT INTO quarantine.memory_revocations VALUES($1,$2)",[memoryReplay.count,memoryReplay.sha256]);
      await db.query("CREATE TABLE quarantine.receipt(plan_hash text PRIMARY KEY, dispatch_enabled boolean CHECK(dispatch_enabled=false))");
      await db.query("INSERT INTO quarantine.receipt VALUES($1,false)",[digest]);
      const projected=new Map();

@@ -6,7 +6,13 @@ export function makeAuthPool(connectionString: string): AuthPool {
   const url = new URL(connectionString);
   if (!["postgres:", "postgresql:"].includes(url.protocol) || !url.hostname) throw new Error("AUTH_DB_URL_INVALID");
   // Pin TLS certificate verification rather than accepting URL overrides.
-  for (const option of ["sslmode", "ssl", "sslcert", "sslkey", "sslrootcert", "uselibpqcompat"]) url.searchParams.delete(option);
+  const allowedOptions = new Set(["application_name", "connect_timeout"]);
+  // Do not let URI query options override the pinned host, database, user,
+  // TLS configuration, session search_path or driver timeout settings.
+  for (const option of [...url.searchParams.keys()]) {
+    if (!allowedOptions.has(option)) url.searchParams.delete(option);
+  }
+  url.searchParams.delete("connect_timeout");
   const { Pool } = pg as {
     Pool: new (options: {connectionString: string; ssl: {rejectUnauthorized: boolean};
       max: number; connectionTimeoutMillis: number; idleTimeoutMillis: number;

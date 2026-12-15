@@ -1,4 +1,7 @@
 import {createHash} from "node:crypto";
+import {carryForwardHeld} from "./carry-forward.js";
+import {assertRecentDurableSession} from "../auth/session-management.js";
+import type {SessionRecord} from "../auth/session.js";
 import type { AuthClient, AuthPool } from "../auth/identity.js";
 import { dailyBucketKey, monthlyBucketKey, type BudgetLimits, type BudgetScope } from "./ledger.js";
 type LockRow={id:string;amount_microusd:string;status:string;pricing_version:string;attempt_no:number;operation_id:string};
@@ -14,6 +17,58 @@ export function validBudgetIntentBuckets(value:unknown):value is string[]{
     value.every(id=>typeof id==="string"&&id.length>0)&&new Set(value).size===value.length;
 }
 function amount(n:number){if(!Number.isSafeInteger(n)||n<0)throw Error("INVALID_AMOUNT");return n;}
+type MissionPolicy={id:string;version:number;limit_microusd:string};
+async function activeMissionPolicy(db:AuthClient,userId:string,missionId:string,now:Date):Promise<MissionPolicy|undefined>{
+  const {rows}=await db.query<MissionPolicy>(
+    "SELECT id,version,limit_microusd::text FROM budget_limits WHERE user_id=$1 AND scope='MISSION' AND scope_ref=$2 AND period_key IS NULL AND effective_from<=$3 ORDER BY effective_from DESC,version DESC,id DESC LIMIT 1",[userId,missionId,now]);
+  return rows[0];
+}
+async function missionPolicy(db:AuthClient,userId:string,missionId:string,now:Date,defaultLimit:number){
+  const {rows:[root]}=await db.query("SELECT id FROM tasks WHERE user_id=$1 AND id=$2 AND kind='MISSION' AND root_task_id IS NULL",[userId,missionId]);
+  if(!root)throw Error("MISSION_BUDGET_SCOPE_INVALID");
+  let policy=await activeMissionPolicy(db,userId,missionId,now);
+  if(!policy){
+    const {rows:[created]}=await db.query<MissionPolicy>(
+      "INSERT INTO budget_limits(user_id,scope,scope_ref,limit_microusd,effective_from,version) VALUES($1,'MISSION',$2,LEAST($3::bigint,COALESCE((SELECT limit_microusd FROM budget_buckets WHERE user_id=$1 AND scope='MISSION' AND bucket_key=$2),$3::bigint)),$4,1) RETURNING id,version,limit_microusd::text",[userId,missionId,amount(defaultLimit),now]);
+    policy=created;
+  }
+  if(!policy||!Number.isSafeInteger(policy.version)||policy.version<1)throw Error("MISSION_BUDGET_POLICY_INVALID");
+  const policyLimit=amount(Number(policy.limit_microusd));
+  return {id:policy.id,version:policy.version,policyLimit,limit:Math.min(policyLimit,amount(defaultLimit))};
+}
+/** The original intent and actual owner/root bucket binding must agree.
+ * Old holds without edge rows may still be reconciled using their intent. */
+export async function assertBoundBudgetBuckets(db:AuthClient,userId:string,reservationId:string,operationId:string,heldAmount:number){
+  const {rows:intents}=await db.query<{safe_metadata:{bucketIds:unknown;amount:unknown;missionPolicy?:{id:string;version:number;policyLimit:number;limit:number}}}>(
+    "SELECT safe_metadata FROM audit_events WHERE user_id=$1 AND resource_id=$2 AND event_type='BUDGET_INTENT'",[userId,reservationId]);
+  const intent=intents[0]?.safe_metadata;
+  if(!intent||intents.length!==1||!validBudgetIntentBuckets(intent.bucketIds)||intent.amount!==heldAmount)throw Error("BUDGET_INTENT_MISSING");
+  const ids=intent.bucketIds;
+  const {rows:[task]}=await db.query<{id:string;kind:string;root_task_id:string|null}>(
+    "SELECT t.id,t.kind,t.root_task_id FROM operations o JOIN tasks t ON t.user_id=o.user_id AND t.id=o.task_id WHERE o.user_id=$1 AND o.id=$2",[userId,operationId]);
+  if(!task)throw Error("BUDGET_SCOPE_MISSING");
+  const root=task.root_task_id??(task.kind==="MISSION"?task.id:null);
+  const {rows:buckets}=await db.query<{id:string;scope:string;bucket_key:string;reserved_microusd:string}>(
+    "SELECT id,scope,bucket_key,reserved_microusd::text FROM budget_buckets WHERE user_id=$1 AND id=ANY($2::uuid[])",[userId,ids]);
+  const day=buckets.find(b=>b.scope==="DAILY"),month=buckets.find(b=>b.scope==="MONTHLY"),mission=buckets.find(b=>b.scope==="MISSION");
+  if(buckets.length!==ids.length||ids.length!==(root?3:2)||!day||!month||day.bucket_key.slice(0,7)!==month.bucket_key||
+    (root?mission?.bucket_key!==root:mission!==undefined)||
+    buckets.some(b=>!Number.isSafeInteger(Number(b.reserved_microusd))||Number(b.reserved_microusd)<heldAmount))throw Error("BUDGET_BUCKET_SCOPE_MISMATCH");
+  const {rows:edges}=await db.query<{bucket_id:string;amount_microusd:string}>(
+    "SELECT bucket_id,amount_microusd::text FROM reservation_buckets WHERE reservation_id=$1",[reservationId]);
+  if(edges.length&&(edges.length!==ids.length||edges.some(e=>!ids.includes(e.bucket_id)||Number(e.amount_microusd)!==heldAmount)))
+    throw Error("BUDGET_RESERVATION_EDGE_MISMATCH");
+  return {ids,root,policy:intent.missionPolicy,hasEdges:edges.length>0};
+}
+export async function currentMissionPolicyMatches(db:AuthClient,userId:string,binding:Awaited<ReturnType<typeof assertBoundBudgetBuckets>>){
+  if(!binding.root)return true;
+  if(!binding.policy||!binding.hasEdges)return false;
+  const {rows:[clock]}=await db.query<{now:Date}>("SELECT clock_timestamp() AS now");
+  if(!clock)return false;
+  const current=await activeMissionPolicy(db,userId,binding.root,clock.now);
+  return !!current&&current.id===binding.policy.id&&current.version===binding.policy.version&&
+    Number(current.limit_microusd)===binding.policy.policyLimit;
+}
 async function lockControl(db:AuthClient,userId:string){
   await db.query("INSERT INTO system_controls(user_id,dispatch_enabled,changed_by) VALUES($1,false,'bootstrap') ON CONFLICT(user_id) DO NOTHING",[userId]);
   const {rows:[r]}=await db.query<Control>("SELECT dispatch_enabled,control_epoch FROM system_controls WHERE user_id=$1 FOR UPDATE",[userId]);
@@ -27,7 +82,7 @@ export class PostgresControls {
   constructor(private readonly pool:AuthPool,private readonly limits:BudgetLimits){}
   /** Owner mutation. Disable never depends on provider availability.
    * Enable must be explicitly authorized by the authenticated HTTP boundary. */
-  async setDispatch(input:{userId:string;enabled:boolean;requestId:string;reason:string|null;enablePermitted:boolean}){
+  async setDispatch(input:{userId:string;enabled:boolean;requestId:string;reason:string|null;enablePermitted:boolean;session?:SessionRecord}){
     if(input.enabled&&!input.enablePermitted)throw new Error("DISPATCH_ACTIVATION_BLOCKED");
     return tx(this.pool,async db=>{
       const control=await lockControl(db,input.userId);
@@ -40,10 +95,62 @@ export class PostgresControls {
         return {dispatchEnabled:control.dispatch_enabled,controlEpoch:control.control_epoch,replayed:true};
       }
       if(input.enabled){
+        // Production HTTP always passes the authenticated session. Internal
+        // fixture callers retain the pre-existing service contract.
+        if(input.session)await assertRecentDurableSession(db,input.userId,input.session);
         await db.query("INSERT INTO execution_locks(lock_name) VALUES('brain') ON CONFLICT(lock_name) DO NOTHING");
         const {rows:[brain]}=await db.query<{owner:string|null}>("SELECT owner FROM execution_locks WHERE lock_name='brain' FOR UPDATE");
-        const {rows:[pending]}=await db.query<{blocked:boolean}>("SELECT EXISTS(SELECT 1 FROM operations WHERE user_id=$1 AND status IN ('DISPATCHING','UNCERTAIN')) OR EXISTS(SELECT 1 FROM budget_reservations WHERE user_id=$1 AND status IN ('HELD','UNCERTAIN')) OR EXISTS(SELECT 1 FROM tasks WHERE user_id=$1 AND status='RECONCILING') AS blocked",[input.userId]);
-        if(!brain||brain.owner!==null||pending?.blocked!==false)throw Error("RECONCILIATION_REQUIRED");
+        // Only isolated local artifact work is eligible. External providers
+        // have no certified maximum actual liability here, so fail closed.
+        const {rows:[pending]}=await db.query<{blocked:boolean;isolated:{reservationId:string;operationId:string}[]}>(`
+          WITH isolated AS (
+            SELECT o.id AS operation_id,t.id AS task_id,r.id AS reservation_id
+              FROM operations o JOIN tasks t ON t.user_id=o.user_id AND t.id=o.task_id
+              JOIN steps s ON s.user_id=o.user_id AND s.task_id=t.id AND s.id=o.step_id
+              JOIN budget_reservations r ON r.user_id=o.user_id AND r.operation_id=o.id
+              JOIN operation_attempts a ON a.user_id=o.user_id AND a.operation_id=o.id AND a.reservation_id=r.id AND a.attempt_no=r.attempt_no
+             WHERE o.user_id=$1 AND o.tool_id='mission.artifact' AND o.risk='LOW' AND o.status='UNCERTAIN'
+               AND t.kind='MISSION' AND t.root_task_id IS NULL AND t.parent_task_id IS NULL
+               AND t.authorized_scope='{"objectiveExecutor":"COGNITIVE_MISSION_V1","effect":"NONE"}'::jsonb
+               AND t.status='RECONCILING' AND t.lease_owner IS NULL AND t.lease_until IS NULL
+               AND s.kind='TOOL' AND s.status='RECONCILING' AND s.lease_owner IS NULL AND s.lease_until IS NULL
+               AND r.status='UNCERTAIN' AND r.amount_microusd=1
+               AND a.status='UNCERTAIN' AND a.dispatch_started_at IS NOT NULL
+               AND o.approval_id IS NULL AND o.provider_ref IS NULL AND a.provider_ref IS NULL
+               AND o.params_hash ~ '^[a-f0-9]{64}$'
+               AND EXISTS(SELECT 1 FROM plan_versions pv WHERE pv.user_id=t.user_id AND pv.task_id=t.id
+                 AND pv.id=s.plan_version_id AND pv.version_no=t.active_plan_version)
+               AND NOT EXISTS(SELECT 1 FROM tasks child WHERE child.user_id=t.user_id AND child.root_task_id=t.id
+                 AND child.status IN ('RUNNING','RECONCILING','WAITING_EXTERNAL'))
+          )
+          SELECT (EXISTS(SELECT 1 FROM operations o WHERE o.user_id=$1 AND o.status IN ('DISPATCHING','UNCERTAIN')
+              AND NOT EXISTS(SELECT 1 FROM isolated i WHERE i.operation_id=o.id))
+            OR EXISTS(SELECT 1 FROM budget_reservations r WHERE r.user_id=$1 AND r.status IN ('HELD','UNCERTAIN')
+              AND NOT EXISTS(SELECT 1 FROM isolated i WHERE i.reservation_id=r.id))
+            OR EXISTS(SELECT 1 FROM operation_attempts a WHERE a.user_id=$1 AND a.status IN ('RESERVED','DISPATCHING','UNCERTAIN')
+              AND NOT EXISTS(SELECT 1 FROM isolated i WHERE i.operation_id=a.operation_id AND i.reservation_id=a.reservation_id))
+            OR EXISTS(SELECT 1 FROM tasks t WHERE t.user_id=$1 AND t.status='RECONCILING'
+              AND NOT EXISTS(SELECT 1 FROM isolated i WHERE i.task_id=t.id))) AS blocked,
+            COALESCE((SELECT jsonb_agg(jsonb_build_object('reservationId',reservation_id,'operationId',operation_id)) FROM isolated),'[]'::jsonb) AS isolated
+        `,[input.userId]);
+        if(!brain||brain.owner!==null||pending?.blocked!==false||!Array.isArray(pending.isolated))throw Error("RECONCILIATION_REQUIRED");
+        // Individually valid reservations may still double-count one bucket.
+        // Require complete coverage and reject orphan balances/attempts.
+        try{
+          const expected=new Map<string,bigint>(),reservations=new Set<string>(),operations=new Set<string>();
+          if(pending.isolated.length>1000)throw Error("RECONCILIATION_REQUIRED");
+          for(const item of pending.isolated){
+            if(reservations.has(item.reservationId)||operations.has(item.operationId))throw Error("RECONCILIATION_REQUIRED");
+            reservations.add(item.reservationId);operations.add(item.operationId);
+            const binding=await assertBoundBudgetBuckets(db,input.userId,item.reservationId,item.operationId,1);
+            if(!binding.hasEdges||!binding.root||!binding.policy)throw Error("RECONCILIATION_REQUIRED");
+            for(const id of binding.ids)expected.set(id,(expected.get(id)??0n)+1n);
+          }
+          const {rows}=await db.query<{id:string;reserved_microusd:string}>(
+            "SELECT id,reserved_microusd::text FROM budget_buckets WHERE user_id=$1 AND (reserved_microusd<>0 OR id=ANY($2::uuid[])) FOR UPDATE",[input.userId,[...expected.keys()]]);
+          if(rows.length!==expected.size||rows.some(row=>!expected.has(row.id)||BigInt(row.reserved_microusd)!==expected.get(row.id)))
+            throw Error("RECONCILIATION_REQUIRED");
+        }catch{throw Error("RECONCILIATION_REQUIRED");}
       }
       const {rows:[next]}=await db.query<Control>("UPDATE system_controls SET dispatch_enabled=$2,control_epoch=control_epoch+1,reason=$3,changed_by=$1::text,updated_at=clock_timestamp() WHERE user_id=$1::uuid RETURNING dispatch_enabled,control_epoch",[input.userId,input.enabled,input.reason]);
       if(!next)throw Error("CONTROL_MISSING");
@@ -79,17 +186,21 @@ export class PostgresControls {
         {scope:"DAILY",key:dailyBucketKey(now),limit:this.limits.dailyLimitMicrousd},
         {scope:"MONTHLY",key:monthlyBucketKey(now),limit:this.limits.monthlyLimitMicrousd},
       ];
-      if(task.root_task_id||task.kind==="MISSION")specs.push({scope:"MISSION",key:task.root_task_id??op.task_id,limit:this.limits.missionLimitMicrousd});
+      const missionId=task.root_task_id??(task.kind==="MISSION"?op.task_id:null);
+      const policy=missionId?await missionPolicy(db,input.userId,missionId,clock.now,this.limits.missionLimitMicrousd):null;
+      if(missionId&&policy)specs.push({scope:"MISSION",key:missionId,limit:policy.limit});
       const bucketIds:string[]=[];
       for(const spec of specs){
         await db.query("INSERT INTO budget_buckets(user_id,scope,bucket_key,limit_microusd,reserved_microusd,spent_microusd) VALUES($1,$2,$3,$4,0,0) ON CONFLICT(user_id,scope,bucket_key) DO NOTHING",[input.userId,spec.scope,spec.key,amount(spec.limit)]);
-        const {rows:[b]}=await db.query<{id:string}>("UPDATE budget_buckets SET reserved_microusd=reserved_microusd+$4,version=version+1 WHERE user_id=$1 AND scope=$2 AND bucket_key=$3 AND spent_microusd+reserved_microusd+$4<=LEAST(limit_microusd,$5) RETURNING id",[input.userId,spec.scope,spec.key,input.quote,spec.limit]);
+        const carry=spec.scope==="MISSION"?0:await carryForwardHeld(db,input.userId,spec.scope,spec.key);
+        const {rows:[b]}=await db.query<{id:string}>("UPDATE budget_buckets SET reserved_microusd=reserved_microusd+$4,version=version+1 WHERE user_id=$1 AND scope=$2 AND bucket_key=$3 AND spent_microusd::numeric+reserved_microusd+$4::bigint+$6::bigint<=LEAST(limit_microusd,$5) RETURNING id",[input.userId,spec.scope,spec.key,input.quote,spec.limit,carry]);
         if(!b)throw Error("INSUFFICIENT_BUDGET");bucketIds.push(b.id);
       }
       const {rows:[r]}=await db.query<{id:string}>("INSERT INTO budget_reservations(user_id,operation_id,attempt_no,amount_microusd,pricing_version,status) VALUES($1,$2,$3,$4,$5,'HELD') RETURNING id",[input.userId,input.operationId,input.attemptNo,input.quote,input.pricingVersion]);
       if(!r)throw Error("RESERVATION_MISSING");
+      for(const bucketId of bucketIds)await db.query("INSERT INTO reservation_buckets(reservation_id,bucket_id,amount_microusd) VALUES($1,$2,$3)",[r.id,bucketId,input.quote]);
       await db.query("INSERT INTO operation_attempts(user_id,operation_id,attempt_no,reservation_id,status,dispatch_authorized_epoch) VALUES($1,$2,$3,$4,'RESERVED',$5)",[input.userId,input.operationId,input.attemptNo,r.id,control.control_epoch]);
-      await db.query("INSERT INTO audit_events(user_id,actor_type,event_type,resource_type,resource_id,safe_metadata,occurred_at) VALUES($1,'SYSTEM','BUDGET_INTENT','RESERVATION',$2,$3::jsonb,clock_timestamp())",[input.userId,r.id,JSON.stringify({bucketIds,epoch:control.control_epoch,amount:input.quote})]);
+      await db.query("INSERT INTO audit_events(user_id,actor_type,event_type,resource_type,resource_id,safe_metadata,occurred_at) VALUES($1,'SYSTEM','BUDGET_INTENT','RESERVATION',$2,$3::jsonb,clock_timestamp())",[input.userId,r.id,JSON.stringify({bucketIds,epoch:control.control_epoch,amount:input.quote,...(policy?{missionPolicy:policy}:{})})]);
       return {id:r.id,bucketIds,epoch:control.control_epoch,amount:input.quote};
     });
   }
@@ -113,9 +224,8 @@ export async function releaseLockedHold(db:AuthClient,userId:string,reservationI
       await db.query("SELECT id FROM tasks WHERE user_id=$1 AND id=$2 FOR UPDATE",[userId,op.task_id]);
       await db.query("SELECT id FROM steps WHERE user_id=$1 AND id=$2 AND task_id=$3 FOR UPDATE",[userId,op.step_id,op.task_id]);
       await db.query("SELECT id FROM operations WHERE user_id=$1 AND id=$2 FOR UPDATE",[userId,r.operation_id]);
-      const {rows:[receipt]}=await db.query<{safe_metadata:{bucketIds:string[]}}>("SELECT safe_metadata FROM audit_events WHERE user_id=$1 AND resource_id=$2 AND event_type='BUDGET_INTENT'",[userId,r.id]);
-      if(!receipt||!validBudgetIntentBuckets(receipt.safe_metadata?.bucketIds))throw Error("INTENT_MISSING");
-      for(const id of receipt.safe_metadata.bucketIds){
+      const binding=await assertBoundBudgetBuckets(db,userId,r.id,r.operation_id,amount(Number(r.amount_microusd)));
+      for(const id of binding.ids){
         const {rows}=await db.query("UPDATE budget_buckets SET reserved_microusd=reserved_microusd-$3,version=version+1 WHERE user_id=$1 AND id=$2 AND reserved_microusd>=$3 RETURNING id",[userId,id,r.amount_microusd]);
         if(rows.length!==1)throw Error("BUCKET_MISMATCH");
       }

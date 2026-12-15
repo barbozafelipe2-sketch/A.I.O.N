@@ -3,6 +3,7 @@ import { errorBody, successBody } from "../../shared/contracts/api.js";
 import { logEvent, securityHeaders } from "../observability/log.js";
 import {
   parseSessionCookie,
+  refreshActiveSession,
   validateSession,
   type SessionRecord,
 } from "../auth/session.js";
@@ -96,6 +97,9 @@ export async function requireSession(
     return {
       response: fail(401, "UNAUTHENTICATED", "valid session required", false, requestId),
     };
+  }
+  if (!await refreshActiveSession(rt.sessions, validation.session, Date.now())) {
+    return { response: fail(401, "UNAUTHENTICATED", "valid session required", false, requestId) };
   }
   return {
     authed: {
