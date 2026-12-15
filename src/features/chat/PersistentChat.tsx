@@ -53,7 +53,10 @@ export function PersistentChat({userId,csrfToken,preferredName,searchEnabled,exp
   const flight=useRef(false);
   const storedIds=useRef(new Map<string,string>());
   const mounted=useRef(false);
-  const load=useCallback(async(older?:string)=>{
+  const viewport=useRef<HTMLElement>(null);
+  const refreshInFlight=useRef(false);
+  const lastRefreshAt=useRef(0);
+  const load=useCallback(async(older?:string,background=false)=>{
     const sequence=older?null:++latestHistory.current;
     try{
       const data=await api<History>(scoped("/api/v1/chat/messages"+(older?"?cursor="+encodeURIComponent(older):"")));
@@ -68,7 +71,7 @@ export function PersistentChat({userId,csrfToken,preferredName,searchEnabled,exp
       });
       if(older||messages.length===0)setCursor(data.nextCursor);
       if(sequence!==null){setEnabled(data.admissionEnabled);setAdmission({state:data.admissionState,diagnostic:data.admissionDiagnostic,canActivate:data.canActivateDispatch});setStoredEnabled(Boolean(data.storedTextEnabled));setHistoryStatus("ready");}
-      setError("");
+      if(!background)setError("");
     }catch(e){
       if(!mounted.current||(sequence!==null&&sequence!==latestHistory.current))return;
       if(sequence!==null){setEnabled(false);setStoredEnabled(false);setHistoryStatus("unavailable");}
@@ -76,12 +79,29 @@ export function PersistentChat({userId,csrfToken,preferredName,searchEnabled,exp
     }
   },[messages.length,scoped]);
   const initial=useRef(load);initial.current=load;
-  useEffect(()=>{mounted.current=true;void initial.current().catch(()=>{if(mounted.current)setError("Histórico indisponível. Tente novamente.");});return()=>{mounted.current=false;};},[]);
+  useEffect(()=>{mounted.current=true;void initial.current().catch(()=>{});return()=>{mounted.current=false;};},[]);
   const outstanding=messages.some(m=>m.role==="USER"&&["QUEUED","RUNNING","RECONCILING","RETRY_SCHEDULED"].includes(m.taskStatus??""));
   useEffect(()=>{
-    if(!outstanding)return;
-    const timer=setInterval(()=>{if(document.visibilityState==="visible")void initial.current().catch(()=>{});},15000);
-    return()=>clearInterval(timer);
+    const refresh=()=>{
+      if(document.visibilityState!=="visible"||navigator.onLine===false||
+        !viewport.current?.getClientRects().length||flight.current||refreshInFlight.current)return;
+      const now=Date.now();
+      if(now-lastRefreshAt.current<1500)return;
+      lastRefreshAt.current=now;
+      refreshInFlight.current=true;
+      void initial.current(undefined,true).catch(()=>{}).finally(()=>{refreshInFlight.current=false;});
+    };
+    // Check passive deliveries even when this tab did not start a task.
+    const timer=window.setInterval(refresh,outstanding?15000:45000);
+    document.addEventListener("visibilitychange",refresh);
+    window.addEventListener("focus",refresh);
+    window.addEventListener("online",refresh);
+    return()=>{
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange",refresh);
+      window.removeEventListener("focus",refresh);
+      window.removeEventListener("online",refresh);
+    };
   },[outstanding]);
   async function activateDispatch(){
     if(projectId||!admission.canActivate||flight.current)return;
@@ -181,9 +201,9 @@ export function PersistentChat({userId,csrfToken,preferredName,searchEnabled,exp
   const last=messages.at(-1)?.id;
   useEffect(()=>{const el=log.current;if(el)el.scrollTop=el.scrollHeight},[last]);
   const greeting=buildGreeting(preferredName);
-  return <section aria-label="Conversa AION" className="conversation">
+  return <section ref={viewport} aria-label="Conversa AION" className="conversation">
     {historyStatus==="loading"&&<p role="status">Consultando o histórico privado…</p>}
-    {historyStatus==="unavailable"&&<p role="status" className="text-amber-300">Não foi possível confirmar o acesso ao histórico agora. O envio está pausado.</p>}
+    {historyStatus==="unavailable"&&<p role="status" className="text-amber-300">Não foi possível confirmar o acesso ao histórico agora. O envio está pausado. <button type="button" className="underline" onClick={()=>void load().catch(()=>{})}>Tentar novamente</button></p>}
     {historyStatus==="ready"&&!enabled&&<div className="text-amber-300"><p id="aion-draft-status" role="status">{
       admission.state==="DISPATCH_PAUSED"?"A execução está pausada pelo controle da sua conta.":
       admission.state==="CHAT_RUNTIME_PENDING"?(runtimeIssueText.get(admission.diagnostic??"")??"O modelo ou a fila ainda não está configurado para receber mensagens."):
