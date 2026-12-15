@@ -50,7 +50,7 @@ export function WorkspaceReceiptReview({csrfToken}:{csrfToken:string}){
     {notice&&<p role="status">{notice}</p>}
     {receipt&&<p role="status">{receipt.state==="CONFIRMED"?"Recibo confirmado.":receipt.state==="PENDING"||receipt.state==="UNCERTAIN"?
       "Resultado ainda não comprovado. Nenhuma repetição foi autorizada.":"Não há confirmação de gravação."}
-      {receipt.state==="CONFIRMED"&&file.success&&<> <a href={"https://drive.google.com/open?id="+file.data} target="_blank" rel="noreferrer">Abrir recibo no Workspace</a></>}
+      {reconcile&&receipt.state==="CONFIRMED"&&file.success&&<> <a href={"https://drive.google.com/open?id="+file.data} target="_blank" rel="noreferrer">Abrir arquivo conferido no Drive</a></>}
     </p>}
   </details>;
 }

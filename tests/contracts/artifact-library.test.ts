@@ -23,6 +23,7 @@ function fakePool(rows: Row[]) {
 
 const baseRow = {
   id: artifactId, display_name: "nota.txt", kind: "ATTACHMENT",
+  version_no: 1, version_id: "44444444-4444-4444-8444-444444444444",
   mime_type: "text/plain", byte_size: "12", sha256: "a".repeat(64),
   project_id: null, task_id: null, storage_key: "manifest:22222222-2222-4222-8222-222222222222",
   created_at: new Date("2026-12-14T00:00:00.000Z"),

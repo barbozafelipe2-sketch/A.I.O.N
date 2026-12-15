@@ -1,6 +1,6 @@
 import { getStore } from "@netlify/blobs";
 import { z } from "zod";
-import { buildBackupManifest, type BackupManifest } from "./backup-manifest.js";
+import { MAX_POSTGRES_INVENTORY_TABLES, buildBackupManifest, type BackupManifest } from "./backup-manifest.js";
 import type { ManifestStore } from "./backup-service.js";
 
 /**
@@ -25,6 +25,8 @@ const entry = z
     hash: z.string().regex(/^[0-9a-f]{64}$/),
     bytes: z.number().int().nonnegative(),
     capturedAt: z.number().int().nonnegative(),
+    tables:z.array(z.object({table:z.string().min(1).max(128),sizeBytes:z.number().int().nonnegative(),
+      rowCount:z.number().int().nonnegative()}).strict()).max(MAX_POSTGRES_INVENTORY_TABLES).optional(),
   })
   .strict();
 const manifestSchema = z
@@ -130,8 +132,11 @@ export function netlifyManifestStore(): BlobsManifestStore {
       await store.delete(key);
     },
     list: async (prefix) => {
-      const { blobs } = await store.list({ prefix });
-      return blobs.map((b) => b.key);
+      const keys:string[]=[];
+      for await (const {blobs} of store.list({prefix,paginate:true})){
+        for(const item of blobs)keys.push(item.key);
+      }
+      return keys;
     },
   });
 }

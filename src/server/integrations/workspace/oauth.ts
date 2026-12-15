@@ -33,6 +33,19 @@ export function workspaceRefreshScope(service:OAuthService,stored:unknown,usage:
   if(usage==="read"&&legacy&&exactWorkspaceScopes(legacy,granted))return legacy;
   throw Error("WRONG_SCOPE");
 }
+export type WorkspaceAccessMode="read"|"write";
+export const hasSeparateWriteConsent=(service:OAuthService)=>service==="gmail"||service==="calendar";
+function consentScope(service:OAuthService,mode:WorkspaceAccessMode){
+  return mode==="read"&&hasSeparateWriteConsent(service)?scopes[service].split(" ")[0]!:scopes[service];
+}
+export function storedWorkspaceConsent(service:OAuthService,stored:unknown):"NONE"|"READ_ONLY"|"READ_WRITE"|"APP_FILES"|"RECONNECT"{
+  if(stored===null)return "NONE";
+  try{
+    const active=workspaceRefreshScope(service,stored,"read");
+    return hasSeparateWriteConsent(service)?active===scopes[service]?"READ_WRITE":"READ_ONLY":
+      service==="contacts"?"READ_ONLY":"APP_FILES";
+  }catch{return "RECONNECT";}
+}
 export const path="/api/v1/workspace";
 export function settings(service:OAuthService,origin:string,raw?:string){
   const env=process.env,prefix="AION_"+service.toUpperCase();
@@ -58,12 +71,13 @@ export function grant(pool:AuthPool,user:string,sub:string,session:string,secret
   const stateHash=(state:string)=>sha256Hex(JSON.stringify([binding,session,state]));
   const params=[user,service,sub];
   const where="user_id=$1 AND provider='google' AND service=$2 AND subject=$3 AND revoked_at IS NULL";
-  async function begin(){
-    const state=service+"."+newOpaqueToken(),nonce=newOpaqueToken(),pair=newPkcePair(),now=Date.now();
+  async function begin(mode:WorkspaceAccessMode="read"){
+    if(mode==="write"&&!hasSeparateWriteConsent(service))throw Error("INVALID_FLOW");
+    const state=service+"."+mode+"."+newOpaqueToken(),nonce=newOpaqueToken(),pair=newPkcePair(),now=Date.now();
     await flows.save({stateHash:stateHash(state),nonce,pkceVerifier:pair.verifier,returnPath:"/",
       createdAt:now,expiresAt:now+AUTH_FLOW_TTL_MS,consumedAt:null});
     return GOOGLE_AUTHORIZE_URL+"?"+new URLSearchParams({client_id,redirect_uri,state,nonce,
-      scope:"openid "+scope,response_type:"code",access_type:"offline",prompt:"consent",
+      scope:"openid "+consentScope(service,mode),response_type:"code",access_type:"offline",prompt:"consent",
       code_challenge:pair.challenge,code_challenge_method:"S256"});
   }
   async function token(fields:Record<string,string>,expected=scope){
@@ -78,7 +92,13 @@ export function grant(pool:AuthPool,user:string,sub:string,session:string,secret
   async function finish(state:string,code:string){
     const flow=await flows.consume(stateHash(state),Date.now());
     if(!flow||!code)throw Error("INVALID_FLOW");
-    const t=await token({grant_type:"authorization_code",code,code_verifier:flow.pkceVerifier,redirect_uri});
+    // The exact state is already bound to this session, service and PKCE flow.
+    // A legacy two-part state requested the full grant before mode existed.
+    const parts=state.split(".");
+    const expected=parts.length===2?scope:parts[1]==="read"?consentScope(service,"read"):
+      parts[1]==="write"&&hasSeparateWriteConsent(service)?scope:null;
+    if(!expected)throw Error("INVALID_FLOW");
+    const t=await token({grant_type:"authorization_code",code,code_verifier:flow.pkceVerifier,redirect_uri},expected);
     if(!t.id_token||!t.refresh_token||!t.scope)throw Error("INCOMPLETE");
     const id=await makeGoogleTokenVerifier(client_id)(t.id_token);
     if(id.subject!==sub||id.nonce!==flow.nonce||!(id.expiresAt>Date.now()/1000))throw Error("WRONG_ACCOUNT");
@@ -88,7 +108,7 @@ export function grant(pool:AuthPool,user:string,sub:string,session:string,secret
     await pool.query(`INSERT INTO oauth_credentials(user_id,provider,service,subject,scope_set,ciphertext,key_version)
       VALUES($1,'google',$2,$3,$4,$5,$6) ON CONFLICT(user_id,provider,service,subject) DO UPDATE SET
       scope_set=excluded.scope_set,ciphertext=excluded.ciphertext,key_version=excluded.key_version,
-      revoked_at=NULL,expires_at=NULL,updated_at=now()`,[...params,JSON.stringify(["openid",...scope.split(" ")]),data.toString("base64"),version]);
+      revoked_at=NULL,expires_at=NULL,updated_at=now()`,[...params,JSON.stringify(["openid",...expected.split(" ")]),data.toString("base64"),version]);
   }
   async function credential(){
     const {rows:[row]}=await pool.query<{ciphertext:string;key_version:string;scope_set:unknown}>(

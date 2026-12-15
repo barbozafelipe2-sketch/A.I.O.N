@@ -59,8 +59,8 @@ export async function webPushDeviceStatus(pool:AuthPool,user:string,session:stri
   const {rows}=await pool.query(`SELECT 1 FROM api_idempotency d JOIN sessions s ON s.user_id=d.user_id
     AND s.id::text=(CASE WHEN d.route_key=$2 AND d.status='ACTIVE' THEN d.response_ref::jsonb->>'sessionId' END) AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp()
     JOIN users u ON u.id=d.user_id AND u.status='ACTIVE'
-    WHERE d.user_id=$1 AND d.route_key=$2 AND d.request_id=$3 AND d.status='ACTIVE' AND d.expires_at>clock_timestamp() AND s.id=$4 AND ($5::text IS NULL OR (d.response_ref=$5 AND EXISTS(SELECT 1 FROM system_controls c JOIN user_settings prefs ON prefs.user_id=c.user_id
-      AND prefs.notification_preferences->'push'='true'::jsonb WHERE c.user_id=d.user_id AND c.dispatch_enabled)))`,
+    WHERE d.user_id=$1 AND d.route_key=$2 AND d.request_id=$3 AND d.status='ACTIVE' AND d.expires_at>clock_timestamp() AND s.id=$4 AND ($5::text IS NULL OR (d.response_ref=$5 AND EXISTS(SELECT 1 FROM user_settings prefs WHERE prefs.user_id=d.user_id
+      AND prefs.notification_preferences->'push'='true'::jsonb)))`,
     [user,deviceRoute,device,session,expectedBinding??null]);
   return rows.length===1;
 }
@@ -116,7 +116,6 @@ export async function sweepWebPush(pool:AuthPool,ownerSub:string,config:Config){
   const {rows:[candidate]}=await pool.query<{user_id:string;device_id:string;notification_id:string;payload_hash:string;response_ref:string}>(`
     SELECT d.user_id,d.request_id AS device_id,n.id AS notification_id,d.payload_hash,d.response_ref
     FROM api_idempotency d JOIN users u ON u.id=d.user_id AND u.status='ACTIVE' AND u.google_issuer=$1 AND u.google_sub=$2
-    JOIN system_controls c ON c.user_id=d.user_id AND c.dispatch_enabled
     JOIN user_settings prefs ON prefs.user_id=d.user_id AND prefs.notification_preferences->'push'='true'::jsonb
     JOIN sessions s ON s.user_id=d.user_id AND s.id::text=(CASE WHEN d.route_key=$3 AND d.status='ACTIVE' THEN d.response_ref::jsonb->>'sessionId' END)
       AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp()
@@ -145,7 +144,6 @@ export async function sweepWebPush(pool:AuthPool,ownerSub:string,config:Config){
   const {rows:[held]}=await pool.query(`INSERT INTO api_idempotency(user_id,route_key,request_id,payload_hash,status)
     SELECT d.user_id,$6,$7,d.payload_hash,'DISPATCHING'
     FROM api_idempotency d JOIN users u ON u.id=d.user_id AND u.status='ACTIVE'
-    JOIN system_controls c ON c.user_id=d.user_id AND c.dispatch_enabled
     JOIN user_settings prefs ON prefs.user_id=d.user_id AND prefs.notification_preferences->'push'='true'::jsonb
     JOIN sessions s ON s.user_id=d.user_id AND s.id=$5 AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp()
     JOIN notifications n ON n.user_id=d.user_id AND n.id=$8 AND n.read_at IS NULL AND n.created_at>d.created_at

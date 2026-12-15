@@ -1,3 +1,4 @@
+import {chatReferences,confirmChatReferences,loadChatReferenceMessages,ChatReferenceError} from "../chat/references.js";
 import {dispatchRegisteredTool,toolSchemaVersion} from "./tool-registry.js";
 import {readExternalConsent,type ExternalChatRuntime} from "./approved-external-read.js";
 import {createHash,randomUUID} from "node:crypto";
@@ -30,7 +31,7 @@ type Permit=(request:{operationId:string;maxCostMicrousd:number;pricingVersion:s
 type Config={cognitiveMissions?:boolean;externalReads?:ExternalChatRuntime;environment:Wake["environment"];ownerId:string;slotVersion:string;outputBudget:number;timeoutMs:number;
   price:Price;limits:BudgetLimits;homologated:boolean;allowDispatch?:()=>boolean;contextBytes?:number;autoContinue?:boolean;autoChunk?:boolean;internalReadTools?:boolean;nativeSkills?:boolean;projectChat?:boolean;personalRecall?:boolean;linkedPersonalRecall?:boolean;summaryRecall?:boolean;openText?:OpenText;openRange?:OpenRange;openProjectText?:(userId:string,projectId:string,id:string)=>ReturnType<OpenText>;openProjectRange?:(userId:string,projectId:string,id:string,offset:number,length:number,hash:string)=>Promise<Uint8Array>};
 type Claim={rootTaskId:string|null;userId:string;conversationId:string;projectId:string|null;taskId:string;sourceId:string;stepId:string;planId:string;
-  operationId:string;taskFence:number;stepFence:number;worker:string;eventKey:string;text:string|null;contentRef:string|null;sourceSeq:number;historyBeforeSeq:number;planVersion:number;resultRef:string|null;hasToolReceipt:boolean;epoch:number};
+  operationId:string;taskFence:number;stepFence:number;worker:string;eventKey:string;text:string|null;contentRef:string|null;sourceSeq:number;historyBeforeSeq:number;planVersion:number;resultRef:string|null;hasToolReceipt:boolean;references:unknown;epoch:number};
 type Ref={userId:string;operationId:string;attemptNo:number;reservationId:string};
 const sha=(s:string)=>createHash("sha256").update(s,"utf8").digest("hex");
 const stagedSchema=z.object({version:z.literal(1),operationId:z.string().uuid(),reservationId:z.string().uuid(),
@@ -68,9 +69,9 @@ export class ChatExecutor{
       const {rows:[scope]}=await db.query<{conversation_id:string;project_id:string|null;root_task_id:string|null}>(
         "SELECT conversation_id,project_id,root_task_id FROM tasks WHERE user_id=$1 AND id=$2 AND kind='CHAT' AND (project_id IS NULL OR $3::boolean) AND (root_task_id IS NULL OR $4::boolean)",[userId,wake.taskId,this.cfg.projectChat===true,this.cfg.cognitiveMissions===true]);
       if(!scope?.conversation_id||!await lockConversation(db,userId,scope.conversation_id))return null;
-      const {rows:[task]}=await db.query<{id:string;source_message_id:string;content_text:string|null;content_ref:string|null;seq:number;history_before:number;event_key:string;active_plan_version:number|null;result_ref:string|null;tool_result:boolean}>(`
+      const {rows:[task]}=await db.query<{id:string;source_message_id:string;content_text:string|null;content_ref:string|null;seq:number;history_before:number;event_key:string;active_plan_version:number|null;result_ref:string|null;tool_result:boolean;chat_references:unknown}>(`
         SELECT t.id,t.source_message_id,m.content_text,m.content_ref,m.seq,COALESCE((t.acceptance->>'historyBeforeSeq')::int,m.seq) AS history_before,o.event_key,t.active_plan_version,t.result_ref,
-           COALESCE(t.acceptance->'chatReadToolResult'='true'::jsonb,false) AS tool_result FROM tasks t
+           COALESCE(t.acceptance->'chatReadToolResult'='true'::jsonb,false) AS tool_result,t.acceptance->'chatReferences' AS chat_references FROM tasks t
         JOIN messages m ON m.id=t.source_message_id AND m.user_id=t.user_id AND m.conversation_id=t.conversation_id
         JOIN outbox o ON o.aggregate_id=t.id AND o.user_id=t.user_id
         JOIN users u ON u.id=t.user_id
@@ -123,7 +124,7 @@ export class ChatExecutor{
         const {rows:[t]}=await db.query<{fence:number;version:number}>("UPDATE tasks SET status='RUNNING',reason_code=NULL,last_served_at=clock_timestamp(),lease_owner=$3,lease_until=clock_timestamp()+interval '180 seconds',fence=fence+1,version=version+1 WHERE user_id=$1 AND id=$2 RETURNING fence,version",[userId,task.id,worker]);
         if(!s||!t)throw Error("RESUME_CLAIM_FAILED");
         await appendConversationEvent(db,{userId,conversationId:scope.conversation_id,eventType:"TASK_RUNNING",entityId:task.id,entityVersion:t.version});
-        return {rootTaskId:scope.root_task_id,userId,conversationId:scope.conversation_id,projectId:scope.project_id,taskId:task.id,sourceId:task.source_message_id,stepId:resume.step_id,planId:resume.plan_id,operationId:resume.operation_id,taskFence:t.fence,stepFence:s.fence,worker,eventKey:task.event_key,text:task.content_text,contentRef:task.content_ref,sourceSeq:task.seq,historyBeforeSeq:task.history_before,planVersion:resume.version_no,resultRef:task.result_ref,hasToolReceipt:task.tool_result===true,epoch:control.control_epoch};
+        return {rootTaskId:scope.root_task_id,userId,conversationId:scope.conversation_id,projectId:scope.project_id,taskId:task.id,sourceId:task.source_message_id,stepId:resume.step_id,planId:resume.plan_id,operationId:resume.operation_id,taskFence:t.fence,stepFence:s.fence,worker,eventKey:task.event_key,text:task.content_text,contentRef:task.content_ref,sourceSeq:task.seq,historyBeforeSeq:task.history_before,planVersion:resume.version_no,resultRef:task.result_ref,hasToolReceipt:task.tool_result===true,references:task.chat_references,epoch:control.control_epoch};
       }
       const planVersion=(task.active_plan_version??0)+1;
       const {rows:[p]}=await db.query<{id:string}>(`
@@ -150,7 +151,7 @@ export class ChatExecutor{
       if(!t)throw Error("TASK_MISSING");
       await appendConversationEvent(db,{userId,conversationId:scope.conversation_id,eventType:"TASK_RUNNING",entityId:task.id,entityVersion:t.version});
       return {rootTaskId:scope.root_task_id,userId,conversationId:scope.conversation_id,projectId:scope.project_id,taskId:task.id,sourceId:task.source_message_id,stepId:s.id,planId:p.id,
-        operationId:op.id,taskFence:t.fence,stepFence:s.fence,worker,eventKey:task.event_key,text:task.content_text,contentRef:task.content_ref,sourceSeq:task.seq,historyBeforeSeq:task.history_before,planVersion,resultRef:task.result_ref,hasToolReceipt:task.tool_result===true,epoch:control.control_epoch};
+        operationId:op.id,taskFence:t.fence,stepFence:s.fence,worker,eventKey:task.event_key,text:task.content_text,contentRef:task.content_ref,sourceSeq:task.seq,historyBeforeSeq:task.history_before,planVersion,resultRef:task.result_ref,hasToolReceipt:task.tool_result===true,references:task.chat_references,epoch:control.control_epoch};
     });
   }
   private async stage(c:Claim,ref:Ref,result:BrainStepOutput,actualMicrousd:number){
@@ -200,7 +201,20 @@ export class ChatExecutor{
       const contextLimit=this.cfg.contextBytes??24000;
       const contextOptions={...c,maxBytes:contextLimit,outputBudget:this.cfg.outputBudget,autoChunk:this.cfg.autoChunk===true,openText:this.cfg.openText,openProjectText,openRange,
         personalRecall:!c.rootTaskId&&!projectId&&this.cfg.personalRecall===true,linkedPersonalRecall:!!projectId&&this.cfg.linkedPersonalRecall===true,summaryRecall:!c.rootTaskId&&this.cfg.summaryRecall===true};
-      let context=await prepareExecutionContext(this.pool,contextOptions);
+      const referenceScope={userId:c.userId,projectId,conversationId:c.conversationId};
+      const pins=c.references==null?null:chatReferences.safeParse(c.references);
+      if(pins&&!pins.success){await this.block(c,"CHAT_REFERENCE_CHANGED");return "BLOCKED" as const;}
+      const references=pins?.data;
+      let selectedReferences:BrainStepInput["inputMessages"]=[];
+      if(references){
+        if(references.files.length&&!openRange){await this.block(c,"CHAT_REFERENCE_CHANGED");return "BLOCKED" as const;}
+        try{selectedReferences=await loadChatReferenceMessages(this.pool,referenceScope,references,
+          (id,size,hash)=>openRange!(c.userId,id,0,size,hash));}
+        catch(reason){await this.block(c,reason instanceof ChatReferenceError?reason.code:"CHAT_REFERENCE_CHANGED");return "BLOCKED" as const;}
+      }
+      const referenceBytes=selectedReferences.length?Buffer.byteLength(JSON.stringify(selectedReferences),"utf8")+256:0;
+      if(referenceBytes>contextLimit-4096){await this.block(c,"CHAT_REFERENCE_TOO_LARGE");return "BLOCKED" as const;}
+      let context=await prepareExecutionContext(this.pool,{...contextOptions,maxBytes:contextLimit-referenceBytes,autoChunk:!references&&contextOptions.autoChunk});
       const externalConsent=await readExternalConsent(this.pool,c.userId,c.taskId);
       const requestedRead=externalConsent?.dispatchMode==="ON_REQUEST";
       const receipts=c.hasToolReceipt&&(this.cfg.internalReadTools===true||!!this.cfg.externalReads)?await readChatToolContexts(this.pool,c.userId,c.taskId,c.conversationId,c.planVersion):[];
@@ -230,6 +244,7 @@ export class ChatExecutor{
       const offerExternal=canOffer&&requestedRead&&!requestReceipt&&!!this.cfg.externalReads;
       let tools=canOffer?[...(this.cfg.internalReadTools===true?(skillApproval?chatSkillTools:chatReadTools):[]),...scopedApprovals.map(g=>scopedSkillOffer(g.toolId)),...(offerExternal?[externalReadTool]:[])].filter(t=>!receipts.some(r=>r.toolId===t.toolId)):[];
       const additions:BrainStepInput["inputMessages"]=[
+        ...selectedReferences,
         ...(offerExternal&&externalConsent?[{role:"SYSTEM" as const,text:"The owner explicitly approved this exact optional read: "+JSON.stringify(externalConsent.input)+". Use aion_approved_external_read only if needed; it cannot change the approved parameters."}]:[]),
         ...receipts.map(r=>({role:"TOOL" as const,text:r.text})),
         ...(external?[{role:"TOOL" as const,text:external.text}]:[])];
@@ -259,7 +274,7 @@ export class ChatExecutor{
       }
       const offered=tools.length>0;
       const responseMode=!c.rootTaskId&&!projectId&&[undefined,"ANSWER"].includes(readInternalNode(JSON.stringify(context.inputRef))?.kind)?"CHAT_TEXT" as const:undefined;
-      const inputRef={...context.inputRef,...(responseMode?{responseMode}:{}),...(scopedApprovals.length?{scopedSkillApprovals:scopedApprovals}:{}),...(offered?{chatReadToolsVersion:scopedApprovals.length?scopedSkillCatalogVersion:offerExternal?externalReadCatalogVersion:skillApproval?nativeSkillCatalogVersion:chatReadCatalogVersion,offeredToolIds:tools.map(t=>t.toolId),...(offerExternal&&externalConsent?{externalConsentHash:sha(JSON.stringify(externalConsent))}:{})}:{}),
+      const inputRef={...context.inputRef,...(references?{chatReferences:references}:{}),...(responseMode?{responseMode}:{}),...(scopedApprovals.length?{scopedSkillApprovals:scopedApprovals}:{}),...(offered?{chatReadToolsVersion:scopedApprovals.length?scopedSkillCatalogVersion:offerExternal?externalReadCatalogVersion:skillApproval?nativeSkillCatalogVersion:chatReadCatalogVersion,offeredToolIds:tools.map(t=>t.toolId),...(offerExternal&&externalConsent?{externalConsentHash:sha(JSON.stringify(externalConsent))}:{})}:{}),
         ...(skillApproval&&offered?{nativeSkillApproval:skillApproval}:{}),
         ...(receipts.length?{toolResultHashes:receipts.map(r=>sha(r.text))}:{}),...(external?{externalReadHash:external.hash}:{})};
       const contextHash=context.kind==="READY"?(responseMode||hasToolContext()?sha(JSON.stringify({messages,tools,...(responseMode?{responseMode}:{}),...(scopedApprovals.length?{scopedSkillApprovals:scopedApprovals}:{}),...(skillApproval&&offered?{skillApproval}:{})})):context.contextHash):null;
@@ -276,7 +291,8 @@ export class ChatExecutor{
       const brain=this.makeBrain(async request=>{
         if(this.cfg.allowDispatch?.()===false||!ref||request.operationId!==c.operationId||request.pricingVersion!==this.cfg.price.version)return false;
         const granted=await this.dispatch.authorize(ref,c,request.maxCostMicrousd,request.pricingVersion,
-          (personal.length||summaries.length||external)?async db=>{
+          (personal.length||summaries.length||external||references)?async db=>{
+            if(references)try{await confirmChatReferences(db,referenceScope,references,true);}catch{return false;}
             if(external&&(!this.cfg.externalReads||!await this.cfg.externalReads.authorize(db,c,external)))return false;
             if(!await verifySummaryRecall(db,{userId:c.userId,conversationId:c.conversationId,projectId},summaries))return false;
             if(!personal.length)return true;

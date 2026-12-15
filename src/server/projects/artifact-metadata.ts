@@ -8,6 +8,8 @@ type Metadata={
   kind:string;
   displayName:string;
   version:number;
+  versionId:string;
+  sha256:string;
   mimeType:string;
 };
 
@@ -16,7 +18,7 @@ export async function readProjectArtifactMetadata(pool:AuthPool,ownerId:string,r
   const owner=uuid.parse(ownerId),{projectId,artifactId}=lookup.parse(raw);
   const {rows:[metadata]}=await pool.query<Metadata>(`
     SELECT a.id AS "artifactId",a.kind,a.display_name AS "displayName",
-      av.version_no AS version,av.mime_type AS "mimeType"
+      av.version_no AS version,av.id AS "versionId",av.sha256,av.mime_type AS "mimeType"
     FROM projects p
     JOIN users u ON u.id=p.user_id AND u.status='ACTIVE'
     JOIN artifacts a ON a.user_id=p.user_id AND a.project_id=p.id AND a.status='READY'

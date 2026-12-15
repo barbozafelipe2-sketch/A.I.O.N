@@ -97,7 +97,7 @@ export class UploadService{
   async status(userId:string,id:string){
     const r=await row(this.pool,userId,id),m=manifest(r);
     const confirmed=(await parts(this.pool,userId,id)).filter(p=>!p.storage_key.startsWith("pending:"));
-    return {uploadId:id,artifactId:r.artifact_id,status:r.status,expired:r.expired,reason:r.failure_reason,
+    return {uploadId:id,artifactId:r.artifact_id,status:r.status,purpose:r.purpose,expired:r.expired,reason:r.failure_reason,
       expectedBytes:Number(r.expected_bytes),partBytes:m.partBytes,partCount:m.partCount,
       confirmed:confirmed.map(p=>({partNo:p.part_no,bytes:Number(p.byte_size),sha256:p.sha256})),
       ...(r.status==="READY"?{contentRef:r.artifact_id,sha256:m.sha256}:{} )};

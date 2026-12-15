@@ -20,6 +20,8 @@ export type LibraryEntry = Readonly<{
   mime: string;
   sizeBytes: number;
   sha256: string;
+  version: number;
+  versionId: string;
   projectId: string | null;
   taskId: string | null;
   source: "produced" | "upload";
@@ -29,7 +31,7 @@ export type LibraryEntry = Readonly<{
 type LibraryRow = {
   id: string; display_name: string; kind: string; mime_type: string;
   byte_size: string; sha256: string; project_id: string | null;
-  task_id: string | null; storage_key: string; created_at: Date;
+  task_id: string | null; version_no: number; version_id: string; storage_key: string; created_at: Date;
 };
 
 const uuid = z.string().uuid();
@@ -44,6 +46,8 @@ function projectEntry(row: LibraryRow): LibraryEntry {
     mime: row.mime_type,
     sizeBytes: Number(row.byte_size),
     sha256: row.sha256,
+    version: row.version_no,
+    versionId: row.version_id,
     projectId: row.project_id,
     taskId: row.task_id,
     source: produced ? "produced" : "upload",
@@ -78,7 +82,7 @@ export async function listArtifacts(
   const after = input.cursor ? decodeCursor(input.cursor) : null;
   const { rows } = await pool.query<LibraryRow>(
     `SELECT a.id, a.display_name, a.kind, a.project_id, a.task_id, a.created_at,
-            v.mime_type, v.byte_size, v.sha256, v.storage_key
+            v.mime_type, v.byte_size, v.sha256, v.id AS version_id, v.version_no, v.storage_key
      FROM artifacts a
      JOIN artifact_versions v ON v.user_id = a.user_id AND v.artifact_id = a.id AND v.id = a.current_version_id
      WHERE a.user_id = $1 AND a.status = 'READY' AND v.status = 'READY'
@@ -117,7 +121,7 @@ export async function previewArtifact(
   if (!uuid.safeParse(artifactId).success) return null;
   const { rows: [row] } = await pool.query<LibraryRow>(
     `SELECT a.id, a.display_name, a.kind, a.project_id, a.task_id, a.created_at,
-            v.mime_type, v.byte_size, v.sha256, v.storage_key
+            v.mime_type, v.byte_size, v.sha256, v.id AS version_id, v.version_no, v.storage_key
      FROM artifacts a
      JOIN artifact_versions v ON v.user_id = a.user_id AND v.artifact_id = a.id AND v.id = a.current_version_id
      WHERE a.user_id = $1 AND a.id = $2 AND a.status = 'READY' AND v.status = 'READY'`,
@@ -127,7 +131,7 @@ export async function previewArtifact(
   const entry = projectEntry(row);
   if (entry.source === "produced") {
     const file = await readPrivate(pool, userId, artifactId, row.project_id);
-    if (!file) return null;
+    if (!file || file.entry.sha256 !== entry.sha256) return null;
     return Object.freeze({
       entry,
       preview: Object.freeze({

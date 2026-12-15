@@ -5,6 +5,7 @@ import {
   type BackupEntry,
   type BackupManifest,
   type BackupStore,
+  type PostgresTableInventory,
   type ManifestProblem,
   type RestorePlan,
 } from "./backup-manifest.js";
@@ -29,7 +30,7 @@ import {
  */
 
 export interface CapturePort {
-  capture(): Promise<{ ref: string; hash: string; bytes: number }>;
+  capture(): Promise<{ ref: string; hash: string; bytes: number; tables?:PostgresTableInventory[] }>;
 }
 
 export interface BackupPorts {
@@ -87,12 +88,13 @@ export function createBackupService(ports: BackupPorts, store: ManifestStore) {
       ports.blobs.capture(),
       ports.journal.capture(),
     ]);
-    const entry = (store: BackupStore, c: { ref: string; hash: string; bytes: number }): BackupEntry => ({
+    const entry = (store: BackupStore, c: Awaited<ReturnType<CapturePort["capture"]>>): BackupEntry => ({
       store,
       ref: c.ref,
       hash: c.hash,
       bytes: c.bytes,
       capturedAt,
+      ...(c.tables===undefined?{}:{tables:c.tables}),
     });
     return [entry("POSTGRES", postgres), entry("BLOBS", blobs), entry("JOURNAL", journal)];
   }

@@ -27,7 +27,7 @@ import { summarizeMissionMetrics } from "./mission-metrics.js";
 
 type MissionRow = { id: string; created_at: Date | string; updated_at: Date | string; status: string };
 type AttemptRow = { id: string; task_id: string; status: string };
-type ChargeRow = { attempt_id: string; total: string | number };
+type ChargeRow = { attempt_id: string; confirmed: string | number | null; estimated: string | number | null };
 
 const ms = (value: Date | string) => (value instanceof Date ? value.getTime() : new Date(value).getTime());
 
@@ -69,15 +69,18 @@ export async function readMissionMetrics(
     [user, missionIds],
   );
   const attemptIds = attempts.map((a) => a.id);
-  const charges = new Map<string, number>();
+  const charges = new Map<string, {confirmed:number|null;estimated:number|null}>();
   if (attemptIds.length > 0) {
     const { rows: chargeRows } = await pool.query<ChargeRow>(
-      `SELECT attempt_id, COALESCE(SUM(amount_microusd), 0) AS total FROM cost_ledger
+      `SELECT attempt_id, SUM(amount_microusd) FILTER (WHERE accuracy IN ('REPORTED','VERIFIED')) AS confirmed,
+              SUM(amount_microusd) FILTER (WHERE accuracy = 'ESTIMATED') AS estimated
+         FROM cost_ledger
         WHERE user_id = $1 AND attempt_id = ANY($2::uuid[]) AND entry_type = 'CHARGE'
         GROUP BY attempt_id`,
       [user, attemptIds],
     );
-    for (const row of chargeRows) charges.set(row.attempt_id, Number(row.total));
+    for (const row of chargeRows) charges.set(row.attempt_id, {confirmed: row.confirmed==null?null:Number(row.confirmed),
+      estimated: row.estimated==null?null:Number(row.estimated)});
   }
   // Only terminal attempt states are outcomes of the projection; a
   // mission with any attempt still RESERVED/DISPATCHING/NOT_EXECUTED has
@@ -105,7 +108,8 @@ export async function readMissionMetrics(
       attemptId: a.id,
       missionId: a.task_id,
       outcome: a.status as "CONFIRMED" | "FAILED" | "UNCERTAIN",
-      confirmedMicrousd: a.status === "UNCERTAIN" ? null : charges.get(a.id) ?? null,
+      confirmedMicrousd: a.status === "UNCERTAIN" ? null : charges.get(a.id)?.confirmed ?? null,
+      estimatedMicrousd: a.status === "UNCERTAIN" ? null : charges.get(a.id)?.estimated ?? null,
       inputTokens: null,
       outputTokens: null,
     })),

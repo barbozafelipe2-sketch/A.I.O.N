@@ -14,9 +14,10 @@ const attempt = z.object({
   missionId: id,
   outcome: z.enum(["CONFIRMED", "FAILED", "UNCERTAIN"]),
   confirmedMicrousd: unsigned.nullable(),
+  estimatedMicrousd: unsigned.nullable().optional(),
   inputTokens: unsigned.nullable(),
   outputTokens: unsigned.nullable(),
-}).strict().refine(row => row.outcome !== "UNCERTAIN" || row.confirmedMicrousd === null);
+}).strict().refine(row => row.outcome !== "UNCERTAIN" || (row.confirmedMicrousd === null && row.estimatedMicrousd == null));
 const input = z.object({
   startMs: unsigned,
   endMs: unsigned,
@@ -39,9 +40,9 @@ function indexed<T>(rows: T[], key: (value: T) => string) {
   return byId;
 }
 
-function sumForMission(raw: Attempt[], complete: boolean, key: "confirmedMicrousd" | "inputTokens" | "outputTokens") {
+function sumForMission(raw: Attempt[], complete: boolean, key: "confirmedMicrousd" | "estimatedMicrousd" | "inputTokens" | "outputTokens") {
   // Coverage is not evidence of zero usage if no attempts were supplied.
-  return !complete || raw.length === 0 || raw.some(a => a[key] === null)
+  return !complete || raw.length === 0 || raw.some(a => a[key] == null)
     ? null
     : raw.reduce((sum, a) => sum + BigInt(a[key]!), 0n);
 }
@@ -77,6 +78,7 @@ export function summarizeMissionMetrics(value: unknown) {
     return {
       missionId: row.missionId,
       confirmedMicrousd: sumForMission(list, row.attemptCoverageComplete, "confirmedMicrousd"),
+      estimatedMicrousd: sumForMission(list, row.attemptCoverageComplete, "estimatedMicrousd"),
       inputTokens: sumForMission(list, row.attemptCoverageComplete, "inputTokens"),
       outputTokens: sumForMission(list, row.attemptCoverageComplete, "outputTokens"),
       attempts: list.length,
@@ -84,7 +86,7 @@ export function summarizeMissionMetrics(value: unknown) {
       uncertainAttempts: list.filter(a => a.outcome === "UNCERTAIN").length,
     };
   });
-  const values = (key: "confirmedMicrousd" | "inputTokens" | "outputTokens") => measure(rows.map(row => row[key]));
+  const values = (key: "confirmedMicrousd" | "estimatedMicrousd" | "inputTokens" | "outputTokens") => measure(rows.map(row => row[key]));
   return {
     window: { startMs, endMs },
     missions: {
@@ -99,10 +101,12 @@ export function summarizeMissionMetrics(value: unknown) {
       uncertain: rows.reduce((sum, row) => sum + row.uncertainAttempts, 0),
     },
     confirmedCostMicrousd: values("confirmedMicrousd"),
+    ...(check.data.attempts.some(row=>row.estimatedMicrousd!==undefined)?{estimatedCostMicrousd:values("estimatedMicrousd")}:{}),
     inputTokens: values("inputTokens"),
     outputTokens: values("outputTokens"),
-    perMission: rows.map(({ missionId, confirmedMicrousd }) => ({
+    perMission: rows.map(({ missionId, confirmedMicrousd,estimatedMicrousd }) => ({
       missionId, confirmedCostMicrousd: measure([confirmedMicrousd]).total,
+      ...(check.data.attempts.some(row=>row.estimatedMicrousd!==undefined)?{estimatedCostMicrousd:measure([estimatedMicrousd]).total}:{}),
     })).sort((a, b) => a.missionId.localeCompare(b.missionId)),
   };
 }

@@ -2,11 +2,12 @@ import type {Config} from "@netlify/functions";
 import {z} from "zod";
 import {newRequestId,requireSession,safeHandler,ok,fail} from "../../src/server/http/handler.js";
 import {verifyCsrfToken,hasRecentReauth} from "../../src/server/auth/session.js";
-import {grant,services,oauthServices,settings,path} from "../../src/server/integrations/workspace/oauth.js";
+import {grant,services,oauthServices,settings,path,storedWorkspaceConsent,hasSeparateWriteConsent} from "../../src/server/integrations/workspace/oauth.js";
 import {exportSources,privateFolder} from "../../src/server/integrations/workspace/export.js";
 
 const command=z.union([
-  z.object({service:oauthServices,action:z.enum(["connect","revoke"])}).strict(),
+  z.object({service:oauthServices,action:z.literal("connect"),mode:z.enum(["read","write"]).default("read")}).strict(),
+  z.object({service:oauthServices,action:z.literal("revoke")}).strict(),
   z.object({service:services,action:z.literal("folder")}).strict(),
   z.object({service:services,action:z.literal("export"),id:z.string().uuid().toLowerCase(),
     folder:z.string().regex(/^[\w-]{10,200}$/),approve:z.literal(true)}).strict()
@@ -34,11 +35,18 @@ export default safeHandler(path,async req=>{
       }catch{status="error";}
       return new Response(null,{status:303,headers:{...headers,location:appOrigin+"/?workspace="+status}});
     }
-    const {rows}=configs.length?await pool.query<{service:string}>(
-      "SELECT service FROM oauth_credentials WHERE user_id=$1 AND provider='google' AND subject=$2 AND revoked_at IS NULL",
+    const {rows}=configs.length?await pool.query<{service:string;scope_set:unknown}>(
+      "SELECT service,scope_set FROM oauth_credentials WHERE user_id=$1 AND provider='google' AND subject=$2 AND revoked_at IS NULL",
       [user,ownerGoogleSub]):{rows:[]};
-    return ok(await Promise.all(configs.map(async c=>({service:c.service,connected:rows.some(r=>r.service===c.service),
-      folder:services.safeParse(c.service).success?await privateFolder(pool,user,services.parse(c.service)):null}))),rid,headers);
+    return ok(await Promise.all(configs.map(async c=>{
+      const row=rows.find(r=>r.service===c.service);
+      return {service:c.service,connected:!!row,consent:storedWorkspaceConsent(c.service,row?.scope_set??null),
+        separateWriteConsent:hasSeparateWriteConsent(c.service),
+        missionWriteConfigured:hasSeparateWriteConsent(c.service)&&process.env.AION_MISSION_TOOLS_ENABLED==="1"&&
+          process.env.AION_INTEGRATION_WRITES_ENABLED==="1"&&process.env.AION_MISSION_WORKSPACE_ZERO_COST_HOMOLOGATED==="1"&&
+          process.env["AION_MISSION_"+c.service.toUpperCase()+"_WRITE_ENABLED"]==="1",
+        folder:services.safeParse(c.service).success?await privateFolder(pool,user,services.parse(c.service)):null};
+    })),rid,headers);
   }
   if(req.method!=="POST")return deny(405,"METHOD_NOT_ALLOWED");
   if(!verifyCsrfToken(sessionSecret,session.id,req.headers.get("x-csrf-token")))return deny(403,"CSRF_INVALID");
@@ -51,7 +59,10 @@ export default safeHandler(path,async req=>{
   if(!c)return deny(503,"DISABLED");
   const oauth=grant(pool,user,ownerGoogleSub,session.id,sessionSecret,c);
   try{
-    if(input.action==="connect")return ok({url:await oauth.begin()},rid,headers);
+    if(input.action==="connect"){
+      if(input.mode==="write"&&!hasSeparateWriteConsent(c.service))return deny(400,"INVALID_INPUT");
+      return ok({url:await oauth.begin(input.mode)},rid,headers);
+    }
     if(input.action==="revoke"){await oauth.revoke();return ok({revoked:true},rid,headers);}
     const target=services.parse(c.service);
     if(input.action==="folder")return ok({folder:await privateFolder(pool,user,target,await oauth.access())},rid,headers);

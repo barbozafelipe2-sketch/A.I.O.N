@@ -68,7 +68,7 @@ describe("assembleArtifactChapters", () => {
     ]);
     expect(value).toEqual([
       { name: "notas.txt", text: "um" },
-      { name: "notas.txt (2)", text: "dois" },
+      { name: "notas (2).txt", text: "dois" },
     ]);
   });
   it("fails closed on invalid chapters, formats and oversize assemblies", () => {

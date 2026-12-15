@@ -14,6 +14,13 @@ export type RunnerDispatchRequest = {
   repo: string; branch: string; baseSha: string; objective: string;
   files: readonly string[]; operation: string; signal: AbortSignal;
 };
+export const terminalRunnerCostSchema=z.object({
+  operation:z.string().uuid(),jobId:z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,199}$/),
+  repo:z.string(),branch:z.string(),baseSha:z.string().regex(/^[a-f0-9]{40}$/),
+  providerState:z.enum(["done","error","cancelled","archived"]),actualMicrousd:z.number().int().nonnegative().safe(),
+  billingReferenceHash:z.string().regex(/^[a-f0-9]{64}$/),
+}).strict();
+export type TerminalRunnerCost=z.infer<typeof terminalRunnerCostSchema>;
 export interface RunnerTransport {
   createRun(input: RunnerDispatchRequest): Promise<{ jobId: string; pullRequest?: number }>;
   /** Recover only a job ID already stored by the trusted worker. No create. */
@@ -23,6 +30,7 @@ export interface RunnerTransport {
   /** Read provider-reported cost in micro-USD at a verified billing rate.
    * An absent or mismatched report cannot settle a mission reservation. */
   readRunCost?(operation: string, pullRequest: number, signal: AbortSignal): Promise<unknown>;
+  readTerminalCost?(input:{operation:string;jobId:string;repo:string;branch:string;baseSha:string;signal:AbortSignal}):Promise<TerminalRunnerCost>;
   cancelRun(operation: string, signal: AbortSignal): Promise<void>;
   /** Explicit owner stop for a durably accepted job; no forecast or implicit timeout. */
   stopAcceptedRun?(operation:string,jobId:string,signal:AbortSignal):Promise<"cancelled"|"done"|"error"|"archived">;

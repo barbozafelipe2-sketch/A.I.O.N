@@ -23,6 +23,9 @@ import { createHash } from "node:crypto";
 
 export type BackupStore = "POSTGRES" | "BLOBS" | "JOURNAL";
 
+export type PostgresTableInventory={table:string;sizeBytes:number;rowCount:number};
+export const MAX_POSTGRES_INVENTORY_TABLES=2048;
+
 export interface BackupEntry {
   store: BackupStore;
   /** Store-local reference (table set, blob prefix, journal segment). No secrets, no signed URLs. */
@@ -31,6 +34,7 @@ export interface BackupEntry {
   hash: string;
   bytes: number;
   capturedAt: number;
+  tables?:PostgresTableInventory[];
 }
 
 export interface BackupManifest {
@@ -48,10 +52,17 @@ export type ManifestProblem =
   | { type: "DUPLICATE_REF"; store: BackupStore; ref: string }
   | { type: "CONFLICTING_HASH"; store: BackupStore; ref: string }
   | { type: "MISSING_STORE"; store: BackupStore }
+  | { type: "INVALID_TABLE_INVENTORY"; store: BackupStore; ref: string }
   | { type: "MANIFEST_HASH_MISMATCH" };
 
 const SHA256_HEX = /^[0-9a-f]{64}$/;
 const REQUIRED_STORES: BackupStore[] = ["POSTGRES", "BLOBS", "JOURNAL"];
+
+function tableRows(tables:readonly PostgresTableInventory[]){
+  return [...tables].sort((a,b)=>a.table<b.table?-1:a.table>b.table?1:0)
+    .map(t=>[t.table,t.sizeBytes,t.rowCount] as const);
+}
+const entryRow=(e:BackupEntry)=>[e.store,e.ref,e.hash,e.bytes,e.capturedAt,...(e.tables===undefined?[]:[tableRows(e.tables)])];
 
 function canonicalEntries(entries: readonly BackupEntry[]): string {
   // Total order over the full entry tuple: the canonical form must be a
@@ -60,8 +71,8 @@ function canonicalEntries(entries: readonly BackupEntry[]): string {
   // manifests with the same entries in different orders could hash
   // differently when a store:ref was duplicated (audit 2026-12-13, A-02).
   const sorted = [...entries].sort((a, b) => {
-    const ka = [a.store, a.ref, a.hash, String(a.bytes), String(a.capturedAt)];
-    const kb = [b.store, b.ref, b.hash, String(b.bytes), String(b.capturedAt)];
+    const ka = [a.store, a.ref, a.hash, String(a.bytes), String(a.capturedAt),a.tables===undefined?"":JSON.stringify(tableRows(a.tables))];
+    const kb = [b.store, b.ref, b.hash, String(b.bytes), String(b.capturedAt),b.tables===undefined?"":JSON.stringify(tableRows(b.tables))];
     for (let i = 0; i < ka.length; i += 1) {
       const a = ka[i] ?? "";
       const b = kb[i] ?? "";
@@ -70,7 +81,7 @@ function canonicalEntries(entries: readonly BackupEntry[]): string {
     }
     return 0;
   });
-  return JSON.stringify(sorted.map((e) => [e.store, e.ref, e.hash, e.bytes, e.capturedAt]));
+  return JSON.stringify(sorted.map(entryRow));
 }
 
 export function manifestHash(entries: readonly BackupEntry[]): string {
@@ -87,6 +98,16 @@ export function validateManifest(entries: readonly BackupEntry[]): ManifestProbl
     }
     if (!(entry.bytes >= 0) || !Number.isInteger(entry.bytes)) {
       problems.push({ type: "INVALID_SIZE", store: entry.store, ref: entry.ref });
+    }
+    if(entry.tables!==undefined){
+      const rows=tableRows(entry.tables);
+      const bytes=rows.reduce((total,row)=>total+row[1],0);
+      if(entry.store!=="POSTGRES"||rows.length>MAX_POSTGRES_INVENTORY_TABLES||
+        new Set(rows.map(row=>row[0])).size!==rows.length||rows.some(([name,size,count])=>
+          !name||name.length>128||!Number.isSafeInteger(size)||size<0||!Number.isSafeInteger(count)||count<0)||
+        !Number.isSafeInteger(bytes)||bytes!==entry.bytes||
+        createHash("sha256").update(JSON.stringify(rows)).digest("hex")!==entry.hash)
+        problems.push({type:"INVALID_TABLE_INVENTORY",store:entry.store,ref:entry.ref});
     }
     const key = `${entry.store}:${entry.ref}`;
     const prior = seen.get(key);

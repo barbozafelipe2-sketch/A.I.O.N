@@ -91,7 +91,7 @@ function paragraphChapter(raw: string): string[] {
  * cap, each chapter's paragraphs are joined into one chapter paragraph —
  * lossless, and chapter count (<= 64) is always under both caps. Zip
  * chapters concatenate file entries; a repeated file name is renamed
- * deterministically ("name (2)", "name (3)", ...) instead of silently
+ * deterministically ("name (2).txt", "name (3).txt", ...) instead of silently
  * dropping or overwriting an entry. The manifest hashes the RAW chapter
  * texts (the preserved originals) and the serialized consolidated value. */
 export function assembleArtifactChapters(
@@ -108,7 +108,8 @@ export function assembleArtifactChapters(
   let value: unknown;
   if (format === "zip") {
     const files: { name: string; text: string }[] = [];
-    const seen = new Map<string, number>();
+    const occupied = new Set<string>();
+    const keyFor = (name: string) => name.normalize("NFC").toLowerCase();
     for (const chapter of chapters) {
       const entries = chapterValue(chapter.text);
       if (!Array.isArray(entries)) throw Error("ARTIFACT_CHAPTER_INVALID");
@@ -119,9 +120,18 @@ export function assembleArtifactChapters(
           throw Error("ARTIFACT_CHAPTER_INVALID");
         }
         const file = entry as { name: string; text: string };
-        const count = (seen.get(file.name) ?? 0) + 1;
-        seen.set(file.name, count);
-        files.push({ name: count > 1 ? file.name + " (" + count + ")" : file.name, text: file.text });
+        const original = file.name.normalize("NFC");
+        const extension = /\.(?:txt|md|json)$/i.exec(original)?.[0] ?? "";
+        const stem = extension ? original.slice(0, -extension.length) : original;
+        let name = original;
+        for (let suffix = 2; occupied.has(keyFor(name)); suffix += 1) {
+          const marker = " (" + suffix + ")";
+          const prefix = stem.slice(0, 200 - marker.length - extension.length)
+            .replace(/[\uD800-\uDBFF]$/, "");
+          name = prefix + marker + extension;
+        }
+        occupied.add(keyFor(name));
+        files.push({ name, text: file.text });
       }
     }
     value = files;

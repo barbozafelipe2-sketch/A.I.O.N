@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
-import type { RunnerDispatchRequest, RunnerTransport } from "./netlify-runner.js";
+import { terminalRunnerCostSchema, type RunnerDispatchRequest, type RunnerTransport } from "./netlify-runner.js";
 
 /** Hosted-layer transport for the Agent Runner: the A.I.O.N. side of the
  * private worker in workers/netlify-agent-runner (contract:
@@ -48,12 +48,6 @@ interface RunContext {
   operation: string; jobId: string; repo: string; branch: string; baseSha: string;
   files: readonly string[]; pullRequest?: number; reviewedSha?: string;
 }
-
-const acceptedJob = z.object({
-  operation: z.string().uuid(),
-  jobId: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,199}$/),
-  state: z.literal("ACCEPTED"),
-}).passthrough();
 
 const costReport = z.object({
   operation: z.string().uuid(),
@@ -151,23 +145,10 @@ export class NetlifyWorkerTransport implements RunnerTransport {
       this.byReviewedSha.set(context.reviewedSha, context);
   }
 
-  async createRun(input: {
-    repo: string; branch: string; baseSha: string; objective: string;
-    files: readonly string[]; operation: string; signal: AbortSignal;
-  }): Promise<{ jobId: string; pullRequest?: number }> {
-    const raw = await this.call("/v1/runs", {
-      operation: input.operation, repo: input.repo, branch: input.branch,
-      baseSha: input.baseSha, objective: input.objective, files: [...input.files],
-    }, input.signal);
-    const accepted = acceptedJob.parse(raw);
-    if (accepted.operation !== input.operation) throw Error("RUNNER_WORKER_OPERATION_MISMATCH");
-    // Deliberately no pullRequest: the ID is returned as soon as the
-    // provider accepted the job; the PR is recovered later, by ID.
-    this.remember({
-      operation: input.operation, jobId: accepted.jobId, repo: input.repo,
-      branch: input.branch, baseSha: input.baseSha, files: input.files,
-    });
-    return { jobId: accepted.jobId };
+  async createRun(_input: RunnerDispatchRequest): Promise<{jobId:string;pullRequest?:number}> {
+    // There is no provider-side monetary cap on the supported CLI. Do
+    // not call even older workers that would still create paid jobs.
+    throw Error("RUNNER_PROVIDER_CAP_UNAVAILABLE");
   }
 
   async recoverAcceptedRun(input: RunnerDispatchRequest):Promise<{jobId:string}|null> {
@@ -217,6 +198,15 @@ export class NetlifyWorkerTransport implements RunnerTransport {
     // Store only the digest of the signed provider billing reference.
     return {operation:report.operation,pullRequest:report.pullRequest,actualMicrousd:report.actualMicrousd,
       billingReferenceHash:createHash("sha256").update(report.billingReference,"utf8").digest("hex")};
+  }
+
+  async readTerminalCost(input:{operation:string;jobId:string;repo:string;branch:string;baseSha:string;signal:AbortSignal}){
+    const proof=terminalRunnerCostSchema.parse(await this.call("/v1/runs/terminal-cost",{
+      operation:input.operation,jobId:input.jobId,
+    },input.signal));
+    if(proof.operation!==input.operation||proof.jobId!==input.jobId||proof.repo!==input.repo||
+      proof.branch!==input.branch||proof.baseSha!==input.baseSha)throw Error("RUNNER_COST_SCOPE");
+    return proof;
   }
 
   async cancelRun(operation: string, signal: AbortSignal): Promise<void> {

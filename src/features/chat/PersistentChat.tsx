@@ -6,6 +6,13 @@ import {PrivateUploads} from "./PrivateUploads.js";
 import {buildGreeting,markGreetingShown,shouldShowGreeting} from "./greeting.js";
 import {createSpeechPlayer,isSpeechSynthesisSupported} from "../voice/speech-synthesis.js";
 import {appendTranscript,createSpeechSession,isSpeechRecognitionSupported,type SpeechSession} from "../voice/speech-recognition.js";
+const taskStatusLabels:Readonly<Record<string,string>>={
+  RECEIVED:"Mensagem recebida",QUEUED:"Na fila",RUNNING:"Em execução",STREAMING:"Resposta em trechos",
+  RECONCILING:"Conferindo execução anterior",WAITING_BUDGET:"Aguardando orçamento",WAITING_APPROVAL:"Aguardando aprovação",
+  WAITING_EXTERNAL:"Aguardando serviço externo",COMPLETED:"Concluída",COMPLETE:"Resposta registrada",
+  PARTIAL:"Resultado parcial",BLOCKED:"Bloqueada",FAILED:"Falhou",ERROR:"Indisponível",
+  CANCELLED:"Interrompida",PAUSED:"Pausada"
+};
 type Message={id:string;seq:number;version:number;role:string;status:string;preview:string|null;contentText:string|null;contentDeferred:boolean;generationId?:string|null;taskStatus?:string|null;taskReason?:string|null;revisionOfId?:string|null;superseded?:boolean;replyToId?:string|null};
 // Mirror the server projection for previously loaded messages: a revision
 // changes its predecessor even though only the new row may emit an event.
@@ -360,7 +367,7 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
         {enabled&&!busy&&!m.superseded&&m.role==="USER"&&["COMPLETED","PARTIAL","BLOCKED","FAILED","CANCELLED"].includes(m.taskStatus??"")&&<button type="button" className="block text-sky-300" onClick={()=>void beginEdit(m)}>Editar (criar nova versão)</button>}
         {enabled&&!busy&&!m.superseded&&m.role==="ASSISTANT"&&["COMPLETE","PARTIAL"].includes(m.status)&&<button type="button" className="block text-sky-300" onClick={()=>void revise(m,"regenerate")}>Regenerar (nova execução)</button>}
         {ttsSupported&&m.role==="ASSISTANT"&&(segments[m.id]?.text??m.contentText)&&<button type="button" className="block text-sky-300" onClick={()=>toggleSpeak(m)}><Icon name="sound"/>{speakingId===m.id?"Parar leitura":"Ouvir resposta"}</button>}
-        <small className="block text-slate-400">{m.taskStatus??m.status}{m.taskReason==="CONTEXT_CHUNK_NEXT"?" — Processando trechos do texto original":m.taskReason==="CHUNK_OUTPUT_REQUIRES_REVIEW"?" — Texto preservado; consolidação incompleta":m.taskReason==="CONTEXT_REQUIRES_CHUNKING"?" — Entrada requer processamento em partes":m.taskReason==="RESPONSE_CONTINUATION"?" — Continuando resposta":""}</small></div></li>)}
+        <small className="block text-slate-400">{taskStatusLabels[m.taskStatus??m.status]??(m.taskStatus??m.status)}{m.taskReason==="CONTEXT_CHUNK_NEXT"?" — Processando trechos do texto original":m.taskReason==="CHUNK_OUTPUT_REQUIRES_REVIEW"?" — Texto preservado; consolidação incompleta":m.taskReason==="CONTEXT_REQUIRES_CHUNKING"?" — Entrada requer processamento em partes":m.taskReason==="RESPONSE_CONTINUATION"?" · Continuando resposta":m.taskReason==="CHAT_REFERENCE_CHANGED"||m.taskReason==="CHAT_REFERENCE_NOT_FOUND"?" · Um texto foi removido ou mudou de versão":m.taskReason==="CHAT_REFERENCE_TOO_LARGE"||m.taskReason==="CHAT_TOOL_RESULTS_NEED_NARROWER_REQUEST"?" · Use textos menores ou uma consulta mais específica":""}</small></div></li>)}
     </ol>
     {mission&&<button className="running" onClick={mission.open}>
       <span>Missão em andamento · {mission.name}</span><b>{mission.progress}%</b>

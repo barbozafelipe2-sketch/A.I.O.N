@@ -10,12 +10,12 @@
  *   na ativação.
  * - Atualização não é forçada: a página pode postar {type:"SKIP_WAITING"}.
  */
-const SHELL_CACHE = "aion-shell-v1";
+const SHELL_CACHE = "aion-shell-release-__AION_RELEASE_CACHE__";
 const SHELL_ASSETS = ["/", "/index.html", "/manifest.webmanifest", "/icons/icon.svg"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches.open(SHELL_CACHE).then((cache) => cache.addAll(SHELL_ASSETS)),
+    caches.open(SHELL_CACHE).then((cache) => cache.addAll(SHELL_ASSETS.map((url) => new Request(url, {cache:"reload"})))),
   );
 });
 
@@ -24,7 +24,7 @@ self.addEventListener("activate", (event) => {
     caches
       .keys()
       .then((keys) =>
-        Promise.all(keys.filter((key) => /^aion-shell-v[0-9]+$/.test(key) && key !== SHELL_CACHE).map((key) => caches.delete(key))),
+        Promise.all(keys.filter((key) => /^aion-shell-(?:v[0-9]+|release-(?:[a-f0-9]{20}|__AION_RELEASE_CACHE__))$/.test(key) && key !== SHELL_CACHE).map((key) => caches.delete(key))),
       )
       .then(() => self.clients.claim()),
   );
@@ -41,7 +41,7 @@ self.addEventListener("fetch", (event) => {
   if (request.method !== "GET") return;
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
-  if (url.pathname.startsWith("/api/")) return;
+  if (url.pathname === "/api" || url.pathname.startsWith("/api/") || url.pathname.startsWith("/.netlify/")) return;
 
   if (request.mode === "navigate") {
     event.respondWith(

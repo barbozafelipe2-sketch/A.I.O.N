@@ -205,3 +205,21 @@ pending for reconciliation rather than assuming zero cost.
   done → verified evidence → billing-backed cost) with
   `AION_RUNNER_HOMOLOGATED` still off everywhere except the pilot
   environment.
+
+## Paid-dispatch boundary and terminal settlement
+
+The hosted app, transport and worker refuse any new paid Runner dispatch
+because this CLI contract exposes no provider-enforced monetary ceiling.
+A reservation, timeout or spend alert is not such a ceiling. Previous
+accepted jobs remain readable, stoppable on authorized request and
+reconcilable. No feature flag overrides this boundary.
+
+The signed `/v1/runs/terminal-cost` proof is bound to the exact job,
+operation, repo, approved branch and base. It requires a terminal provider
+state and the existing operator-reconciled billing evidence, but the
+billing evidence may omit the PR. This is financial evidence only, without
+validating a deliverable. An unreported amount remains pending. Store only
+the billing reference digest in the mission receipt. Deploy app and worker
+together to enable this protocol. The worker passes subprocess-specific
+allowlisted environment names; use a dedicated private execution account
+and its scoped credentials.

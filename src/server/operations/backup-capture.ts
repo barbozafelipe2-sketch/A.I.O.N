@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { getStore } from "@netlify/blobs";
 import type { AuthPool } from "../auth/identity.js";
 import { netlifyIndependentJournal } from "../journal/blob-journal.js";
+import { MAX_POSTGRES_INVENTORY_TABLES } from "./backup-manifest.js";
 import { digestBlobListing, digestPostgresTables, type CapturePort } from "./backup-service.js";
 
 /**
@@ -36,8 +37,10 @@ export function postgresCapturePort(pool: Pick<AuthPool, "query">): CapturePort 
            FROM pg_class c
            JOIN pg_namespace n ON n.oid = c.relnamespace
           WHERE c.relkind = 'r' AND n.nspname = 'public'
-          ORDER BY c.relname`,
+          ORDER BY c.relname LIMIT $1`,
+        [MAX_POSTGRES_INVENTORY_TABLES+1],
       );
+      if(rows.length>MAX_POSTGRES_INVENTORY_TABLES)throw Error("BACKUP_POSTGRES_INVENTORY_LIMIT");
       const facts = rows.map((r) => ({
         table: r.table,
         sizeBytes: Number(r.size_bytes),
@@ -46,7 +49,7 @@ export function postgresCapturePort(pool: Pick<AuthPool, "query">): CapturePort 
       if (facts.some((f) => !Number.isSafeInteger(f.sizeBytes) || !Number.isSafeInteger(f.rowCount))) {
         throw Error("BACKUP_POSTGRES_CAPTURE_INVALID");
       }
-      return { ref: POSTGRES_REF, ...digestPostgresTables(facts) };
+      return { ref: POSTGRES_REF, ...digestPostgresTables(facts), tables:facts };
     },
   };
 }
@@ -103,8 +106,11 @@ export function composeHostedCapturePorts(pool: Pick<AuthPool, "query">) {
     postgres: postgresCapturePort(pool),
     blobs: blobsCapturePort(async (prefix) => {
       const store = getStore({ name: "aion-private-objects-v1", consistency: "strong" });
-      const { blobs } = await store.list({ prefix });
-      return blobs.map((b) => ({ key: b.key, etag: b.etag }));
+      const rows:BlobListingEntry[]=[];
+      for await (const {blobs} of store.list({prefix,paginate:true})){
+        for(const item of blobs)rows.push({key:item.key,etag:item.etag});
+      }
+      return rows;
     }),
     journal: journalCapturePort(netlifyIndependentJournal()),
   };

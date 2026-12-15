@@ -27,7 +27,7 @@ describe.runIf(enabled)("project artifact metadata",()=>{
       };
       const asset=await seed(project.id),unlinked=await seed(null),neighbor=await seed(sibling.id);
       const read=(artifactId=asset.id,userId=owner)=>readProjectArtifactMetadata(db,userId,{projectId:project.id,artifactId});
-      const expected={artifactId:asset.id,kind:"CHAT_INPUT",displayName:"Synthetic file",version:1,mimeType:"text/plain"};
+      const expected={artifactId:asset.id,kind:"CHAT_INPUT",displayName:"Synthetic file",version:1,versionId:asset.version,sha256:"a".repeat(64),mimeType:"text/plain"};
       expect(await read()).toEqual(expected);
       expect(await read(asset.id,other)).toBeNull();
       expect(await read(unlinked.id)).toBeNull();

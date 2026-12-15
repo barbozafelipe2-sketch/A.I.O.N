@@ -36,10 +36,16 @@ async function generate(kind,value){
     const Zip=require("jszip"),zip=new Zip();
     ensure(Array.isArray(value)&&value.length && value.length<=(kind==="zip"?64:10000));
     if(kind==="xlsx")sheet(zip,value);
-    else for(const item of value){
-      safeName(item.name);
-      ensure(typeof item.text==="string" && !item.name.includes("/") && !zip.file(item.name));
-      zip.file(item.name,item.text);
+    else {
+      const occupied=new Set();
+      for(const item of value){
+        ensure(item && typeof item.name==="string" && typeof item.text==="string");
+        const name=item.name.normalize("NFC"), key=name.toLowerCase();
+        safeName(name);
+        ensure(!name.includes("/") && /\.(?:txt|md|json)$/i.test(name) && !occupied.has(key));
+        occupied.add(key);
+        zip.file(name,item.text);
+      }
     }
     return zip.generateAsync({type:"nodebuffer",compression:"DEFLATE"});
   }
@@ -57,8 +63,10 @@ async function generate(kind,value){
     doc.end();return done;
   }
   if(kind==="docx"){
-    const {Document,Paragraph,Packer}=require("docx");
-    return Packer.toBuffer(new Document({sections:[{children:value.map(text=>new Paragraph({text}))}]}));
+    const {Document,Paragraph,TextRun,Packer}=require("docx");
+    const children=value.map(text=>new Paragraph({children:text.split(/\r\n|\r|\n/).map((line,index)=>
+      new TextRun(index===0?{text:line}:{text:line,break:1}))}));
+    return Packer.toBuffer(new Document({sections:[{children}]}));
   }
   ensure(kind==="pptx"&&value.length<=80);
   const Presentation=require("pptxgenjs"),deck=new Presentation();
@@ -140,7 +148,7 @@ try{
     }
     if(kind==="zip"){
       const parts=await unpack(data);
-      ensure(parts.size===value.length&&value.every(x=>parts.get(x.name)?.equals(Buffer.from(x.text))));
+      ensure(parts.size===value.length&&value.every(x=>parts.get(x.name.normalize("NFC"))?.equals(Buffer.from(x.text))));
     }
   }
   parentPort.postMessage({...result,bytes:bytes?undefined:data});

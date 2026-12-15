@@ -1,3 +1,4 @@
+import {chatReferences} from "./references.js";
 import {createHash} from "node:crypto";
 import {z} from "zod";
 import type {AuthPool} from "../auth/identity.js";
@@ -81,8 +82,10 @@ export function makeChatRevision(deps:{pool:AuthPool;allowStoredText?:boolean;al
         if(newPrompt)throw new RevisionError(409,"SOURCE_SUPERSEDED");
         const {rows:[active]}=await db.query("SELECT id FROM tasks WHERE user_id=$1 AND conversation_id=$2 AND source_message_id=$3 AND kind='CHAT' AND project_id IS NOT DISTINCT FROM $4 AND status NOT IN "+terminal+" LIMIT 1",[userId,conversationId,source.id,projectId]);
         if(active)throw new RevisionError(409,"SOURCE_TASK_ACTIVE");
-        const {rows:[original]}=await db.query<{history_before:number|null}>("SELECT (acceptance->>'historyBeforeSeq')::int AS history_before FROM tasks WHERE user_id=$1 AND conversation_id=$2 AND source_message_id=$3 AND kind='CHAT' AND project_id IS NOT DISTINCT FROM $4 ORDER BY created_at,id LIMIT 1",[userId,conversationId,source.id,projectId]);
+        const {rows:[original]}=await db.query<{history_before:number|null;references:unknown}>("SELECT (acceptance->>'historyBeforeSeq')::int AS history_before,acceptance->'chatReferences' AS references FROM tasks WHERE user_id=$1 AND conversation_id=$2 AND source_message_id=$3 AND kind='CHAT' AND project_id IS NOT DISTINCT FROM $4 ORDER BY created_at,id LIMIT 1",[userId,conversationId,source.id,projectId]);
         if(!original)throw new RevisionError(409,"SOURCE_TASK_MISSING");
+        const references=original.references==null?null:chatReferences.safeParse(original.references);
+        if(references&&(!references.success||!deps.allowStoredText||data.contentRef))throw new RevisionError(422,"REFERENCES_NOT_SUPPORTED");
         const historyBeforeSeq=original.history_before??source.seq;
         if(!Number.isSafeInteger(historyBeforeSeq)||historyBeforeSeq<1||historyBeforeSeq>source.seq)throw Error("REVISION_SCOPE_INVALID");
         let messageId=source.id,seq=source.seq;
@@ -98,9 +101,9 @@ export function makeChatRevision(deps:{pool:AuthPool;allowStoredText?:boolean;al
           const {rows:[used]}=await db.query("SELECT id FROM messages WHERE user_id=$1 AND client_message_id=$2",[userId,data.clientMessageId]);
           if(used)throw new RevisionError(409,"IDEMPOTENCY_CONFLICT");
           const {rows:[m]}=await db.query<{id:string;seq:number}>(`
-            INSERT INTO messages(user_id,conversation_id,client_message_id,role,content_text,content_ref,revision_of_id,project_id,status,seq)
-            SELECT $1,$2,$3,'USER',$4,$5,$6,$7,'RECEIVED',COALESCE(MAX(seq),0)+1 FROM messages WHERE user_id=$1 AND conversation_id=$2 RETURNING id,seq
-          `,[userId,conversationId,data.clientMessageId,data.text??null,data.contentRef??null,targetId,projectId]);
+            INSERT INTO messages(user_id,conversation_id,client_message_id,role,content_text,content_ref,revision_of_id,project_id,status,seq,reply_to_id)
+            SELECT $1,$2,$3,'USER',$4,$5,$6,$7,'RECEIVED',COALESCE(MAX(seq),0)+1,$8 FROM messages WHERE user_id=$1 AND conversation_id=$2 RETURNING id,seq
+          `,[userId,conversationId,data.clientMessageId,data.text??null,data.contentRef??null,targetId,projectId,source.reply_to_id]);
           if(!m)throw Error("REVISION_MESSAGE_MISSING");
           messageId=m.id;seq=m.seq;
           // A correction supersedes the old text everywhere it was used:
@@ -110,7 +113,7 @@ export function makeChatRevision(deps:{pool:AuthPool;allowStoredText?:boolean;al
           await appendConversationEvent(db,{userId,conversationId,eventType:"MESSAGE_RECEIVED",entityId:messageId,entityVersion:1});
         }else if(source.content_ref&&!deps.allowStoredText)throw new RevisionError(422,"REFERENCES_NOT_SUPPORTED");
         const snapshot={schemaVersion:1,conversationId,throughSeq:seq,historyBeforeSeq,revisionAction:action,revisionTargetId:targetId,
-          ...(projectId?{projectId}:{}),
+          ...(projectId?{projectId}:{}),...(references?.data?{chatReferences:references.data}:{}),
           ...(action==="REGENERATE"?{revisionOfResponseId:targetId}:{})};
         const {rows:[task]}=await db.query<{id:string;created_at:Date}>("INSERT INTO tasks(user_id,conversation_id,project_id,kind,title,objective,acceptance,authorized_scope,status,source_message_id,request_hash) VALUES($1,$2,$3,'CHAT',$4,'Answer accepted revision',$5::jsonb,$6::jsonb,'QUEUED',$7,$8) RETURNING id,created_at",[userId,conversationId,projectId,action==="EDIT"?"Edited prompt response":"Regenerate response",JSON.stringify(snapshot),projectId?JSON.stringify({kind:"AION_PROJECT_CHAT_V1",projectId}):null,messageId,hash]);
         if(!task)throw Error("REVISION_TASK_MISSING");

@@ -3,7 +3,8 @@ import {WorkspaceReceiptReview} from "./WorkspaceReceiptReview.js";
 
 const labels={drive:"Drive (JSON)",docs:"Google Docs",sheets:"Google Sheets",gmail:"Gmail",calendar:"Google Calendar",contacts:"Google Contacts"};
 const isExport=(service:keyof typeof labels)=>service==="drive"||service==="docs"||service==="sheets";
-type Target={service:keyof typeof labels;connected:boolean;folder:string|null};
+type Consent="NONE"|"READ_ONLY"|"READ_WRITE"|"APP_FILES"|"RECONNECT";
+type Target={service:keyof typeof labels;connected:boolean;folder:string|null;consent:Consent;separateWriteConsent:boolean;missionWriteConfigured:boolean};
 const endpoint="/api/v1/workspace";
 export function Workspace({csrfToken,task}:{csrfToken:string;task?:string}){
   const [targets,setTargets]=useState<Target[]>([]),[busy,setBusy]=useState(false);
@@ -15,7 +16,7 @@ export function Workspace({csrfToken,task}:{csrfToken:string;task?:string}){
     }).catch(()=>{});
     return ()=>controller.abort();
   },[]);
-  async function act(target:Target,action:"connect"|"revoke"|"export"|"folder"){
+  async function act(target:Target,action:"connect"|"revoke"|"export"|"folder",mode:"read"|"write"="read"){
     const {service,folder}=target;
     if(action==="export"&&(!task||!folder||!window.confirm(
       "Enviar as fontes da pesquisa "+task+" para "+labels[service]+" na pasta "+folder+"?")))return;
@@ -24,7 +25,7 @@ export function Workspace({csrfToken,task}:{csrfToken:string;task?:string}){
     setBusy(true);setNotice("");setSaved(undefined);
     try{
       const r=await fetch(endpoint,{method:"POST",headers:{"content-type":"application/json","x-csrf-token":csrfToken},
-        body:JSON.stringify({service,action,...(action==="export"?{folder,id:task,approve:true}:{})})});
+        body:JSON.stringify({service,action,...(action==="connect"?{mode}:{}),...(action==="export"?{folder,id:task,approve:true}:{})})});
       const {data,error}=await r.json();
       if(!r.ok){
         setNotice(error?.code==="REAUTH_REQUIRED"?"Entre novamente no AION.":
@@ -34,7 +35,7 @@ export function Workspace({csrfToken,task}:{csrfToken:string;task?:string}){
       }
       if(action==="connect"){window.location.assign(data.url);return;}
       if(action==="folder")setTargets(prev=>prev.map(t=>t.service===service?{...t,folder:data.folder}:t));
-      if(action==="revoke")setTargets(prev=>prev.map(t=>t.service===service?{...t,connected:false}:t));
+      if(action==="revoke")setTargets(prev=>prev.map(t=>t.service===service?{...t,connected:false,consent:"NONE"}:t));
       if(action==="export"&&task)setSaved({task,id:data.id,receipt:data.receipt});
     }catch{setNotice("Resposta indisponível. Confira o estado no Google.");}
     finally{setBusy(false);}
@@ -42,10 +43,16 @@ export function Workspace({csrfToken,task}:{csrfToken:string;task?:string}){
   if(!targets.length)return null;
   return <fieldset disabled={busy} className="grid gap-2">
     <legend>Google · conexões e exportação de fontes</legend>
-    <p>Cada serviço solicita consentimento separado. Drive, Docs e Sheets acessam arquivos autorizados para o app; Gmail, Agenda e Contatos têm escopo de leitura. Revogue quando quiser.</p>
+    <p>Cada serviço pede consentimento separado. Gmail e Agenda começam por leitura; escrita pede uma nova autorização no Google. Drive, Docs e Sheets acessam arquivos autorizados para o app.</p>
     {targets.map(t=><div key={t.service} className="flex flex-wrap gap-2">
       <strong>{labels[t.service]}</strong>
-      <button type="button" onClick={()=>void act(t,"connect")}>{t.connected?"Reconectar":"Conectar"}</button>
+      <span>{t.consent==="READ_WRITE"?"Leitura e escrita autorizadas no Google":
+        t.consent==="READ_ONLY"?"Somente leitura autorizada no Google":t.consent==="APP_FILES"?"Acesso a arquivos do app":
+        t.consent==="RECONNECT"?"Reconexão necessária":"Não conectado"}</span>
+      <button type="button" onClick={()=>void act(t,"connect",t.consent==="READ_WRITE"?"write":"read")}>{t.connected?"Reconectar":"Conectar"}</button>
+      {t.separateWriteConsent&&t.consent==="READ_ONLY"&&
+        <button type="button" onClick={()=>void act(t,"connect","write")}>Autorizar escrita no Google</button>}
+      {t.separateWriteConsent&&t.consent==="READ_WRITE"&&!t.missionWriteConfigured&&<span>Escrita em missões desativada.</span>}
       {t.connected&&<button type="button" onClick={()=>void act(t,"revoke")}>Revogar</button>}
       {isExport(t.service)&&t.connected&&task&&t.folder&&<>
         <a target="_blank" rel="noreferrer" href={"https://drive.google.com/drive/folders/"+t.folder}>Ver pasta</a>

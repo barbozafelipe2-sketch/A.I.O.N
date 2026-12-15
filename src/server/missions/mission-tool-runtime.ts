@@ -15,7 +15,7 @@ import {grant,oauthServices,settings} from "../integrations/workspace/oauth.js";
 import {composeImageSlot} from "../media/gateway-image.js";
 import {renderImage} from "../media/image.js";
 import {persistImageArtifact} from "../artifacts/image-artifact.js";
-import {composeCodeRunner,netlifyRunnerUnavailable,verifiedRunnerCostReport,type RunnerTransport} from "../coding/netlify-runner.js";
+import {composeCodeRunner,netlifyRunnerUnavailable,verifiedRunnerCostReport,terminalRunnerCostSchema,type RunnerTransport} from "../coding/netlify-runner.js";
 import {prepareCodeReview,runnerChecksPassed,verifyExistingCodeReview} from "../coding/runner.js";
 import {createNetlifyWorkerTransport} from "../coding/netlify-worker-transport.js";
 import {missionStepInput,missionToolReceipt,needsApproval,effectKind,toolParams,missionApprovalCeiling,missionImageQuote,type PreparedTool,type MissionToolReceipt} from "./mission-tool-contract.js";
@@ -244,13 +244,14 @@ async function project(pool:AuthPool,user:string,task:string,step:string,record:
     // A financial receipt confirms a billable effect, not an accepted code result.
     const checksUnverified=record.receipt.kind==="runner"&&!runnerChecksPassed(record.receipt.value);
     const overrun=record.receipt.kind==="runner"&&record.receipt.actualMicrousd>Number(proof.amount_microusd);
-    const notAccepted=checksUnverified||overrun;
+    const terminalOnly=record.receipt.kind==="runner"&&terminalRunnerCostSchema.safeParse(record.receipt.value).success;
+    const notAccepted=checksUnverified||overrun||terminalOnly;
     if(s.status==="DONE"||(s.status==="FAILED"&&notAccepted)){
       if(s.output_ref!==output)throw Error("MISSION_TOOL_PROJECTION_CONFLICT");return true;
     }
     if(!["RUNNING","RECONCILING"].includes(s.status)||!["RUNNING","RECONCILING"].includes(h.status))throw Error("MISSION_TOOL_STEP_CHANGED");
     const next=h.cancel_requested_at?"CANCELLED":notAccepted?"PARTIAL":h.pause_requested_at?"PAUSED":"QUEUED";
-    const reason=overrun?"RUNNER_BUDGET_OVERRUN":checksUnverified?"RUNNER_CHECKS_NOT_PASSED":"MISSION_TOOL_CONFIRMED";
+    const reason=overrun?"RUNNER_BUDGET_OVERRUN":terminalOnly?"RUNNER_TERMINAL_COST_RECONCILED":checksUnverified?"RUNNER_CHECKS_NOT_PASSED":"MISSION_TOOL_CONFIRMED";
     await db.query("UPDATE steps SET status=$4,output_ref=$3,lease_owner=NULL,lease_until=NULL,version=version+1 WHERE user_id=$1 AND id=$2",[user,step,output,notAccepted?"FAILED":"DONE"]);
     await db.query("UPDATE tasks SET status=$3,reason_code=$4,lease_owner=NULL,lease_until=NULL,version=version+1,last_served_at=clock_timestamp() WHERE user_id=$1 AND id=$2",[user,task,next,reason]);
     await event(db,user,task,h.status,next,reason,record.receipt.operationId);return true;
@@ -413,6 +414,7 @@ export async function executeMissionTool(rt:Runtime,user:string,wake:MissionTool
   const lease={worker:c.worker,taskFence:c.fence,stepFence:c.step_fence};
   let reservationId:string|undefined,quoteAmount:number|undefined,acceptedRunnerJobId:string|undefined,authorized=false,stored=false;
   try{
+    if(p.spec.kind==="runner"&&!deps.runnerTransport)throw Error("RUNNER_PROVIDER_CAP_UNAVAILABLE");
     const quote=preflight(p,env);quoteAmount=quote;
     if(p.spec.kind==="image"&&(p.spec.slot!==rt.config.modelImageId||quote>rt.config.budget.missionLimitMicrousd))throw Error("IMAGE_DISABLED");
     const hold=await controls.reserve({userId:user,operationId:p.operationId,attemptNo:1,quote,pricingVersion,expectedEpoch:c.epoch,lease});
@@ -551,7 +553,8 @@ export async function executeMissionTool(rt:Runtime,user:string,wake:MissionTool
         await parkMissionBudget(pool,c,p,quoteAmount);return false;
       }
     }
-    await block(pool,c,p.spec.kind==="runner"?netlifyRunnerUnavailable:"MISSION_TOOL_REVIEW_REQUIRED");return false;
+    await block(pool,c,p.spec.kind==="runner"?error instanceof Error&&error.message==="RUNNER_PROVIDER_CAP_UNAVAILABLE"?
+      error.message:netlifyRunnerUnavailable:"MISSION_TOOL_REVIEW_REQUIRED");return false;
   }
 }
 const finishedRunnerJob=z.object({
@@ -620,8 +623,8 @@ export async function recoverMissionTool(rt:Runtime,user:string,task:string,
               if(saved)row.provider_ref=jobId;
             }
           }
-          if(row.reason_code==="RUNNER_STOP_CONFIRMED_COST_PENDING")return false;
-          if(row.cancel_requested_at&&transport.stopAcceptedRun&&
+          let terminalCostOnly=row.reason_code==="RUNNER_STOP_CONFIRMED_COST_PENDING";
+          if(!terminalCostOnly&&row.cancel_requested_at&&transport.stopAcceptedRun&&
             /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,199}$/.test(row.provider_ref)){
             const jobId=row.provider_ref;
             // Re-read the owner's committed request and exact operation;
@@ -663,9 +666,12 @@ export async function recoverMissionTool(rt:Runtime,user:string,task:string,
               await parkAcceptedRunner(pool,{user,task,step:row.step_id,plan:row.plan_id,operation:p.operationId,
                 paramsHash,jobId:row.provider_ref,taskFence:row.task_fence,stepFence:row.step_fence});
           };
-          const result=runnerJobId.test(row.provider_ref)?await transport.readRunResult({
+          const result=!terminalCostOnly&&runnerJobId.test(row.provider_ref)?await transport.readRunResult({
             operation:p.operationId,jobId:row.provider_ref,repo,branch,baseSha,signal,
           }).catch(async (error:unknown)=>{
+            if(error instanceof Error&&["RUNNER_JOB_NOT_DONE","RUNNER_RESULT_INCOMPLETE"].includes(error.message)&&transport.readTerminalCost){
+              terminalCostOnly=true;return null;
+            }
             if(runnerPending(error)){await parkObserved();return runnerWaitObserved;}
             if(error instanceof Error&&error.message==="RUNNER_JOB_NOT_DONE")return null;
             throw error;
@@ -688,6 +694,19 @@ export async function recoverMissionTool(rt:Runtime,user:string,task:string,
             if(verified.sha!==f.reviewedSha||verified.resultBranch!==f.resultBranch||f.resultBranch===branch)
               throw Error("RUNNER_REVIEW_SCOPE");
             value={...verified,reportedCost};
+            runnerGate=adapter;
+          }else if(terminalCostOnly&&transport.readTerminalCost&&runnerJobId.test(row.provider_ref)){
+            const billed=await transport.readTerminalCost({operation:p.operationId,jobId:row.provider_ref,repo,branch,baseSha,signal})
+              .catch(error=>{
+                if(error instanceof Error&&["RUNNER_JOB_RUNNING","RUNNER_COST_PENDING"].includes(error.message))return null;
+                throw error;
+              });
+            if(!billed)return false;
+            const proof=terminalRunnerCostSchema.parse(billed);
+            if(proof.operation!==p.operationId||proof.jobId!==row.provider_ref||proof.repo!==repo||proof.branch!==branch||proof.baseSha!==baseSha)
+              throw Error("RUNNER_COST_SCOPE");
+            actualMicrousd=proof.actualMicrousd;
+            value=proof;
             runnerGate=adapter;
           }
         }
@@ -728,9 +747,17 @@ export async function recoverMissionTool(rt:Runtime,user:string,task:string,
     const record=staged.parse(JSON.parse(manifest)),receipt=record.receipt;
     if(receipt.kind!==p.spec.kind||row.operation_id!==p.operationId||record.reservationId!==row.reservation_id||receipt.paramsHash!==paramsHash||receipt.operationId!==p.operationId)throw Error("MISSION_TOOL_RECOVERY_SCOPE");
     if(p.spec.kind==="runner"){
+      const terminal=terminalRunnerCostSchema.safeParse(receipt.value);
+      if(terminal.success){
+        const v=terminal.data;
+        if(v.operation!==p.operationId||v.jobId!==row.provider_ref||v.repo!==p.spec.request.repo||
+          v.branch!==p.spec.request.branch||v.baseSha!==p.spec.request.baseSha||v.actualMicrousd!==receipt.actualMicrousd)
+          throw Error("RUNNER_COST_UNCONFIRMED");
+      }else{
       const v=z.object({pr:z.number().int().positive().safe(),jobId:z.string().optional(),reportedCost:z.unknown()}).safeParse(receipt.value);
       if(!v.success||(row.provider_ref!==null&&v.data.jobId!==row.provider_ref)||verifiedRunnerCostReport(v.data.reportedCost,p.operationId,v.data.pr,missionApprovalCeiling(p.spec),true).actualMicrousd!==receipt.actualMicrousd)
         throw Error("RUNNER_COST_UNCONFIRMED");
+      }
     }
     const metadata={reservationId:record.reservationId,pricingVersion,actualMicrousd:receipt.actualMicrousd,accuracy:costAccuracy(p),resultHash:hash(JSON.stringify(receipt))};
     const prior=await journal.getReceipt(p.operationId,1);

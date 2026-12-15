@@ -1,4 +1,5 @@
 import {accountTextManifestSql, projectTextManifestSql} from "../storage/uploads.js";
+import { ChatReferenceError, pinChatReferences } from "./references.js";
 import { appendConversationEvent } from "./events.js";
 import { createHash } from "node:crypto";
 import {externalReadConsent,storedExternalConsent} from "../queue/approved-external-read.js";
@@ -68,10 +69,16 @@ async function readRequest(request: Request, allowStoredText: boolean) {
       typeof value.clientMessageId !== "string" || !uuid.test(value.clientMessageId)) {
     throw new AdmissionError(400, "INVALID_MESSAGE");
   }
-  if ((value.contentRef !== undefined && (!allowStoredText || typeof value.contentRef !== "string" || !uuid.test(value.contentRef))) || value.replyToId !== undefined ||
-      (value.attachmentIds !== undefined && !(Array.isArray(value.attachmentIds) && value.attachmentIds.length === 0))) {
-    throw new AdmissionError(422, "REFERENCES_NOT_SUPPORTED");
-  }
+  const rawFiles=value.attachmentIds===undefined?[]:value.attachmentIds;
+  const rawReply=value.replyToId;
+  if((value.contentRef!==undefined&&(!allowStoredText||typeof value.contentRef!=="string"||!uuid.test(value.contentRef)))||
+     !Array.isArray(rawFiles)||rawFiles.length>4||rawFiles.some(id=>typeof id!=="string"||!uuid.test(id))||
+     (rawReply!==undefined&&(typeof rawReply!=="string"||!uuid.test(rawReply)))||
+     ((rawFiles.length>0||rawReply!==undefined)&&(!allowStoredText||value.contentRef!==undefined)))
+    throw new AdmissionError(422,"REFERENCES_NOT_SUPPORTED");
+  const files=(rawFiles as string[]).map(id=>id.toLowerCase());
+  if(new Set(files).size!==files.length)throw new AdmissionError(422,"REFERENCES_NOT_SUPPORTED");
+  const replyToId=typeof rawReply==="string"?rawReply.toLowerCase():null;
   // Project scope (Fase 03): an optional projectId binds the turn to one
   // project owned by the caller. A malformed id is a bad request; a
   // well-formed id that is not an owned ACTIVE project is resolved inside
@@ -88,15 +95,15 @@ async function readRequest(request: Request, allowStoredText: boolean) {
   }
   const external=value.externalRead===undefined?null:externalReadConsent.safeParse(value.externalRead);
   if(external&&!external.success)throw new AdmissionError(400,"INVALID_EXTERNAL_READ");
-  if(external&&(projectId||contentRef))throw new AdmissionError(422,"EXTERNAL_READ_MAIN_ONLY");
-  return { clientMessageId: value.clientMessageId.toLowerCase(), text: typeof value.text === "string" ? value.text : null, contentRef, projectId,externalRead:external?.data??null };
+  if(external&&(projectId||contentRef||files.length||replyToId))throw new AdmissionError(422,"EXTERNAL_READ_MAIN_ONLY");
+  return { clientMessageId: value.clientMessageId.toLowerCase(), text: typeof value.text === "string" ? value.text : null, contentRef, projectId,files,replyToId,externalRead:external?.data??null };
 }
 
 async function accept(client: DbClient, userId: string, input: Awaited<ReturnType<typeof readRequest>>, externalSession?:AdmissionDependencies['externalReadSession']): Promise<Receipt> {
   const { clientMessageId, text, contentRef, projectId } = input;
   // The projectId occupies the fourth hash slot: for Main Chat it is null,
   // so Main payload hashes are identical to the pre-project contract.
-  const hash = createHash("sha256").update(JSON.stringify([text, [], contentRef, projectId, input.externalRead])).digest("hex");
+  const hash = createHash("sha256").update(JSON.stringify([text,input.files,contentRef,projectId,input.externalRead,...(input.replyToId?[input.replyToId]:[])])).digest("hex");
   await client.query("BEGIN");
   try {
     await client.query(`
@@ -137,15 +144,17 @@ async function accept(client: DbClient, userId: string, input: Awaited<ReturnTyp
         : await client.query(accountTextManifestSql, [userId, contentRef]);
       if (!owned) throw new AdmissionError(404, "CONTENT_NOT_FOUND");
     }
+    const references=input.files.length||input.replyToId?
+      await pinChatReferences(client,{userId,projectId,conversationId:conversation.id},input.files,input.replyToId):null;
     const { rows: [message] } = await client.query<{ id: string; seq: number; created_at: Date }>(`
-      INSERT INTO messages(user_id,conversation_id,client_message_id,role,content_text,content_ref,project_id,status,seq)
-      SELECT $1,$2,$3,'USER',$4,$5,$6,'RECEIVED',COALESCE(MAX(seq),0)+1
+      INSERT INTO messages(user_id,conversation_id,client_message_id,role,content_text,content_ref,project_id,status,seq,reply_to_id)
+      SELECT $1,$2,$3,'USER',$4,$5,$6,'RECEIVED',COALESCE(MAX(seq),0)+1,$7
       FROM messages WHERE user_id=$1 AND conversation_id=$2
       RETURNING id,seq,created_at
-    `, [userId, conversation.id, clientMessageId, text, contentRef, projectId]);
+    `, [userId, conversation.id, clientMessageId, text, contentRef, projectId,input.replyToId]);
     if (!message) throw new Error("Missing message");
     const snapshot = { schemaVersion: 1, conversationId: conversation.id, throughSeq: message.seq,
-      ...(projectId ? { projectId } : {}),
+      ...(projectId ? { projectId } : {}),...(references?{chatReferences:references}:{}),
       ...(input.externalRead&&externalSession?{externalRead:storedExternalConsent.parse({...input.externalRead,sessionId:externalSession.id,expiresAt:externalSession.expiresAt})}:{}) };
     const { rows: [task] } = await client.query<{ id: string }>(`
       INSERT INTO tasks(user_id,conversation_id,project_id,kind,title,objective,acceptance,authorized_scope,status,source_message_id,request_hash)
@@ -200,6 +209,7 @@ export function makeChatAdmission(deps: AdmissionDependencies) {
       }
     } catch (error) {
       if (error instanceof AdmissionError) return response({ code: error.code }, error.status);
+      if(error instanceof ChatReferenceError)return response({code:error.code},error.code==="CHAT_REFERENCE_TOO_LARGE"?413:error.code==="CHAT_REFERENCE_CHANGED"?409:404);
       return response({ code: "ADMISSION_UNAVAILABLE" }, 503);
     }
   };

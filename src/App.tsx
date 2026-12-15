@@ -7,6 +7,7 @@ import { MissionDesk } from "./features/missions/MissionDesk.js";
 import { MissionProofPane } from "./features/missions/MissionProofPane.js";
 import { ProjectsPane,MemoryDesk } from "./features/projects/ProjectsPane.js";
 import { PersistentChat } from "./features/chat/PersistentChat.js";
+import { DiagnosticsPane } from "./features/chat/DiagnosticsPane.js";
 import { NotificationsPane } from "./features/notifications/NotificationsPane.js";
 import { LibraryPane } from "./features/library/LibraryPane.js";
 import { SettingsPane } from "./features/settings/SettingsPane.js";
@@ -81,7 +82,7 @@ function Workspace({session}:{session:Extract<SessionState,{kind:"authenticated"
   <header>
    <button aria-label="Menu" className="hamb" aria-expanded={open} onClick={()=>toggle(!open)}><Icon name="menu"/></button>
    <button className="brand" onClick={()=>go("chat")}><Mark/><span>A.I.O.N.<small>Seu Agente Inteligente, Sempre ao Seu Lado</small></span></button>
-   <span className="presence"><i className={online?"live":"offline"}/>{online?"A.I.O.N. ativo":"Sem conexão"}</span>
+   <span className="presence"><i className={online?"live":"offline"}/>{online?"Navegador online":"Sem conexão"}</span>
    <button className="profile" onClick={()=>go("settings")} aria-label="Perfil"><Avatar name={name}/><span>{name} ﹀</span></button>
    <button aria-label="Notificações" className={alerts?.length?"notify":""} onClick={()=>go("alerts")}><Icon name="alerts"/></button>
    <button aria-label="Configurações" onClick={()=>go("settings")}><Icon name="settings"/></button>
@@ -106,7 +107,7 @@ function Workspace({session}:{session:Extract<SessionState,{kind:"authenticated"
    {focus==="missions"&&<><MissionDesk csrfToken={csrfToken}/>{missionProofEnabled&&<MissionProofPane/>}</>}
    {focus==="alerts"&&<><p>{alerts?alerts.length+" missões pausadas ou bloqueadas.":data.jobs===null?"Missões indisponíveis.":"Consultando…"}</p><Overview data={data} go={go}/><NotificationsPane csrfToken={csrfToken}/></>}
    {focus==="settings"&&<SettingsPane csrfToken={csrfToken} onSettings={applyPreferences}/>}
-   {focus==="help"&&<section>Use o clipe para abrir seus arquivos privados. O microfone transcreve sua fala para revisão antes do envio. Em Missões, acompanhe as etapas e pause ou retome uma execução. Para revisar autorizações, abra Rotinas.</section>}
+   {focus==="help"&&<><section>Use o clipe para abrir seus arquivos privados. O microfone transcreve sua fala para revisão antes do envio. Em Missões, acompanhe as etapas e pause ou retome uma execução. Para revisar autorizações, abra Rotinas.</section><DiagnosticsPane online={online} goMissions={()=>go("missions")}/></>}
   </div>}
  </main>
 }
