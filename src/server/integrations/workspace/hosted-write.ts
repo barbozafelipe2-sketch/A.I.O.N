@@ -232,7 +232,34 @@ export async function executeWorkspaceWrite(pool:AuthPool,scope:WriteScope,appro
         .parse(checked(await requestJson(buildUrl(sheets,"v4/spreadsheets/"+target+"/values/"+encodeURIComponent(input.range)+":append",{valueInputOption:"RAW",insertDataOption:"INSERT_ROWS"}),{
           method:"POST",headers:{...auth,"content-type":"application/json"},body:JSON.stringify({majorDimension:"ROWS",values:input.values})})));
       if(data.spreadsheetId!==target||data.updates.updatedRows!==input.values.length||data.updates.updatedCells!==input.values.length*input.values[0]!.length)throw new IntegrationReadError("INVALID_RESPONSE");
-      result=receipt(target,data.updates.updatedRange,data);
+      const range=data.updates.updatedRange;
+      const rectangle=/^('(?:[^']|'')+'|[^'!]+)!([A-Z]{1,3})([1-9][0-9]{0,8})(?::([A-Z]{1,3})([1-9][0-9]{0,8}))?$/.exec(range);
+      if(!rectangle)throw new IntegrationReadError("INVALID_RESPONSE");
+      const [,sheet,startColumn,startRow,endColumn=startColumn,endRow=startRow]=rectangle;
+      const sheetTitle=sheet!.startsWith("'")?sheet!.slice(1,-1).replace(/''/g,"'"):sheet!;
+      const columnIndex=(value:string)=>[...value].reduce((index,letter)=>index*26+letter.charCodeAt(0)-64,0)-1;
+      const left=columnIndex(startColumn!),top=Number(startRow)-1;
+      const height=input.values.length,width=input.values[0]!.length;
+      if(columnIndex(endColumn!)-left+1!==width||Number(endRow)-top!==height)
+        throw new IntegrationReadError("INVALID_RESPONSE");
+      const literal=z.union([
+        z.object({stringValue:z.string()}).strict().transform(value=>value.stringValue),
+        z.object({numberValue:z.number()}).strict().transform(value=>value.numberValue),
+        z.object({boolValue:z.boolean()}).strict().transform(value=>value.boolValue),
+        z.object({}).strict().transform(()=>""),
+      ]);
+      const gridResponse=z.object({spreadsheetId:id,sheets:z.array(z.object({properties:z.object({title:z.string()}),
+        data:z.array(z.object({startRow:z.number().int().nonnegative().default(0),startColumn:z.number().int().nonnegative().default(0),
+          rowData:z.array(z.object({values:z.array(z.object({userEnteredValue:literal.optional()})).max(width).optional()})).max(height).optional()})).length(1)})).length(1)});
+      const readToken=z.string().min(1).max(8192).parse(await access());
+      const readback=gridResponse.parse(checked(await requestJson(buildUrl(sheets,"v4/spreadsheets/"+target,{
+        ranges:range,fields:"spreadsheetId,sheets(properties(title),data(startRow,startColumn,rowData(values(userEnteredValue))))"
+      }),{method:"GET",headers:{authorization:"Bearer "+readToken,accept:"application/json"}})));
+      const actual=readback.sheets[0]!,grid=actual.data[0]!;
+      if(readback.spreadsheetId!==target||actual.properties.title!==sheetTitle||grid.startRow!==top||grid.startColumn!==left||
+        input.values.some((row,i)=>row.some((expected,j)=>(grid.rowData?.[i]?.values?.[j]?.userEnteredValue??"")!==expected)))
+        throw new IntegrationReadError("INVALID_RESPONSE");
+      result=receipt(target,range,{kind:"SHEETS_EXACT_RAW_READBACK",operationId,spreadsheetId:target,range,valuesSha256:digest(JSON.stringify(input.values))});
     }
     await finish(pool,scope.userId,operationId,"CONFIRMED",result);
     return {state:"CONFIRMED",receipt:result};

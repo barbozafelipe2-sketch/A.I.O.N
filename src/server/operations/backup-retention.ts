@@ -37,6 +37,13 @@ export function planRetention(
   policy: RetentionPolicy,
   nowMs: number,
 ): RetentionPlan {
+  // Do not propose any destructive plan from malformed policy/catalog data.
+  const nonnegativeInteger = (value: number) => Number.isSafeInteger(value) && value >= 0;
+  if (![policy.keepNewest, policy.minKeep, policy.keepWithinMs, nowMs].every(nonnegativeInteger) ||
+      snapshots.some((snapshot) => !snapshot.snapshotId || !nonnegativeInteger(snapshot.createdAt)) ||
+      new Set(snapshots.map((snapshot) => snapshot.snapshotId)).size !== snapshots.length) {
+    throw Error("BACKUP_RETENTION_INVALID_INPUT");
+  }
   const ordered = [...snapshots].sort(
     (a, b) => b.createdAt - a.createdAt || (a.snapshotId < b.snapshotId ? 1 : -1),
   );

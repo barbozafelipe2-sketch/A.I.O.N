@@ -501,8 +501,17 @@ function PersonalMemoryDownload({csrfToken}:{csrfToken:string}){
         setState(error?.error?.code==="REAUTH_REQUIRED"?"reauth":"unavailable");
         return;
       }
-      if(!response.headers.get("content-digest")){setState("unavailable");return;}
-      const objectUrl=URL.createObjectURL(await response.blob());
+      const digestHeader=response.headers.get("content-digest")??"";
+      if(!/^sha-256=:[A-Za-z0-9+/]{43}=:$/.test(digestHeader)||
+        response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase()!=="application/json"){
+        setState("unavailable");return;
+      }
+      const snapshot=await response.blob();
+      if(snapshot.size===0||snapshot.size>1_048_576){setState("unavailable");return;}
+      const digest=await globalThis.crypto.subtle.digest("SHA-256",await snapshot.arrayBuffer());
+      const exact=btoa(String.fromCharCode(...new Uint8Array(digest)));
+      if(digestHeader!=="sha-256=:"+exact+":"){setState("unavailable");return;}
+      const objectUrl=URL.createObjectURL(snapshot);
       try{
         const a=document.createElement("a");
         a.href=objectUrl;a.download="aion-memorias-pessoais.json";

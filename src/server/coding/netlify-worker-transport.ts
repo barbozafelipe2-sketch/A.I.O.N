@@ -62,6 +62,30 @@ const costReport = z.object({
 }).strict();
 
 const errorCode = /^[A-Z][A-Z0-9_]{2,60}$/;
+// The largest legitimate method is inspect: a 250,000 UTF-16-unit diff
+// (up to six JSON-escaped bytes per unit), 48 paths, and small metadata.
+const MAX_WORKER_RESPONSE_BYTES = 2 * 1024 * 1024;
+
+async function boundedWorkerResponse(response:Response):Promise<Buffer>{
+  const body=response.body;
+  if(!body)throw Error("RUNNER_WORKER_RESPONSE_INVALID");
+  const reader=body.getReader();
+  const chunks:Buffer[]=[];
+  let received=0;
+  try{
+    for(;;){
+      const {done,value}=await reader.read();
+      if(done)break;
+      received+=value.byteLength;
+      if(received>MAX_WORKER_RESPONSE_BYTES){
+        await reader.cancel().catch(()=>undefined);
+        throw Error("RUNNER_WORKER_RESPONSE_SIZE");
+      }
+      chunks.push(Buffer.from(value));
+    }
+    return Buffer.concat(chunks,received);
+  }finally{reader.releaseLock();}
+}
 
 export class NetlifyWorkerTransport implements RunnerTransport {
   private readonly config: WorkerConfig;
@@ -89,13 +113,19 @@ export class NetlifyWorkerTransport implements RunnerTransport {
       },
       body, signal, redirect: "error", cache: "no-store",
     });
-    const raw = Buffer.from(await response.arrayBuffer());
     const responseTimestamp = response.headers.get("x-aion-worker-timestamp");
     const responseSignature = response.headers.get("x-aion-worker-signature");
-    if (!responseTimestamp || !responseSignature) throw Error("RUNNER_WORKER_UNSIGNED_RESPONSE");
+    if (!responseTimestamp || !responseSignature || !/^[a-f0-9]{64}$/.test(responseSignature)) {
+      await response.body?.cancel().catch(()=>undefined);
+      throw Error("RUNNER_WORKER_UNSIGNED_RESPONSE");
+    }
     const signedAt=Number(responseTimestamp);
     if (response.headers.get("x-aion-worker-request-id")!==requestId || !Number.isSafeInteger(signedAt) ||
-        Math.abs(Date.now()-signedAt)>300000) throw Error("RUNNER_WORKER_RESPONSE_SCOPE");
+        Math.abs(Date.now()-signedAt)>300000) {
+      await response.body?.cancel().catch(()=>undefined);
+      throw Error("RUNNER_WORKER_RESPONSE_SCOPE");
+    }
+    const raw=await boundedWorkerResponse(response);
     const expected = createHmac("sha256", this.config.secret)
       .update(JSON.stringify(["aion-runner-v2","response",responseTimestamp,requestId,path,this.config.project,
         this.config.model,response.status,bodyHash,createHash("sha256").update(raw).digest("hex")]))

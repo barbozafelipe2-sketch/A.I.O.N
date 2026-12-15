@@ -25,6 +25,8 @@ function mergeHistory(current:Message[],incoming:Message[],acceptEqualVersion:bo
       ?{...message,superseded:true}:message).sort((a,b)=>a.seq-b.seq);
 }
 type History={conversationId:string|null;eventAfter?:number;messages:Message[];nextCursor:string|null;admissionEnabled:boolean;admissionState?:string;admissionDiagnostic?:string;canActivateDispatch?:boolean;storedTextEnabled?:boolean};
+type ChatReplayCursor={id:string;after:number};
+type ChatReplayPage={after:number;hasMore:boolean;messages:Message[]};
 const runtimeIssueText:ReadonlyMap<string,string>=new Map([
   ["ENVIRONMENT","Este ambiente não está configurado para enviar mensagens."],
   ["GATEWAY_CREDENTIAL","O servidor não recebeu a credencial do AI Gateway."],
@@ -85,7 +87,7 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
   const [historyStatus,setHistoryStatus]=useState<"loading"|"ready"|"unavailable">("loading");
   const latestHistory=useRef(0);
   const snapshotEpoch=useRef(0);
-  const replay=useRef<{id:string;after:number}|null>(null);
+  const replay=useRef<ChatReplayCursor|null>(null);
   const lastSnapshotAt=useRef(0);
   const flight=useRef(false);
   const storedIds=useRef(new Map<string,string>());
@@ -121,11 +123,11 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
     const generation=latestHistory.current;
     // Drain a bounded number of pages per refresh. Unread events remain behind the cursor.
     for(let n=0;n<4;n++){
-      const anchor=replay.current;
+      const anchor:ChatReplayCursor|null=replay.current;
       if(!anchor||!mounted.current||latestHistory.current!==generation||flight.current)return;
       try{
         const params=new URLSearchParams({conversationId:anchor.id,after:String(anchor.after),limit:"25",projection:"1"});
-        const page=await api<{after:number;hasMore:boolean;messages:Message[]}>(scoped("/api/v1/chat/events?"+params));
+        const page:ChatReplayPage=await api<ChatReplayPage>(scoped("/api/v1/chat/events?"+params));
         if(!mounted.current||latestHistory.current!==generation||replay.current!==anchor||flight.current)return;
         if(!Number.isSafeInteger(page.after)||page.after<anchor.after||!Array.isArray(page.messages))return;
         setMessages(current=>mergeHistory(current,page.messages,true));
