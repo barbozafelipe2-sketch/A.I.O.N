@@ -1,0 +1,2128 @@
+================================================================================
+A.I.O.N. — FRENTE 4/7 DO PLANO ATUALIZADO DE ENGENHARIA — SKILL ENGINE
+Blocos de implementação (só código) para conferência e aplicação seletiva.
+================================================================================
+
+ORIGEM
+  Plano atualizado de engenharia da auditoria diferencial do Felipe (🦉
+  Barboza) sobre o commit a241c85: frente 4/7 — Skill Engine, 5 itens.
+  Esta frente NÃO cobre: tool calling/despachante (1/7), memória/projetos
+  (2/7), transportes OAuth (3/7), artefatos (5/7), interface (6/7),
+  backup/release (7/7).
+
+BASE E DIVERGÊNCIA
+  SHA de base de todos os diffs: a241c85f104e75811e5edc7cc9124bfa922e0d18
+  Main no momento da entrega: 3772451742dd na verificação principal; a
+  branch blocos-frente-47-skill-engine nasceu de 5e99775b (a main
+  avançou de novo durante o trabalho — frentes 1/7, 04 e 05 ativas,
+  commits de executor/dispatcher) e a byte-identidade dos arquivos de
+  skills foi RE-verificada também contra 5e99775b: idênticos.
+  Verificação de byte-identidade base × main atual, arquivo a arquivo
+  (git blob SHA-1): TODOS os arquivos tocados por estes blocos estão
+  byte-idênticos nas duas pontas — src/server/skills/{execution,
+  execution-postgres, registry, selection, source-review,
+  review-evidence}.ts, db/schema.ts, db/migrations/meta/_journal.json,
+  skills/manifest.json, skills/README.md, netlify/functions/budget.ts,
+  src/server/http/handler.ts, src/server/auth/identity.ts,
+  tests/skills/execution.test.ts, tests/integration/objective-missions.test.ts.
+  Os arquivos do executor NÃO estão idênticos e NÃO são tocados por esta
+  frente: src/server/missions/objective-missions.ts (base 18d00598 →
+  main ad956d53) e src/server/queue/chat-executor.ts (base c826a62e →
+  main f19edf89) avançaram na main com o trabalho da frente 1/7.
+
+ORDEM DE APLICAÇÃO
+  F47-001 → F47-002 → F47-003 → F47-004 → F47-005. Os diffs são
+  cumulativos nessa ordem: src/server/skills/execution-postgres.ts
+  evolui em 001 (factory), 003 (adapter de outcomes) e 004 (query de
+  homologação). Aplicar fora de ordem pode gerar conflito textual nesse
+  arquivo; o conteúdo final é o mesmo.
+
+DECISÕES DE DESENHO DESTA FRENTE
+  - NENHUMA migração nova: skill_versions já carrega status
+    (CANDIDATE|APPROVED|RETIRED), unique (skill_id, version),
+    content_hash, source_ref, approval_ref e granted_permissions
+    (migração 0007_lumpy_saracen.sql); audit_events e cost_ledger já são
+    os cofres de evidência do gate. A próxima migração livre seria a
+    0008 (journal idx 0–7 nas duas pontas) — não foi necessária.
+  - NENHUMA dependência nova de pacote. Sem segredos, sem dados reais.
+  - Sem deploy, sem merge na main, sem tocar produção.
+
+VALIDAÇÃO GLOBAL (detalhe por bloco na seção 4 de cada um)
+  - vitest tests/skills na árvore espelho da base + blocos: 93/93
+    (65 pré-existentes intactos + 28 novos desta frente).
+  - npm test completo (unit+contracts+skills): 448/450 — as 2 falhas são
+    pré-existentes em tests/unit/routine-sweep-pilot.test.ts, confirmadas
+    idênticas rodando o mesmo arquivo sobre a base pristine (débito de
+    outra frente, não desta).
+  - tsc --noEmit (tsconfig.server.json e tsconfig.json): conjuntos de
+    erros byte-idênticos aos da base (12 pré-existentes em
+    src/server/integrations/workspace/* e
+    tests/integration/daily-briefing-delivery.test.ts; zero desta frente).
+  - eslint limpo em src/server/skills/, no endpoint novo e nos testes.
+  - Os 5 patches reaplicam em sequência (git apply) sobre uma cópia
+    fresca da base e reproduzem byte a byte os 16 arquivos testados;
+    a suíte de skills passa também nessa árvore de verificação (93/93).
+  NÃO TESTADO (global): Postgres real (adapters exercitados com pool
+  falso estrutural que captura SQL e parâmetros), prova hospedada,
+  npm run check completo e build Vite na árvore do Felipe.
+
+ÍNDICE
+  BLOCO F47-001 — Conectar o gate de execução ao executor ......... PRONTO
+  BLOCO F47-002 — Carregar skills aprovadas durante tarefas ........ PRONTO
+  BLOCO F47-003 — Persistir resultados e utilidade real ............ PRONTO
+  BLOCO F47-004 — Gerenciar conflitos e versões .................... PRONTO
+  BLOCO F47-005 — Fluxo de aprovação e revogação ................... PRONTO
+
+================================================================================
+BLOCO F47-001 — Conectar o novo gate ao executor
+Frente 4/7 (Skill Engine), item 1 do plano. Status: PRONTO.
+================================================================================
+
+1. A TAREFA E O QUE FALTA HOJE (base a241c85)
+   O gate de execução (src/server/skills/execution.ts +
+   execution-postgres.ts, commit 85c6c620) decide autorização e registra
+   uso/custo, mas NÃO tem nenhum chamador: a busca por
+   createSkillExecutionGate / bindTaskSkills /
+   createPostgresSkillHomologation / createPostgresSkillUsage fora do
+   próprio módulo só encontra os testes. Não existe factory que componha
+   os dois adapters — cada futuro chamador teria de conhecer as portas e
+   ligá-las à mão — e não existe ponto único que prove que a tarefa
+   pertence ao usuário antes de vincular skills a ela.
+   Este bloco entrega o lado da Skill Engine da conexão:
+   (a) a factory createPostgresSkillExecutionGate(pool);
+   (b) o binder createTaskSkillBinder — a chamada única que qualquer
+       executor faz antes de executar uma tarefa: prova posse da tarefa
+       (tasks por id+user_id), delega ao gate (que registra TODAS as
+       decisões antes de qualquer uso) e devolve o binding;
+   (c) skillBindingContext — a visão do executor sobre o binding: ids,
+       permissões mínimas e proveniência (revisão + sha256 do pin).
+       Nunca conteúdo.
+   CONTRATO PARA O EXECUTOR (frente 1/7): antes de executar a tarefa,
+   chamar binder.bindSkillsForTask({userId, taskId, trigger, explicit?,
+   requestedPermissions}) e usar somente o contexto devolvido. A chamada
+   é aditiva e não altera nenhum arquivo do executor.
+
+2. BASE, ARQUIVOS E DEPENDÊNCIAS
+   Base: a241c85f104e75811e5edc7cc9124bfa922e0d18.
+   - NOVO src/server/skills/task-binding.ts
+   - MODIFICADO src/server/skills/execution-postgres.ts (só a factory,
+     ao final do arquivo; a query de homologação muda no F47-004)
+   - NOVO tests/skills/fixture-registry.ts (fixture compartilhada dos
+     testes desta frente: catálogo de 2 entradas com pin calculado dos
+     bytes fixture — sem depender do checkout Olympus)
+   - NOVO tests/skills/task-binding.test.ts (4 testes)
+   Dependências: a frente 1/7 (executor/despachante universal, em curso
+   na main) é quem passa a CHAMAR o binder; objective-missions.ts e
+   chat-executor.ts avançaram na main e NÃO são tocados aqui — a
+   integração é por contrato de chamada, não por edição do arquivo
+   alheio. Sem dependência de outras frentes para este bloco funcionar.
+
+3. CÓDIGO (git diff, caminhos completos)
+diff --git a/src/server/skills/execution-postgres.ts b/src/server/skills/execution-postgres.ts
+index 6eb9e6b..99b3694 100644
+--- a/src/server/skills/execution-postgres.ts
++++ b/src/server/skills/execution-postgres.ts
+@@ -1,6 +1,7 @@
+ import { randomUUID } from "node:crypto";
+ import type { AuthPool } from "../auth/identity.js";
+ import {
++  createSkillExecutionGate,
+   isSkillPermission,
+   type HomologationEvidence,
+   type SkillHomologationPort,
+@@ -88,3 +89,15 @@ export function createPostgresSkillUsage(pool: AuthPool): SkillUsagePort {
+     },
+   };
+ }
++
++/**
++ * The composed gate over Postgres (Fase 06, frente 4/7 item 1). Until this
++ * factory existed, every caller had to know the two adapters and wire
++ * them by hand — and none did, so the gate had no production caller.
++ */
++export function createPostgresSkillExecutionGate(pool: AuthPool) {
++  return createSkillExecutionGate({
++    homologation: createPostgresSkillHomologation(pool),
++    usage: createPostgresSkillUsage(pool),
++  });
++}
+diff --git a/src/server/skills/task-binding.ts b/src/server/skills/task-binding.ts
+new file mode 100644
+index 0000000..abfedfc
+--- /dev/null
++++ b/src/server/skills/task-binding.ts
+@@ -0,0 +1,93 @@
++import type { AuthPool } from "../auth/identity.js";
++import {
++  createSkillExecutionGate,
++  type BindTaskSkillsInput,
++  type TaskSkillBinding,
++} from "./execution.js";
++
++/**
++ * Connection point between the skill execution gate and any task executor
++ * (Fase 06, frente 4/7 item 1). Until this module, the gate and its Postgres
++ * adapters existed with no caller outside tests: an executor had to know
++ * the gate's ports and wire them by hand, so no task ever passed through
++ * authorization.
++ *
++ * The binder is the single call an executor makes before running a task:
++ * it proves the task exists and belongs to the user, then delegates to the
++ * gate, which records every decision (authorized or denied) before any
++ * skill may be used. A task that cannot be found for the user fails closed
++ * with SKILL_TASK_NOT_FOUND and nothing is recorded against a task the
++ * caller does not own.
++ *
++ * The binder returns authorization only — never skill content (the loader
++ * is a separate, homologation-gated step) and never an executor. Native
++ * controls remain the only executors; this module is the seam they call.
++ */
++export interface SkillTaskLookupPort {
++  /** True only when the task exists and belongs to the user. */
++  taskOwnedBy(taskId: string, userId: string): Promise<boolean>;
++}
++
++export function createPostgresSkillTaskLookup(pool: AuthPool): SkillTaskLookupPort {
++  return {
++    async taskOwnedBy(taskId: string, userId: string) {
++      const { rows } = await pool.query<{ id: string }>(
++        `SELECT id FROM tasks WHERE id = $1 AND user_id = $2`,
++        [taskId, userId],
++      );
++      return rows.length === 1;
++    },
++  };
++}
++
++export type SkillBindingContextEntry = Readonly<{
++  skillId: string;
++  grantedPermissions: readonly string[];
++  approvalRef: string;
++  /** Immutable catalog origin the authorization is bound to, when pinned. */
++  source: Readonly<{ revision: string; sha256: string }> | null;
++}>;
++
++export type SkillBindingContext = Readonly<{
++  taskId: string;
++  /** Only these skills may be used by the task, with these permissions. */
++  authorized: readonly SkillBindingContextEntry[];
++  /** Denied candidates, by skill id and reason — evidence, not content. */
++  denied: readonly Readonly<{ skillId: string; denialReason: string | null }>[];
++}>;
++
++/** Executor-facing view of a binding: ids, permissions and provenance only. */
++export function skillBindingContext(taskId: string, binding: TaskSkillBinding): SkillBindingContext {
++  const authorizedIds = new Set(binding.authorized.map((entry) => entry.record.id));
++  return Object.freeze({
++    taskId,
++    authorized: Object.freeze(
++      binding.authorized.map((entry) => Object.freeze({
++        skillId: entry.record.id,
++        grantedPermissions: entry.grantedPermissions,
++        approvalRef: entry.approvalRef,
++        source: entry.record.source
++          ? Object.freeze({ revision: entry.record.source.revision, sha256: entry.record.source.sha256 })
++          : null,
++      })),
++    ),
++    denied: Object.freeze(
++      binding.decisions
++        .filter((decision) => !authorizedIds.has(decision.skillId))
++        .map((decision) => Object.freeze({ skillId: decision.skillId, denialReason: decision.denialReason })),
++    ),
++  });
++}
++
++export function createTaskSkillBinder(deps: {
++  gate: Pick<ReturnType<typeof createSkillExecutionGate>, "bindTaskSkills">;
++  tasks: SkillTaskLookupPort;
++}) {
++  async function bindSkillsForTask(input: BindTaskSkillsInput): Promise<TaskSkillBinding> {
++    if (!(await deps.tasks.taskOwnedBy(input.taskId, input.userId))) {
++      throw Error("SKILL_TASK_NOT_FOUND");
++    }
++    return deps.gate.bindTaskSkills(input);
++  }
++  return Object.freeze({ bindSkillsForTask, skillBindingContext });
++}
+diff --git a/tests/skills/fixture-registry.ts b/tests/skills/fixture-registry.ts
+new file mode 100644
+index 0000000..fc8dae8
+--- /dev/null
++++ b/tests/skills/fixture-registry.ts
+@@ -0,0 +1,36 @@
++import { createHash } from "node:crypto";
++import { createSkillRegistry } from "../../src/server/skills/registry";
++
++/** Shared fixture: a two-entry catalog whose pin is computed from the
++ * fixture bytes, so integrity checks pass without the Olympus checkout. */
++export const FIXTURE_REVISION = "476233bafba23c575e2043508d53ce64a9d2eaf0";
++export const FIXTURE_CONTENT = "# Fixture Skill\n\nConteúdo de teste da skill fixture.\n";
++
++export function fixturePin(content: string) {
++  const bytes = Buffer.from(content, "utf8");
++  return {
++    repository: "barbozafelipe2-sketch/skill" as const,
++    revision: FIXTURE_REVISION,
++    path: "skills/fixture/fixture-skill/SKILL.md",
++    blobSha: createHash("sha1").update(`blob ${bytes.byteLength}\0`).update(bytes).digest("hex"),
++    sha256: createHash("sha256").update(bytes).digest("hex"),
++    version: null,
++  };
++}
++
++export function fixtureRegistry() {
++  return createSkillRegistry({
++    schemaVersion: 1,
++    blueprint: { documentId: "10cX74komZwznyKc2EQlDMCnwbUymMzvAv-N8TSDjpfY", chapter: 14 },
++    entries: [
++      {
++        id: "fixture-skill", title: "Fixture Skill", group: "CORE",
++        essential: false, originStatus: "UNVERIFIED", source: fixturePin(FIXTURE_CONTENT),
++      },
++      {
++        id: "unpinned-skill", title: "Unpinned Skill", group: "SUPPLEMENT",
++        essential: false, originStatus: "DOCUMENTED", category: "fixture", source: null,
++      },
++    ],
++  });
++}
+diff --git a/tests/skills/task-binding.test.ts b/tests/skills/task-binding.test.ts
+new file mode 100644
+index 0000000..246b0c7
+--- /dev/null
++++ b/tests/skills/task-binding.test.ts
+@@ -0,0 +1,95 @@
++import { describe, expect, it, vi } from "vitest";
++import {
++  createPostgresSkillExecutionGate,
++} from "../../src/server/skills/execution-postgres";
++import type { TaskSkillBinding } from "../../src/server/skills/execution";
++import {
++  createPostgresSkillTaskLookup,
++  createTaskSkillBinder,
++  skillBindingContext,
++} from "../../src/server/skills/task-binding";
++import { fixtureRegistry } from "./fixture-registry";
++
++const userId = "11111111-1111-4111-8111-111111111111";
++const taskId = "22222222-2222-4222-8222-222222222222";
++
++function fakeBinding(): TaskSkillBinding {
++  const record = fixtureRegistry().get("fixture-skill")!;
++  return Object.freeze({
++    decisions: Object.freeze([
++      { skillId: "fixture-skill", authorized: true, denialReason: null, grantedPermissions: ["tasks:read" as const], approvalRef: "review-1" },
++      { skillId: "ancora", authorized: false, denialReason: "NOT_HOMOLOGATED" as const, grantedPermissions: [], approvalRef: null },
++    ]),
++    authorized: Object.freeze([
++      { record, grantedPermissions: ["tasks:read" as const], approvalRef: "review-1" },
++    ]),
++  });
++}
++
++describe("task skill binder (frente 4/7 item 1)", () => {
++  it("fails closed for a task the user does not own and never calls the gate", async () => {
++    const bindTaskSkills = vi.fn(async () => fakeBinding());
++    const binder = createTaskSkillBinder({
++      gate: { bindTaskSkills },
++      tasks: { taskOwnedBy: async () => false },
++    });
++    await expect(binder.bindSkillsForTask({
++      userId, taskId, trigger: "resume", requestedPermissions: [],
++    })).rejects.toThrow("SKILL_TASK_NOT_FOUND");
++    expect(bindTaskSkills).not.toHaveBeenCalled();
++  });
++
++  it("delegates to the gate for an owned task and exposes a content-free context", async () => {
++    const binding = fakeBinding();
++    const binder = createTaskSkillBinder({
++      gate: { bindTaskSkills: async () => binding },
++      tasks: { taskOwnedBy: async () => true },
++    });
++    const result = await binder.bindSkillsForTask({
++      userId, taskId, trigger: "resume", requestedPermissions: ["tasks:read"],
++    });
++    expect(result).toBe(binding);
++    const context = skillBindingContext(taskId, result);
++    expect(context.authorized).toHaveLength(1);
++    expect(context.authorized[0]).toMatchObject({
++      skillId: "fixture-skill",
++      grantedPermissions: ["tasks:read"],
++      approvalRef: "review-1",
++    });
++    expect(context.authorized[0]?.source?.sha256).toBe(fixtureRegistry().get("fixture-skill")!.source!.sha256);
++    expect(context.denied).toEqual([{ skillId: "ancora", denialReason: "NOT_HOMOLOGATED" }]);
++    expect(JSON.stringify(context)).not.toContain("Conteúdo");
++  });
++
++  it("postgres task lookup answers from the tasks table by id and owner", async () => {
++    const queries: { sql: string; params: unknown[] }[] = [];
++    const pool = {
++      query: async (sql: string, params: unknown[]) => {
++        queries.push({ sql, params });
++        return { rows: params[0] === taskId ? [{ id: taskId }] : [] };
++      },
++    };
++    const lookup = createPostgresSkillTaskLookup(pool as never);
++    await expect(lookup.taskOwnedBy(taskId, userId)).resolves.toBe(true);
++    await expect(lookup.taskOwnedBy("33333333-3333-4333-8333-333333333333", userId)).resolves.toBe(false);
++    expect(queries[0]?.sql).toContain("FROM tasks WHERE id = $1 AND user_id = $2");
++  });
++
++  it("the composed postgres gate denies everything without homologation and records each denial", async () => {
++    const inserts: { sql: string; params: unknown[] }[] = [];
++    const pool = {
++      query: async (sql: string, params: unknown[]) => {
++        if (sql.includes("INSERT INTO audit_events")) inserts.push({ sql, params });
++        return { rows: [] };
++      },
++    };
++    const gate = createPostgresSkillExecutionGate(pool as never);
++    const binding = await gate.bindTaskSkills({
++      userId, taskId, trigger: "resume", requestedPermissions: ["tasks:read"],
++    });
++    expect(binding.authorized).toHaveLength(0);
++    expect(binding.decisions.every((d) => d.denialReason === "NOT_HOMOLOGATED")).toBe(true);
++    expect(inserts).toHaveLength(binding.decisions.length);
++    expect(inserts.every((i) => String(i.params[1]) === "SKILL_DENIED")).toBe(true);
++  });
++});
+
+4. VALIDAÇÃO
+   Executado (árvore espelho da base, vitest):
+   - tests/skills/task-binding.test.ts: 4/4 — binder nega tarefa alheia
+     sem chamar o gate (SKILL_TASK_NOT_FOUND); tarefa própria delega e o
+     contexto não contém conteúdo; lookup Postgres responde por id+dono
+     com o SQL esperado; a factory composta, com pool falso sem linhas
+     APPROVED, nega tudo com NOT_HOMOLOGATED e grava 1 SKILL_DENIED por
+     decisão.
+   - Suíte de skills completa: 93/93 (ver cabeçalho).
+   NÃO TESTADO: Postgres real (pool falso estrutural); a chamada a
+   partir de um executor real (a frente 1/7 ainda constrói o
+   despachante na main); prova hospedada.
+
+5. RISCOS E REVERSÃO
+   Risco: nenhum comportamento existente muda — o gate não tinha
+   chamadores; o binder é opt-in por chamada. O lookup de tarefa é
+   somente leitura.
+   Reversão: apagar src/server/skills/task-binding.ts e remover a
+   factory de execution-postgres.ts (hunk único ao final do arquivo);
+   os testes novos saem juntos.
+   Depende do Felipe: nada para este bloco. A decisão de QUAIS
+   executores chamam o binder (e com quais triggers/permissões por tipo
+   de tarefa) é da frente 1/7.
+
+
+================================================================================
+BLOCO F47-002 — Carregar skills aprovadas durante tarefas
+Frente 4/7 (Skill Engine), item 2 do plano. Status: PRONTO.
+================================================================================
+
+1. A TAREFA E O QUE FALTA HOJE (base a241c85)
+   Hoje é impossível carregar o conteúdo de qualquer skill, inclusive
+   homologada: source-review.ts lê os bytes do pin, confere o hash e os
+   DESCARTA — devolve só provas ("Skill instructions never enter a
+   prompt, tool registry or executable context"). A doutrina está certa
+   para o catálogo bruto; o que falta é o caminho legítimo pós-
+   homologação: conteúdo só para skill que o gate autorizou naquela
+   tarefa, amarrado ao pin que o humano aprovou.
+   Este bloco cria createApprovedSkillLoader:
+   - a entrada é o binding do gate (F47-001) — sem autorização, sem carga;
+   - antes de ler, a evidência de homologação é RELIDA e precisa ser a
+     mesma do binding (approvalRef idêntico): uma revogação entre o bind
+     e a carga bloqueia a carga com SKILL_LOAD_EVIDENCE_CHANGED;
+   - os bytes vêm do leitor privado preso ao pin (API GitHub na revisão
+     exata, credencial de servidor Contents:read, sem redirect, timeout
+     de 5s, teto de 128 KB — a mesma disciplina do createPrivateSourceReview)
+     e só são liberados se o hash conferir com o pin (matchesSkillSourceHash);
+   - qualquer falha derruba a carga inteira (fail-closed) — nunca
+     contexto parcial;
+   - o retorno é dado com proveniência (skillId, approvalRef, revision,
+     sha256, bytes, content): material de referência para os controles
+     nativos da tarefa, nunca registro de ferramenta nem código executável.
+
+2. BASE, ARQUIVOS E DEPENDÊNCIAS
+   Base: a241c85f104e75811e5edc7cc9124bfa922e0d18.
+   - NOVO src/server/skills/loader.ts (loader + createPrivateSkillContentReader)
+   - NOVO tests/skills/loader.test.ts (6 testes)
+   Dependências: consome o binding do F47-001 e a evidência no formato
+   do F47-004 (a re-verificação usa approvalRef, presente desde a base).
+   Em ambiente, precisa da credencial de servidor com Contents:read no
+   repo de origem — a mesma já prevista para createPrivateSourceReview
+   (configuração de ambiente, não código). O que o executor faz com o
+   conteúdo carregado (quanto entra no contexto, em que posição) é
+   decisão da frente 1/7.
+
+3. CÓDIGO (git diff, caminhos completos)
+diff --git a/src/server/skills/loader.ts b/src/server/skills/loader.ts
+new file mode 100644
+index 0000000..7433551
+--- /dev/null
++++ b/src/server/skills/loader.ts
+@@ -0,0 +1,112 @@
++import { createSkillRegistry, matchesSkillSourceHash, type SkillRecord } from "./registry.js";
++import type { HomologationEvidence, SkillHomologationPort, TaskSkillBinding } from "./execution.js";
++
++type Pin = NonNullable<SkillRecord["source"]>;
++export type SkillContentReader = (pin: Pin) => Promise<Uint8Array>;
++
++const maxBytes = 128 * 1024;
++
++/**
++ * Bounded pinned-content reader for homologated loading (Fase 06, frente
++ * 4/7 item 2). Same transport discipline as the private source review:
++ * the GitHub API at the exact pinned revision, a server credential scoped
++ * to Contents: read, no redirects, no credential forwarding, 5s timeout
++ * and the catalog's 128 KB bound. The caller supplies only catalog ids —
++ * never a URL, repository or ref.
++ */
++export function createPrivateSkillContentReader(token: string): SkillContentReader {
++  if (!token.trim() || /\s/.test(token)) throw Error("SKILL_READER_CREDENTIAL_REQUIRED");
++  return async (pin: Pin) => {
++    const response = await fetch(
++      `https://api.github.com/repos/${pin.repository}/contents/${pin.path}?ref=${pin.revision}`,
++      {
++        method: "GET", redirect: "error", credentials: "omit",
++        headers: { Accept: "application/vnd.github.raw+json", Authorization: "Bearer " + token },
++        signal: AbortSignal.timeout(5000),
++      },
++    );
++    if (response.status !== 200 || !response.body) throw Error("SKILL_SOURCE_UNAVAILABLE");
++    const reader = response.body.getReader();
++    const bytes = new Uint8Array(maxBytes);
++    let size = 0;
++    try {
++      for (;;) {
++        const { done, value } = await reader.read();
++        if (done) break;
++        if (value.byteLength > maxBytes - size) throw Error("SKILL_SOURCE_TOO_LARGE");
++        bytes.set(value, size);
++        size += value.byteLength;
++      }
++    } finally {
++      await reader.cancel();
++    }
++    return bytes.subarray(0, size);
++  };
++}
++
++export type LoadedSkillContent = Readonly<{
++  skillId: string;
++  approvalRef: string;
++  revision: string;
++  sha256: string;
++  bytes: number;
++  /** The homologated skill document itself, decoded as UTF-8. */
++  content: string;
++}>;
++
++/**
++ * Loads the content of skills a task was authorized to use.
++ *
++ * The catalog alone never authorizes loading (registry doctrine): content
++ * is released only for entries of a gate binding, and only after the
++ * homologation evidence is re-read and still matches the approval the
++ * gate recorded — a revocation between binding and loading therefore
++ * stops the load (SKILL_LOAD_EVIDENCE_CHANGED). Bytes are released only
++ * when they hash-match the pinned origin the human approved; any drift
++ * fails the whole load closed instead of serving partial context.
++ *
++ * Loaded content is reference material for the task's native controls.
++ * It is data with provenance (revision + sha256 + approvalRef), never a
++ * tool registration and never executable code.
++ */
++export function createApprovedSkillLoader(deps: {
++  homologation: SkillHomologationPort;
++  read: SkillContentReader;
++  registry?: ReturnType<typeof createSkillRegistry>;
++}) {
++  const registry = deps.registry ?? createSkillRegistry();
++
++  async function loadAuthorizedSkills(
++    binding: TaskSkillBinding,
++  ): Promise<readonly LoadedSkillContent[]> {
++    const loaded: LoadedSkillContent[] = [];
++    for (const entry of binding.authorized) {
++      const record = registry.get(entry.record.id) ?? entry.record;
++      const evidence: HomologationEvidence | null = await deps.homologation.homologationFor(entry.record.id);
++      if (!evidence || evidence.approvalRef !== entry.approvalRef) {
++        throw Error("SKILL_LOAD_EVIDENCE_CHANGED");
++      }
++      const pin = record.source;
++      if (!pin) throw Error("SKILL_LOAD_UNPINNED");
++      const bytes = await deps.read(pin);
++      if (!matchesSkillSourceHash(record, bytes)) throw Error("SKILL_INTEGRITY_FAILED");
++      let content: string;
++      try {
++        content = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
++      } catch {
++        throw Error("SKILL_CONTENT_INVALID");
++      }
++      loaded.push(Object.freeze({
++        skillId: record.id,
++        approvalRef: entry.approvalRef,
++        revision: pin.revision,
++        sha256: pin.sha256,
++        bytes: bytes.byteLength,
++        content,
++      }));
++    }
++    return Object.freeze(loaded);
++  }
++
++  return Object.freeze({ loadAuthorizedSkills });
++}
+diff --git a/tests/skills/loader.test.ts b/tests/skills/loader.test.ts
+new file mode 100644
+index 0000000..131b8a2
+--- /dev/null
++++ b/tests/skills/loader.test.ts
+@@ -0,0 +1,76 @@
++import { describe, expect, it } from "vitest";
++import type { TaskSkillBinding } from "../../src/server/skills/execution";
++import {
++  createApprovedSkillLoader,
++  createPrivateSkillContentReader,
++  type SkillContentReader,
++} from "../../src/server/skills/loader";
++import { FIXTURE_CONTENT, fixtureRegistry } from "./fixture-registry";
++
++const registry = fixtureRegistry();
++const record = registry.get("fixture-skill")!;
++
++function binding(approvalRef = "review-1"): TaskSkillBinding {
++  return Object.freeze({
++    decisions: Object.freeze([]),
++    authorized: Object.freeze([{ record, grantedPermissions: ["context:read" as const], approvalRef }]),
++  });
++}
++
++function loaderWith(read: SkillContentReader, approvalRef = "review-1") {
++  return createApprovedSkillLoader({
++    registry,
++    homologation: {
++      homologationFor: async () => ({ status: "APPROVED", approvalRef, grantedPermissions: ["context:read"] }),
++    },
++    read,
++  });
++}
++
++describe("approved skill loader (frente 4/7 item 2)", () => {
++  it("loads the pinned content of an authorized skill with its provenance", async () => {
++    const loader = loaderWith(async () => Buffer.from(FIXTURE_CONTENT, "utf8"));
++    const loaded = await loader.loadAuthorizedSkills(binding());
++    expect(loaded).toHaveLength(1);
++    expect(loaded[0]).toMatchObject({
++      skillId: "fixture-skill",
++      approvalRef: "review-1",
++      revision: record.source!.revision,
++      sha256: record.source!.sha256,
++      content: FIXTURE_CONTENT,
++    });
++    expect(loaded[0]?.bytes).toBe(Buffer.byteLength(FIXTURE_CONTENT, "utf8"));
++  });
++
++  it("refuses to load when the homologation evidence changed after binding (revoked or re-approved)", async () => {
++    const loader = loaderWith(async () => Buffer.from(FIXTURE_CONTENT, "utf8"), "review-2");
++    await expect(loader.loadAuthorizedSkills(binding("review-1"))).rejects.toThrow("SKILL_LOAD_EVIDENCE_CHANGED");
++  });
++
++  it("refuses to load when no homologation evidence remains", async () => {
++    const loader = createApprovedSkillLoader({
++      registry,
++      homologation: { homologationFor: async () => null },
++      read: async () => Buffer.from(FIXTURE_CONTENT, "utf8"),
++    });
++    await expect(loader.loadAuthorizedSkills(binding())).rejects.toThrow("SKILL_LOAD_EVIDENCE_CHANGED");
++  });
++
++  it("fails closed on tampered bytes instead of serving partial context", async () => {
++    const loader = loaderWith(async () => Buffer.from("# Fixture Skill\n\nconteúdo adulterado\n", "utf8"));
++    await expect(loader.loadAuthorizedSkills(binding())).rejects.toThrow("SKILL_INTEGRITY_FAILED");
++  });
++
++  it("loads nothing for a binding with no authorized skills", async () => {
++    const loader = loaderWith(async () => {
++      throw Error("READER_MUST_NOT_BE_CALLED");
++    });
++    await expect(loader.loadAuthorizedSkills(Object.freeze({ decisions: Object.freeze([]), authorized: Object.freeze([]) })))
++      .resolves.toEqual([]);
++  });
++
++  it("the private reader requires a server credential", () => {
++    expect(() => createPrivateSkillContentReader("")).toThrow("SKILL_READER_CREDENTIAL_REQUIRED");
++    expect(() => createPrivateSkillContentReader("has space")).toThrow("SKILL_READER_CREDENTIAL_REQUIRED");
++  });
++});
+
+4. VALIDAÇÃO
+   Executado (vitest, árvore espelho):
+   - tests/skills/loader.test.ts: 6/6 — carga feliz devolve conteúdo e
+     proveniência exatos do pin fixture; evidência trocada após o bind
+     (revogação/re-aprovação) → SKILL_LOAD_EVIDENCE_CHANGED; evidência
+     ausente → idem; bytes adulterados → SKILL_INTEGRITY_FAILED; binding
+     vazio não chama o leitor; leitor privado exige credencial.
+   NÃO TESTADO: leitura real na API do GitHub (o transporte é o mesmo
+   formato já exercitado por engine.test.ts via createPrivateSourceReview,
+   mas o leitor novo não fez chamada real); prova hospedada.
+
+5. RISCOS E REVERSÃO
+   Risco: este é o primeiro caminho que libera texto de skill — por isso
+   ele nasce atrás de três travas (binding do gate, re-verificação da
+   evidência, hash do pin) e com teto de tamanho. Conteúdo de skill
+   continua sendo dado não confiável para o modelo: a defesa contra
+   injeção (skill essencial prompt-injection-defense e a política da
+   frente 1/7) continua valendo sobre o texto carregado.
+   Reversão: apagar src/server/skills/loader.ts e o teste; nenhum outro
+   arquivo muda.
+   Depende do Felipe: provisionar a credencial Contents:read no
+   ambiente (a mesma do leitor privado de revisão) quando a frente 1/7
+   for ligar a carga de verdade.
+
+
+================================================================================
+BLOCO F47-003 — Persistir resultados e utilidade real
+Frente 4/7 (Skill Engine), item 3 do plano. Status: PRONTO.
+================================================================================
+
+1. A TAREFA E O QUE FALTA HOJE (base a241c85)
+   O gate registra a DECISÃO (SKILL_AUTHORIZED/SKILL_DENIED) antes da
+   tarefa rodar, com a utilidade e o custo PREVISTOS por quem chamou.
+   Nada registra o que aconteceu depois: se a tarefa teve sucesso com a
+   skill, o que ela produziu, quanto custou de fato e qual utilidade
+   real entregou. Sem esse segundo tempo, "utilidade" no AION é
+   estimativa de intenção, não evidência — e a homologação não tem base
+   para manter ou revogar uma skill.
+   Este bloco cria o registro de desfecho:
+   - createSkillOutcomeRecorder valida e persiste SkillOutcomeRecord
+     {outcome: SUCCEEDED|FAILED|ABANDONED, resultRef opaco (nunca
+     conteúdo), realizedUtility 0..1 medida pós-execução, costMicrousd}
+     com o mesmo rigor de validação do gate (uuid, custo, utilidade);
+   - o adapter Postgres grava em audit_events (SKILL_OUTCOME, só
+     metadados seguros) e, com custo > 0, no cost_ledger
+     (categoria skill:execution, event_key skill-outcome:<uuid>) — os
+     mesmos cofres de evidência do gate, SEM migração nova;
+   - readOutcomes relê os desfechos (descartando linhas malformadas) e
+     summarizeSkillOutcomes agrega por skill: execuções, sucessos,
+     falhas, abandonos, utilidade real média e custo total — a visão que
+     alimenta a decisão de manter/revogar no F47-005.
+
+2. BASE, ARQUIVOS E DEPENDÊNCIAS
+   Base: a241c85f104e75811e5edc7cc9124bfa922e0d18.
+   - NOVO src/server/skills/outcomes.ts (tipos, porta, recorder, resumo)
+   - MODIFICADO src/server/skills/execution-postgres.ts (adapter
+     createPostgresSkillOutcomes, ao final do arquivo)
+   - NOVO tests/skills/outcomes.test.ts (5 testes)
+   Dependências: quem executa a tarefa (frente 1/7) é quem chama
+   recordSkillOutcome ao final — o contrato é deste bloco, a chamada é
+   do executor, como no F47-001. Sem migração (decisão declarada no
+   cabeçalho). Nenhuma dependência de outras frentes para gravar/ler.
+
+3. CÓDIGO (git diff, caminhos completos)
+diff --git a/src/server/skills/execution-postgres.ts b/src/server/skills/execution-postgres.ts
+index 99b3694..043b2e5 100644
+--- a/src/server/skills/execution-postgres.ts
++++ b/src/server/skills/execution-postgres.ts
+@@ -8,6 +8,7 @@ import {
+   type SkillUsagePort,
+   type SkillUsageRecord,
+ } from "./execution.js";
++import type { SkillOutcomePort, SkillOutcomeRecord } from "./outcomes.js";
+ 
+ /**
+  * Postgres adapters for the skill execution gate (Fase 06).
+@@ -101,3 +102,84 @@ export function createPostgresSkillExecutionGate(pool: AuthPool) {
+     usage: createPostgresSkillUsage(pool),
+   });
+ }
++
++/**
++ * Postgres adapter for skill execution outcomes (frente 4/7 item 3).
++ * Outcomes persist in audit_events as SKILL_OUTCOME with safe metadata
++ * only, plus a cost_ledger charge when the measured cost is positive —
++ * the same evidence stores the gate already uses, so no new migration.
++ * Reads return the recorded outcomes for the pure summarizer in
++ * outcomes.ts; nothing here interprets content or grants anything.
++ */
++export function createPostgresSkillOutcomes(pool: AuthPool): SkillOutcomePort & {
++  readOutcomes(userId: string, skillId?: string): Promise<SkillOutcomeRecord[]>;
++} {
++  return {
++    async recordOutcome(record: SkillOutcomeRecord) {
++      const eventId = randomUUID();
++      await pool.query(
++        `INSERT INTO audit_events
++           (user_id, actor_type, actor_id, event_type, resource_type, resource_id,
++            correlation_id, safe_metadata, occurred_at)
++         VALUES ($1, 'SYSTEM', 'skill-execution-gate', 'SKILL_OUTCOME', 'SKILL', $2, $3, $4::jsonb, $5)`,
++        [
++          record.userId,
++          record.skillId,
++          record.taskId,
++          JSON.stringify({
++            outcome: record.outcome,
++            resultRef: record.resultRef,
++            realizedUtility: record.realizedUtility,
++            costMicrousd: record.costMicrousd,
++          }),
++          record.occurredAt,
++        ],
++      );
++      if (record.costMicrousd > 0) {
++        await pool.query(
++          `INSERT INTO cost_ledger
++             (user_id, category, amount_microusd, entry_type, accuracy, occurred_at, event_key)
++           VALUES ($1, 'skill:execution', $2, 'CHARGE', 'REPORTED', $3, $4)
++           ON CONFLICT (event_key) DO NOTHING`,
++          [record.userId, record.costMicrousd, record.occurredAt, `skill-outcome:${eventId}`],
++        );
++      }
++    },
++    async readOutcomes(userId: string, skillId?: string) {
++      const { rows } = await pool.query<{
++        resource_id: string;
++        correlation_id: string | null;
++        safe_metadata: {
++          outcome?: unknown; resultRef?: unknown; realizedUtility?: unknown; costMicrousd?: unknown;
++        };
++        occurred_at: Date;
++      }>(
++        `SELECT resource_id, correlation_id, safe_metadata, occurred_at
++         FROM audit_events
++         WHERE user_id = $1 AND event_type = 'SKILL_OUTCOME' AND resource_type = 'SKILL'
++           AND ($2::text IS NULL OR resource_id = $2)
++         ORDER BY occurred_at ASC`,
++        [userId, skillId ?? null],
++      );
++      const records: SkillOutcomeRecord[] = [];
++      for (const row of rows) {
++        const meta = row.safe_metadata ?? {};
++        if (
++          (meta.outcome !== "SUCCEEDED" && meta.outcome !== "FAILED" && meta.outcome !== "ABANDONED") ||
++          typeof row.correlation_id !== "string"
++        ) continue;
++        records.push(Object.freeze({
++          userId,
++          taskId: row.correlation_id,
++          skillId: row.resource_id,
++          outcome: meta.outcome,
++          resultRef: typeof meta.resultRef === "string" ? meta.resultRef : null,
++          realizedUtility: typeof meta.realizedUtility === "number" ? meta.realizedUtility : null,
++          costMicrousd: typeof meta.costMicrousd === "number" ? meta.costMicrousd : 0,
++          occurredAt: row.occurred_at,
++        }));
++      }
++      return records;
++    },
++  };
++}
+diff --git a/src/server/skills/outcomes.ts b/src/server/skills/outcomes.ts
+new file mode 100644
+index 0000000..521dcb7
+--- /dev/null
++++ b/src/server/skills/outcomes.ts
+@@ -0,0 +1,139 @@
++/**
++ * Execution outcomes for authorized skill use (Fase 06, frente 4/7 item 3).
++ *
++ * The gate records the authorization decision (SKILL_AUTHORIZED /
++ * SKILL_DENIED) before a task runs, with the caller's *predicted* utility
++ * and cost. Nothing recorded what actually happened afterwards: whether
++ * the task succeeded with the skill, what it produced, or what utility it
++ * really delivered. This module is that second half of the evidence chain.
++ *
++ * An outcome carries an opaque result reference only — never skill content,
++ * task content or produced artifacts — mirroring the safe-metadata rule of
++ * the gate's usage records. Outcomes are evidence for the homologation
++ * loop (a skill whose real utility stays low is a revocation candidate),
++ * never an authorization input: recording an outcome grants nothing.
++ */
++export type SkillOutcomeStatus = "SUCCEEDED" | "FAILED" | "ABANDONED";
++
++export type SkillOutcomeRecord = Readonly<{
++  userId: string;
++  taskId: string;
++  skillId: string;
++  outcome: SkillOutcomeStatus;
++  /** Opaque reference to the produced result (checkpoint/artifact id). */
++  resultRef: string | null;
++  /** Measured utility of this use, after the fact (0..1), if measured. */
++  realizedUtility: number | null;
++  /** Measured cost attributed to this use, in microusd. */
++  costMicrousd: number;
++  occurredAt: Date;
++}>;
++
++export interface SkillOutcomePort {
++  recordOutcome(record: SkillOutcomeRecord): Promise<void>;
++}
++
++export interface RecordSkillOutcomeInput {
++  userId: string;
++  taskId: string;
++  skillId: string;
++  outcome: SkillOutcomeStatus;
++  resultRef?: string | null;
++  realizedUtility?: number | null;
++  costMicrousd?: number;
++}
++
++const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
++const skillIdPattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
++const outcomeStatuses: ReadonlySet<string> = new Set(["SUCCEEDED", "FAILED", "ABANDONED"]);
++
++export function createSkillOutcomeRecorder(deps: {
++  outcomes: SkillOutcomePort;
++  now?: () => Date;
++}) {
++  const now = deps.now ?? (() => new Date());
++
++  async function recordSkillOutcome(input: RecordSkillOutcomeInput): Promise<SkillOutcomeRecord> {
++    if (!uuidPattern.test(input.userId) || !uuidPattern.test(input.taskId)) {
++      throw Error("SKILL_BINDING_SCOPE_INVALID");
++    }
++    if (!skillIdPattern.test(input.skillId) || input.skillId.length > 96) {
++      throw Error("SKILL_OUTCOME_SKILL_INVALID");
++    }
++    if (!outcomeStatuses.has(input.outcome)) throw Error("SKILL_OUTCOME_STATUS_INVALID");
++    const resultRef = input.resultRef ?? null;
++    if (resultRef !== null && (typeof resultRef !== "string" || resultRef.length === 0 || resultRef.length > 200)) {
++      throw Error("SKILL_OUTCOME_RESULT_REF_INVALID");
++    }
++    const realizedUtility = input.realizedUtility ?? null;
++    if (realizedUtility !== null && (!Number.isFinite(realizedUtility) || realizedUtility < 0 || realizedUtility > 1)) {
++      throw Error("SKILL_UTILITY_INVALID");
++    }
++    const costMicrousd = input.costMicrousd ?? 0;
++    if (!Number.isSafeInteger(costMicrousd) || costMicrousd < 0) throw Error("SKILL_COST_INVALID");
++    const record: SkillOutcomeRecord = Object.freeze({
++      userId: input.userId,
++      taskId: input.taskId,
++      skillId: input.skillId,
++      outcome: input.outcome,
++      resultRef,
++      realizedUtility,
++      costMicrousd,
++      occurredAt: now(),
++    });
++    await deps.outcomes.recordOutcome(record);
++    return record;
++  }
++
++  return Object.freeze({ recordSkillOutcome });
++}
++
++export type SkillUtilitySummary = Readonly<{
++  skillId: string;
++  runs: number;
++  succeeded: number;
++  failed: number;
++  abandoned: number;
++  /** Mean realized utility over the runs that measured it, or null. */
++  averageRealizedUtility: number | null;
++  totalCostMicrousd: number;
++}>;
++
++/** Pure aggregation over recorded outcomes — the "real utility" view. */
++export function summarizeSkillOutcomes(
++  records: readonly SkillOutcomeRecord[],
++): readonly SkillUtilitySummary[] {
++  const bySkill = new Map<string, {
++    runs: number; succeeded: number; failed: number; abandoned: number;
++    utilitySum: number; utilityCount: number; totalCostMicrousd: number;
++  }>();
++  for (const record of records) {
++    let aggregate = bySkill.get(record.skillId);
++    if (!aggregate) {
++      aggregate = { runs: 0, succeeded: 0, failed: 0, abandoned: 0, utilitySum: 0, utilityCount: 0, totalCostMicrousd: 0 };
++      bySkill.set(record.skillId, aggregate);
++    }
++    aggregate.runs += 1;
++    if (record.outcome === "SUCCEEDED") aggregate.succeeded += 1;
++    else if (record.outcome === "FAILED") aggregate.failed += 1;
++    else aggregate.abandoned += 1;
++    if (record.realizedUtility !== null) {
++      aggregate.utilitySum += record.realizedUtility;
++      aggregate.utilityCount += 1;
++    }
++    aggregate.totalCostMicrousd += record.costMicrousd;
++  }
++  return Object.freeze(
++    [...bySkill.entries()]
++      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
++      .map(([skillId, aggregate]) => Object.freeze({
++        skillId,
++        runs: aggregate.runs,
++        succeeded: aggregate.succeeded,
++        failed: aggregate.failed,
++        abandoned: aggregate.abandoned,
++        averageRealizedUtility: aggregate.utilityCount > 0 ? aggregate.utilitySum / aggregate.utilityCount : null,
++        totalCostMicrousd: aggregate.totalCostMicrousd,
++      })),
++  );
++}
+diff --git a/tests/skills/outcomes.test.ts b/tests/skills/outcomes.test.ts
+new file mode 100644
+index 0000000..e5a5fce
+--- /dev/null
++++ b/tests/skills/outcomes.test.ts
+@@ -0,0 +1,117 @@
++import { describe, expect, it } from "vitest";
++import { createPostgresSkillOutcomes } from "../../src/server/skills/execution-postgres";
++import {
++  createSkillOutcomeRecorder,
++  summarizeSkillOutcomes,
++  type SkillOutcomeRecord,
++} from "../../src/server/skills/outcomes";
++
++const userId = "11111111-1111-4111-8111-111111111111";
++const taskId = "22222222-2222-4222-8222-222222222222";
++const fixedNow = new Date("2026-12-14T03:00:00.000Z");
++
++describe("skill outcome recorder (frente 4/7 item 3)", () => {
++  it("records a validated outcome with the injected clock", async () => {
++    const records: SkillOutcomeRecord[] = [];
++    const recorder = createSkillOutcomeRecorder({
++      outcomes: { recordOutcome: async (r) => { records.push(r); } },
++      now: () => fixedNow,
++    });
++    const record = await recorder.recordSkillOutcome({
++      userId, taskId, skillId: "vigia", outcome: "SUCCEEDED",
++      resultRef: "checkpoint-1", realizedUtility: 0.8, costMicrousd: 250,
++    });
++    expect(record).toMatchObject({
++      userId, taskId, skillId: "vigia", outcome: "SUCCEEDED",
++      resultRef: "checkpoint-1", realizedUtility: 0.8, costMicrousd: 250, occurredAt: fixedNow,
++    });
++    expect(records).toEqual([record]);
++  });
++
++  it("rejects invalid scope, status, utility, cost and result refs before recording", async () => {
++    const records: SkillOutcomeRecord[] = [];
++    const recorder = createSkillOutcomeRecorder({
++      outcomes: { recordOutcome: async (r) => { records.push(r); } },
++    });
++    await expect(recorder.recordSkillOutcome({ userId: "nope", taskId, skillId: "vigia", outcome: "SUCCEEDED" }))
++      .rejects.toThrow("SKILL_BINDING_SCOPE_INVALID");
++    await expect(recorder.recordSkillOutcome({ userId, taskId, skillId: "Vigia!", outcome: "SUCCEEDED" }))
++      .rejects.toThrow("SKILL_OUTCOME_SKILL_INVALID");
++    await expect(recorder.recordSkillOutcome({ userId, taskId, skillId: "vigia", outcome: "MAYBE" as never }))
++      .rejects.toThrow("SKILL_OUTCOME_STATUS_INVALID");
++    await expect(recorder.recordSkillOutcome({ userId, taskId, skillId: "vigia", outcome: "FAILED", realizedUtility: 1.5 }))
++      .rejects.toThrow("SKILL_UTILITY_INVALID");
++    await expect(recorder.recordSkillOutcome({ userId, taskId, skillId: "vigia", outcome: "FAILED", costMicrousd: -5 }))
++      .rejects.toThrow("SKILL_COST_INVALID");
++    await expect(recorder.recordSkillOutcome({ userId, taskId, skillId: "vigia", outcome: "FAILED", resultRef: "x".repeat(201) }))
++      .rejects.toThrow("SKILL_OUTCOME_RESULT_REF_INVALID");
++    expect(records).toHaveLength(0);
++  });
++
++  it("summarizes real utility per skill from recorded outcomes", () => {
++    const base = { userId, taskId, resultRef: null, occurredAt: fixedNow };
++    const summary = summarizeSkillOutcomes([
++      { ...base, skillId: "vigia", outcome: "SUCCEEDED", realizedUtility: 1, costMicrousd: 100 },
++      { ...base, skillId: "vigia", outcome: "SUCCEEDED", realizedUtility: 0.5, costMicrousd: 100 },
++      { ...base, skillId: "vigia", outcome: "FAILED", realizedUtility: null, costMicrousd: 50 },
++      { ...base, skillId: "ancora", outcome: "ABANDONED", realizedUtility: null, costMicrousd: 0 },
++    ]);
++    expect(summary).toEqual([
++      { skillId: "ancora", runs: 1, succeeded: 0, failed: 0, abandoned: 1, averageRealizedUtility: null, totalCostMicrousd: 0 },
++      { skillId: "vigia", runs: 3, succeeded: 2, failed: 1, abandoned: 0, averageRealizedUtility: 0.75, totalCostMicrousd: 250 },
++    ]);
++    expect(summarizeSkillOutcomes([])).toEqual([]);
++  });
++
++  it("the postgres adapter writes SKILL_OUTCOME audit rows and cost charges, and reads them back", async () => {
++    const calls: { sql: string; params: unknown[] }[] = [];
++    const pool = {
++      query: async (sql: string, params: unknown[]) => {
++        calls.push({ sql, params });
++        if (sql.includes("SELECT resource_id")) {
++          return { rows: [{
++            resource_id: "vigia",
++            correlation_id: taskId,
++            safe_metadata: { outcome: "SUCCEEDED", resultRef: "checkpoint-1", realizedUtility: 0.8, costMicrousd: 250 },
++            occurred_at: fixedNow,
++          }, {
++            resource_id: "vigia",
++            correlation_id: null,
++            safe_metadata: { outcome: "SUCCEEDED" },
++            occurred_at: fixedNow,
++          }] };
++        }
++        return { rows: [] };
++      },
++    };
++    const outcomes = createPostgresSkillOutcomes(pool as never);
++    await outcomes.recordOutcome({
++      userId, taskId, skillId: "vigia", outcome: "SUCCEEDED",
++      resultRef: "checkpoint-1", realizedUtility: 0.8, costMicrousd: 250, occurredAt: fixedNow,
++    });
++    const audit = calls.find((c) => c.sql.includes("INSERT INTO audit_events"));
++    expect(audit?.sql).toContain("'SKILL_OUTCOME'");
++    expect(audit?.params[1]).toBe("vigia");
++    const charge = calls.find((c) => c.sql.includes("INSERT INTO cost_ledger"));
++    expect(String(charge?.params[3])).toMatch(/^skill-outcome:/);
++    const read = await outcomes.readOutcomes(userId, "vigia");
++    expect(read).toHaveLength(1);
++    expect(read[0]).toMatchObject({ skillId: "vigia", taskId, outcome: "SUCCEEDED", realizedUtility: 0.8, costMicrousd: 250 });
++  });
++
++  it("the postgres adapter skips the cost charge for a zero-cost outcome", async () => {
++    const calls: { sql: string }[] = [];
++    const pool = {
++      query: async (sql: string) => {
++        calls.push({ sql });
++        return { rows: [] };
++      },
++    };
++    const outcomes = createPostgresSkillOutcomes(pool as never);
++    await outcomes.recordOutcome({
++      userId, taskId, skillId: "vigia", outcome: "FAILED",
++      resultRef: null, realizedUtility: null, costMicrousd: 0, occurredAt: fixedNow,
++    });
++    expect(calls.some((c) => c.sql.includes("INSERT INTO cost_ledger"))).toBe(false);
++  });
++});
+
+4. VALIDAÇÃO
+   Executado (vitest, árvore espelho):
+   - tests/skills/outcomes.test.ts: 5/5 — recorder valida escopo,
+     status, utilidade, custo e resultRef antes de gravar (nada grava
+     nos casos inválidos); resumo agrega contagens/utilidade média/custo
+     por skill; adapter escreve SKILL_OUTCOME + charge com event_key
+     skill-outcome:* e relê descartando linha sem correlation_id;
+     custo zero não gera charge.
+   NÃO TESTADO: Postgres real (pool falso estrutural); escrita a partir
+   de uma execução real de tarefa (depende da frente 1/7); prova
+   hospedada.
+
+5. RISCOS E REVERSÃO
+   Risco: resultRef é opaco e limitado a 200 caracteres por validação —
+   o desfecho nunca vira canal de conteúdo. Registrar desfecho não
+   concede nada (não é entrada de autorização).
+   Reversão: apagar outcomes.ts e o adapter ao final de
+   execution-postgres.ts; as linhas SKILL_OUTCOME já gravadas em
+   audit_events são evidência inócua e podem ficar.
+   Depende do Felipe: definir, quando a frente 1/7 ligar a chamada,
+   quem mede a utilidade real (critério por tipo de tarefa) — o formato
+   aceita null (não medido) sem bloquear o registro.
+
+
+================================================================================
+BLOCO F47-004 — Gerenciar conflitos e versões
+Frente 4/7 (Skill Engine), item 4 do plano. Status: PRONTO.
+================================================================================
+
+1. A TAREFA E O QUE FALTA HOJE (base a241c85)
+   Três buracos reais na base:
+   (a) VERSÃO SEM AMARRA — createPostgresSkillHomologation devolve só
+       approval_ref e granted_permissions da última linha APPROVED. A
+       aprovação não é confrontada com o catálogo: se o pin de uma skill
+       for atualizado no manifest (nova revisão/bytes), a aprovação
+       escrita para os bytes ANTIGOS continua autorizando os NOVOS em
+       silêncio. Aprovação de uma versão valia para qualquer versão.
+   (b) DESEMPATE FRÁGIL — a query ordena só por version DESC; duas
+       linhas com a mesma versão (impossível pelo unique, mas a ordem
+       entre created_at iguais fica ao acaso do planner) não têm
+       desempate determinístico declarado.
+   (c) CONFLITO ESPALHADO — a única exclusão mútua do catálogo
+       (pesquisa-rapida × pesquisa-profunda) é um if solto dentro de
+       selectForReview; não há onde declarar o próximo conflito sem
+       espalhar outro if.
+   Correções:
+   - registry ganha skillSourceRef(record): a coordenada canônica do
+     pin ("repository@revision:path") que as linhas de homologação usam
+     em source_ref (o F47-005 escreve exatamente esse formato);
+   - HomologationEvidence ganha version/contentHash/sourceRef
+     (opcionais) e o adapter Postgres passa a lê-los da linha APPROVED,
+     com ORDER BY version DESC, created_at DESC, id DESC;
+   - o gate, quando a evidência declara contentHash, exige
+     contentHash == pin.sha256 E (sourceRef ausente OU == skillSourceRef
+     do pin); divergindo, nega com o novo motivo VERSION_MISMATCH
+     (registrado como SKILL_DENIED, custo 0, com o approvalRef da
+     evidência rejeitada);
+   - SKILL_CONFLICTS vira dado exportado em selection.ts (par + erro
+     exato); o par existente e seu erro CONFLICTING_RESEARCH_DEPTH são
+     preservados bit a bit no comportamento — pares novos entram como
+     uma linha de dado, sem novo código de controle.
+   COMPATIBILIDADE: evidência SEM contentHash (linhas legadas escritas à
+   mão, portas em memória dos testes) comporta-se exatamente como antes.
+   E hoje não existe NENHUMA linha APPROVED (skills/README.md da Fase
+   06), logo nenhuma autorização viva muda com este bloco.
+
+2. BASE, ARQUIVOS E DEPENDÊNCIAS
+   Base: a241c85f104e75811e5edc7cc9124bfa922e0d18.
+   - MODIFICADO src/server/skills/registry.ts (skillSourceRef)
+   - MODIFICADO src/server/skills/execution.ts (campos da evidência,
+     negação VERSION_MISMATCH, nota no cabeçalho do módulo)
+   - MODIFICADO src/server/skills/execution-postgres.ts (query da
+     homologação: campos novos + desempate determinístico)
+   - MODIFICADO src/server/skills/selection.ts (SKILL_CONFLICTS)
+   - NOVO tests/skills/version-binding.test.ts (6 testes)
+   Dependências: o formato de source_ref/content_hash que o gate passa
+   a conferir é o que o F47-005 escreve na aprovação — os dois blocos
+   foram desenhados juntos; aplicar o F47-004 sem o F47-005 é seguro
+   (linhas legadas sem amarração seguem o comportamento antigo apenas
+   quando content_hash está ausente; linhas escritas à mão COM
+   content_hash divergente do pin passam a negar — ver risco).
+
+3. CÓDIGO (git diff, caminhos completos)
+diff --git a/src/server/skills/execution-postgres.ts b/src/server/skills/execution-postgres.ts
+index 043b2e5..9d3c8ea 100644
+--- a/src/server/skills/execution-postgres.ts
++++ b/src/server/skills/execution-postgres.ts
+@@ -27,12 +27,16 @@ export function createPostgresSkillHomologation(pool: AuthPool): SkillHomologati
+   return {
+     async homologationFor(skillId: string) {
+       const { rows: [row] } = await pool.query<{
++        version: number;
+         approval_ref: string | null;
+         granted_permissions: unknown;
++        content_hash: string;
++        source_ref: string;
+       }>(
+-        `SELECT approval_ref, granted_permissions FROM skill_versions
++        `SELECT version, approval_ref, granted_permissions, content_hash, source_ref
++         FROM skill_versions
+          WHERE skill_id = $1 AND status = 'APPROVED' AND approval_ref IS NOT NULL
+-         ORDER BY version DESC LIMIT 1`,
++         ORDER BY version DESC, created_at DESC, id DESC LIMIT 1`,
+         [skillId],
+       );
+       if (!row?.approval_ref) return null;
+@@ -46,6 +50,9 @@ export function createPostgresSkillHomologation(pool: AuthPool): SkillHomologati
+         status: "APPROVED",
+         approvalRef: row.approval_ref,
+         grantedPermissions: granted,
++        version: row.version,
++        contentHash: row.content_hash,
++        sourceRef: row.source_ref,
+       };
+       return evidence;
+     },
+diff --git a/src/server/skills/execution.ts b/src/server/skills/execution.ts
+index d12c944..1cfee14 100644
+--- a/src/server/skills/execution.ts
++++ b/src/server/skills/execution.ts
+@@ -1,4 +1,4 @@
+-import { createSkillRegistry, type SkillRecord } from "./registry.js";
++import { createSkillRegistry, skillSourceRef, type SkillRecord } from "./registry.js";
+ import { selectForReview } from "./selection.js";
+ 
+ /**
+@@ -11,6 +11,10 @@ import { selectForReview } from "./selection.js";
+  *   for it (skill_versions, written by the human homologation flow) AND the
+  *   permissions granted in that record cover every permission the task
+  *   requests (minimal permissions: never more than requested);
++ * - when the homologation record names the content it approved
++ *   (content_hash / source_ref), that content must be exactly the catalog
++ *   pin — an approval for another version never carries over to re-pinned
++ *   bytes (VERSION_MISMATCH);
+  * - every decision — authorized or denied — is recorded through the usage
+  *   port before any use, so a non-homologated skill stays disabled AND
+  *   registered, exactly as the Blueprint requires;
+@@ -45,6 +49,18 @@ export type HomologationEvidence = Readonly<{
+   status: "APPROVED";
+   approvalRef: string;
+   grantedPermissions: readonly SkillPermission[];
++  /** skill_versions.version of the approved row, when the port knows it. */
++  version?: number;
++  /**
++   * Content the approval was granted for (skill_versions.content_hash).
++   * When present, the gate binds the approval to the catalog pin: an
++   * approval written for other bytes never authorizes the pinned skill.
++   * Absent (legacy rows / in-memory ports) the binding cannot be checked
++   * and the approval behaves exactly as before this field existed.
++   */
++  contentHash?: string | null;
++  /** skill_versions.source_ref — canonical pin coordinate, when known. */
++  sourceRef?: string | null;
+ }>;
+ 
+ export interface SkillHomologationPort {
+@@ -55,7 +71,8 @@ export interface SkillHomologationPort {
+ export type SkillDenialReason =
+   | "UNKNOWN_SKILL"
+   | "NOT_HOMOLOGATED"
+-  | "PERMISSION_NOT_GRANTED";
++  | "PERMISSION_NOT_GRANTED"
++  | "VERSION_MISMATCH";
+ 
+ export type SkillUsageRecord = Readonly<{
+   eventType: "SKILL_AUTHORIZED" | "SKILL_DENIED";
+@@ -146,6 +163,16 @@ export function createSkillExecutionGate(deps: {
+         const evidence = await deps.homologation.homologationFor(skillId);
+         if (!evidence) {
+           decision = { skillId, authorized: false, denialReason: "NOT_HOMOLOGATED", grantedPermissions: [], approvalRef: null };
++        } else if (
++          evidence.contentHash != null &&
++          (!record.source ||
++            evidence.contentHash !== record.source.sha256 ||
++            (evidence.sourceRef != null && evidence.sourceRef !== skillSourceRef(record)))
++        ) {
++          // The approval names different bytes (or a different origin) than
++          // the catalog pin: it approves another version of the skill, not
++          // this one. Fail closed instead of inheriting the approval.
++          decision = { skillId, authorized: false, denialReason: "VERSION_MISMATCH", grantedPermissions: [], approvalRef: evidence.approvalRef };
+         } else {
+           const granted = evidence.grantedPermissions.filter(isSkillPermission);
+           const missing = requested.filter((p) => !granted.includes(p));
+diff --git a/src/server/skills/registry.ts b/src/server/skills/registry.ts
+index fe0c925..50768e7 100644
+--- a/src/server/skills/registry.ts
++++ b/src/server/skills/registry.ts
+@@ -85,6 +85,16 @@ export function createSkillRegistry(input: unknown = manifest) {
+   });
+ }
+ 
++/**
++ * Canonical coordinate of a pinned origin:
++ * "repository@revision:path". Homologation rows (skill_versions.source_ref)
++ * bind to this exact string, so an approval names the content it approved.
++ */
++export function skillSourceRef(record: SkillRecord): string | null {
++  const pin = record.source;
++  return pin ? `${pin.repository}@${pin.revision}:${pin.path}` : null;
++}
++
+ /** Compare reviewed origin bytes without interpreting or returning the content. */
+ export function matchesSkillSourceHash(record: SkillRecord, bytes: Uint8Array): boolean {
+   const pin = record.source;
+diff --git a/src/server/skills/selection.ts b/src/server/skills/selection.ts
+index 011161a..0fc24ae 100644
+--- a/src/server/skills/selection.ts
++++ b/src/server/skills/selection.ts
+@@ -24,11 +24,34 @@ const triggers = {
+   develop: ["tdd", "sandbox-de-execucao"],
+ } as const;
+ 
++/**
++ * Declared mutual exclusions between catalog skills (frente 4/7 item 4).
++ * A conflict is data, not a scattered condition: each entry names the pair
++ * and the exact error a selection containing both must raise. Pairs are
++ * added here only when the two skills genuinely cannot serve the same
++ * task; the research-depth pair is the catalog's documented case
++ * (skills/README.md: "Pesquisa rápida e profunda são mutuamente
++ * exclusivas"). The check runs over the merged candidate set — trigger
++ * defaults plus explicit ids — before any metadata is returned, so the
++ * gate, the review and the loader all inherit the same resolution.
++ */
++export const SKILL_CONFLICTS: readonly Readonly<{
++  pair: readonly [string, string];
++  error: string;
++}>[] = Object.freeze([
++  Object.freeze({
++    pair: Object.freeze(["pesquisa-rapida", "pesquisa-profunda"] as const),
++    error: "CONFLICTING_RESEARCH_DEPTH",
++  }),
++]);
++
+ export function selectForReview(trigger: keyof typeof triggers, explicit: readonly string[] = []) {
+   if (!Object.hasOwn(triggers, trigger)) throw Error("UNKNOWN_SKILL_TRIGGER");
+   const ids = [...new Set([...triggers[trigger], ...explicit])];
+-  if (ids.includes("pesquisa-rapida") && ids.includes("pesquisa-profunda")) {
+-    throw Error("CONFLICTING_RESEARCH_DEPTH");
++  for (const conflict of SKILL_CONFLICTS) {
++    if (ids.includes(conflict.pair[0]) && ids.includes(conflict.pair[1])) {
++      throw Error(conflict.error);
++    }
+   }
+   return pickSkillMetadata(ids);
+ }
+diff --git a/tests/skills/version-binding.test.ts b/tests/skills/version-binding.test.ts
+new file mode 100644
+index 0000000..4cfff76
+--- /dev/null
++++ b/tests/skills/version-binding.test.ts
+@@ -0,0 +1,112 @@
++import { describe, expect, it } from "vitest";
++import { createPostgresSkillHomologation } from "../../src/server/skills/execution-postgres";
++import {
++  createSkillExecutionGate,
++  type HomologationEvidence,
++  type SkillUsageRecord,
++} from "../../src/server/skills/execution";
++import { createSkillRegistry, skillSourceRef } from "../../src/server/skills/registry";
++import { selectForReview, SKILL_CONFLICTS } from "../../src/server/skills/selection";
++
++const userId = "11111111-1111-4111-8111-111111111111";
++const taskId = "22222222-2222-4222-8222-222222222222";
++const vigia = createSkillRegistry().get("vigia")!;
++const pin = vigia.source!;
++
++function gateWith(evidence: HomologationEvidence | null) {
++  const records: SkillUsageRecord[] = [];
++  const gate = createSkillExecutionGate({
++    homologation: { homologationFor: async () => evidence },
++    usage: { recordUsage: async (r) => { records.push(r); } },
++  });
++  return { gate, records };
++}
++
++const baseEvidence: HomologationEvidence = {
++  status: "APPROVED",
++  approvalRef: "review-2026-12-14",
++  grantedPermissions: ["tasks:read"],
++};
++
++describe("version binding and conflicts (frente 4/7 item 4)", () => {
++  it("authorizes when the approval names exactly the pinned content", async () => {
++    const { gate } = gateWith({
++      ...baseEvidence, version: 3, contentHash: pin.sha256, sourceRef: skillSourceRef(vigia),
++    });
++    const binding = await gate.bindTaskSkills({
++      userId, taskId, trigger: "resume", requestedPermissions: ["tasks:read"],
++    });
++    const decision = binding.decisions.find((d) => d.skillId === "vigia");
++    expect(decision).toMatchObject({ authorized: true, denialReason: null });
++    expect(binding.authorized.map((a) => a.record.id)).toContain("vigia");
++  });
++
++  it("denies VERSION_MISMATCH when the approval was written for other bytes", async () => {
++    const { gate, records } = gateWith({
++      ...baseEvidence, version: 2, contentHash: "0".repeat(64), sourceRef: skillSourceRef(vigia),
++    });
++    const binding = await gate.bindTaskSkills({
++      userId, taskId, trigger: "resume", requestedPermissions: ["tasks:read"],
++    });
++    const decision = binding.decisions.find((d) => d.skillId === "vigia");
++    expect(decision).toMatchObject({ authorized: false, denialReason: "VERSION_MISMATCH", approvalRef: "review-2026-12-14" });
++    expect(binding.authorized.map((a) => a.record.id)).not.toContain("vigia");
++    const record = records.find((r) => r.skillId === "vigia");
++    expect(record).toMatchObject({ eventType: "SKILL_DENIED", denialReason: "VERSION_MISMATCH", costMicrousd: 0 });
++  });
++
++  it("denies VERSION_MISMATCH when the approval names another origin for the same bytes", async () => {
++    const { gate } = gateWith({
++      ...baseEvidence, contentHash: pin.sha256,
++      sourceRef: `barbozafelipe2-sketch/skill@${"0".repeat(40)}:${pin.path}`,
++    });
++    const binding = await gate.bindTaskSkills({
++      userId, taskId, trigger: "resume", requestedPermissions: ["tasks:read"],
++    });
++    expect(binding.decisions.find((d) => d.skillId === "vigia")?.denialReason).toBe("VERSION_MISMATCH");
++  });
++
++  it("keeps legacy evidence without content binding behaving exactly as before", async () => {
++    const { gate } = gateWith({ ...baseEvidence });
++    const binding = await gate.bindTaskSkills({
++      userId, taskId, trigger: "resume", requestedPermissions: ["tasks:read"],
++    });
++    expect(binding.decisions.find((d) => d.skillId === "vigia")).toMatchObject({ authorized: true });
++  });
++
++  it("the postgres homologation port returns the binding fields of the latest approved row", async () => {
++    let seenSql = "";
++    const pool = {
++      query: async (sql: string) => {
++        seenSql = sql;
++        return { rows: [{
++          version: 3,
++          approval_ref: "review-2026-12-14",
++          granted_permissions: ["tasks:read", "bogus:permission"],
++          content_hash: pin.sha256,
++          source_ref: skillSourceRef(vigia),
++        }] };
++      },
++    };
++    const port = createPostgresSkillHomologation(pool as never);
++    const evidence = await port.homologationFor("vigia");
++    expect(evidence).toMatchObject({
++      status: "APPROVED",
++      approvalRef: "review-2026-12-14",
++      grantedPermissions: ["tasks:read"],
++      version: 3,
++      contentHash: pin.sha256,
++      sourceRef: skillSourceRef(vigia),
++    });
++    expect(seenSql).toContain("ORDER BY version DESC, created_at DESC, id DESC");
++  });
++
++  it("conflicts are declared data and fire from either direction", () => {
++    expect(SKILL_CONFLICTS).toEqual([
++      { pair: ["pesquisa-rapida", "pesquisa-profunda"], error: "CONFLICTING_RESEARCH_DEPTH" },
++    ]);
++    expect(() => selectForReview("quickResearch", ["pesquisa-profunda"])).toThrow("CONFLICTING_RESEARCH_DEPTH");
++    expect(() => selectForReview("deepResearch", ["pesquisa-rapida"])).toThrow("CONFLICTING_RESEARCH_DEPTH");
++    expect(selectForReview("quickResearch").records.map((r) => r.id)).toContain("pesquisa-rapida");
++  });
++});
+
+4. VALIDAÇÃO
+   Executado (vitest, árvore espelho):
+   - tests/skills/version-binding.test.ts: 6/6 — aprovação nomeando
+     exatamente o pin autoriza; contentHash de outros bytes →
+     VERSION_MISMATCH registrado; sourceRef de outra origem com os
+     mesmos bytes → VERSION_MISMATCH; evidência legada sem amarração
+     autoriza como antes; adapter devolve version/contentHash/sourceRef
+     e filtra permissões fora do vocabulário, com o ORDER BY
+     determinístico no SQL; SKILL_CONFLICTS contém o par documentado e
+     o erro dispara nas duas direções de seleção.
+   - Os 5 testes pré-existentes do gate (tests/skills/execution.test.ts)
+     seguem verdes sem alteração.
+   NÃO TESTADO: Postgres real (pool falso estrutural); prova hospedada.
+
+5. RISCOS E REVERSÃO
+   Risco: se existirem linhas APPROVED escritas manualmente com
+   content_hash que NÃO seja o sha256 do pin atual, elas passam a
+   negar VERSION_MISMATCH (fail-closed) — hoje não há nenhuma linha
+   APPROVED, então o risco é teórico; se o Felipe criar uma linha à
+   mão, deve usar content_hash = sha256 do pin e source_ref no formato
+   de skillSourceRef (ou usar o fluxo do F47-005, que já escreve certo).
+   Reversão: reverter os 4 arquivos modificados; VERSION_MISMATCH some
+   do vocabulário de negações (registros já gravados com esse motivo
+   permanecem como evidência histórica em audit_events).
+   Depende do Felipe: aprovar pares de conflito NOVOS além do
+   documentado, se quiser — o mecanismo aceita a lista, mas nenhum par
+   foi inventado por esta frente.
+
+
+================================================================================
+BLOCO F47-005 — Fluxo de aprovação e revogação
+Frente 4/7 (Skill Engine), item 5 do plano. Status: PRONTO.
+================================================================================
+
+1. A TAREFA E O QUE FALTA HOJE (base a241c85)
+   O gate LÊ homologação de skill_versions, mas nenhum código do
+   repositório ESCREVE nessa tabela (busca por INSERT INTO
+   skill_versions: zero ocorrências). O comentário do adapter cita "the
+   human homologation flow" — que não existe como código. Na prática, a
+   homologação skill a skill que o Felipe opera seria edição manual de
+   banco: sem checagem de evidência, sem amarra ao conteúdo aprovado,
+   sem trilha de auditoria. E a revogação manual tinha uma armadilha:
+   aposentar só a linha APPROVED mais recente RESSUSCITA a anterior,
+   porque o gate lê "a última APPROVED".
+   Este bloco entrega o fluxo completo:
+   - createSkillHomologationService.approveSkill: exige skill existente
+     e pinada; exige o pacote de evidência PRONTO para revisão humana
+     (inspectSkillReview == READY_FOR_HUMAN_REVIEW para a fonte pinada
+     e a revisão do AION declarada — licença compatível + teste AION
+     PASS na revisão exata; lacunas voltam nomeadas em
+     SkillHomologationError.gaps); valida as permissões contra o
+     vocabulário fechado do gate; grava a linha APPROVED com
+     content_hash = sha256 do pin e source_ref = skillSourceRef (a
+     amarra que o F47-004 confere) e approval_ref do decisor; audita
+     SKILL_APPROVED (ator OWNER, só metadados seguros).
+   - revokeSkill: aposenta TODAS as linhas APPROVED da skill (é o que
+     torna a revogação real diante da leitura "última APPROVED" do
+     gate), audita SKILL_REVOKED com o motivo; revogar skill sem
+     aprovação vigente é conflito explícito (SKILL_NOT_APPROVED).
+   - A versão é atribuída dentro do INSERT (max(version)+1 por skill);
+     duas aprovações simultâneas colidem no unique (skill_id, version)
+     e a perdedora erra em vez de aprovar em dobro.
+   - Endpoint do dono no padrão da casa (budget.ts/routine-manage.ts):
+     POST /api/v1/skills/homologation com sessão + CSRF + reautenticação
+     recente (o mesmo sarrafo da aprovação de rotinas); sem pool
+     durável, 503 — nunca aprova em memória.
+   SEM migração: a tabela já tem tudo (status CANDIDATE|APPROVED|
+   RETIRED, unique, granted_permissions da 0007).
+
+2. BASE, ARQUIVOS E DEPENDÊNCIAS
+   Base: a241c85f104e75811e5edc7cc9124bfa922e0d18.
+   - NOVO src/server/skills/homologation.ts (serviço + portas + erros)
+   - NOVO src/server/skills/homologation-postgres.ts (store Postgres)
+   - NOVO netlify/functions/skills-homologation.ts (endpoint do dono)
+   - NOVO tests/skills/homologation.test.ts (7 testes)
+   Dependências: usa inspectSkillReview (base), skillSourceRef
+   (F47-004) e o vocabulário de permissões do gate (base). A revisão do
+   AION contra a qual a evidência foi produzida é DECLARADA pelo
+   revisor no corpo da requisição e conferida contra o pacote — não há
+   hoje uma fonte server-side da "revisão corrente" do AION; se ela
+   passar a existir (frente 7/7, release), o endpoint deve passar a
+   exigi-la do servidor em vez do corpo.
+
+3. CÓDIGO (git diff, caminhos completos)
+diff --git a/netlify/functions/skills-homologation.ts b/netlify/functions/skills-homologation.ts
+new file mode 100644
+index 0000000..54f5697
+--- /dev/null
++++ b/netlify/functions/skills-homologation.ts
+@@ -0,0 +1,106 @@
++import type { Config } from "@netlify/functions";
++import { z } from "zod";
++import { hasRecentReauth, verifyCsrfToken } from "../../src/server/auth/session.js";
++import { fail, newRequestId, ok, requireSession, safeHandler } from "../../src/server/http/handler.js";
++import {
++  createSkillHomologationService,
++  SkillHomologationError,
++} from "../../src/server/skills/homologation.js";
++import { createPostgresSkillHomologationStore } from "../../src/server/skills/homologation-postgres.js";
++
++/**
++ * POST /api/v1/skills/homologation — the owner's homologation flow for the
++ * skill catalog (Fase 06, frente 4/7 item 5): APPROVE writes the
++ * skill_versions row the execution gate reads; REVOKE retires every
++ * approved row of the skill.
++ *
++ * Session + CSRF + recent reauthentication are all required (the same
++ * bar as routine approval): an approval is a standing authorization, so a
++ * stale session must never be enough to grant one. Without a durable
++ * identity pool the route answers 503 — it never approves in memory.
++ */
++const bodySchema = z.discriminatedUnion("action", [
++  z.object({
++    action: z.literal("APPROVE"),
++    skillId: z.string().min(1).max(96),
++    evidence: z.unknown(),
++    aionRevision: z.string().regex(/^[a-f0-9]{40}$/),
++    scenario: z.string().min(1).max(96).optional(),
++    grantedPermissions: z.array(z.string().max(64)).max(16),
++    approvalRef: z.string().min(1).max(200),
++  }).strict(),
++  z.object({
++    action: z.literal("REVOKE"),
++    skillId: z.string().min(1).max(96),
++    reason: z.string().max(500).optional(),
++  }).strict(),
++]);
++
++export default safeHandler("/api/v1/skills/homologation", async (req: Request): Promise<Response> => {
++  const requestId = newRequestId();
++  if (req.method !== "POST") {
++    return fail(405, "METHOD_NOT_ALLOWED", "POST required", false, requestId);
++  }
++  const auth = await requireSession(req, requestId);
++  if ("response" in auth) return auth.response;
++  const { rt, session, principal } = auth.authed;
++  if (!rt.authPool || !rt.config.sessionSecret) {
++    return fail(503, "DEPENDENCY_UNAVAILABLE", "durable identity store unavailable", true, requestId);
++  }
++  if (!verifyCsrfToken(rt.config.sessionSecret, session.id, req.headers.get("x-csrf-token"))) {
++    return fail(403, "CSRF_INVALID", "valid CSRF token required", false, requestId);
++  }
++  if (!hasRecentReauth(session, Date.now())) {
++    return fail(403, "REAUTH_REQUIRED", "recent reauthentication required", false, requestId);
++  }
++  const parsed = bodySchema.safeParse(await req.json().catch(() => null));
++  if (!parsed.success) {
++    return fail(400, "INVALID_SKILL_HOMOLOGATION", "request body rejected", false, requestId);
++  }
++  const service = createSkillHomologationService({
++    store: createPostgresSkillHomologationStore(rt.authPool),
++  });
++  try {
++    if (parsed.data.action === "APPROVE") {
++      const result = await service.approveSkill({
++        actorUserId: principal.userId,
++        skillId: parsed.data.skillId,
++        evidence: parsed.data.evidence,
++        aionRevision: parsed.data.aionRevision,
++        scenario: parsed.data.scenario,
++        grantedPermissions: parsed.data.grantedPermissions,
++        approvalRef: parsed.data.approvalRef,
++      });
++      return ok(result, requestId);
++    }
++    const result = await service.revokeSkill({
++      actorUserId: principal.userId,
++      skillId: parsed.data.skillId,
++      reason: parsed.data.reason ?? null,
++    });
++    return ok(result, requestId);
++  } catch (err) {
++    if (err instanceof SkillHomologationError) {
++      return fail(422, err.message, `evidence incomplete: ${err.gaps.join(", ")}`, false, requestId);
++    }
++    if (err instanceof Error) {
++      if (err.message === "SKILL_NOT_FOUND") {
++        return fail(404, err.message, "unknown skill", false, requestId);
++      }
++      if (err.message === "SKILL_NOT_APPROVED") {
++        return fail(409, err.message, "skill has no approved version", false, requestId);
++      }
++      if (
++        err.message === "SKILL_NOT_PINNED" ||
++        err.message === "SKILL_PERMISSION_UNKNOWN" ||
++        err.message === "SKILL_APPROVAL_REF_INVALID" ||
++        err.message === "SKILL_HOMOLOGATION_SCOPE_INVALID"
++      ) {
++        return fail(400, err.message, "homologation request rejected", false, requestId);
++      }
++    }
++    throw err;
++  }
++});
++
++export const config: Config = { path: "/api/v1/skills/homologation" };
+diff --git a/src/server/skills/homologation-postgres.ts b/src/server/skills/homologation-postgres.ts
+new file mode 100644
+index 0000000..e84087d
+--- /dev/null
++++ b/src/server/skills/homologation-postgres.ts
+@@ -0,0 +1,64 @@
++import type { AuthPool } from "../auth/identity.js";
++import type { SkillHomologationStore } from "./homologation.js";
++
++/**
++ * Postgres store for the skill homologation flow (Fase 06, frente 4/7
++ * item 5). Writes go to the existing skill_versions table — no new
++ * migration: status vocabulary (CANDIDATE | APPROVED | RETIRED), the
++ * unique (skill_id, version) index and the granted_permissions column
++ * (migration 0007) already carry everything the flow needs.
++ *
++ * The version is assigned inside the INSERT as max(version)+1 for the
++ * skill, so the statement also works for a first approval; two racing
++ * approvals collide on the unique index and the loser errors instead of
++ * silently double-approving.
++ */
++export function createPostgresSkillHomologationStore(pool: AuthPool): SkillHomologationStore {
++  return {
++    async insertApprovedVersion(row) {
++      const { rows: [inserted] } = await pool.query<{ version: number }>(
++        `INSERT INTO skill_versions
++           (user_id, skill_id, version, content_hash, source_ref, approval_ref, granted_permissions, status)
++         VALUES ($1, $2,
++           (SELECT coalesce(max(version), 0) + 1 FROM skill_versions WHERE skill_id = $2),
++           $3, $4, $5, $6::jsonb, 'APPROVED')
++         RETURNING version`,
++        [
++          row.userId,
++          row.skillId,
++          row.contentHash,
++          row.sourceRef,
++          row.approvalRef,
++          JSON.stringify(row.grantedPermissions),
++        ],
++      );
++      if (!inserted) throw Error("SKILL_VERSION_INSERT_FAILED");
++      return inserted.version;
++    },
++    async retireApprovedVersions(skillId: string) {
++      const { rows } = await pool.query<{ id: string }>(
++        `UPDATE skill_versions SET status = 'RETIRED'
++         WHERE skill_id = $1 AND status = 'APPROVED'
++         RETURNING id`,
++        [skillId],
++      );
++      return rows.length;
++    },
++    async appendAudit(event) {
++      await pool.query(
++        `INSERT INTO audit_events
++           (user_id, actor_type, actor_id, event_type, resource_type, resource_id,
++            safe_metadata, occurred_at)
++         VALUES ($1, 'OWNER', $2, $3, 'SKILL', $4, $5::jsonb, $6)`,
++        [
++          event.userId,
++          event.userId,
++          event.eventType,
++          event.skillId,
++          JSON.stringify(event.metadata),
++          event.occurredAt,
++        ],
++      );
++    },
++  };
++}
+diff --git a/src/server/skills/homologation.ts b/src/server/skills/homologation.ts
+new file mode 100644
+index 0000000..df0107e
+--- /dev/null
++++ b/src/server/skills/homologation.ts
+@@ -0,0 +1,161 @@
++import { createSkillRegistry, skillSourceRef } from "./registry.js";
++import { inspectSkillReview } from "./review-evidence.js";
++import { isSkillPermission, type SkillPermission } from "./execution.js";
++
++/**
++ * Human homologation flow for the skill catalog (Fase 06, frente 4/7
++ * item 5). Until this module, the gate read homologation evidence from
++ * skill_versions but no code in the repository wrote it: the "human
++ * homologation flow" cited by the Postgres adapter did not exist, so
++ * approval and revocation were manual database edits with no evidence
++ * check and no audit trail.
++ *
++ * Approval is deliberately narrow:
++ * - the skill must exist in the catalog with a pinned origin;
++ * - the evidence packet must satisfy inspectSkillReview for the exact
++ *   pinned source and the AION revision under review (license decision +
++ *   passing AION test) — this service never approves on metadata alone;
++ * - granted permissions must belong to the gate's closed vocabulary;
++ * - the written row binds the approval to the pinned content
++ *   (content_hash = pin sha256, source_ref = pin coordinate), so a later
++ *   catalog re-pin does not silently inherit the approval (see the gate's
++ *   VERSION_MISMATCH denial).
++ *
++ * Revocation retires EVERY approved row of the skill. The gate reads the
++ * latest APPROVED row, so retiring only the newest would resurrect the
++ * previous approval; retiring all of them is what makes revocation real.
++ * Both operations append an OWNER audit event with safe metadata only.
++ */
++export type SkillVersionRow = Readonly<{
++  userId: string;
++  skillId: string;
++  contentHash: string;
++  sourceRef: string;
++  approvalRef: string;
++  grantedPermissions: readonly SkillPermission[];
++}>;
++
++export type SkillHomologationAuditEvent = Readonly<{
++  userId: string;
++  eventType: "SKILL_APPROVED" | "SKILL_REVOKED";
++  skillId: string;
++  metadata: Readonly<Record<string, unknown>>;
++  occurredAt: Date;
++}>;
++
++export interface SkillHomologationStore {
++  /** Inserts an APPROVED row at the next version; returns that version. */
++  insertApprovedVersion(row: SkillVersionRow): Promise<number>;
++  /** Retires every APPROVED row of the skill; returns how many. */
++  retireApprovedVersions(skillId: string): Promise<number>;
++  appendAudit(event: SkillHomologationAuditEvent): Promise<void>;
++}
++
++export class SkillHomologationError extends Error {
++  readonly gaps: readonly string[];
++  constructor(code: string, gaps: readonly string[] = []) {
++    super(code);
++    this.gaps = Object.freeze([...gaps]);
++  }
++}
++
++const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
++
++export type ApproveSkillInput = Readonly<{
++  actorUserId: string;
++  skillId: string;
++  /** Evidence packet consumed by inspectSkillReview (license + AION test). */
++  evidence: unknown;
++  aionRevision: string;
++  scenario?: string;
++  grantedPermissions: readonly string[];
++  approvalRef: string;
++}>;
++
++export type RevokeSkillInput = Readonly<{
++  actorUserId: string;
++  skillId: string;
++  reason?: string | null;
++}>;
++
++export function createSkillHomologationService(deps: {
++  store: SkillHomologationStore;
++  registry?: ReturnType<typeof createSkillRegistry>;
++  now?: () => Date;
++}) {
++  const registry = deps.registry ?? createSkillRegistry();
++  const now = deps.now ?? (() => new Date());
++
++  function requireActor(actorUserId: string) {
++    if (!uuidPattern.test(actorUserId)) throw Error("SKILL_HOMOLOGATION_SCOPE_INVALID");
++  }
++
++  async function approveSkill(input: ApproveSkillInput) {
++    requireActor(input.actorUserId);
++    const record = registry.get(input.skillId);
++    if (!record) throw Error("SKILL_NOT_FOUND");
++    const sourceRef = skillSourceRef(record);
++    if (!record.source || !sourceRef) throw Error("SKILL_NOT_PINNED");
++    const review = inspectSkillReview(record, input.evidence, input.aionRevision, input.scenario);
++    if (review.status !== "READY_FOR_HUMAN_REVIEW") {
++      throw new SkillHomologationError("SKILL_EVIDENCE_INCOMPLETE", review.gaps);
++    }
++    const grantedPermissions: SkillPermission[] = [];
++    for (const permission of input.grantedPermissions) {
++      if (!isSkillPermission(permission)) throw Error("SKILL_PERMISSION_UNKNOWN");
++      if (!grantedPermissions.includes(permission)) grantedPermissions.push(permission);
++    }
++    const approvalRef = input.approvalRef.trim();
++    if (!approvalRef || approvalRef.length > 200) throw Error("SKILL_APPROVAL_REF_INVALID");
++    const version = await deps.store.insertApprovedVersion({
++      userId: input.actorUserId,
++      skillId: record.id,
++      contentHash: record.source.sha256,
++      sourceRef,
++      approvalRef,
++      grantedPermissions,
++    });
++    await deps.store.appendAudit({
++      userId: input.actorUserId,
++      eventType: "SKILL_APPROVED",
++      skillId: record.id,
++      metadata: {
++        version,
++        approvalRef,
++        grantedPermissions,
++        contentHash: record.source.sha256,
++        sourceRef,
++        scenario: input.scenario ?? null,
++      },
++      occurredAt: now(),
++    });
++    return Object.freeze({
++      skillId: record.id,
++      version,
++      status: "APPROVED" as const,
++      approvalRef,
++      grantedPermissions: Object.freeze(grantedPermissions),
++      contentHash: record.source.sha256,
++      sourceRef,
++    });
++  }
++
++  async function revokeSkill(input: RevokeSkillInput) {
++    requireActor(input.actorUserId);
++    const record = registry.get(input.skillId);
++    if (!record) throw Error("SKILL_NOT_FOUND");
++    const retiredVersions = await deps.store.retireApprovedVersions(record.id);
++    if (retiredVersions === 0) throw Error("SKILL_NOT_APPROVED");
++    const reason = input.reason?.trim() ? input.reason.trim().slice(0, 500) : null;
++    await deps.store.appendAudit({
++      userId: input.actorUserId,
++      eventType: "SKILL_REVOKED",
++      skillId: record.id,
++      metadata: { retiredVersions, reason },
++      occurredAt: now(),
++    });
++    return Object.freeze({ skillId: record.id, retiredVersions });
++  }
++
++  return Object.freeze({ approveSkill, revokeSkill });
++}
+diff --git a/tests/skills/homologation.test.ts b/tests/skills/homologation.test.ts
+new file mode 100644
+index 0000000..1ab8a62
+--- /dev/null
++++ b/tests/skills/homologation.test.ts
+@@ -0,0 +1,198 @@
++import { describe, expect, it } from "vitest";
++import { createSkillExecutionGate } from "../../src/server/skills/execution";
++import {
++  createSkillHomologationService,
++  SkillHomologationError,
++  type SkillHomologationAuditEvent,
++  type SkillHomologationStore,
++  type SkillVersionRow,
++} from "../../src/server/skills/homologation";
++import { createPostgresSkillHomologationStore } from "../../src/server/skills/homologation-postgres";
++import { skillSourceRef } from "../../src/server/skills/registry";
++import { FIXTURE_REVISION, fixtureRegistry } from "./fixture-registry";
++
++const actor = "11111111-1111-4111-8111-111111111111";
++const taskId = "22222222-2222-4222-8222-222222222222";
++const AION_REVISION = "a241c85f104e75811e5edc7cc9124bfa922e0d18";
++const registry = fixtureRegistry();
++const fixture = registry.get("fixture-skill")!;
++const pin = fixture.source!;
++
++type StoredRow = SkillVersionRow & { version: number; status: "APPROVED" | "RETIRED" };
++
++function memoryStore() {
++  const rows: StoredRow[] = [];
++  const audits: SkillHomologationAuditEvent[] = [];
++  const store: SkillHomologationStore = {
++    async insertApprovedVersion(row) {
++      const version = rows.filter((r) => r.skillId === row.skillId).reduce((max, r) => Math.max(max, r.version), 0) + 1;
++      rows.push({ ...row, version, status: "APPROVED" });
++      return version;
++    },
++    async retireApprovedVersions(skillId) {
++      let retired = 0;
++      for (const row of rows) {
++        if (row.skillId === skillId && row.status === "APPROVED") {
++          row.status = "RETIRED";
++          retired += 1;
++        }
++      }
++      return retired;
++    },
++    async appendAudit(event) {
++      audits.push(event);
++    },
++  };
++  return { store, rows, audits };
++}
++
++function readyEvidence() {
++  return {
++    skillId: "fixture-skill",
++    source: { revision: FIXTURE_REVISION, sha256: pin.sha256 },
++    license: { identifier: "MIT", evidenceSha256: "b".repeat(64), decision: "COMPATIBLE_READ_ONLY" },
++    test: { aionRevision: AION_REVISION, reportSha256: "c".repeat(64), result: "PASS" },
++  };
++}
++
++function service(store: SkillHomologationStore) {
++  return createSkillHomologationService({ store, registry, now: () => new Date("2026-12-14T03:00:00.000Z") });
++}
++
++describe("skill homologation flow (frente 4/7 item 5)", () => {
++  it("approves a skill with ready evidence, binding the row to the pinned content", async () => {
++    const { store, rows, audits } = memoryStore();
++    const result = await service(store).approveSkill({
++      actorUserId: actor, skillId: "fixture-skill", evidence: readyEvidence(),
++      aionRevision: AION_REVISION, grantedPermissions: ["tasks:read", "tasks:read", "context:read"],
++      approvalRef: "review-2026-12-14",
++    });
++    expect(result).toMatchObject({
++      skillId: "fixture-skill", version: 1, status: "APPROVED",
++      approvalRef: "review-2026-12-14", contentHash: pin.sha256, sourceRef: skillSourceRef(fixture),
++    });
++    expect(result.grantedPermissions).toEqual(["tasks:read", "context:read"]);
++    expect(rows).toHaveLength(1);
++    expect(rows[0]).toMatchObject({ status: "APPROVED", version: 1, contentHash: pin.sha256 });
++    expect(audits.map((a) => a.eventType)).toEqual(["SKILL_APPROVED"]);
++  });
++
++  it("assigns increasing versions to successive approvals", async () => {
++    const { store } = memoryStore();
++    const svc = service(store);
++    const input = {
++      actorUserId: actor, skillId: "fixture-skill", evidence: readyEvidence(),
++      aionRevision: AION_REVISION, grantedPermissions: [], approvalRef: "review-1",
++    };
++    await expect(svc.approveSkill(input)).resolves.toMatchObject({ version: 1 });
++    await expect(svc.approveSkill({ ...input, approvalRef: "review-2" })).resolves.toMatchObject({ version: 2 });
++  });
++
++  it("refuses approval when the evidence packet has gaps, naming them", async () => {
++    const { store, rows } = memoryStore();
++    const packet = readyEvidence();
++    delete (packet as Record<string, unknown>)["license"];
++    const err = await service(store).approveSkill({
++      actorUserId: actor, skillId: "fixture-skill", evidence: packet,
++      aionRevision: AION_REVISION, grantedPermissions: [], approvalRef: "review-1",
++    }).catch((e: unknown) => e);
++    expect(err).toBeInstanceOf(SkillHomologationError);
++    expect((err as SkillHomologationError).message).toBe("SKILL_EVIDENCE_INCOMPLETE");
++    expect((err as SkillHomologationError).gaps).toContain("LICENSE_REVIEW_MISSING");
++    expect(rows).toHaveLength(0);
++  });
++
++  it("refuses unknown skills, unpinned skills and unknown permissions", async () => {
++    const { store } = memoryStore();
++    const svc = service(store);
++    await expect(svc.approveSkill({
++      actorUserId: actor, skillId: "nao-existe", evidence: readyEvidence(),
++      aionRevision: AION_REVISION, grantedPermissions: [], approvalRef: "r",
++    })).rejects.toThrow("SKILL_NOT_FOUND");
++    await expect(svc.approveSkill({
++      actorUserId: actor, skillId: "unpinned-skill", evidence: readyEvidence(),
++      aionRevision: AION_REVISION, grantedPermissions: [], approvalRef: "r",
++    })).rejects.toThrow("SKILL_NOT_PINNED");
++    await expect(svc.approveSkill({
++      actorUserId: actor, skillId: "fixture-skill", evidence: readyEvidence(),
++      aionRevision: AION_REVISION, grantedPermissions: ["root:shell"], approvalRef: "r",
++    })).rejects.toThrow("SKILL_PERMISSION_UNKNOWN");
++  });
++
++  it("revocation retires every approved row and is audited; a second revocation is a conflict", async () => {
++    const { store, rows, audits } = memoryStore();
++    const svc = service(store);
++    const input = {
++      actorUserId: actor, skillId: "fixture-skill", evidence: readyEvidence(),
++      aionRevision: AION_REVISION, grantedPermissions: ["tasks:read"], approvalRef: "review-1",
++    };
++    await svc.approveSkill(input);
++    await svc.approveSkill({ ...input, approvalRef: "review-2" });
++    const result = await svc.revokeSkill({ actorUserId: actor, skillId: "fixture-skill", reason: "utilidade baixa" });
++    expect(result).toEqual({ skillId: "fixture-skill", retiredVersions: 2 });
++    expect(rows.every((r) => r.status === "RETIRED")).toBe(true);
++    expect(audits.map((a) => a.eventType)).toEqual(["SKILL_APPROVED", "SKILL_APPROVED", "SKILL_REVOKED"]);
++    await expect(svc.revokeSkill({ actorUserId: actor, skillId: "fixture-skill" })).rejects.toThrow("SKILL_NOT_APPROVED");
++  });
++
++  it("closes the loop: the gate authorizes after approval and denies after revocation", async () => {
++    const { store, rows } = memoryStore();
++    const svc = service(store);
++    // In-memory homologation port with the same semantics as the Postgres
++    // adapter: latest APPROVED row, approval bound to the pinned content.
++    const gate = createSkillExecutionGate({
++      registry,
++      homologation: {
++        homologationFor: async (skillId) => {
++          const approved = rows
++            .filter((r) => r.skillId === skillId && r.status === "APPROVED")
++            .sort((a, b) => b.version - a.version)[0];
++          return approved
++            ? {
++                status: "APPROVED", approvalRef: approved.approvalRef,
++                grantedPermissions: approved.grantedPermissions,
++                version: approved.version, contentHash: approved.contentHash, sourceRef: approved.sourceRef,
++              }
++            : null;
++        },
++      },
++      usage: { recordUsage: async () => undefined },
++    });
++    const bind = () => gate.bindTaskSkills({
++      userId: actor, taskId, trigger: "discover", explicit: ["fixture-skill"],
++      requestedPermissions: ["tasks:read"],
++    });
++    const denied = await bind();
++    expect(denied.decisions.find((d) => d.skillId === "fixture-skill")?.denialReason).toBe("NOT_HOMOLOGATED");
++    await svc.approveSkill({
++      actorUserId: actor, skillId: "fixture-skill", evidence: readyEvidence(),
++      aionRevision: AION_REVISION, grantedPermissions: ["tasks:read"], approvalRef: "review-1",
++    });
++    const authorized = await bind();
++    expect(authorized.decisions.find((d) => d.skillId === "fixture-skill")).toMatchObject({ authorized: true });
++    await svc.revokeSkill({ actorUserId: actor, skillId: "fixture-skill" });
++    const afterRevoke = await bind();
++    expect(afterRevoke.decisions.find((d) => d.skillId === "fixture-skill")?.denialReason).toBe("NOT_HOMOLOGATED");
++  });
++
++  it("the postgres store assigns the version inside the insert and retires all approved rows", async () => {
++    const calls: { sql: string; params: unknown[] }[] = [];
++    const pool = {
++      query: async (sql: string, params: unknown[]) => {
++        calls.push({ sql, params });
++        if (sql.includes("INSERT INTO skill_versions")) return { rows: [{ version: 4 }] };
++        if (sql.includes("UPDATE skill_versions")) return { rows: [{ id: "1" }, { id: "2" }] };
++        return { rows: [] };
++      },
++    };
++    const store = createPostgresSkillHomologationStore(pool as never);
++    const version = await store.insertApprovedVersion({
++      userId: actor, skillId: "fixture-skill", contentHash: pin.sha256,
++      sourceRef: skillSourceRef(fixture)!, approvalRef: "review-1", grantedPermissions: ["tasks:read"],
++    });
++    expect(version).toBe(4);
++    expect(calls[0]?.sql).toContain("coalesce(max(version), 0) + 1");
++    await expect(store.retireApprovedVersions("fixture-skill")).resolves.toBe(2);
++    expect(calls[1]?.sql).toContain("status = 'APPROVED'");
++  });
++});
+
+4. VALIDAÇÃO
+   Executado (vitest, árvore espelho):
+   - tests/skills/homologation.test.ts: 7/7 — aprovação feliz grava a
+     linha amarrada ao pin (content_hash/source_ref) com permissões
+     deduplicadas e auditoria; versões sobem 1, 2; pacote com lacuna
+     (sem licença) → SKILL_EVIDENCE_INCOMPLETE com gaps nomeados e nada
+     gravado; skill desconhecida/sem pin/permissão fora do vocabulário
+     recusadas; revogação aposenta as 2 versões aprovadas, audita, e a
+     segunda revogação é SKILL_NOT_APPROVED; store Postgres atribui a
+     versão dentro do INSERT e aposenta todas as APPROVED; CICLO
+     COMPLETO com gate real sobre store em memória: sem aprovação →
+     NOT_HOMOLOGATED; após approveSkill → autorizado; após revokeSkill
+     → NOT_HOMOLOGATED de novo.
+   NÃO TESTADO: Postgres real (store exercitado com pool falso
+   estrutural e store em memória); o endpoint em ambiente hospedado
+   (sessão/CSRF/reauth seguem o padrão já provado de routine-manage,
+   mas esta rota específica não rodou hospedada); prova hospedada.
+
+5. RISCOS E REVERSÃO
+   Riscos: (i) aprovação e auditoria são duas escritas sequenciais —
+   se a auditoria falhar depois do INSERT, a aprovação existe sem o
+   evento (mesmo padrão sequencial do registro de uso do gate; o
+   approval_ref na própria linha preserva a decisão); (ii) a revisão do
+   AION é declarada pelo revisor (ver dependências) — um revisor
+   autenticado e reautenticado é a barreira, como no desenho atual de
+   homologação por evidência; (iii) aprovar é conceder autorização
+   permanente até revogação — por isso sessão + CSRF + reauth recente.
+   Reversão: apagar os 3 arquivos novos; linhas já escritas em
+   skill_versions permanecem válidas para o gate (são dados, no formato
+   que ele já lia) e podem ser aposentadas pelo próprio fluxo ou à mão.
+   Depende do Felipe: operar o fluxo (aprovar skill a skill com os
+   pacotes de evidência) — o código não homologa nada sozinho; e, se
+   quiser, ligar uma interface para o endpoint (frente 6/7).
+
+================================================================================
+FIM DOS BLOCOS DA FRENTE 4/7 — SKILL ENGINE (5 blocos, todos PRONTOS)
+Sem merge, sem deploy, sem migração nova, sem dependência nova.
+================================================================================
