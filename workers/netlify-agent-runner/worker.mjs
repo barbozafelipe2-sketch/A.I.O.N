@@ -57,11 +57,19 @@ function configFromEnv(env) {
       !allowedFiles.every((f) => typeof f === "string" && f.length <= 240 && fileRe.test(f))) fail("ALLOWED_FILES");
   const githubReadToken = env.AION_RUNNER_GITHUB_READ_TOKEN || "";
   if (githubReadToken.length < 20 || /\s/.test(githubReadToken)) fail("GITHUB_READ_TOKEN");
+  const workflowId = env.AION_WORKER_REQUIRED_WORKFLOW_ID || "";
+  if (!/^[1-9][0-9]{0,15}$/.test(workflowId) || !Number.isSafeInteger(Number(workflowId))) fail("REQUIRED_WORKFLOW_ID");
+  let requiredJobs;
+  try { requiredJobs = JSON.parse(env.AION_WORKER_REQUIRED_JOBS || ""); } catch { fail("REQUIRED_JOBS"); }
+  if (!Array.isArray(requiredJobs) || requiredJobs.length < 1 || requiredJobs.length > 20 ||
+      new Set(requiredJobs).size !== requiredJobs.length ||
+      !requiredJobs.every(name => typeof name === "string" && name.length >= 1 && name.length <= 120 && name.trim() === name))
+    fail("REQUIRED_JOBS");
   const dataDir = env.AION_WORKER_DATA_DIR || "";
   if (!dataDir.startsWith("/")) fail("DATA_DIR");
   const cloneDir = env.AION_WORKER_CLONE_DIR || "";
   if (!cloneDir.startsWith("/")) fail("CLONE_DIR");
-  return { host, port, secret, project, model, repository, allowedFiles: new Set(allowedFiles), dataDir, cloneDir, url, githubReadToken };
+  return { host, port, secret, project, model, repository, allowedFiles: new Set(allowedFiles), dataDir, cloneDir, url, githubReadToken, workflowId: Number(workflowId), requiredJobs };
 }
 
 const sha256 = (data) => createHash("sha256").update(data).digest("hex");
@@ -385,6 +393,66 @@ async function verifyPullRequest(cfg, found, number) {
       pr.base?.sha !== found.intent.baseSha) throw Error("RUNNER_PR_SCOPE");
 }
 
+// Verify the owner-selected GitHub Actions workflow, not a job name or
+// arbitrary status context supplied by the Runner. The workflow definition
+// must be unchanged from the authorized base, and only runs on the verified
+// exact result head from this repository/branch can satisfy the gate.
+async function verifyHeadChecks(cfg, found) {
+  const repo = cfg.repository.split("/").map(encodeURIComponent).join("/");
+  const path = "/repos/" + repo + "/actions/workflows/" + cfg.workflowId;
+  const get = async (pathname, query) => {
+    const url = new URL(pathname, "https://api.github.com");
+    for (const [key, value] of Object.entries(query)) url.searchParams.set(key, value);
+    const res = await fetch(url, {
+      headers: { Accept: "application/vnd.github+json", Authorization: "Bearer " + cfg.githubReadToken },
+      signal: AbortSignal.timeout(10000), redirect: "error", cache: "no-store",
+    });
+    if (!res.ok) throw Error("RUNNER_CHECKS_UNAVAILABLE");
+    return res.json();
+  };
+  const workflow = await get(path, {});
+  if (workflow.id !== cfg.workflowId || workflow.state !== "active" ||
+      typeof workflow.path !== "string" || !/^\.github\/workflows\/[A-Za-z0-9_.-]+\.ya?ml$/.test(workflow.path))
+    throw Error("RUNNER_CHECKS_WORKFLOW");
+  const headSha = found.verified.sha;
+  const digestAt = async (sha) => sha256(await git(cfg, ["show", sha + ":" + workflow.path], true));
+  if (await digestAt(found.intent.baseSha) !== await digestAt(headSha))
+    throw Error("RUNNER_CHECKS_WORKFLOW_CHANGED");
+  const result = await get(path + "/runs", { head_sha: headSha, per_page: "100" });
+  if (!Number.isSafeInteger(result.total_count) || !Array.isArray(result.workflow_runs) ||
+      result.total_count > 100 || result.total_count !== result.workflow_runs.length)
+    throw Error("RUNNER_CHECKS_UNAVAILABLE");
+  const matching = result.workflow_runs.filter(run => run &&
+    run.workflow_id === cfg.workflowId && run.head_sha === headSha &&
+    run.head_branch === found.task.result_branch && run.head_repository?.full_name === cfg.repository &&
+    run.repository?.full_name === cfg.repository && (run.event === "push" || run.event === "pull_request"));
+  if (matching.some(run => !Number.isSafeInteger(run.id) || run.id < 1 ||
+      !Number.isSafeInteger(run.run_number) || run.run_number < 1))
+    throw Error("RUNNER_CHECKS_UNAVAILABLE");
+  matching.sort((a, b) => b.run_number - a.run_number || b.id - a.id);
+  const latest = matching[0];
+  if (!latest || latest.status !== "completed" || typeof latest.conclusion !== "string")
+    throw Error("RUNNER_CHECKS_PENDING");
+  if (!Number.isSafeInteger(latest.run_attempt) || latest.run_attempt < 1)
+    throw Error("RUNNER_CHECKS_UNAVAILABLE");
+  let passed = latest.conclusion === "success";
+  if (passed) {
+    const jobs = await get("/repos/" + repo + "/actions/runs/" + latest.id + "/attempts/" + latest.run_attempt + "/jobs", { per_page: "100" });
+    if (!Number.isSafeInteger(jobs.total_count) || !Array.isArray(jobs.jobs) ||
+        jobs.total_count > 100 || jobs.total_count !== jobs.jobs.length)
+      throw Error("RUNNER_CHECKS_UNAVAILABLE");
+    passed = cfg.requiredJobs.every(name => {
+      const matches = jobs.jobs.filter(job => job?.name === name);
+      return matches.length === 1 && matches[0].head_sha === headSha &&
+        matches[0].status === "completed" && matches[0].conclusion === "success";
+    });
+  }
+  return {
+    checks: passed ? "PASSED" : "FAILED",
+    checkEvidence: { workflowId: cfg.workflowId, runId: latest.id, attempt: latest.run_attempt, headSha },
+  };
+}
+
 async function handleResult(cfg, body) {
   const { operation, jobId, record } = parseJobRef(cfg, body);
   const found = await verifiedFor(cfg, operation, jobId, record);
@@ -418,9 +486,10 @@ async function handleInspect(cfg, body) {
   if (found.state !== "done") throw Error("RUNNER_JOB_NOT_DONE");
   await verifyPullRequest(cfg, found, pullRequest);
   const v = found.verified;
+  const checks = await verifyHeadChecks(cfg, found);
   return { status: 200, body: {
     repo: cfg.repository, branch: found.intent.branch, resultBranch: found.task.result_branch, baseSha: found.intent.baseSha,
-    merged: false, sha: v.sha, files: v.files, diff: v.diff, complete: v.complete, checks: "NOT_RUN",
+    merged: false, sha: v.sha, files: v.files, diff: v.diff, complete: v.complete, ...checks,
   } };
 }
 

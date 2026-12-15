@@ -193,8 +193,9 @@ export class NetlifyWorkerTransport implements RunnerTransport {
     const context = this.byPullRequest.get(repo + "#" + pr);
     if (!context) throw Error("RUNNER_INSPECT_CONTEXT_MISSING");
     // Raw proof for the caller's strict schema: scope, linear history
-    // and file evidence are verified worker-side against GitHub refs;
-    // checks stay NOT_RUN because the worker runs no CI.
+    // and file evidence are verified worker-side against GitHub refs.
+    // The worker also reads exact-head checks from the configured workflow;
+    // it never dispatches or reruns CI.
     return this.call("/v1/runs/inspect", {
       operation: context.operation, jobId: context.jobId, pullRequest: pr,
     }, signal);

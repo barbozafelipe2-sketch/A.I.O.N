@@ -16,7 +16,7 @@ import {composeImageSlot} from "../media/gateway-image.js";
 import {renderImage} from "../media/image.js";
 import {persistImageArtifact} from "../artifacts/image-artifact.js";
 import {composeCodeRunner,netlifyRunnerUnavailable,verifiedRunnerCost,type RunnerTransport} from "../coding/netlify-runner.js";
-import {prepareCodeReview,verifyExistingCodeReview} from "../coding/runner.js";
+import {prepareCodeReview,runnerChecksPassed,verifyExistingCodeReview} from "../coding/runner.js";
 import {createNetlifyWorkerTransport} from "../coding/netlify-worker-transport.js";
 import {missionStepInput,missionToolReceipt,needsApproval,effectKind,toolParams,missionApprovalCeiling,missionImageQuote,type PreparedTool,type MissionToolReceipt} from "./mission-tool-contract.js";
 
@@ -204,12 +204,17 @@ async function project(pool:AuthPool,user:string,task:string,step:string,record:
     const {rows:[proof]}=await db.query("SELECT o.id FROM operations o JOIN budget_reservations r ON r.user_id=o.user_id AND r.operation_id=o.id AND r.status='SETTLED' WHERE o.user_id=$1 AND o.task_id=$2 AND o.step_id=$3 AND o.id=$4 AND o.params_hash=$5 AND o.status='CONFIRMED' AND r.id=$6",[user,task,step,record.receipt.operationId,record.receipt.paramsHash,record.reservationId]);
     if(!h||!s||!proof)throw Error("MISSION_TOOL_PROOF");
     const output=JSON.stringify(record.receipt);
-    if(s.status==="DONE"){if(s.output_ref!==output)throw Error("MISSION_TOOL_PROJECTION_CONFLICT");return true;}
+    // A financial receipt confirms a billable effect, not an accepted code result.
+    const checksUnverified=record.receipt.kind==="runner"&&!runnerChecksPassed(record.receipt.value);
+    if(s.status==="DONE"||(s.status==="FAILED"&&checksUnverified)){
+      if(s.output_ref!==output)throw Error("MISSION_TOOL_PROJECTION_CONFLICT");return true;
+    }
     if(!["RUNNING","RECONCILING"].includes(s.status)||!["RUNNING","RECONCILING"].includes(h.status))throw Error("MISSION_TOOL_STEP_CHANGED");
-    const next=h.cancel_requested_at?"CANCELLED":h.pause_requested_at?"PAUSED":"QUEUED";
-    await db.query("UPDATE steps SET status='DONE',output_ref=$3,lease_owner=NULL,lease_until=NULL,version=version+1 WHERE user_id=$1 AND id=$2",[user,step,output]);
-    await db.query("UPDATE tasks SET status=$3,reason_code='MISSION_TOOL_CONFIRMED',lease_owner=NULL,lease_until=NULL,version=version+1,last_served_at=clock_timestamp() WHERE user_id=$1 AND id=$2",[user,task,next]);
-    await event(db,user,task,h.status,next,"MISSION_TOOL_CONFIRMED",record.receipt.operationId);return true;
+    const next=h.cancel_requested_at?"CANCELLED":checksUnverified?"PARTIAL":h.pause_requested_at?"PAUSED":"QUEUED";
+    const reason=checksUnverified?"RUNNER_CHECKS_NOT_PASSED":"MISSION_TOOL_CONFIRMED";
+    await db.query("UPDATE steps SET status=$4,output_ref=$3,lease_owner=NULL,lease_until=NULL,version=version+1 WHERE user_id=$1 AND id=$2",[user,step,output,checksUnverified?"FAILED":"DONE"]);
+    await db.query("UPDATE tasks SET status=$3,reason_code=$4,lease_owner=NULL,lease_until=NULL,version=version+1,last_served_at=clock_timestamp() WHERE user_id=$1 AND id=$2",[user,task,next,reason]);
+    await event(db,user,task,h.status,next,reason,record.receipt.operationId);return true;
   });
 }
 async function block(pool:AuthPool,c:Row,reason:string){
@@ -567,7 +572,11 @@ export async function recoverMissionTool(rt:Runtime,user:string,task:string,
             const reportedCost={operation:f.operation,pullRequest:f.pullRequest,actualMicrousd:f.actualMicrousd};
             actualMicrousd=verifiedRunnerCost(reportedCost,p.operationId,f.pullRequest,missionApprovalCeiling(p.spec));
             const verified=await verifyExistingCodeReview({kind:"runner",owner:user,operation:p.operationId,
-              deadline:p.approval?.expiresAt??0,...p.spec.request},adapter,f.jobId,f.pullRequest,signal,f.review);
+              deadline:p.approval?.expiresAt??0,...p.spec.request},adapter,f.jobId,f.pullRequest,signal,f.review).catch(error=>{
+              if(error instanceof Error&&error.message==="RUNNER_CHECKS_PENDING")return null;
+              throw error;
+            });
+            if(!verified)return false;
             if(verified.sha!==f.reviewedSha||verified.resultBranch!==f.resultBranch||f.resultBranch===branch)
               throw Error("RUNNER_REVIEW_SCOPE");
             value={...verified,reportedCost};

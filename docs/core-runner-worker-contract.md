@@ -161,7 +161,20 @@ App side: `AION_RUNNER_WORKER_URL`, `AION_RUNNER_WORKER_SECRET`,
 `AION_RUNNER_PROJECT_ID`, `AION_RUNNER_MODEL` — plus the existing
 runner block (`AION_RUNNER_HOMOLOGATED`, `AION_RUNNER_REPOSITORY`,
 `AION_RUNNER_ALLOWED_FILES`, and the isolation attestations).
-Worker side: see `workers/netlify-agent-runner/README.md`.
+Worker side: see `workers/netlify-agent-runner/README.md`. Set
+`AION_WORKER_REQUIRED_WORKFLOW_ID` to the owner-reviewed numerical GitHub
+Actions workflow ID in the authorized repository and set
+`AION_WORKER_REQUIRED_JOBS` to a JSON array of the exact required Actions
+job names. A successful workflow with skipped or absent required jobs is
+not sufficient. Grant Actions read access
+for the worker's existing GitHub read credential. Choose a workflow that
+automatically checks the Runner's PR or result branch, actually validates
+the intended code, and does not expose production secrets. The worker
+never runs or reruns this workflow itself. It reads the latest eligible
+result bound to the exact verified head, and checks that the workflow file
+matches the one at the authorized base. Missing or running checks wait;
+a non-success result preserves billing and evidence but is not accepted
+as a completed mission. A successful scope review does not replace CI.
 
 ## Homologation requirements (before any real dispatch)
 

@@ -11,9 +11,15 @@ export interface Runner extends Gate {
   inspectPullRequest(repo:string,pr:number,signal:AbortSignal):Promise<unknown>;
   review(diff:string,sha:string,signal:AbortSignal):Promise<"APPROVED"|"CHANGES_REQUESTED">;
 }
+const checkEvidence=z.object({workflowId:z.number().int().positive().safe(),runId:z.number().int().positive().safe(),
+  attempt:z.number().int().positive().safe(),headSha:z.string().regex(/^[a-f0-9]{40}$/)}).strict();
+export function runnerChecksPassed(value:unknown){
+  const result=z.object({sha:z.string(),checks:z.literal("PASSED"),checkEvidence}).safeParse(value);
+  return result.success&&result.data.sha===result.data.checkEvidence.headSha;
+}
 const proof=z.object({repo:z.string(),branch:z.string(),resultBranch:z.string().min(1).max(200).optional(),baseSha:z.string(),merged:z.literal(false),
   sha:z.string().regex(/^[a-f0-9]{40}$/),files:z.array(z.string()).min(1).max(48),diff:z.string().min(1).max(250000),
-  complete:z.literal(true),checks:z.enum(["PASSED","FAILED","NOT_RUN"])}).strict();
+  complete:z.literal(true),checks:z.enum(["PASSED","FAILED","NOT_RUN"]),checkEvidence:checkEvidence.optional()}).strict();
 
 function reviewRequest(input:unknown,adapter:Runner|null){
   const req=job.parse(input);
@@ -30,9 +36,11 @@ export async function verifyExistingCodeReview(input:unknown,candidate:Runner|nu
   const result=proof.parse(await adapter.inspectPullRequest(req.repo,pr,stop));
   if(result.repo!==req.repo||result.baseSha!==req.baseSha||result.branch!==req.branch||
     result.files.some(p=>!req.files.includes(p)))throw Error("RUNNER_SCOPE");
+  if(result.checkEvidence&&result.checkEvidence.headSha!==result.sha)throw Error("RUNNER_CHECKS_SCOPE");
   stop.throwIfAborted();
   const review=persistedReview??await adapter.review(result.diff,result.sha,stop);
   return {jobId,pr,sha:result.sha,checks:result.checks,review,diffHash:digest(result.diff),
+    ...(result.checkEvidence?{checkEvidence:result.checkEvidence}:{}),
     ...(result.resultBranch?{resultBranch:result.resultBranch}:{})};
 }
 
