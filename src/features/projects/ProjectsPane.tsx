@@ -490,11 +490,11 @@ export function ProjectsPane({csrfToken,userId,preferredName,locale}:{csrfToken:
 function PersonalMemoryDownload({csrfToken}:{csrfToken:string}){
   const [state,setState]=useState<"ready"|"working"|"reauth"|"unavailable"|"downloaded">("ready");
   const flight=useRef(false);
-  async function download(){
+  async function download(format:"json"|"jsonl"){
     if(flight.current)return;
     flight.current=true;setState("working");
     try{
-      const response=await fetch("/api/v1/memory/export",{method:"POST",credentials:"same-origin",cache:"no-store",
+      const response=await fetch("/api/v1/memory/export?format="+format,{method:"POST",credentials:"same-origin",cache:"no-store",
         headers:{"x-csrf-token":csrfToken}});
       if(!response.ok){
         const error=await response.json().catch(()=>null) as {error?:{code?:string}}|null;
@@ -503,7 +503,7 @@ function PersonalMemoryDownload({csrfToken}:{csrfToken:string}){
       }
       const digestHeader=response.headers.get("content-digest")??"";
       if(!/^sha-256=:[A-Za-z0-9+/]{43}=:$/.test(digestHeader)||
-        response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase()!=="application/json"){
+        response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase()!==(format==="jsonl"?"application/x-ndjson":"application/json")){
         setState("unavailable");return;
       }
       const snapshot=await response.blob();
@@ -514,7 +514,7 @@ function PersonalMemoryDownload({csrfToken}:{csrfToken:string}){
       const objectUrl=URL.createObjectURL(snapshot);
       try{
         const a=document.createElement("a");
-        a.href=objectUrl;a.download="aion-memorias-pessoais.json";
+        a.href=objectUrl;a.download="aion-memorias-pessoais."+format;
         document.body.appendChild(a);
         try{a.click();}finally{a.remove();}
       }finally{window.setTimeout(()=>URL.revokeObjectURL(objectUrl),1000);}
@@ -523,7 +523,10 @@ function PersonalMemoryDownload({csrfToken}:{csrfToken:string}){
     finally{flight.current=false;}
   }
   return <section className="mb-4">
-    <button type="button" disabled={state==="working"} onClick={()=>void download()}>Baixar memórias pessoais recentes (JSON)</button>
+    <div className="flex gap-4">
+      <button type="button" disabled={state==="working"} onClick={()=>void download("json")}>Baixar memórias (JSON)</button>
+      <button type="button" disabled={state==="working"} onClick={()=>void download("jsonl")}>Baixar memórias (JSONL)</button>
+    </div>
     <p className="text-sm text-slate-400">Até 50 memórias ativas do chat principal. Não inclui dados sensíveis nem é um backup completo.</p>
     {state==="reauth"&&<a className="underline" href="/api/auth/google/start?return=%2F">Confirme o login e volte a Memória para baixar.</a>}
     {state==="unavailable"&&<p role="status">A exportação não está disponível agora.</p>}

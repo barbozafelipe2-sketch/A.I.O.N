@@ -34,12 +34,16 @@ const runnerCostReport = z.strictObject({
   operation: z.string().uuid(),
   pullRequest: z.number().int().positive().safe(),
   actualMicrousd: z.number().int().nonnegative().safe(),
+  billingReferenceHash: z.string().regex(/^[a-f0-9]{64}$/).optional(),
 });
-export function verifiedRunnerCost(raw:unknown, operation:string, pullRequest:number, ceiling:number){
+export function verifiedRunnerCostReport(raw:unknown, operation:string, pullRequest:number, ceiling:number){
   const report=runnerCostReport.safeParse(raw);
   if(!report.success||report.data.operation!==operation||report.data.pullRequest!==pullRequest||
     report.data.actualMicrousd>ceiling)throw Error("RUNNER_COST_UNCONFIRMED");
-  return report.data.actualMicrousd;
+  return report.data;
+}
+export function verifiedRunnerCost(raw:unknown,operation:string,pullRequest:number,ceiling:number){
+  return verifiedRunnerCostReport(raw,operation,pullRequest,ceiling).actualMicrousd;
 }
 
 type RunnerJob = Extract<Job, { kind: "runner" }>;

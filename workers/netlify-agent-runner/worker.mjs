@@ -474,6 +474,7 @@ async function handleResult(cfg, body) {
   return { status: 200, body: {
     state: "done", operation, jobId, repo: cfg.repository, branch: found.intent.branch,
     baseSha: found.intent.baseSha, pullRequest, actualMicrousd: billing.actualMicrousd,
+    billingReferenceHash: sha256(billing.billingReference),
     review, reviewedSha: found.verified.sha, resultBranch: found.task.result_branch,
   } };
 }

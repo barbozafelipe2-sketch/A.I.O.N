@@ -59,6 +59,8 @@ const costReport = z.object({
   operation: z.string().uuid(),
   pullRequest: z.number().int().positive().safe(),
   actualMicrousd: z.number().int().nonnegative().safe(),
+  billingReference: z.string().min(1).max(200).refine(value=>value.trim().length>0),
+  accuracy: z.literal("REPORTED"),
 }).strict();
 
 const errorCode = /^[A-Z][A-Z0-9_]{2,60}$/;
@@ -187,11 +189,13 @@ export class NetlifyWorkerTransport implements RunnerTransport {
   }): Promise<unknown> {
     const raw = await this.call("/v1/runs/result", {
       operation: input.operation, jobId: input.jobId,
-    }, input.signal) as { state?: unknown; pullRequest?: unknown; reviewedSha?: unknown };
+    }, input.signal) as { state?: unknown; pullRequest?: unknown; reviewedSha?: unknown; billingReferenceHash?: unknown };
     if (raw?.state !== "done") {
       throw Error(raw?.state === "running" ? "RUNNER_JOB_RUNNING" : "RUNNER_JOB_NOT_DONE");
     }
-    // Returned unvalidated on purpose: the caller (mission runtime)
+    if(typeof raw.billingReferenceHash!=="string"||!/^[a-f0-9]{64}$/.test(raw.billingReferenceHash))
+      throw Error("RUNNER_COST_PENDING");
+    // Remaining fields are validated by the caller (mission runtime); it
     // applies the strict finishedRunnerJob schema and scope checks.
     this.remember({
       operation: input.operation, jobId: input.jobId, repo: input.repo,
@@ -208,9 +212,11 @@ export class NetlifyWorkerTransport implements RunnerTransport {
     const raw = await this.call("/v1/runs/cost", {
       operation, jobId: context.jobId, pullRequest,
     }, signal);
-    // Strict shape for verifiedRunnerCost; a pending or mismatched
-    // report throws here or there — it never settles as zero.
-    return costReport.parse(raw);
+    const report=costReport.parse(raw);
+    if(report.operation!==operation||report.pullRequest!==pullRequest)throw Error("RUNNER_COST_SCOPE");
+    // Store only the digest of the signed provider billing reference.
+    return {operation:report.operation,pullRequest:report.pullRequest,actualMicrousd:report.actualMicrousd,
+      billingReferenceHash:createHash("sha256").update(report.billingReference,"utf8").digest("hex")};
   }
 
   async cancelRun(operation: string, signal: AbortSignal): Promise<void> {

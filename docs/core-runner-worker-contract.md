@@ -155,6 +155,13 @@ treats the number alone as proof.
 (`RUNNER_INSPECT_CONTEXT_MISSING` / `RUNNER_REVIEW_CONTEXT_MISSING`)
 instead of guessing.
 
+The app checks the signed billing response for its operation and PR,
+records the reported amount, and persists only a SHA-256 digest of the
+billing reference. The worker includes that same digest in a recovered
+result. Deploy app and worker together for this contract: the app leaves
+a recovered result without the digest pending. Legacy staged receipts
+remain readable and do not gain a fabricated digest.
+
 ## Configuration (names only; values live in env, never in the repo)
 
 App side: `AION_RUNNER_WORKER_URL`, `AION_RUNNER_WORKER_SECRET`,

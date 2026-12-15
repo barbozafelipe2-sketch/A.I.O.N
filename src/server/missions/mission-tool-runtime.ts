@@ -15,7 +15,7 @@ import {grant,oauthServices,settings} from "../integrations/workspace/oauth.js";
 import {composeImageSlot} from "../media/gateway-image.js";
 import {renderImage} from "../media/image.js";
 import {persistImageArtifact} from "../artifacts/image-artifact.js";
-import {composeCodeRunner,netlifyRunnerUnavailable,verifiedRunnerCost,type RunnerTransport} from "../coding/netlify-runner.js";
+import {composeCodeRunner,netlifyRunnerUnavailable,verifiedRunnerCost,verifiedRunnerCostReport,type RunnerTransport} from "../coding/netlify-runner.js";
 import {prepareCodeReview,runnerChecksPassed,verifyExistingCodeReview} from "../coding/runner.js";
 import {createNetlifyWorkerTransport} from "../coding/netlify-worker-transport.js";
 import {missionStepInput,missionToolReceipt,needsApproval,effectKind,toolParams,missionApprovalCeiling,missionImageQuote,type PreparedTool,type MissionToolReceipt} from "./mission-tool-contract.js";
@@ -505,8 +505,9 @@ export async function executeMissionTool(rt:Runtime,user:string,wake:MissionTool
           },
         });
         const report=await transport.readRunCost(p.operationId,run.pr,AbortSignal.timeout(15_000));
-        actualMicrousd=verifiedRunnerCost(report,p.operationId,run.pr,quote);
-        value={...run,reportedCost:{operation:p.operationId,pullRequest:run.pr,actualMicrousd}};
+        const reportedCost=verifiedRunnerCostReport(report,p.operationId,run.pr,quote);
+        actualMicrousd=reportedCost.actualMicrousd;
+        value={...run,reportedCost};
     }});
     const receipt=missionToolReceipt.parse({operationId:p.operationId,kind:p.spec.kind,paramsHash,actualMicrousd,value,proofKind});
     const record=staged.parse({receipt,reservationId});
@@ -545,6 +546,7 @@ const finishedRunnerJob=z.object({
   state:z.literal("done"),operation:z.string().uuid(),jobId:z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,199}$/),
   repo:z.string(),branch:z.string(),baseSha:z.string(),pullRequest:z.number().int().positive().safe(),
   actualMicrousd:z.number().int().nonnegative().safe(),
+  billingReferenceHash:z.string().regex(/^[a-f0-9]{64}$/).optional(),
   review:z.enum(["APPROVED","CHANGES_REQUESTED"]),reviewedSha:z.string().regex(/^[a-f0-9]{40}$/),
   resultBranch:z.string().min(1).max(200),
 }).strict();
@@ -662,7 +664,8 @@ export async function recoverMissionTool(rt:Runtime,user:string,task:string,
             const f=found.data;
             if(f.operation!==p.operationId||f.jobId!==row.provider_ref||f.repo!==repo||f.branch!==branch||f.baseSha!==baseSha)
               throw Error("RUNNER_RECOVERY_SCOPE");
-            const reportedCost={operation:f.operation,pullRequest:f.pullRequest,actualMicrousd:f.actualMicrousd};
+            const reportedCost={operation:f.operation,pullRequest:f.pullRequest,actualMicrousd:f.actualMicrousd,
+               ...(f.billingReferenceHash?{billingReferenceHash:f.billingReferenceHash}:{})};
             actualMicrousd=verifiedRunnerCost(reportedCost,p.operationId,f.pullRequest,missionApprovalCeiling(p.spec));
             const verified=await verifyExistingCodeReview({kind:"runner",owner:user,operation:p.operationId,
               deadline:p.approval?.expiresAt??0,...p.spec.request},adapter,f.jobId,f.pullRequest,signal,f.review).catch(async error=>{

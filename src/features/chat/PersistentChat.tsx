@@ -1,7 +1,7 @@
 import {Avatar,Icon} from "../../Visual.js";
 import {PrivateSecretScan} from "./PrivateSecretScan.js";
 import {PublicSearch} from "./PublicSearch.js";
-import { useCallback,useEffect,useRef,useState,type FormEvent } from "react";
+import { useCallback,useEffect,useRef,useState,type FormEvent,type MouseEvent } from "react";
 import {PrivateUploads} from "./PrivateUploads.js";
 import {buildGreeting,markGreetingShown,shouldShowGreeting} from "./greeting.js";
 import {createSpeechPlayer,isSpeechSynthesisSupported} from "../voice/speech-synthesis.js";
@@ -76,6 +76,7 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
   const [edit,setEdit]=useState<{id:string;version:number;text:string}|null>(null);
   const revisionIds=useRef(new Map<string,string>());
   const [error,setError]=useState("");
+  const [reauthRequired,setReauthRequired]=useState(false);
   const [greetingVisible]=useState(()=>{try{return shouldShowGreeting(sessionStorage,userId);}catch{return true;}});
   useEffect(()=>{if(greetingVisible){try{markGreetingShown(sessionStorage,userId);}catch{/* sessionStorage indisponível: a saudação pode reaparecer, sem quebrar o chat */}}},[greetingVisible,userId]);
   const speechPlayer=useRef(createSpeechPlayer());
@@ -109,11 +110,13 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
         if(!data.conversationId)replay.current=null;
         else if(Number.isSafeInteger(data.eventAfter)&&(resync||replay.current?.id!==data.conversationId))replay.current={id:data.conversationId,after:data.eventAfter!};
       }
-      if(sequence!==null){setEnabled(data.admissionEnabled);setAdmission({state:data.admissionState,diagnostic:data.admissionDiagnostic,canActivate:data.canActivateDispatch});setStoredEnabled(Boolean(data.storedTextEnabled));setHistoryStatus("ready");}
+      if(sequence!==null){setEnabled(data.admissionEnabled);setAdmission({state:data.admissionState,diagnostic:data.admissionDiagnostic,canActivate:data.canActivateDispatch});setStoredEnabled(Boolean(data.storedTextEnabled));setHistoryStatus("ready");setReauthRequired(false);}
       if(!background)setError("");
     }catch(e){
       if(!mounted.current||(sequence!==null&&sequence!==latestHistory.current))return;
-      if(sequence!==null){setEnabled(false);setStoredEnabled(false);setHistoryStatus("unavailable");}
+      if(sequence!==null){setEnabled(false);setStoredEnabled(false);setHistoryStatus("unavailable");
+        if(e instanceof Error&&e.message==="UNAUTHENTICATED")setReauthRequired(true);
+      }
       throw e;
     }
   },[messages.length,scoped]);
@@ -208,7 +211,20 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
       if(!mounted.current)return;
       try{sessionStorage.removeItem(storageKey);}catch{/* storage unavailable */}
       setPending(null);setDraft("");await refreshAfterAcceptance("A mensagem foi registrada.");
-    }catch{if(mounted.current)setError("Envio não confirmado. Tente novamente com o mesmo identificador.");}
+    }catch(error){
+      if(!mounted.current)return;
+      const code=error instanceof Error?error.message:"";
+      if(code==="UNAUTHENTICATED"||code==="CSRF_INVALID"){
+        setEnabled(false);setStoredEnabled(false);setReauthRequired(true);
+        setError("A sessão precisa ser confirmada. Seu rascunho foi mantido.");
+      }else if(["DISPATCH_PAUSED","CHAT_RUNTIME_PENDING","CHAT_NOT_HOMOLOGATED","PROJECT_CHAT_NOT_ENABLED"].includes(code)){
+        setEnabled(false);setStoredEnabled(false);
+        // Configuration changed after the last snapshot. Read the current
+        // admission reason so the owner sees the real recovery step.
+        await load(undefined,true).catch(()=>{});
+        if(mounted.current)setError("O servidor não habilitou o envio. Seu rascunho foi mantido.");
+      }else setError("Envio não confirmado. Tente novamente com o mesmo identificador.");
+    }
     finally{flight.current=false;if(mounted.current)setBusy(false);}
   }
   function toggleMic(){
@@ -289,6 +305,18 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
   const uploads=useRef<HTMLDivElement>(null);
   const last=messages.at(-1)?.id;
   useEffect(()=>{const el=log.current;if(el)el.scrollTop=el.scrollHeight},[last]);
+  function saveReauthDraft(event:MouseEvent<HTMLAnchorElement>){
+        if(!draft.trim())return;
+        try{
+          if(new TextEncoder().encode(draft).byteLength>24000)throw Error("DRAFT_TOO_LARGE");
+          // Keep only this account/tab's explicit reauthentication draft.
+          // It is restored as editable text, never sent automatically.
+          sessionStorage.setItem(reauthDraftKey,draft);
+        }catch{
+          event.preventDefault();
+          setError("Não dá para guardar este rascunho durante o login. Copie o texto e limpe a caixa antes de confirmar o login.");
+        }
+  }
   const greeting=buildGreeting(preferredName);
   return <section ref={viewport} aria-label="Conversa AION" className="conversation">
     {historyStatus==="loading"&&<p role="status">Consultando o histórico privado…</p>}
@@ -301,18 +329,8 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
       "Histórico disponível em modo somente leitura. O envio ainda não está habilitado."
     } Você pode escrever um rascunho.</p>{!projectId&&admission.state==="DISPATCH_PAUSED"&&(admission.canActivate
       ?<button type="button" disabled={busy} onClick={()=>void activateDispatch()} className="underline">Retomar execuções da conta</button>
-      :<a href="/api/auth/google/start?return=%2F" className="underline" onClick={event=>{
-        if(!draft.trim())return;
-        try{
-          if(new TextEncoder().encode(draft).byteLength>24000)throw Error("DRAFT_TOO_LARGE");
-          // Keep only this account/tab's explicit reauthentication draft.
-          // It is restored as editable text, never sent automatically.
-          sessionStorage.setItem(reauthDraftKey,draft);
-        }catch{
-          event.preventDefault();
-          setError("Não dá para guardar este rascunho durante o login. Copie o texto e limpe a caixa antes de confirmar o login.");
-        }
-      }}>Confirme seu login para retomar</a>)}</div>}
+      :<a href="/api/auth/google/start?return=%2F" className="underline" onClick={saveReauthDraft}>Confirme seu login para retomar</a>)}</div>}
+    {reauthRequired&&<p role="status" className="text-amber-300"><a href="/api/auth/google/start?return=%2F" className="underline" onClick={saveReauthDraft}>Confirme seu login de novo</a></p>}
     {error&&<p role="alert" className="text-amber-300">{error}</p>}
     <div className="flex gap-4"><button type="button" onClick={()=>void load().catch(()=>setError("Histórico indisponível."))}>Atualizar</button>
     {cursor&&<button type="button" onClick={()=>void load(cursor).catch(()=>setError("Página indisponível."))}>Mensagens anteriores</button>}</div>

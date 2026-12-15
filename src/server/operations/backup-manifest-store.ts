@@ -40,7 +40,11 @@ const manifestSchema = z
 function verifyManifest(value: unknown, snapshotId: string): BackupManifest {
   const parsed = manifestSchema.parse(value);
   const { manifest: expected, problems } = buildBackupManifest(parsed.snapshotId, parsed.createdAt, parsed.entries);
+  // The hosted inventory uses the same capture timestamp for each store.
+  // Bind the retention/throttle clock to those digest-covered timestamps.
   if (parsed.snapshotId !== snapshotId || problems.length > 0 ||
+    !Number.isSafeInteger(parsed.createdAt) ||
+    parsed.entries.some((entry) => entry.capturedAt !== parsed.createdAt) ||
     !Number.isSafeInteger(parsed.totalBytes) || parsed.totalBytes !== expected.totalBytes ||
     parsed.manifestHash !== expected.manifestHash) {
     throw Error("BACKUP_MANIFEST_STORE_CORRUPT");

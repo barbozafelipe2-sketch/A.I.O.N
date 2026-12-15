@@ -1,49 +1,30 @@
 import { randomUUID } from "node:crypto";
 import type { AuthPool } from "../auth/identity.js";
 import {
-  isSkillPermission,
   type HomologationEvidence,
   type SkillHomologationPort,
   type SkillUsagePort,
   type SkillUsageRecord,
 } from "./execution.js";
+import { getNativeContract } from "./native-contracts.js";
+import { approvedContract } from "./native-contracts-runtime.js";
 
 /**
- * Postgres adapters for the skill execution gate (Fase 06).
- *
- * Homologation evidence is the latest APPROVED row of skill_versions — the
- * table the human homologation flow writes (status, approval_ref and, since
- * migration 0005, the granted_permissions recorded at approval time). No
- * APPROVED row means no authorization: the gate denies and records.
- *
- * Usage evidence is persisted in audit_events (one row per decision, with
- * only safe metadata — never skill content or task content) and, when an
- * authorized use carries a measured cost, in cost_ledger under the
- * "skill:execution" category with a unique event key per decision.
+ * Bind the homologation reader to an authenticated owner before constructing
+ * the gate. Only the current, exact native code contract with its approval
+ * audit event can grant permissions. Catalog-only skills remain ineligible.
  */
-export function createPostgresSkillHomologation(pool: AuthPool): SkillHomologationPort {
+export function createPostgresSkillHomologation(pool: AuthPool, userId: string): SkillHomologationPort {
   return {
     async homologationFor(skillId: string) {
-      const { rows: [row] } = await pool.query<{
-        approval_ref: string | null;
-        granted_permissions: unknown;
-      }>(
-        `SELECT approval_ref, granted_permissions FROM skill_versions
-         WHERE skill_id = $1 AND status = 'APPROVED' AND approval_ref IS NOT NULL
-         ORDER BY version DESC LIMIT 1`,
-        [skillId],
-      );
-      if (!row?.approval_ref) return null;
-      const granted = Array.isArray(row.granted_permissions)
-        ? row.granted_permissions.filter(
-            (p): p is HomologationEvidence["grantedPermissions"][number] =>
-              typeof p === "string" && isSkillPermission(p),
-          )
-        : [];
+      const contract = getNativeContract(skillId);
+      if (!contract) return null;
+      const approval = await approvedContract(pool, userId, contract);
+      if (!approval) return null;
       const evidence: HomologationEvidence = {
         status: "APPROVED",
-        approvalRef: row.approval_ref,
-        grantedPermissions: granted,
+        approvalRef: approval.approvalRef,
+        grantedPermissions: contract.permissions,
       };
       return evidence;
     },

@@ -65,7 +65,9 @@ export function createPersonalMemoryHttp({enabled=()=>process.env.AION_PERSONAL_
         !verifyCsrfToken(rt.config.sessionSecret,session.id,req.headers.get("x-csrf-token")))
         return denied(403,"CSRF_INVALID");
       if(action==="export"){
-        if(url.search)return denied(400,"INVALID_QUERY");
+        const format=url.searchParams.get("format")??"json";
+        if((format!=="json"&&format!=="jsonl")||url.searchParams.getAll("format").length>1||
+          [...url.searchParams.keys()].some(name=>name!=="format"))return denied(400,"INVALID_QUERY");
         if(!hasRecentReauth(session,Date.now()))return denied(403,"REAUTH_REQUIRED");
         // Use the existing owner-scoped recall projection, without raw sources.
         const windowSize=50;
@@ -75,12 +77,16 @@ export function createPersonalMemoryHttp({enabled=()=>process.env.AION_PERSONAL_
           confirmedAt:item.lastConfirmedAt?.toISOString()??null,
           source:{messageId:item.sourceId,version:item.sourceVersion},
         }]:[]);
-        const snapshot=JSON.stringify({schemaVersion:1,scope:"MAIN_PERSONAL_RECALL",maximumRecords:windowSize,
-          archiveComplete:false,blockedBySecretScan:rows.length-items.length,items});
+        const manifest={schemaVersion:1,scope:"MAIN_PERSONAL_RECALL",maximumRecords:windowSize,
+          archiveComplete:false,blockedBySecretScan:rows.length-items.length};
+        const snapshot=format==="jsonl"
+          ?[JSON.stringify({kind:"manifest",...manifest,count:items.length}),
+            ...items.map(item=>JSON.stringify({kind:"memory",...item}))].join("\n")+"\n"
+          :JSON.stringify({...manifest,items});
         if(Buffer.byteLength(snapshot,"utf8")>1_048_576)return denied(413,"EXPORT_LIMIT");
         return new Response(snapshot,{status:200,headers:{
-          "content-type":"application/json; charset=utf-8",
-          "content-disposition":'attachment; filename="aion-memorias-pessoais.json"',
+          "content-type":format==="jsonl"?"application/x-ndjson; charset=utf-8":"application/json; charset=utf-8",
+          "content-disposition":'attachment; filename="aion-memorias-pessoais.'+format+'"',
           "cache-control":"private, no-store",
           "x-content-type-options":"nosniff",
           "content-digest":"sha-256=:"+createHash("sha256").update(snapshot,"utf8").digest("base64")+":",
