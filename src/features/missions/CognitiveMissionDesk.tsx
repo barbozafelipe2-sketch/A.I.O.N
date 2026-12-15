@@ -27,7 +27,11 @@ const proofSchema=z.object({kind:z.enum(["artifact","workspace_write","runner","
   value:z.object({id:id.optional(),name:z.string().optional(),fileId:z.string().optional(),responseHash:digest.optional(),sha256:digest.optional(),
     jobId:z.string().max(200).optional(),pr:z.number().int().positive().optional(),sha:z.string().regex(/^[a-f0-9]{40}$/).optional(),
     resultBranch:z.string().max(200).optional(),checks:z.enum(["PASSED","FAILED","NOT_RUN"]).optional(),
-    review:z.enum(["APPROVED","CHANGES_REQUESTED"]).optional()})});
+    review:z.enum(["APPROVED","CHANGES_REQUESTED"]).optional(),
+    providerState:z.enum(["done","error","cancelled","archived"]).optional(),billingReferenceHash:digest.optional(),
+    reportedCost:z.object({billingReferenceHash:digest.optional()}).optional(),
+    checkEvidence:z.object({workflowId:z.number().int().positive().safe(),runId:z.number().int().positive().safe(),
+      attempt:z.number().int().positive().safe(),headSha:z.string().regex(/^[a-f0-9]{40}$/)}).optional()})});
 const labels:Record<string,string>={QUEUED:"Na fila",RUNNING:"Em execução",WAITING_USER:"Aguardando você",WAITING_APPROVAL:"Aguardando aprovação",
   WAITING_EXTERNAL:"Aguardando ferramenta externa",WAITING_BUDGET:"Aguardando saldo",RETRY_SCHEDULED:"Nova tentativa agendada",
   RECONCILING:"Conferindo resultado, sem reexecutar",PAUSED:"Pausada",BLOCKED:"Bloqueada",PARTIAL:"Entrega parcial",
@@ -210,7 +214,7 @@ export function CognitiveMissionDesk({csrfToken}:{csrfToken:string}){
     {catalog&&!catalog.canQueue&&<p role="status" className="text-amber-300">Execução desativada neste ambiente. Apenas consulta e controles permitidos estão disponíveis.</p>}
     {catalog?.runner?.state==="BLOCKED"&&<div className="rounded-lg border border-blue-900 bg-slate-900 p-3 text-sm">
       <p className="font-medium text-blue-100">Netlify Agent Runner · execução assistida</p>
-      <p className="text-slate-300">O AION prepara o plano. A Netlify só inicia o trabalho depois de aprovação explícita do operador na CLI. O resultado é conferido fora do app.</p>
+      <p className="text-slate-300">Baixar um plano só prepara o trabalho. O operador autoriza separadamente cada execução paga na Netlify. A referência de créditos não limita o gasto no provedor. O AION não inicia um novo job automaticamente.</p>
       {!catalog.runnerOperator&&<p role="status" className="text-slate-300">Nenhum projeto isolado do Runner configurado neste ambiente.</p>}
       {catalog.runnerOperator&&<form className="my-3 space-y-2" onChange={()=>{operatorId.current=undefined;}} onSubmit={exportRunnerPlan}>
         <fieldset disabled={busy||!catalog.recentReauth} className="space-y-2">
@@ -288,6 +292,10 @@ export function CognitiveMissionDesk({csrfToken}:{csrfToken:string}){
         <p>{active.status==="RUNNING"&&active.steps.some(step=>step.kind==="TOOL"&&step.status==="RUNNING")?"Ferramenta em execução":label(active.status)} · Plano {active.active_plan_version} · {active.steps.filter(step=>step.status==="DONE").length}/{active.steps.length} etapas registradas</p>
         <MissionBudgetPanel key={active.id} missionId={active.id} csrfToken={csrfToken}/>
         {active.status==="WAITING_BUDGET"&&<p className="text-amber-200">Aguardando saldo. A recuperação verifica o orçamento antes de retomar.</p>}
+        {active.reason_code==="RUNNER_PROVIDER_CAP_UNAVAILABLE"&&<p className="text-amber-200">O AION não enviou um novo job: o transporte autorizado ou o limite de gasto do provedor não pôde ser confirmado.</p>}
+        {active.reason_code==="RUNNER_STOP_CONFIRMED_COST_PENDING"&&<p className="text-amber-200">O provedor confirmou o encerramento do job. A cobrança ainda não foi conciliada; o valor não foi presumido como zero.</p>}
+        {active.reason_code==="RUNNER_TERMINAL_COST_RECONCILED"&&<p className="text-amber-200">Custo conciliado. O encerramento do job não comprova uma entrega de código.</p>}
+        {active.reason_code==="RUNNER_BUDGET_OVERRUN"&&<p className="text-amber-200">O custo confirmado excedeu a reserva. Novos disparos foram bloqueados; o resultado não foi aceito como concluído.</p>}
         {active.reason_code==="NETLIFY_AGENT_RUNNER_UNAVAILABLE"&&<p className="text-amber-200">Execução de código indisponível no AION. Nenhum novo trabalho de programação foi enviado.</p>}
         {active.status==="RECONCILING"&&<p className="text-amber-200">O resultado ainda não foi confirmado. O efeito não será repetido automaticamente.</p>}
         {active.result_ref&&<p className="text-sm text-slate-300">Resultado registrado no chat principal. Referência: <code>{active.result_ref}</code></p>}
@@ -313,7 +321,14 @@ export function CognitiveMissionDesk({csrfToken}:{csrfToken:string}){
               <p>Job Netlify: <code>{recorded.value.jobId}</code>{recorded.value.pr?<> · PR #{recorded.value.pr}</>:null}</p>
               {recorded.value.resultBranch&&<p>Branch de resultado: <code>{recorded.value.resultBranch}</code></p>}
               {recorded.value.sha&&<p className="break-all">Commit verificado: <code>{recorded.value.sha}</code></p>}
-              <p>Verificações: {recorded.value.checks==="NOT_RUN"?"não executadas":recorded.value.checks??"sem evidência"} · revisão de escopo: {recorded.value.review??"sem evidência"}.</p>
+              {recorded.value.providerState?<p>O provedor registrou o job como {({done:"encerrado",error:"falho",cancelled:"cancelado",archived:"arquivado"})[recorded.value.providerState]}. Este comprovante é financeiro; não valida um PR nem uma entrega.</p>:<>
+                <p>Verificações: {recorded.value.checks==="NOT_RUN"?"não executadas":
+                  recorded.value.checkEvidence?.headSha===recorded.value.sha&&recorded.value.checkEvidence?
+                    recorded.value.checks==="PASSED"?"passaram no SHA exato":recorded.value.checks==="FAILED"?"não passaram no SHA exato":"sem veredito":"sem comprovante do SHA exato"}
+                  {" · revisão de escopo: "}{recorded.value.review==="APPROVED"?"aprovada":recorded.value.review==="CHANGES_REQUESTED"?"alterações necessárias":"sem evidência"}.</p>
+                {recorded.value.checkEvidence&&<p>GitHub Actions: execução #{recorded.value.checkEvidence.runId}, tentativa {recorded.value.checkEvidence.attempt}.</p>}
+              </>}
+              {(recorded.value.billingReferenceHash??recorded.value.reportedCost?.billingReferenceHash)&&<p className="break-all">Hash da referência de cobrança: <code>{recorded.value.billingReferenceHash??recorded.value.reportedCost?.billingReferenceHash}</code></p>}
               {recorded.actualMicrousd!==undefined&&<p>Custo contabilizado: {recorded.actualMicrousd} microdólares.</p>}
             </div>}
             {(recorded.value.name||recorded.value.fileId)&&<p>Resultado: {recorded.value.name??recorded.value.fileId}</p>}

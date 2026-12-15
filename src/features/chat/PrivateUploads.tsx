@@ -3,14 +3,19 @@ import {useEffect,useRef,useState} from "react";
 type Upload={uploadId:string;artifactId:string;status:string;expectedBytes:number;partBytes:number;partCount:number;reason?:string|null;
   purpose?:"CHAT_TEXT"|"ATTACHMENT";confirmed?:{partNo:number;bytes:number;sha256:string}[];expired?:boolean};
 async function call<T>(path:string,csrfToken:string,init?:RequestInit):Promise<T>{
-  const res=await fetch(path,{...init,credentials:"same-origin",cache:"no-store",
-    headers:{"x-csrf-token":csrfToken,...init?.headers}});
-  const body=await res.json() as {data?:T;error?:{code?:string}};
-  if(!res.ok||body.data===undefined)throw Error(body.error?.code??"UPLOAD_UNAVAILABLE");
-  return body.data;
+  const controller=new AbortController();
+  const timer=window.setTimeout(()=>controller.abort(),path.endsWith("/complete")?45000:25000);
+  try{
+    const res=await fetch(path,{...init,credentials:"same-origin",cache:"no-store",signal:controller.signal,
+      headers:{"x-csrf-token":csrfToken,...init?.headers}});
+    const body=await res.json() as {data?:T;error?:{code?:string}};
+    if(!res.ok||body.data===undefined)throw Error(body.error?.code??"UPLOAD_UNAVAILABLE");
+    return body.data;
+  }catch(error){if(controller.signal.aborted)throw Error("BROWSER_REQUEST_TIMEOUT");throw error;}
+  finally{window.clearTimeout(timer);}
 }
 const sha=async(data:ArrayBuffer)=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",data)),n=>n.toString(16).padStart(2,"0")).join("");
-export function PrivateUploads({userId,csrfToken,onSend,onUploadBusy}:{userId:string;csrfToken:string;onSend?:(artifactId:string)=>Promise<void>;onUploadBusy?:(busy:boolean)=>void}){
+export function PrivateUploads({userId,csrfToken,onSend,onUploadBusy,onComparisonAccepted}:{userId:string;csrfToken:string;onSend?:(artifactId:string)=>Promise<void>;onUploadBusy?:(busy:boolean)=>void;onComparisonAccepted?:()=>Promise<void>}){
   const key="aion.upload."+userId;
   const [id,setId]=useState(()=>{try{return sessionStorage.getItem(key)??"";}catch{return "";}});
   const [file,setFile]=useState<File|null>(null);
@@ -22,23 +27,30 @@ export function PrivateUploads({userId,csrfToken,onSend,onUploadBusy}:{userId:st
   const [question,setQuestion]=useState("");
   const [textReady,setTextReady]=useState(false);
   const request=useRef<{key:string;id:string}|null>(null);
+  const [comparisonPending,setComparisonPending]=useState(false);
   async function submitComparison(){
     if(!onSend||!selected.length||!question.trim()||running.current)return;
     running.current=true;setBusy(true);setStatus("");
     try{
       const payload={text:question,attachmentIds:selected.map(x=>x.id)};
       const key=JSON.stringify(payload);
-      if(request.current?.key!==key)request.current={key,id:crypto.randomUUID()};
+      if(request.current&&request.current.key!==key){setStatus("Confira o pedido anterior antes de mudar a pergunta ou os textos.");return;}
+      request.current??={key,id:crypto.randomUUID()};
+      setComparisonPending(true);
       await call("/api/v1/chat/messages",csrfToken,{method:"POST",headers:{"content-type":"application/json"},
         body:JSON.stringify({...payload,clientMessageId:request.current.id})});
-      request.current=null;setQuestion("");setSelected([]);setStatus("Pedido aceito. Acompanhe a resposta no chat.");
+      request.current=null;setComparisonPending(false);setQuestion("");setSelected([]);setStatus("Pedido aceito. Acompanhe a resposta no chat.");
+      await onComparisonAccepted?.().catch(()=>{});
     }catch(error){
       const code=error instanceof Error?error.message:"";
-      setStatus(code==="CHAT_REFERENCE_TOO_LARGE"?"Os textos ultrapassam o limite combinado. Use arquivos menores.":code==="CHAT_REFERENCE_NOT_FOUND"||code==="CHAT_REFERENCE_CHANGED"?"Um texto foi removido ou mudou. Selecione a versão atual.":"Envio não confirmado. Tente novamente sem mudar os textos ou a pergunta.");
+      const rejected=["CHAT_REFERENCE_TOO_LARGE","CHAT_REFERENCE_NOT_FOUND","CHAT_REFERENCE_CHANGED","INVALID_BODY","INVALID_MESSAGE","REFERENCES_NOT_SUPPORTED"].includes(code);
+      if(rejected){request.current=null;setComparisonPending(false);}
+      setStatus(code==="CHAT_REFERENCE_TOO_LARGE"?"Os textos ultrapassam o limite combinado. Use arquivos menores.":code==="CHAT_REFERENCE_NOT_FOUND"||code==="CHAT_REFERENCE_CHANGED"?"Um texto foi removido ou mudou. Selecione a versão atual.":code==="BROWSER_REQUEST_TIMEOUT"?"O navegador parou de esperar; o servidor pode ter recebido o pedido. Tente o mesmo envio.":"Envio não confirmado. Tente o mesmo envio.");
     }finally{running.current=false;setBusy(false);}
   }
   function remember(value:string){setId(value);try{if(value)sessionStorage.setItem(key,value);else sessionStorage.removeItem(key);}catch{/* resumable by ID */}}
-  useEffect(()=>{onUploadBusy?.(busy);return()=>onUploadBusy?.(false);},[busy,onUploadBusy]);
+  // Do not reload the app while a comparison may have been accepted without a receipt.
+  useEffect(()=>{onUploadBusy?.(busy||comparisonPending);return()=>onUploadBusy?.(false);},[busy,comparisonPending,onUploadBusy]);
   function pickNative(input:HTMLInputElement,kind:"camera"|"photos"|"files"){
     const choice=input.files?.[0];
     input.value="";
@@ -78,7 +90,7 @@ export function PrivateUploads({userId,csrfToken,onSend,onUploadBusy}:{userId:st
       const result=await call<Upload>("/api/v1/uploads/"+upload.uploadId+"/complete",csrfToken,{method:"POST"});
       if(result.status==="READY"){remember("");setReady(result);setTextReady(result.purpose==="CHAT_TEXT");setStatus("Arquivo verificado e armazenado.");}
       else setStatus("Arquivo indisponível: "+(result.reason??result.status));
-    }catch(e){setStatus(e instanceof Error?e.message:"Upload indisponível. Preserve o ID para retomar.");}
+    }catch(e){setStatus(e instanceof Error&&e.message==="BROWSER_REQUEST_TIMEOUT"?"O navegador parou de esperar. Se há um ID de upload, selecione o arquivo original e retome.":e instanceof Error?e.message:"Upload indisponível. Preserve o ID para retomar.");}
     finally{running.current=false;setBusy(false);}
   }
   async function cancel(){
@@ -99,19 +111,24 @@ export function PrivateUploads({userId,csrfToken,onSend,onUploadBusy}:{userId:st
       <label>ID para retomar<input className="w-full rounded border border-slate-600 bg-slate-900" value={id} disabled={busy} onChange={e=>remember(e.target.value)}/></label>
       <button type="button" disabled={busy||!file} onClick={()=>void upload()}>{busy?"Processando…":id?"Retomar upload":"Iniciar upload"}</button>
       <button type="button" disabled={busy||!id||Boolean(ready)} onClick={()=>void cancel()}>Cancelar upload incompleto</button>
-      <button type="button" disabled={busy} onClick={()=>{remember("");setReady(null);setProgress("");setStatus("");}}>Novo upload</button>
+      <button type="button" disabled={busy||!!id} onClick={()=>{remember("");setReady(null);setFile(null);setProgress("");setStatus("");}}>Novo upload</button>
       {progress&&<p aria-live="polite">{progress}</p>}{status&&<p role="status">{status}</p>}
       {file&&<p className="text-sm break-words">{file.name}</p>}
       {ready&&<a href={"/api/v1/artifacts/"+ready.artifactId+"/content"} className="text-sky-300">Baixar arquivo privado verificado</a>}
       {ready&&!textReady&&<p className="text-sm">Arquivo guardado. Ainda não é usado automaticamente como contexto do chat.</p>}
       {ready&&onSend&&textReady&&<button type="button" disabled={busy} onClick={()=>void onSend(ready.artifactId)}>Enviar texto como mensagem ao AION</button>}
-      {ready&&onSend&&textReady&&<button type="button" disabled={busy||selected.length>=4||selected.some(x=>x.id===ready.artifactId)}
+      {ready&&onSend&&textReady&&<button type="button" disabled={busy||comparisonPending||selected.length>=4||selected.some(x=>x.id===ready.artifactId)}
         onClick={()=>setSelected(s=>[...s,{id:ready.artifactId,name:file?.name??"Texto privado"}])}>Adicionar à comparação</button>}
       {selected.length>0&&<section className="grid gap-2" aria-label="Comparar textos privados">
         <p>Textos na ordem de envio. Para adicionar outro, use Novo upload. O limite combinado é de 12 KB e pode ser menor conforme o contexto do chat.</p>
-        <ol>{selected.map(entry=><li key={entry.id}>{entry.name} <button type="button" disabled={busy} onClick={()=>setSelected(s=>s.filter(x=>x.id!==entry.id))}>Remover</button></li>)}</ol>
-        <label>Pergunta sobre os textos<textarea className="w-full rounded border border-slate-600 bg-slate-900" value={question} maxLength={4000} disabled={busy} onChange={ev=>setQuestion(ev.target.value)}/></label>
-        <button type="button" disabled={busy||!onSend||!question.trim()} onClick={()=>void submitComparison()}>Enviar com os textos selecionados</button>
+        <ol>{selected.map(entry=><li key={entry.id}>{entry.name} <button type="button" disabled={busy||comparisonPending} onClick={()=>setSelected(s=>s.filter(x=>x.id!==entry.id))}>Remover</button></li>)}</ol>
+        <label>Pergunta sobre os textos<textarea className="w-full rounded border border-slate-600 bg-slate-900" value={question} maxLength={4000} disabled={busy||comparisonPending} onChange={ev=>setQuestion(ev.target.value)}/></label>
+        <button type="button" disabled={busy||!onSend||!question.trim()} onClick={()=>void submitComparison()}>{comparisonPending?"Tentar o mesmo envio":"Enviar com os textos selecionados"}</button>
+        {comparisonPending&&<button type="button" disabled={busy} onClick={()=>{
+          if(window.confirm("Liberar a edição local? Isso não cancela o pedido já enviado.")){
+            request.current=null;setComparisonPending(false);setStatus("Edição liberada. Confira o histórico antes de enviar outra cópia.");
+          }
+        }}>Liberar edição local</button>}
       </section>}
     </div>
     </details>

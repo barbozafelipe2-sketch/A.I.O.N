@@ -525,7 +525,7 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
       <button type="button" disabled={busy} onClick={()=>setEdit(null)}>Cancelar edição</button>
     </div>}
     <div ref={uploads} className="extras">
-    {!projectId&&<PrivateUploads userId={userId} csrfToken={csrfToken} onUploadBusy={setUploadBusy} onSend={enabled&&storedEnabled&&!busy?sendStored:undefined}/>}
+    {!projectId&&<PrivateUploads userId={userId} csrfToken={csrfToken} onUploadBusy={setUploadBusy} onComparisonAccepted={()=>refreshAfterAcceptance("O pedido com os textos foi registrado.")} onSend={enabled&&storedEnabled&&!busy?sendStored:undefined}/>}
     {!projectId&&searchEnabled&&<PublicSearch csrfToken={csrfToken} files={!!exportEnabled}/>}
     {!projectId&&<details className="chat-privacy-tools"><summary>Ferramentas de privacidade</summary><PrivateSecretScan key={userId} csrfToken={csrfToken}/></details>}
     </div>

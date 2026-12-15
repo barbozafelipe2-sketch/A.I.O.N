@@ -1,7 +1,8 @@
 // Node 24 operator process only. No public route and no dispatch capability.
 import {registerHooks} from "node:module";
 import {createHash,randomUUID} from "node:crypto";
-import {mkdir,readFile,writeFile,rename} from "node:fs/promises";
+import {mkdir,writeFile,rename} from "node:fs/promises";
+import {readBoundedEvidenceBytes,readBoundedEvidenceJson} from "./read-bounded-evidence.mjs";
 import {join,dirname,isAbsolute} from "node:path";
 import pg from "pg";
 import {getStore} from "@netlify/blobs";
@@ -12,7 +13,7 @@ const hooks=registerHooks({resolve(spec,ctx,next){
     return next(spec.slice(0,-3)+".ts",ctx);
   return next(spec,ctx);
 }});
-const {createPrivateBackupCapsule,restorePlanDigest}=await import("../src/server/operations/private-backup-capsule.ts");
+const {ARCHIVE_ENVELOPE_MAX_BYTES,createPrivateBackupCapsule,restorePlanDigest}=await import("../src/server/operations/private-backup-capsule.ts");
 const {BlobJournal}=await import("../src/server/journal/blob-journal.ts");
 const {netlifyMemoryRevocations,replayQuarantineMemoryRevocations}=await import("../src/server/memory/revocation-journal.ts");
 hooks.deregister();
@@ -43,12 +44,13 @@ const binary=x=>x.buffer.slice(x.byteOffset,x.byteOffset+x.byteLength);
 const root=env("ARCHIVE");
 check(isAbsolute(root),"ABSOLUTE_ARCHIVE_REQUIRED");
 async function create(key,data){
+  check(data.byteLength<=ARCHIVE_ENVELOPE_MAX_BYTES,"ARCHIVE_TOO_LARGE");
   const file=join(root,key);
   await mkdir(dirname(file),{recursive:true,mode:0o700});
   await writeFile(file,data,{flag:"wx",mode:0o600,flush:true});
-  check(sha(await readFile(file))===sha(data),"ARCHIVE_READBACK");
+  check(sha(await readBoundedEvidenceBytes(file,ARCHIVE_ENVELOPE_MAX_BYTES))===sha(data),"ARCHIVE_READBACK");
 }
-const capsule=createPrivateBackupCapsule({create,get:key=>readFile(join(root,key))},
+const capsule=createPrivateBackupCapsule({create,get:key=>readBoundedEvidenceBytes(join(root,key),ARCHIVE_ENVELOPE_MAX_BYTES)},
  Buffer.from(z.string().regex(/^[a-fA-F0-9]{64}$/).parse(env("KEY_HEX")),"hex"));
 function store(siteID,name){
  return getStore({name,siteID,token:env("TOKEN"),consistency:"strong"});
@@ -285,7 +287,7 @@ async function main(){
    cutoffMs:z.number().int().nonnegative().safe(),chainSha256:z.string().regex(/^[0-9a-f]{64}$/),
    totalBytes:z.number().int().nonnegative().safe().optional(),
    chunkCount:z.number().int().nonnegative().safe().optional(),
-   segmentCount:z.number().int().positive().safe().optional()}).strict().parse(decode(await readFile(path)));
+   segmentCount:z.number().int().positive().safe().optional()}).strict().parse(await readBoundedEvidenceJson(path,32_768));
   const result=await capsule.inspectChain(anchor,anchor.chainSha256);
   check((anchor.totalBytes===undefined||anchor.totalBytes===result.totalBytes)&&
    (anchor.chunkCount===undefined||anchor.chunkCount===result.chunkCount)&&
@@ -293,7 +295,7 @@ async function main(){
   return {...result,status:"LOCAL_CHAIN_INTEGRITY_VERIFIED",dispatchEnabled:false};
  }
  const plan=z.object({ownerId:uuid,sourceId:uuid,targetId:uuid,snapshotId:uuid,
-  cutoffMs:z.number().int(),capsuleSha256:z.string(),expiresMs:z.number().int()}).parse(decode(await readFile(path)));
+  cutoffMs:z.number().int(),capsuleSha256:z.string(),expiresMs:z.number().int()}).parse(await readBoundedEvidenceJson(path,32_768));
  const digest=restorePlanDigest(plan);
  check(plan.expiresMs>Date.now()&&plan.expiresMs<=Date.now()+3600000,"PLAN_WINDOW");
  if(mode==="plan")return {plan,digest};

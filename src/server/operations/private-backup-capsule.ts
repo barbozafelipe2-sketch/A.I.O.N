@@ -12,6 +12,7 @@ const STORES = ["POSTGRES", "BLOBS", "JOURNAL"] as const;
 const ID = /^[A-Za-z0-9_-]{1,96}$/;
 const DIGEST = /^[a-f0-9]{64}$/;
 const MAX_CHUNK = 1024 * 1024;
+export const ARCHIVE_ENVELOPE_MAX_BYTES = MAX_CHUNK + 28;
 const MAX_TOTAL = 16 * MAX_CHUNK;
 const MAX_CHUNKS = 128;
 /**
@@ -100,7 +101,7 @@ function seal(key: Buffer, context: string, bytes: Uint8Array) {
   return Buffer.concat([iv,cipher.update(bytes),cipher.final(),cipher.getAuthTag()]);
 }
 function open(key: Buffer, context: string, boxed: Uint8Array | null) {
-  if (!boxed || boxed.byteLength<28 || boxed.byteLength>MAX_CHUNK+28) throw new Error("ARCHIVE_CHUNK_UNAVAILABLE");
+  if (!boxed || boxed.byteLength<28 || boxed.byteLength>ARCHIVE_ENVELOPE_MAX_BYTES) throw new Error("ARCHIVE_CHUNK_UNAVAILABLE");
   const decipher=createDecipheriv("aes-256-gcm",key,boxed.subarray(0,12));
   decipher.setAAD(Buffer.from(context));
   decipher.setAuthTag(boxed.subarray(-16));
