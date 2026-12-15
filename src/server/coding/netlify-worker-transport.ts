@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
-import type { RunnerTransport } from "./netlify-runner.js";
+import type { RunnerDispatchRequest, RunnerTransport } from "./netlify-runner.js";
 
 /** Hosted-layer transport for the Agent Runner: the A.I.O.N. side of the
  * private worker in workers/netlify-agent-runner (contract:
@@ -136,6 +136,20 @@ export class NetlifyWorkerTransport implements RunnerTransport {
       branch: input.branch, baseSha: input.baseSha, files: input.files,
     });
     return { jobId: accepted.jobId };
+  }
+
+  async recoverAcceptedRun(input: RunnerDispatchRequest):Promise<{jobId:string}|null> {
+    const payload={operation:input.operation,repo:input.repo,branch:input.branch,baseSha:input.baseSha,
+      objective:input.objective,files:[...input.files]};
+    const dispatchDigest=createHash("sha256").update(JSON.stringify(payload)).digest("hex");
+    const raw=await this.call("/v1/runs/accepted",payload,input.signal);
+    const result=z.discriminatedUnion("state",[
+      z.object({state:z.literal("PENDING"),operation:z.string().uuid(),dispatchDigest:z.string()}).strict(),
+      z.object({state:z.literal("ACCEPTED"),operation:z.string().uuid(),dispatchDigest:z.string(),
+        jobId:z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,199}$/)}).strict(),
+    ]).parse(raw);
+    if(result.operation!==input.operation||result.dispatchDigest!==dispatchDigest)throw Error("RUNNER_RECOVERY_SCOPE");
+    return result.state==="ACCEPTED"?{jobId:result.jobId}:null;
   }
 
   async readRunResult(input: {

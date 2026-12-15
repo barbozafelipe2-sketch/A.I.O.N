@@ -506,21 +506,35 @@ export async function recoverMissionTool(rt:Runtime,user:string,task:string,
       value=(await verifyImageReceipt(pool,user,task,p))??undefined;
       if(value!==undefined)proofKind="PRIVATE_ARTIFACT_DIGEST";
     }
-    if(p.spec.kind==="runner"&&row.provider_ref&&/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,199}$/.test(row.provider_ref)){
+    if(p.spec.kind==="runner"&&row.operation_id===p.operationId&&row.provider_ref){
       const env=deps.env??process.env;
       const transport=deps.runnerTransport??(env.AION_RUNNER_HOMOLOGATED==="1"?createNetlifyWorkerTransport(env)??undefined:undefined);
       if(missionToolsEnabled(env)&&transport?.readRunResult){
         const adapter=composeCodeRunner(rt,env,transport);
         if(adapter){
-          const {repo,branch,baseSha}=p.spec.request;
+          const {repo,branch,baseSha,objective,files}=p.spec.request;
           const signal=AbortSignal.timeout(15000);
-          const result=await transport.readRunResult({
+          const marker="runner:pending:"+p.operationId;
+          if(row.provider_ref===marker&&transport.recoverAcceptedRun&&p.approval?.approvalId){
+            const accepted=await transport.recoverAcceptedRun({operation:p.operationId,repo,branch,baseSha,objective,files,signal});
+            if(accepted){
+              const jobId=z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,199}$/).parse(accepted.jobId);
+              const {rows:[saved]}=await pool.query(`UPDATE operations
+                SET provider_ref=$8,version=version+1,updated_at=clock_timestamp()
+                WHERE user_id=$1 AND task_id=$2 AND step_id=$3 AND id=$4 AND params_hash=$5
+                AND approval_id=$6 AND provider_ref=$7 AND tool_id='mission.runner'
+                AND status IN ('DISPATCHING','UNCERTAIN') RETURNING id`,
+                [user,task,row.step_id,p.operationId,paramsHash,p.approval.approvalId,marker,jobId]);
+              if(saved)row.provider_ref=jobId;
+            }
+          }
+          const result=/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,199}$/.test(row.provider_ref)?await transport.readRunResult({
             operation:p.operationId,jobId:row.provider_ref,repo,branch,baseSha,signal,
           }).catch((error:unknown)=>{
             if(error instanceof Error&&["RUNNER_JOB_RUNNING","RUNNER_JOB_NOT_DONE","RUNNER_COST_PENDING","RUNNER_RESULT_INCOMPLETE"].includes(error.message))
               return null; // Leave the existing operation in reconciliation.
             throw error;
-          });
+          }):null;
           const found=finishedRunnerJob.safeParse(result);
           if(found.success){
             const f=found.data;
@@ -538,7 +552,8 @@ export async function recoverMissionTool(rt:Runtime,user:string,task:string,
         }
       }
     }
-    // No lookup or new create for a missing ID or an intent marker.
+    // A missing ID never causes a create. An intent marker permits only
+    // the authenticated read of acceptance already persisted by the worker.
     if(value!==undefined){
       const record=staged.parse({reservationId:row.reservation_id,receipt:{operationId:p.operationId,kind:p.spec.kind,paramsHash,actualMicrousd,value,proofKind}});
       manifest=JSON.stringify(record);

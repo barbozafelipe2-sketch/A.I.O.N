@@ -10,11 +10,14 @@ import type { Runner } from "./runner.js";
  * documented surfaces (dashboard/CLI) expose no verifiable in-app execution
  * contract. A transport may only be supplied by a trusted hosted layer that
  * homologated one; tests inject a fake through the same seam. */
+export type RunnerDispatchRequest = {
+  repo: string; branch: string; baseSha: string; objective: string;
+  files: readonly string[]; operation: string; signal: AbortSignal;
+};
 export interface RunnerTransport {
-  createRun(input: {
-    repo: string; branch: string; baseSha: string; objective: string;
-    files: readonly string[]; operation: string; signal: AbortSignal;
-  }): Promise<{ jobId: string; pullRequest?: number }>;
+  createRun(input: RunnerDispatchRequest): Promise<{ jobId: string; pullRequest?: number }>;
+  /** Recover only a job ID already stored by the trusted worker. No create. */
+  recoverAcceptedRun?(input:RunnerDispatchRequest):Promise<{jobId:string}|null>;
   /** Project-scoped status of an already accepted job. Must never create. */
   readRunResult?(input: { operation:string; jobId:string; repo:string; branch:string; baseSha:string; signal:AbortSignal }):Promise<unknown>;
   /** Read provider-reported cost in micro-USD at a verified billing rate.

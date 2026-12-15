@@ -269,14 +269,32 @@ function parseJobRef(cfg, body) {
 
 // -------------------------------------------------------------- handlers
 
+function digestDispatch(job) {
+  return sha256(JSON.stringify({operation:job.operation,repo:job.repo,branch:job.branch,
+    baseSha:job.baseSha,objective:job.objective,files:job.files}));
+}
+
+// Read-only acceptance lookup: never invokes the CLI or creates a journal.
+function handleAccepted(cfg, body) {
+  const job=parseCreate(cfg,body);
+  const dispatchDigest=digestDispatch(job);
+  const dir=join(cfg.dataDir,job.operation);
+  const intent=readJson(join(dir,"intent.json"));
+  const record=readJson(join(dir,"job.json"));
+  if((intent&&(intent.operation!==job.operation||intent.dispatchDigest!==dispatchDigest||
+      intent.project!==cfg.project||intent.model!==cfg.model))||
+    (record&&(!intent||record.operation!==job.operation||record.dispatchDigest!==dispatchDigest||!jobIdRe.test(record.jobId))))
+    throw Error("INTENT_CONFLICT");
+  return {status:200,body:record?
+    {state:"ACCEPTED",operation:job.operation,dispatchDigest,jobId:record.jobId}:
+    {state:"PENDING",operation:job.operation,dispatchDigest}};
+}
+
 async function handleCreate(cfg, body) {
   const job = parseCreate(cfg, body);
   const dir = operationDir(cfg, job.operation);
   const intentPath = join(dir, "intent.json");
-  const dispatchDigest = sha256(JSON.stringify({
-    operation: job.operation, repo: job.repo, branch: job.branch,
-    baseSha: job.baseSha, objective: job.objective, files: job.files,
-  }));
+  const dispatchDigest = digestDispatch(job);
   const jobPath = join(dir, "job.json");
   const existingJob = readJson(jobPath);
   if (existsSync(intentPath)) {
@@ -443,6 +461,7 @@ async function handleStop(cfg, body) {
 
 const routes = {
   "POST /v1/runs": handleCreate,
+  "POST /v1/runs/accepted": handleAccepted,
   "POST /v1/runs/show": handleShow,
   "POST /v1/runs/result": handleResult,
   "POST /v1/runs/inspect": handleInspect,
