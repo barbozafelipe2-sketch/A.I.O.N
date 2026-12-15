@@ -437,7 +437,7 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
         m.contentDeferred&&["STREAMING","COMPLETE","PARTIAL"].includes(m.status)).slice(-4);
       for(const message of recent){
         const existing=segments[message.id];
-        if(reading.current.has(message.id)||(existing?.generationId===message.generationId&&
+        if(reading.current.has(message.id)||(existing!==undefined&&existing.generationId===message.generationId&&
           (existing.version===message.version||existing.hasMore||existing.after>=4)))continue;
         const key=message.id+":"+message.generationId+":"+message.version;
         if(autoReadKeys.current.has(key))continue;
