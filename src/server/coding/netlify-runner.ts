@@ -15,6 +15,8 @@ export interface RunnerTransport {
     repo: string; branch: string; baseSha: string; objective: string;
     files: readonly string[]; operation: string; signal: AbortSignal;
   }): Promise<{ jobId: string; pullRequest?: number }>;
+  /** Project-scoped status of an already accepted job. Must never create. */
+  readRunResult?(input: { operation:string; jobId:string; repo:string; branch:string; baseSha:string; signal:AbortSignal }):Promise<unknown>;
   /** Read provider-reported cost in micro-USD at a verified billing rate.
    * An absent or mismatched report cannot settle a mission reservation. */
   readRunCost?(operation: string, pullRequest: number, signal: AbortSignal): Promise<unknown>;

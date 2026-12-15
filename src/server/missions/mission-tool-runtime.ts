@@ -16,7 +16,7 @@ import {composeImageSlot} from "../media/gateway-image.js";
 import {renderImage} from "../media/image.js";
 import {persistImageArtifact} from "../artifacts/image-artifact.js";
 import {composeCodeRunner,netlifyRunnerUnavailable,verifiedRunnerCost,type RunnerTransport} from "../coding/netlify-runner.js";
-import {prepareCodeReview} from "../coding/runner.js";
+import {prepareCodeReview,verifyExistingCodeReview} from "../coding/runner.js";
 import {missionStepInput,missionToolReceipt,needsApproval,effectKind,toolParams,missionApprovalCeiling,missionImageQuote,type PreparedTool,type MissionToolReceipt} from "./mission-tool-contract.js";
 
 const scope=JSON.stringify({objectiveExecutor:"COGNITIVE_MISSION_V1",effect:"NONE"});
@@ -465,11 +465,18 @@ export async function executeMissionTool(rt:Runtime,user:string,wake:MissionTool
     await block(pool,c,p.spec.kind==="runner"?netlifyRunnerUnavailable:"MISSION_TOOL_REVIEW_REQUIRED");return false;
   }
 }
+const finishedRunnerJob=z.object({
+  state:z.literal("done"),operation:z.string().uuid(),jobId:z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,199}$/),
+  repo:z.string(),branch:z.string(),baseSha:z.string(),pullRequest:z.number().int().positive().safe(),
+  actualMicrousd:z.number().int().nonnegative().safe(),
+  review:z.enum(["APPROVED","CHANGES_REQUESTED"]),reviewedSha:z.string().regex(/^[a-f0-9]{40}$/),
+}).strict();
 /** Recover only confirmed receipts, otherwise keep ambiguous effects fenced. */
-export async function recoverMissionTool(rt:Runtime,user:string,task:string){
+export async function recoverMissionTool(rt:Runtime,user:string,task:string,
+  deps:{runnerTransport?:RunnerTransport;env?:Record<string,string|undefined>}={}){
   const pool=rt.authPool;if(!pool)return false;
-  const {rows:[row]}=await pool.query<{step_id:string;input_ref:string;plan_id:string;operation_id:string;status:string;reservation_id:string|null;manifest_ref:string|null;task_fence:number;step_fence:number;worker:string|null;epoch:number}>(`
-    SELECT s.id AS step_id,s.input_ref,s.plan_version_id AS plan_id,o.id AS operation_id,o.status,r.id AS reservation_id,cp.manifest_ref,t.fence AS task_fence,s.fence AS step_fence,t.lease_owner AS worker,c.control_epoch AS epoch
+  const {rows:[row]}=await pool.query<{step_id:string;input_ref:string;plan_id:string;operation_id:string;status:string;provider_ref:string|null;reservation_id:string|null;manifest_ref:string|null;task_fence:number;step_fence:number;worker:string|null;epoch:number}>(`
+    SELECT s.id AS step_id,s.input_ref,s.plan_version_id AS plan_id,o.id AS operation_id,o.status,o.provider_ref,r.id AS reservation_id,cp.manifest_ref,t.fence AS task_fence,s.fence AS step_fence,t.lease_owner AS worker,c.control_epoch AS epoch
     FROM tasks t JOIN system_controls c ON c.user_id=t.user_id JOIN plan_versions pv ON pv.user_id=t.user_id AND pv.task_id=t.id AND pv.version_no=t.active_plan_version
     JOIN steps s ON s.user_id=t.user_id AND s.task_id=t.id AND s.plan_version_id=pv.id AND s.kind='TOOL' AND s.status IN ('RUNNING','RECONCILING')
     JOIN operations o ON o.user_id=t.user_id AND o.task_id=t.id AND o.step_id=s.id
@@ -484,7 +491,8 @@ export async function recoverMissionTool(rt:Runtime,user:string,task:string){
   // A provider receipt or final artifact can exist even if the outer
   // checkpoint response was lost. Rebuild only from exact immutable evidence.
   if(!manifest&&row.reservation_id&&["DISPATCHING","UNCERTAIN"].includes(row.status)){
-    let value:unknown;const actualMicrousd=p.spec.kind==="image"?p.spec.ceiling:0;
+    let value:unknown;let actualMicrousd=p.spec.kind==="image"?p.spec.ceiling:0;
+    let runnerGate:ReturnType<typeof composeCodeRunner>=null;
     let proofKind:"PRIVATE_ARTIFACT_DIGEST"|"AUTHENTICATED_WORKSPACE_RECEIPT"|undefined;
     if(p.spec.kind==="workspace_write"){
       value=(await verifyWorkspaceReceipt(pool,user,p))??undefined;
@@ -496,14 +504,39 @@ export async function recoverMissionTool(rt:Runtime,user:string,task:string){
       value=(await verifyImageReceipt(pool,user,task,p))??undefined;
       if(value!==undefined)proofKind="PRIVATE_ARTIFACT_DIGEST";
     }
-    // No external status lookup from the retired bridge. A locally staged
-    // receipt can still settle below; otherwise keep the outcome uncertain.
+    if(p.spec.kind==="runner"&&row.provider_ref&&/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,199}$/.test(row.provider_ref)){
+      const transport=deps.runnerTransport;
+      const env=deps.env??process.env;
+      if(missionToolsEnabled(env)&&transport?.readRunResult){
+        const adapter=composeCodeRunner(rt,env,transport);
+        if(adapter){
+          const {repo,branch,baseSha}=p.spec.request;
+          const signal=AbortSignal.timeout(15000);
+          const found=finishedRunnerJob.safeParse(await transport.readRunResult({
+            operation:p.operationId,jobId:row.provider_ref,repo,branch,baseSha,signal,
+          }));
+          if(found.success){
+            const f=found.data;
+            if(f.operation!==p.operationId||f.jobId!==row.provider_ref||f.repo!==repo||f.branch!==branch||f.baseSha!==baseSha)
+              throw Error("RUNNER_RECOVERY_SCOPE");
+            const reportedCost={operation:f.operation,pullRequest:f.pullRequest,actualMicrousd:f.actualMicrousd};
+            actualMicrousd=verifiedRunnerCost(reportedCost,p.operationId,f.pullRequest,missionApprovalCeiling(p.spec));
+            const verified=await verifyExistingCodeReview({kind:"runner",owner:user,operation:p.operationId,
+              deadline:p.approval?.expiresAt??0,...p.spec.request},adapter,f.jobId,f.pullRequest,signal,f.review);
+            if(verified.sha!==f.reviewedSha)throw Error("RUNNER_REVIEW_SCOPE");
+            value={...verified,reportedCost};
+            runnerGate=adapter;
+          }
+        }
+      }
+    }
+    // No lookup or new create for a missing ID or an intent marker.
     if(value!==undefined){
       const record=staged.parse({reservationId:row.reservation_id,receipt:{operationId:p.operationId,kind:p.spec.kind,paramsHash,actualMicrousd,value,proofKind}});
       manifest=JSON.stringify(record);
       const valid=await tx(pool,async db=>{
         await db.query("SELECT user_id FROM system_controls WHERE user_id=$1 FOR UPDATE",[user]);
-        const {rows:[current]}=await db.query(`SELECT s.fence FROM tasks t
+        const {rows:[current]}=await db.query<{fence:number;provider_ref:string|null}>(`SELECT s.fence,o.provider_ref FROM tasks t
           JOIN plan_versions pv ON pv.user_id=t.user_id AND pv.task_id=t.id AND pv.version_no=t.active_plan_version
           JOIN steps s ON s.user_id=t.user_id AND s.task_id=t.id AND s.plan_version_id=pv.id
           JOIN operations o ON o.user_id=t.user_id AND o.task_id=t.id AND o.step_id=s.id
@@ -511,8 +544,10 @@ export async function recoverMissionTool(rt:Runtime,user:string,task:string){
             AND o.status IN ('DISPATCHING','UNCERTAIN') AND s.status IN ('RUNNING','RECONCILING') AND s.fence=$8
             AND (t.status='RECONCILING' OR (t.status='RUNNING' AND t.lease_owner LIKE 'aion-mission-tool-%' AND t.lease_until<=clock_timestamp()))
           FOR UPDATE OF t,s,o`,[user,task,scope,row.step_id,row.plan_id,p.operationId,paramsHash,row.step_fence]);
-        if(!current)return false;
-        await db.query("INSERT INTO checkpoints(user_id,task_id,step_id,plan_version_id,fence,checkpoint_no,manifest_ref) VALUES($1,$2,$3,$4,$5,1,$6) ON CONFLICT(step_id,checkpoint_no) DO NOTHING",[user,task,row.step_id,row.plan_id,row.step_fence,manifest]);
+        if(!current||(runnerGate&&current.provider_ref!==row.provider_ref))return false;
+        const inserted=await db.query("INSERT INTO checkpoints(user_id,task_id,step_id,plan_version_id,fence,checkpoint_no,manifest_ref) VALUES($1,$2,$3,$4,$5,1,$6) ON CONFLICT(step_id,checkpoint_no) DO NOTHING RETURNING id",[user,task,row.step_id,row.plan_id,row.step_fence,manifest]);
+        if(runnerGate&&inserted.rows.length===1)
+          await runnerGate.reconcile(p.operationId,hash(JSON.stringify(record.receipt.value)),db);
         const {rows:[saved]}=await db.query<{manifest_ref:string}>("SELECT manifest_ref FROM checkpoints WHERE user_id=$1 AND task_id=$2 AND step_id=$3 AND checkpoint_no=1",[user,task,row.step_id]);
         if(!saved||saved.manifest_ref!==manifest)throw Error("MISSION_TOOL_RECOVERY_CONFLICT");
         return true;
@@ -524,8 +559,8 @@ export async function recoverMissionTool(rt:Runtime,user:string,task:string){
     const record=staged.parse(JSON.parse(manifest)),receipt=record.receipt;
     if(receipt.kind!==p.spec.kind||row.operation_id!==p.operationId||record.reservationId!==row.reservation_id||receipt.paramsHash!==paramsHash||receipt.operationId!==p.operationId)throw Error("MISSION_TOOL_RECOVERY_SCOPE");
     if(p.spec.kind==="runner"){
-      const v=z.object({pr:z.number().int().positive().safe(),reportedCost:z.unknown()}).safeParse(receipt.value);
-      if(!v.success||verifiedRunnerCost(v.data.reportedCost,p.operationId,v.data.pr,missionApprovalCeiling(p.spec))!==receipt.actualMicrousd)
+      const v=z.object({pr:z.number().int().positive().safe(),jobId:z.string().optional(),reportedCost:z.unknown()}).safeParse(receipt.value);
+      if(!v.success||(row.provider_ref!==null&&v.data.jobId!==row.provider_ref)||verifiedRunnerCost(v.data.reportedCost,p.operationId,v.data.pr,missionApprovalCeiling(p.spec))!==receipt.actualMicrousd)
         throw Error("RUNNER_COST_UNCONFIRMED");
     }
     const metadata={reservationId:record.reservationId,pricingVersion,actualMicrousd:receipt.actualMicrousd,accuracy:costAccuracy(p),resultHash:hash(JSON.stringify(receipt))};

@@ -15,21 +15,38 @@ const proof=z.object({repo:z.string(),branch:z.string(),baseSha:z.string(),merge
   sha:z.string().regex(/^[a-f0-9]{40}$/),files:z.array(z.string()).min(1).max(48),diff:z.string().min(1).max(250000),
   complete:z.literal(true),checks:z.enum(["PASSED","FAILED","NOT_RUN"])}).strict();
 
-export async function prepareCodeReview(input:unknown,adapter:Runner|null,signal:AbortSignal,
-  lifecycle?:{beforeStart:()=>Promise<void>; onAccepted:(jobId:string)=>Promise<void>}){
-
+function reviewRequest(input:unknown,adapter:Runner|null){
   const req=job.parse(input);
   if(req.kind!=="runner"||!adapter||req.repo!==adapter.repository||!adapter.isolated||
     !adapter.temporaryCredentials||!adapter.restrictedNetwork||adapter.productionSecrets!==false||
     !req.actions.includes("open-pr")||!req.files.every(p=>adapter.allowedFiles.has(p)))throw Error("RUNNER_DISABLED");
-  return runBound(adapter,req,signal,async stop=>{
+  return {req,adapter};
+}
+/** Verifies an existing result only. This path cannot authorize or create jobs. */
+export async function verifyExistingCodeReview(input:unknown,candidate:Runner|null,jobId:string,pr:number,stop:AbortSignal,
+  persistedReview?:"APPROVED"|"CHANGES_REQUESTED"){
+  const {req,adapter}=reviewRequest(input,candidate);
+  stop.throwIfAborted();
+  const result=proof.parse(await adapter.inspectPullRequest(req.repo,pr,stop));
+  if(result.repo!==req.repo||result.baseSha!==req.baseSha||result.branch!==req.branch||
+    result.files.some(p=>!req.files.includes(p)))throw Error("RUNNER_SCOPE");
+  stop.throwIfAborted();
+  const review=persistedReview??await adapter.review(result.diff,result.sha,stop);
+  return {jobId,pr,sha:result.sha,checks:result.checks,review,diffHash:digest(result.diff)};
+}
+
+export async function prepareCodeReview(input:unknown,adapter:Runner|null,signal:AbortSignal,
+  lifecycle?:{beforeStart:()=>Promise<void>; onAccepted:(jobId:string)=>Promise<void>}){
+
+  const {req,adapter:runner}=reviewRequest(input,adapter);
+  return runBound(runner,req,signal,async stop=>{
     let cancellation:Promise<boolean>|undefined;
-    const cancel=()=>{cancellation=Promise.resolve().then(()=>adapter.cancel(req.operation)).then(()=>true,()=>false);};
+    const cancel=()=>{cancellation=Promise.resolve().then(()=>runner.cancel(req.operation)).then(()=>true,()=>false);};
     stop.addEventListener("abort",cancel,{once:true});
     const execute=async()=>{
       if(lifecycle)await lifecycle.beforeStart();
       stop.throwIfAborted();
-      const started=await adapter.start(req,stop);
+      const started=await runner.start(req,stop);
       const jobId=z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,199}$/).parse(started.jobId);
       if(lifecycle)await lifecycle.onAccepted(jobId);
       // Accepted job without verified PR: do not return a receiptHash. Throw so
@@ -40,13 +57,7 @@ export async function prepareCodeReview(input:unknown,adapter:Runner|null,signal
         throw Object.assign(Error("RUNNER_JOB_PENDING"),{jobId});
       }
       const pr=z.number().int().positive().safe().parse(started.pullRequest);
-      stop.throwIfAborted();
-      const result=proof.parse(await adapter.inspectPullRequest(req.repo,pr,stop));
-      if(result.repo!==req.repo||result.baseSha!==req.baseSha||result.branch!==req.branch||
-        result.files.some(p=>!req.files.includes(p)))throw Error("RUNNER_SCOPE");
-      stop.throwIfAborted();
-      const review=await adapter.review(result.diff,result.sha,stop);
-      const value={jobId,pr,sha:result.sha,checks:result.checks,review,diffHash:digest(result.diff)};
+      const value=await verifyExistingCodeReview(req,runner,jobId,pr,stop);
       return {value,receiptHash:digest(JSON.stringify(value))};
     };
     const outcome=await execute().then(value=>({ok:true as const,value}),error=>({ok:false as const,error}));
