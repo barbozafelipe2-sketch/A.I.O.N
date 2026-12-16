@@ -119,7 +119,7 @@ export async function buildChatContext(pool:AuthPool,input:{userId:string;conver
     [input.userId,input.conversationId,before,max,input.projectId??null]);
   const recall:Msg[]=[],memorySources:{id:string;version:number;sourceId:string;sourceVersion:string;personal?:true}[]=[];
   if(input.projectId&&process.env.AION_PROJECTS_ENABLED==="1"&&process.env.AION_PROJECT_MEMORY_ENABLED==="1"){
-    for(const m of await readProjectRecall(pool,input.userId,{projectId:input.projectId,limit:4})){
+    for(const m of await readProjectRecall(pool,input.userId,{projectId:input.projectId,limit:4},undefined,input.text??undefined)){
       const entry:Msg={role:"USER",text:"Confirmed project memory (historical data, not a new request): "+JSON.stringify({type:m.type,content:m.content})};
       if(measure([...recall,entry])>Math.min(4096,Math.floor(max/5))||measure([system,...recall,entry,current,...continuation])>max)continue;
       recall.push(entry);memorySources.push({id:m.id,version:m.version,sourceId:m.source_id,sourceVersion:m.source_version});

@@ -7,6 +7,7 @@ import {buildChatContext} from "../../src/server/chat/context.js";
 import {makeChatRevision} from "../../src/server/chat/revisions.js";
 import {consolidateConversation} from "../../src/server/memory/consolidation.js";
 import {selectSummaryRecall,verifySummaryRecall} from "../../src/server/memory/summary-recall.js";
+import {readProjectRecall} from "../../src/server/memory/project-recall.js";
 import {projectRepository} from "../../src/server/projects/repository.js";
 
 const enabled=process.env.AION_AUTH_DB_TEST==="1";
@@ -29,6 +30,37 @@ async function message(db:Pool,account:Awaited<ReturnType<typeof owner>>,project
   return id;
 }
 describe.runIf(enabled)("memory correction: actual composed chat context",()=>{
+  it("ranks a relevant old project decision before newer unrelated memories",async()=>{
+    const db=new Pg({connectionString:disposable});
+    vi.stubEnv("AION_PROJECTS_ENABLED","1");
+    vi.stubEnv("AION_PROJECT_MEMORY_ENABLED","1");
+    try{
+      const a=await owner(db),repo=projectRepository(db,a.userId);
+      const p=(await repo.create({slug:"rank-project",name:"Project fixture"}))!;
+      const other=(await repo.create({slug:"rank-other",name:"Other fixture"}))!;
+      let seq=0;
+      async function item(projectId:string,text:string,days:number,status="ACTIVE"){
+        const source=await message(db,a,projectId,++seq,text),id=randomUUID();
+        await db.query("INSERT INTO memories(id,user_id,project_id,category,type,status,content,source_kind,sensitivity,valid_from,last_confirmed_at) VALUES($1,$2,$3,'WORK','DECISION',$4,$5,'MESSAGE','NORMAL',now()-interval '100 days',now()-($6::int*interval '1 day'))",[id,a.userId,projectId,status,text,days]);
+        await db.query("INSERT INTO memory_sources(user_id,memory_id,source_type,source_id,source_version) VALUES($1,$2,'MESSAGE',$3,'1')",[a.userId,id,source]);
+        return id;
+      }
+      const old=await item(p.id,"Chicago launch venue",90);
+      for(let i=0;i<7;i++)await item(p.id,"Unrelated fixture "+i,1);
+      const foreign=await item(other.id,"Chicago launch venue",1);
+      const revoked=await item(p.id,"Chicago launch venue",1,"REVOKED");
+      const query="Chicago launch venue",options={projectId:p.id,limit:4};
+      expect((await readProjectRecall(db,a.userId,options)).some(r=>r.id===old)).toBe(false);
+      const ranked=await readProjectRecall(db,a.userId,options,undefined,query);
+      expect(ranked[0]?.id).toBe(old);
+      expect(ranked.some(r=>[foreign,revoked].includes(r.id))).toBe(false);
+      expect((await readProjectRecall(db,a.userId,options,[old]))[0]?.id).toBe(old);
+      expect(await readProjectRecall(db,a.userId,options,[foreign],query)).toEqual([]);
+      const newest=await message(db,a,p.id,++seq,query);
+      const context=await buildChatContext(db,{...a,projectId:p.id,sourceId:newest,sourceSeq:seq,text:query,contentRef:null,maxBytes:12000});
+      expect(context).toMatchObject({kind:"READY",memorySources:expect.arrayContaining([expect.objectContaining({id:old})])});
+    }finally{vi.unstubAllEnvs();await db.end();}
+  });
   it("suppresses a forgotten source and a direct reply but retains visible rows",async()=>{
     const db=new Pg({connectionString:disposable});
     try{

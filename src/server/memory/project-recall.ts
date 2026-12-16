@@ -15,10 +15,13 @@ const intactOwnerMessage=`msg.project_id=p.id AND msg.role='USER' AND msg.status
 /** Narrow Phase 03 reader. A linkage to the same owner's confirmed project
  * message is required. Personal, sensitive and unconfirmed items are never
  * returned; this module does not inject text into a model. */
-export async function readProjectRecall(pool:Pick<AuthPool,"query">,ownerId:string,raw:unknown,pinnedIds?:readonly string[]){
+export async function readProjectRecall(pool:Pick<AuthPool,"query">,ownerId:string,raw:unknown,pinnedIds?:readonly string[],queryText?:string){
   const owner=z.string().uuid().parse(ownerId),{projectId,limit}=input.parse(raw);
-  const {rows}=await pool.query<{id:string;type:string;content:string;version:number;source_id:string;source_version:string}>(`
-    SELECT m.id,m.type,m.content,m.version,source.source_id,source.source_version
+  const terms=pinnedIds?[]:[...new Set((queryText??"").slice(0,2000).toLowerCase()
+    .match(/[\p{L}\p{N}]{4,40}/gu)??[])].slice(0,12);
+  const ranked=terms.length>0;
+  const select=`
+    SELECT m.id,m.type,m.content,m.version,source.source_id,source.source_version${ranked?",m.last_confirmed_at":""}
     FROM projects p JOIN users u ON u.id=p.user_id AND u.status='ACTIVE'
     JOIN memories m ON m.user_id=p.user_id AND m.project_id=p.id
     JOIN LATERAL (
@@ -42,8 +45,18 @@ export async function readProjectRecall(pool:Pick<AuthPool,"query">,ownerId:stri
         AND successor.project_id=m.project_id AND successor.supersedes_id=m.id AND successor.status IN ('ACTIVE','REVOKED'))
       AND octet_length(m.content)<=4000
       ${pinnedIds?"AND m.id=ANY($4::uuid[])":""}
-    ORDER BY m.last_confirmed_at DESC,m.id LIMIT $3
-  `,[owner,projectId,limit,...(pinnedIds?[pinnedIds]:[])]);
+    ORDER BY m.last_confirmed_at DESC,m.id LIMIT ${ranked?"512":"$3"}
+  `;
+  // Preserve the original query for no terms and pinned proof reads. Scoring
+  // inspects at most 512 eligible project memories; older outliers outside
+  // this recency window are intentionally not recovered by lexical ranking.
+  const sql=ranked?`WITH shortlist AS MATERIALIZED (${select})
+    SELECT m.id,m.type,m.content,m.version,m.source_id,m.source_version FROM shortlist m
+    ORDER BY (SELECT count(*) FROM unnest($4::text[]) AS terms(term)
+      WHERE strpos(lower(m.content),terms.term)>0) DESC,
+      m.last_confirmed_at DESC,m.id LIMIT $3`:select;
+  const {rows}=await pool.query<{id:string;type:string;content:string;version:number;source_id:string;source_version:string}>(
+    sql,[owner,projectId,limit,...(pinnedIds?[pinnedIds]:ranked?[terms]:[])]);
   return rows;
 }
 
