@@ -61,8 +61,9 @@ async function resolve(rt:Runtime,env:Record<string,string|undefined>){
  * the model or retries an uncertain effect. The real dispatcher rechecks its
  * gates afterward. Never unlock an owner held by an unproven operation. */
 async function recoverBlockingChat(services:NonNullable<Awaited<ReturnType<typeof composePlatformExecutor>>>,
-  pool:AuthPool,ownerId:string,pilot:boolean){
-  const {rows:[state]}=await pool.query<{dispatch_enabled:boolean;gate:string;recoverable_task_id:string|null}>(`
+  pool:AuthPool,ownerId:string,pilot:boolean,window?:ReturnType<typeof recoveryWindow>){
+  type GateState={dispatch_enabled:boolean;gate:string;recoverable_task_id:string|null};
+  const sql=`
     SELECT c.dispatch_enabled,
       CASE WHEN l.lock_name IS NULL THEN 'LOCK_NOT_INITIALIZED'
            WHEN l.owner IS NOT NULL AND held.status IN ('RUNNING','RECONCILING') AND
@@ -91,11 +92,14 @@ async function recoverBlockingChat(services:NonNullable<Awaited<ReturnType<typeo
       LIMIT 1
     ) ready ON true
     WHERE c.user_id=$1
-  `,[ownerId,pilot,"^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$"]);
+  `;
+  const params=[ownerId,pilot,"^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$"];
+  const {rows:[state]}=await (window?window.query<GateState>(pool,sql,params):pool.query<GateState>(sql,params));
   if(!state?.dispatch_enabled){console.info("aion.chat.dispatch.gate","DISPATCH_PAUSED");return;}
   if(state.gate==="UNLOCKED")return;
   console.info("aion.chat.dispatch.gate",state.gate);
   if(!state.recoverable_task_id)return;
+  if(window&&!window.hasTime())throw Error("WINDOW_ELAPSED");
   try{
     const result=await services.executor.recover(state.recoverable_task_id);
     console.info("aion.chat.dispatch.recovery",result);
@@ -107,9 +111,21 @@ async function publishChatWake(rt:Runtime,ownerId:string,env:Record<string,strin
   if(!hostedChatEnabled(env))return "DISABLED";
   const services=await composePlatformExecutor(rt,ownerId,env);
   if(!services||!rt.authPool)return "DISABLED";
-  const {rows:[state]}=await rt.authPool.query<{dispatch_enabled:boolean;busy:boolean}>(
-    "SELECT c.dispatch_enabled,EXISTS(SELECT 1 FROM tasks t WHERE t.user_id=c.user_id AND t.kind='CHAT' AND t.status='RUNNING' AND t.lease_until>clock_timestamp()) OR NOT EXISTS(SELECT 1 FROM execution_locks l WHERE l.lock_name='brain' AND l.owner IS NULL) AS busy FROM system_controls c WHERE c.user_id=$1",[ownerId]);
-  if(!state?.dispatch_enabled||state.busy)return "DEFERRED";
+  const {rows:[state]}=await rt.authPool.query<{gate:string}>(`
+    SELECT CASE WHEN NOT c.dispatch_enabled THEN 'DISPATCH_PAUSED'
+      WHEN l.lock_name IS NULL THEN 'LOCK_NOT_INITIALIZED'
+      WHEN EXISTS(SELECT 1 FROM tasks t WHERE t.user_id=c.user_id AND t.kind='CHAT'
+        AND t.status='RUNNING' AND t.lease_until>clock_timestamp()) THEN 'WORKER_LEASE_ACTIVE'
+      WHEN l.owner IS NOT NULL THEN 'BRAIN_LOCK_HELD'
+      ELSE 'UNLOCKED' END AS gate
+    FROM system_controls c LEFT JOIN execution_locks l ON l.lock_name='brain'
+    WHERE c.user_id=$1
+  `,[ownerId]);
+  const gate=state?.gate??"CONTROL_NOT_INITIALIZED";
+  if(gate!=="UNLOCKED"){
+    console.info("aion.chat.wake.deferred",gate);
+    return "DEFERRED";
+  }
   return services.outbox.publishOne(ownerId,services.send,taskId,services.probe);
 }
 async function publishToolWake(rt:Runtime,user:string,env:Record<string,string|undefined>,task:string){
@@ -198,6 +214,13 @@ export async function recoverHostedChat(rt:Runtime,env:Record<string,string|unde
   const s=await resolve(rt,env);
   if(!s)return "DISABLED";
   const window=recoveryWindow();
+  // Resolve the exact brain-lock holder first, even when no new messages
+  // arrive. The bounded sweep alone may overlook a staged RUNNING task with
+  // a cleared lease. Recovery never sends the model request again.
+  if(env.AION_HOSTED_CHAT_RECOVERY_ENABLED==="1"){
+    await recoverBlockingChat(s,s.pool,s.ownerId,pilot,window)
+      .catch(error=>console.warn("aion.chat.dispatch.gate_probe",queueFailure(error)));
+  }
   const recovered=await sweepHostedQueue(s,recoveryDefaults,pilot,window);
   const fail=(error?:unknown)=>{
     recovered.failed++;
