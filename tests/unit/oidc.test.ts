@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair, jwtVerify } from "jose";
 import {
   GOOGLE_ISSUER,
@@ -10,6 +10,8 @@ import {
   type OidcDeps,
   type VerifiedIdToken,
 } from "@server/auth/oidc.js";
+
+import { exchangeGoogleCode } from "@server/auth/google.js";
 
 const CLIENT_ID = "fixture-client.apps.googleusercontent.com";
 const OWNER_SUB = "fixture-owner-sub-123";
@@ -181,5 +183,34 @@ describe("completeLoginFlow (F01-T03)", () => {
     await expect(completeLoginFlow(deps2, { state: second.state, code: "c" })).rejects.toBeInstanceOf(
       LoginError,
     );
+  });
+});
+
+describe("Google exchange deadline", () => {
+  it("bounds token exchange, consumes state and never verifies a token after timeout", async () => {
+    const abort = AbortSignal.abort(new DOMException("fixture timeout", "TimeoutError"));
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(abort);
+    const fakeFetch = vi.fn(async (_input: unknown, init?: RequestInit) => {
+      expect(init?.signal).toBe(abort);
+      throw init?.signal?.reason;
+    });
+    vi.stubGlobal("fetch", fakeFetch);
+    try {
+      const verify = vi.fn(verifyFixture);
+      const deps = makeDeps({ exchangeCode: exchangeGoogleCode, verifyIdToken: verify });
+      const first = await startAndCapture(deps);
+      const callback = { state: first.state, code: "fixture-code" };
+      await expect(completeLoginFlow(deps, callback)).rejects.toMatchObject({ code: "TOKEN_EXCHANGE_FAILED" });
+      await expect(completeLoginFlow(deps, callback)).rejects.toMatchObject({ code: "STATE_REPLAYED_OR_EXPIRED" });
+      expect(fakeFetch).toHaveBeenCalledTimes(1);
+      expect(timeout).toHaveBeenCalledWith(8_000);
+      expect(verify).not.toHaveBeenCalled();
+      const next = await startAndCapture(deps);
+      expect(next.state).not.toBe(first.state);
+      expect(next.challenge).not.toBe(first.challenge);
+    } finally {
+      timeout.mockRestore();
+      vi.unstubAllGlobals();
+    }
   });
 });

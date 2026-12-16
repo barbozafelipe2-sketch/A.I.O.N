@@ -182,3 +182,28 @@ describe("approvals (F01-T07)", () => {
     ).rejects.toMatchObject({ code: "COST_EXCEEDS_CEILING" });
   });
 });
+
+describe("permission and atomic consumption guards", () => {
+  const command = { userId: "user_1", operationId: "op_1", attemptNo: 1,
+    params: PARAMS, costMicrousd: 0, now: T0 + 2000 };
+  it("does not consume a grant for a different operation", async () => {
+    const {store, created} = await approvedStore();
+    await expect(consumeDispatch(store, {...command, approvalId: created.approval.id,
+      operationId: "other"})).rejects.toMatchObject({code: "OPERATION_CHANGED"});
+    expect(await store.dispatches(created.approval.id)).toEqual([]);
+  });
+  it.each([-1, 0.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1])("rejects invalid cost %s", async costMicrousd => {
+    const {store, created} = await approvedStore();
+    await expect(consumeDispatch(store, {...command, approvalId: created.approval.id,
+      costMicrousd})).rejects.toMatchObject({code: "INVALID_APPROVAL_LIMIT"});
+    expect(await store.dispatches(created.approval.id)).toEqual([]);
+  });
+  it("commits at most one concurrent attempt and its matching receipt", async () => {
+    const {store, created} = await approvedStore({maxDispatches: 4, maxCostMicrousd: 10});
+    const input = {...command, approvalId: created.approval.id, costMicrousd: 7};
+    const results = await Promise.allSettled([consumeDispatch(store,input),consumeDispatch(store,input)]);
+    expect(results.filter(r => r.status === "fulfilled")).toHaveLength(1);
+    expect(await store.dispatches(input.approvalId)).toHaveLength(1);
+    expect(await store.get(input.approvalId)).toMatchObject({consumedDispatches:1,consumedCostMicrousd:7});
+  });
+});

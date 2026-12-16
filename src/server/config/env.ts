@@ -29,7 +29,7 @@ export interface CapabilityStatus {
   reason?: string;
 }
 
-const SECRET_NAME_PATTERN = /(SECRET|PASSWORD|TOKEN|PRIVATE_KEY|ENCRYPTION_KEY)/i;
+const SECRET_NAME_PATTERN = /(SECRET|PASSWORD|TOKEN|PRIVATE_KEY|ENCRYPTION_KEY|API_?KEY|DATABASE_?URL)/i;
 
 const envSchema = z.object({
   APP_ENV: z.enum(["local", "test", "staging", "production"]).default("local"),
@@ -135,6 +135,17 @@ export function loadServerConfig(
 
   // Origin discipline: HTTPS is mandatory outside local/test.
   const origin = new URL(env.APP_ORIGIN);
+  if ((origin.protocol !== "http:" && origin.protocol !== "https:") ||
+      origin.username || origin.password ||
+      (env.APP_ORIGIN !== origin.origin && env.APP_ORIGIN !== `${origin.origin}/`)) {
+    return {
+      ok: false,
+      error: {
+        message: "Configuration error: APP_ORIGIN must be a canonical HTTP(S) origin",
+        issues: ["APP_ORIGIN: use an origin without path, query, fragment or credentials"],
+      },
+    };
+  }
   if (
     (env.APP_ENV === "staging" || env.APP_ENV === "production") &&
     origin.protocol !== "https:"
@@ -189,7 +200,7 @@ export function loadServerConfig(
 
   const config: ServerConfig = {
     appEnv: env.APP_ENV,
-    appOrigin: env.APP_ORIGIN.replace(/\/$/, ""),
+    appOrigin: origin.origin,
     ...(env.DATABASE_URL ?? env.NETLIFY_DB_URL
       ? { databaseUrl: env.DATABASE_URL ?? env.NETLIFY_DB_URL }
       : {}),

@@ -1,0 +1,64 @@
+import { timingSafeEqual } from "node:crypto";
+import type { Wake } from "./outbox.js";
+
+export const nativeChatPath = "/.netlify/functions/aion-chat-background";
+const maxBody = 2048;
+type Env = Record<string, string | undefined>;
+
+export function nativeChatRequested(env: Env) {
+  return env.AION_NATIVE_CHAT_BACKGROUND_ENABLED === "1";
+}
+
+function configuredKey(env: Env) {
+  const value = env.AION_NATIVE_CHAT_BACKGROUND_KEY;
+  return value && /^[a-fA-F0-9]{64}$/.test(value) ? value : undefined;
+}
+
+export function nativeChatTransportReady(env: Env) {
+  return nativeChatRequested(env) && env.AION_HOSTED_CHAT_RECOVERY_ENABLED === "1" &&
+    configuredKey(env) !== undefined;
+}
+
+export function makeNativeChatSender(origin: string, env: Env, request: typeof fetch = fetch) {
+  return async (wake: Wake) => {
+    const key = configuredKey(env);
+    if (!key || !nativeChatTransportReady(env)) return { accepted: false };
+    const url = new URL(nativeChatPath, origin);
+    const res = await request(url, {
+      method: "POST", redirect: "error", signal: AbortSignal.timeout(3000),
+      headers: { authorization: "Bearer " + key, "content-type": "application/json" },
+      body: JSON.stringify(wake),
+    });
+    void res.body?.cancel().catch(() => undefined);
+    return { accepted: res.status === 202 };
+  };
+}
+
+export async function readNativeChatWake(req: Request, env: Env): Promise<unknown> {
+  const key = configuredKey(env);
+  if (!key || !nativeChatTransportReady(env) || req.method !== "POST" ||
+      req.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") return null;
+  const auth = req.headers.get("authorization");
+  if (!auth || !/^[\x20-\x7e]{71}$/.test(auth) || !timingSafeEqual(Buffer.from(auth), Buffer.from("Bearer " + key))) return null;
+  const reader = req.body?.getReader();
+  if (!reader) return null;
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let bytes = 0, json = "";
+  try {
+    while (true) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      bytes += chunk.value.byteLength;
+      if (bytes > maxBody) {
+        void reader.cancel().catch(() => undefined);
+        return null;
+      }
+      json += decoder.decode(chunk.value, { stream: true });
+    }
+    return JSON.parse(json + decoder.decode()) as unknown;
+  } catch {
+    return null;
+  } finally {
+    reader.releaseLock();
+  }
+}

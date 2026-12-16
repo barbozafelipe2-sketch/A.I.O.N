@@ -65,3 +65,26 @@ describe("loadServerConfig (F01-T10: fail-closed, redacted)", () => {
     expect(res.ok).toBe(true);
   });
 });
+
+describe("canonical origins and secret aliases", () => {
+  it.each(["https://aion.example.test", "https://aion.example.test/"])(
+    "normalizes %s to an HTTP origin",
+    (origin) => {
+      const result = loadServerConfig({ ...FULL_ENV, APP_ORIGIN: origin });
+      expect(result).toMatchObject({ ok: true, config: { appOrigin: "https://aion.example.test" } });
+    },
+  );
+
+  it.each(["https://aion.example.test/login", "https://aion.example.test/?",
+    "https://aion.example.test/#", "https://aion.example.test/?fixture=1",
+    "https://account:fixture@aion.example.test", "ftp://aion.example.test"])(
+    "rejects non-origin URL %s",
+    (origin) => expect(loadServerConfig({ ...FULL_ENV, APP_ORIGIN: origin }).ok).toBe(false),
+  );
+
+  it.each(["VITE_AWL_API_KEY", "VITE_DATABASE_URL"])("rejects %s without echoing its value", (key) => {
+    const result = loadServerConfig({ ...FULL_ENV, [key]: "fixture-redaction-marker" });
+    expect(result.ok).toBe(false);
+    expect(JSON.stringify(result)).not.toContain("fixture-redaction-marker");
+  });
+});

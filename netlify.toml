@@ -39,3 +39,7 @@
 [functions."aion-chat-workload"]
   included_files = ["src/server/files/*.mjs"]
   external_node_modules = ["pg", "pdfkit", "pdfjs-dist", "docx", "mammoth", "pptxgenjs", "jszip", "saxes", "yauzl"]
+
+[functions."aion-chat-background"]
+  included_files = ["src/server/files/*.mjs"]
+  external_node_modules = ["pg", "pdfkit", "pdfjs-dist", "docx", "mammoth", "pptxgenjs", "jszip", "saxes", "yauzl"]

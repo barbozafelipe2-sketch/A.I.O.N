@@ -9,6 +9,7 @@ import { GOOGLE_ISSUER, type VerifiedIdToken } from "./oidc.js";
  * implementations of the same interfaces (tests/unit/oidc.test.ts).
  */
 
+const GOOGLE_TOKEN_TIMEOUT_MS = 8_000;
 const GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
 const GOOGLE_JWKS_URL = new URL("https://www.googleapis.com/oauth2/v3/certs");
 
@@ -33,6 +34,7 @@ export async function exchangeGoogleCode(input: {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },
     body,
+    signal: AbortSignal.timeout(GOOGLE_TOKEN_TIMEOUT_MS),
   });
   if (!res.ok) throw new Error(`google token endpoint returned ${res.status}`);
   const json = (await res.json()) as { id_token?: unknown };

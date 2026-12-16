@@ -79,8 +79,8 @@ export interface ApprovalDispatch {
 export interface ApprovalStore {
   save(a: ApprovalRecord): Promise<void>;
   get(id: string): Promise<ApprovalRecord | null>;
-  update(a: ApprovalRecord): Promise<void>;
-  saveDispatch(d: ApprovalDispatch): Promise<void>;
+  /** Store implementations must commit the revision and optional dispatch as one operation. */
+  compareAndSet(expectedVersion: number, next: ApprovalRecord, dispatch?: ApprovalDispatch): Promise<boolean>;
   dispatches(approvalId: string): Promise<ApprovalDispatch[]>;
 }
 
@@ -95,11 +95,16 @@ export class InMemoryApprovalStore implements ApprovalStore {
     const a = this.approvals.get(id);
     return a ? { ...a } : null;
   }
-  async update(a: ApprovalRecord): Promise<void> {
-    this.approvals.set(a.id, { ...a });
-  }
-  async saveDispatch(d: ApprovalDispatch): Promise<void> {
-    this.dispatchLog.push({ ...d });
+  async compareAndSet(expectedVersion: number, next: ApprovalRecord, dispatch?: ApprovalDispatch): Promise<boolean> {
+    const current = this.approvals.get(next.id);
+    if (!current || current.version !== expectedVersion || next.version !== expectedVersion + 1) return false;
+    if (dispatch && (dispatch.approvalId !== next.id || dispatch.operationId !== next.operationId ||
+        this.dispatchLog.some(d => d.approvalId === dispatch.approvalId &&
+          d.operationId === dispatch.operationId && d.attemptNo === dispatch.attemptNo))) return false;
+    // No await between checking the revision and committing both changes.
+    this.approvals.set(next.id, { ...next });
+    if (dispatch) this.dispatchLog.push({ ...dispatch });
+    return true;
   }
   async dispatches(approvalId: string): Promise<ApprovalDispatch[]> {
     return this.dispatchLog.filter((d) => d.approvalId === approvalId).map((d) => ({ ...d }));
@@ -114,6 +119,9 @@ export class ApprovalError extends Error {
       | "EXPIRED"
       | "NONCE_INVALID"
       | "PARAMS_CHANGED"
+      | "OPERATION_CHANGED"
+      | "INVALID_APPROVAL_LIMIT"
+      | "APPROVAL_CONFLICT"
       | "NOT_APPROVED"
       | "COST_EXCEEDS_CEILING"
       | "DISPATCHES_EXHAUSTED"
@@ -123,6 +131,10 @@ export class ApprovalError extends Error {
     super(message);
     this.name = "ApprovalError";
   }
+}
+
+function nonnegativeInteger(value: number): boolean {
+  return Number.isSafeInteger(value) && value >= 0;
 }
 
 export async function createApproval(
@@ -142,8 +154,10 @@ export async function createApproval(
   },
 ): Promise<{ approval: ApprovalRecord; nonce: string }> {
   const maxDispatches = input.maxDispatches ?? 1;
-  if (maxDispatches < 1 || maxDispatches > 4) {
-    throw new Error("maxDispatches must be between 1 and 4");
+  if (!Number.isSafeInteger(maxDispatches) || maxDispatches < 1 || maxDispatches > 4 ||
+      !nonnegativeInteger(input.maxCostMicrousd) || !nonnegativeInteger(input.now) ||
+      !Number.isSafeInteger(input.now + APPROVAL_TTL_MS)) {
+    throw new ApprovalError("INVALID_APPROVAL_LIMIT", "approval limits or timestamp are invalid");
   }
   const nonce = newOpaqueToken(24);
   const approval: ApprovalRecord = {
@@ -191,11 +205,12 @@ export async function decideApproval(
   if (a.version !== input.expectedVersion) {
     throw new ApprovalError("NOT_PENDING", "approval version conflict");
   }
+  if (!nonnegativeInteger(input.now)) throw new ApprovalError("INVALID_APPROVAL_LIMIT", "decision timestamp is invalid");
   if (a.status !== "PENDING") {
     throw new ApprovalError("NOT_PENDING", `approval is ${a.status}`);
   }
   if (a.expiresAt <= input.now) {
-    await store.update({ ...a, status: "EXPIRED", version: a.version + 1 });
+    await store.compareAndSet(a.version, { ...a, status: "EXPIRED", version: a.version + 1 });
     throw new ApprovalError("EXPIRED", "approval expired before decision");
   }
   if (sha256Hex(input.nonce) !== a.nonceHash) {
@@ -208,7 +223,9 @@ export async function decideApproval(
     decidedAt: input.now,
     version: a.version + 1,
   };
-  await store.update(decided);
+  if (!await store.compareAndSet(a.version, decided)) {
+    throw new ApprovalError("NOT_PENDING", "approval revision changed during decision");
+  }
   return decided;
 }
 
@@ -233,11 +250,21 @@ export async function consumeDispatch(
   if (!a || a.userId !== input.userId) {
     throw new ApprovalError("NOT_FOUND", "approval not found");
   }
+  if (!a.operationId || a.operationId !== input.operationId) {
+    throw new ApprovalError("OPERATION_CHANGED", "dispatch operation differs from the approved operation");
+  }
+  if (!nonnegativeInteger(input.now) || !nonnegativeInteger(input.costMicrousd) ||
+      !Number.isSafeInteger(input.attemptNo) || input.attemptNo < 1 ||
+      !nonnegativeInteger(a.maxCostMicrousd) || !nonnegativeInteger(a.consumedCostMicrousd) ||
+      !Number.isSafeInteger(a.maxDispatches) || a.maxDispatches < 1 || a.maxDispatches > 4 ||
+      !nonnegativeInteger(a.consumedDispatches)) {
+    throw new ApprovalError("INVALID_APPROVAL_LIMIT", "invalid dispatch limits or timestamp");
+  }
   if (a.status !== "APPROVED") {
     throw new ApprovalError("NOT_APPROVED", `approval is ${a.status}`);
   }
   if (a.expiresAt <= input.now) {
-    await store.update({ ...a, status: "EXPIRED", version: a.version + 1 });
+    await store.compareAndSet(a.version, { ...a, status: "EXPIRED", version: a.version + 1 });
     throw new ApprovalError("EXPIRED", "approval expired before dispatch");
   }
   if (paramsHash(input.params) !== a.paramsHash) {
@@ -250,7 +277,7 @@ export async function consumeDispatch(
   if (a.consumedDispatches >= a.maxDispatches) {
     throw new ApprovalError("DISPATCHES_EXHAUSTED", "no authorized dispatches remain");
   }
-  if (a.consumedCostMicrousd + input.costMicrousd > a.maxCostMicrousd) {
+  if (input.costMicrousd > a.maxCostMicrousd - a.consumedCostMicrousd) {
     throw new ApprovalError("COST_EXCEEDS_CEILING", "dispatch cost exceeds the approved ceiling");
   }
   const dispatch: ApprovalDispatch = {
@@ -261,13 +288,14 @@ export async function consumeDispatch(
     createdAt: input.now,
   };
   const consumed = a.consumedDispatches + 1;
-  await store.update({
+  if (!await store.compareAndSet(a.version, {
     ...a,
     consumedDispatches: consumed,
     consumedCostMicrousd: a.consumedCostMicrousd + input.costMicrousd,
     status: consumed >= a.maxDispatches ? "CONSUMED" : "APPROVED",
     version: a.version + 1,
-  });
-  await store.saveDispatch(dispatch);
+  }, dispatch)) {
+    throw new ApprovalError("APPROVAL_CONFLICT", "approval or dispatch changed during consumption");
+  }
   return dispatch;
 }

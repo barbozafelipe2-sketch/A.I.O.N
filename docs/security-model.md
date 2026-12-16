@@ -24,7 +24,8 @@
 - Cookie `__Host-aion_session`: `Secure; HttpOnly; SameSite=Lax; Path=/`,
   sem `Domain` (o prefixo `__Host-` faz o navegador impor isso).
 - TTL absoluto de 7 dias, ociosidade de 24 h; **rotação no login**
-  invalida todas as sessões anteriores do usuário; janela de
+  revoga somente a sessão anterior apresentada pelo navegador; as sessões
+  em outros dispositivos são preservadas. A janela de
   reautenticação sensível de 5 min.
 - CSRF: token HMAC vinculado ao **id da sessão**; métodos seguros
   (GET/HEAD/OPTIONS) isentos, mutações exigem token válido. Callbacks OIDC

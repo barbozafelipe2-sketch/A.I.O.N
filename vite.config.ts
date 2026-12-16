@@ -1,4 +1,4 @@
-import { defineConfig, type Plugin } from "vite";
+import { defineConfig, loadEnv, type Plugin } from "vite";
 import { createHash } from "node:crypto";
 import { readFile, readdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -34,7 +34,16 @@ function versionPublicWorker(): Plugin {
 // Frontend build only. Server code (src/server) is never bundled here:
 // no server secret can leak into the browser bundle through this config.
 export default defineConfig({
-  plugins: [react(), tailwindcss(), versionPublicWorker()],
+  // Keep built-in Vite flags (e.g. PROD), but do not expose custom env keys.
+  envPrefix: [],
+  plugins: [{
+    name: "aion-no-public-env",
+    apply: "build",
+    configResolved(config) {
+      const keys = Object.keys(loadEnv(config.mode, config.envDir, "VITE_")).sort();
+      if (keys.length) throw new Error(`AION_PUBLIC_ENV_FORBIDDEN: ${keys.join(", ")}`);
+    },
+  }, react(), tailwindcss(), versionPublicWorker()],
   resolve: {
     alias: {
       "@shared": fileURLToPath(new URL("./src/shared", import.meta.url)),
