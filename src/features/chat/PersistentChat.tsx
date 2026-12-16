@@ -1,8 +1,9 @@
 import {Avatar,Icon} from "../../Visual.js";
 import {PrivateSecretScan} from "./PrivateSecretScan.js";
 import {PublicSearch} from "./PublicSearch.js";
-import { useCallback,useEffect,useRef,useState,type FormEvent,type MouseEvent } from "react";
+import { useCallback,useEffect,useLayoutEffect,useRef,useState,type FormEvent,type MouseEvent } from "react";
 import {PrivateUploads} from "./PrivateUploads.js";
+import {chatScrollAfterUpdate,isChatNearBottom} from "./chat-scroll-policy.js";
 import {acceptedQueueNotice, preserveHistorySnapshot} from "./accepted-queue-notice.js";
 import {buildGreeting,markGreetingShown,shouldShowGreeting} from "./greeting.js";
 import {createSpeechPlayer,isSpeechSynthesisSupported} from "../voice/speech-synthesis.js";
@@ -508,8 +509,53 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
     onUpdateBlockedChange?.(busy||!!draft.trim()||outbox.length>0||!!edit||listening||uploadToolsOpen||uploadBusy||clipOpen);
   },[onUpdateBlockedChange,busy,draft,outbox.length,edit,listening,uploadToolsOpen,uploadBusy,clipOpen]);
   useEffect(()=>()=>onUpdateBlockedChange?.(false),[onUpdateBlockedChange]);
-  const last=messages.at(-1)?.id;
-  useEffect(()=>{const el=log.current;if(el)el.scrollTop=el.scrollHeight},[last]);
+  const followingTail=useRef(true);
+  const visibleAnchor=useRef<{el:HTMLElement;top:number}|null>(null);
+  const rendered=useRef<{first:number|undefined;last:string|undefined}|null>(null);
+  const [newBelow,setNewBelow]=useState(false);
+  const firstSeq=messages[0]?.seq,last=messages.at(-1)?.id;
+  function captureVisibleAnchor(el:HTMLOListElement){
+    const boundary=el.getBoundingClientRect().top;
+    visibleAnchor.current=null;
+    if(followingTail.current)return;
+    for(const child of el.children){
+      if(!(child instanceof HTMLElement)||!child.dataset.chatMessage)continue;
+      const box=child.getBoundingClientRect();
+      if(box.bottom>boundary){visibleAnchor.current={el:child,top:box.top};break;}
+    }
+  }
+  function onHistoryScroll(el:HTMLOListElement){
+    followingTail.current=isChatNearBottom(el.scrollTop,el.scrollHeight,el.clientHeight);
+    captureVisibleAnchor(el);
+    if(followingTail.current)setNewBelow(false);
+  }
+  useLayoutEffect(()=>{
+    const el=log.current;
+    if(!el)return;
+    const previous=rendered.current;
+    if(!last&&previous?.last){
+      followingTail.current=true;
+      visibleAnchor.current=null;
+      setNewBelow(false);
+    }
+    const anchor=visibleAnchor.current;
+    const target=chatScrollAfterUpdate({following:followingTail.current,scrollHeight:el.scrollHeight,
+      scrollTop:el.scrollTop,prepended:previous?.first!==undefined&&firstSeq!==undefined&&firstSeq<previous.first,
+      anchorDelta:anchor&&el.contains(anchor.el)?anchor.el.getBoundingClientRect().top-anchor.top:null});
+    if(target!==null)el.scrollTop=target;
+    if(!followingTail.current&&previous?.last&&last&&previous.last!==last)setNewBelow(true);
+    rendered.current={first:firstSeq,last};
+    captureVisibleAnchor(el);
+  },[firstSeq,last,segments]);
+  function jumpToLatest(){
+    const el=log.current;
+    if(!el)return;
+    followingTail.current=true;
+    visibleAnchor.current=null;
+    el.scrollTop=el.scrollHeight;
+    el.focus({preventScroll:true});
+    setNewBelow(false);
+  }
   function saveReauthDraft(event:MouseEvent<HTMLAnchorElement>){
         if(!draft.trim())return;
         try{
@@ -526,9 +572,11 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
   return <section ref={viewport} aria-label="Conversa AION" className="conversation">
     <div className="flex gap-4"><button type="button" onClick={()=>void load().catch(()=>setError("Histórico indisponível."))}>Atualizar</button>
     {cursor&&<button type="button" onClick={()=>void load(cursor).catch(()=>setError("Página indisponível."))}>Mensagens anteriores</button>}</div>
-    <ol ref={log} aria-label="Histórico" className="max-h-[55vh] overflow-auto space-y-3" aria-live="polite">
+    {newBelow&&<button type="button" className="self-start underline" onClick={jumpToLatest}>Ir para mensagens recentes</button>}
+    <ol ref={log} tabIndex={-1} onScroll={event=>onHistoryScroll(event.currentTarget)} style={{overflowAnchor:"none"}}
+      aria-label="Histórico" className="max-h-[55vh] overflow-auto space-y-3" aria-live="polite">
       {(greetingVisible||(!messages.length&&historyStatus==="ready"))&&<li className="flex welcome"><Avatar/><div><strong>{greeting.split("! ")[0]}!</strong>Como posso ajudar hoje?</div></li>}
-      {messages.map(m=><li key={m.id} className={"flex gap-2 "+(m.role==="USER"?"flex-row-reverse":"flex-row")}>
+      {messages.map(m=><li key={m.id} data-chat-message="1" className={"flex gap-2 "+(m.role==="USER"?"flex-row-reverse":"flex-row")}>
         <Avatar name={m.role==="USER"?preferredName||"Barboza":undefined}/>
         <div className={"max-w-[85%] whitespace-pre-wrap break-words rounded-2xl px-3 py-2 "+(m.role==="USER"?"border border-sky-700/50 bg-sky-600/25":"border border-slate-700 bg-slate-800/80")}>
         <strong className="sr-only">{m.role==="USER"?"Você":"A.I.O.N."}</strong>
