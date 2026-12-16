@@ -56,7 +56,8 @@ function verifyManifest(value: unknown, snapshotId: string): BackupManifest {
 
 export interface ManifestTextDriver {
   get(key: string): Promise<string | null>;
-  set(key: string, value: string): Promise<void>;
+  versioned(key:string):Promise<{value:string;etag:string}|null>;
+  compareAndSet(key:string,value:string,expectedEtag:string|null):Promise<boolean>;
   delete(key: string): Promise<void>;
   list(prefix: string): Promise<string[]>;
 }
@@ -69,14 +70,36 @@ export interface SnapshotCatalog {
 const PREFIX = "manifests/";
 const LATEST_KEY = PREFIX + "latest";
 const fileKey = (snapshotId: string) => PREFIX + snapshotId + ".json";
+const compare = (a:{snapshotId:string;createdAt:number},b:{snapshotId:string;createdAt:number}) =>
+  a.createdAt-b.createdAt||(a.snapshotId<b.snapshotId?-1:a.snapshotId>b.snapshotId?1:0);
+const pointerAttempts=8;
 
 export class BlobsManifestStore implements ManifestStore, SnapshotCatalog {
   constructor(private readonly driver: ManifestTextDriver) {}
 
   async put(snapshotId: string, manifest: BackupManifest): Promise<void> {
     if (manifest.snapshotId !== snapshotId) throw Error("BACKUP_MANIFEST_ID_MISMATCH");
-    await this.driver.set(fileKey(snapshotId), JSON.stringify(verifyManifest(manifest, snapshotId)));
-    await this.driver.set(LATEST_KEY, snapshotId);
+    const candidate=verifyManifest(manifest,snapshotId);
+    const key=fileKey(snapshotId);
+    const bytes=JSON.stringify(candidate);
+    if(!await this.driver.compareAndSet(key,bytes,null)){
+      const current=await this.get(snapshotId);
+      // A capture id is immutable, including its chronology.
+      if(!current||JSON.stringify(current)!==bytes)throw Error("BACKUP_MANIFEST_ID_CONFLICT");
+    }
+    for(let attempt=0;attempt<pointerAttempts;attempt++){
+      const pointer=await this.driver.versioned(LATEST_KEY);
+      if(pointer){
+        const current=await this.get(pointer.value);
+        if(!current){
+          if((await this.driver.versioned(LATEST_KEY))?.etag!==pointer.etag)continue;
+          throw Error("BACKUP_LATEST_POINTER_DANGLING");
+        }
+        if(compare(candidate,current)<=0)return;
+      }
+      if(await this.driver.compareAndSet(LATEST_KEY,snapshotId,pointer?.etag??null))return;
+    }
+    throw Error("BACKUP_LATEST_POINTER_CONTENTION");
   }
 
   async get(snapshotId: string): Promise<BackupManifest | null> {
@@ -92,9 +115,17 @@ export class BlobsManifestStore implements ManifestStore, SnapshotCatalog {
   }
 
   async latest(): Promise<BackupManifest | null> {
-    const id = await this.driver.get(LATEST_KEY);
-    if (!id) return null;
-    return this.get(id);
+    for(let attempt=0;attempt<pointerAttempts;attempt++){
+      const pointer=await this.driver.versioned(LATEST_KEY);
+      if(!pointer)return null;
+      const found=await this.get(pointer.value);
+      if(found)return found;
+      // An advancing pointer may permit the old object to be removed
+      // between our two reads. Retry only on a proven pointer change.
+      if((await this.driver.versioned(LATEST_KEY))?.etag===pointer.etag)
+        throw Error("BACKUP_LATEST_POINTER_DANGLING");
+    }
+    throw Error("BACKUP_LATEST_POINTER_CONTENTION");
   }
 
   async listSnapshots(): Promise<{ snapshotId: string; createdAt: number }[]> {
@@ -106,17 +137,17 @@ export class BlobsManifestStore implements ManifestStore, SnapshotCatalog {
       const manifest = await this.get(snapshotId);
       if (manifest) out.push({ snapshotId, createdAt: manifest.createdAt });
     }
-    return out.sort((a, b) => a.createdAt - b.createdAt || (a.snapshotId < b.snapshotId ? -1 : 1));
+    return out.sort(compare);
   }
 
   async remove(snapshotId: string): Promise<void> {
+    const latest=await this.latest();
+    const candidate=await this.get(snapshotId);
+    if(!candidate)return;
+    // latest is monotonic. Only deleting strictly older snapshots means a
+    // concurrent retention run can never delete a future pointer target.
+    if(!latest||compare(candidate,latest)>=0)throw Error("BACKUP_RETENTION_PROTECTED");
     await this.driver.delete(fileKey(snapshotId));
-    if ((await this.driver.get(LATEST_KEY)) === snapshotId) {
-      const remaining = await this.listSnapshots();
-      const newest = remaining[remaining.length - 1];
-      if (newest) await this.driver.set(LATEST_KEY, newest.snapshotId);
-      else await this.driver.delete(LATEST_KEY);
-    }
   }
 }
 
@@ -125,9 +156,14 @@ export function netlifyManifestStore(): BlobsManifestStore {
   const store = getStore({ name: "aion-backup-manifests-v1", consistency: "strong" });
   return new BlobsManifestStore({
     get: async (key) => store.get(key, { type: "text", consistency: "strong" }),
-    set: async (key, value) => {
-      await store.set(key, value);
+    versioned: async key=>{
+      const entry=await store.getWithMetadata(key,{type:"text",consistency:"strong"});
+      if(!entry)return null;
+      if(!entry.etag||typeof entry.data!=="string")throw Error("BACKUP_LATEST_POINTER_CORRUPT");
+      return {value:entry.data,etag:entry.etag};
     },
+    compareAndSet: async (key,value,etag)=>(await store.set(key,value,
+      etag===null?{onlyIfNew:true}:{onlyIfMatch:etag})).modified,
     delete: async (key) => {
       await store.delete(key);
     },

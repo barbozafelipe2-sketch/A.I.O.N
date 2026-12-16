@@ -25,11 +25,17 @@ const HASH = (c: string) => c.repeat(64);
 
 function memoryDriver(): ManifestTextDriver & { data: Map<string, string> } {
   const data = new Map<string, string>();
+  const versions=new Map<string,string>();
+  let next=0;
   return {
     data,
     get: async (k) => data.get(k) ?? null,
-    set: async (k, v) => void data.set(k, v),
-    delete: async (k) => void data.delete(k),
+    versioned:async k=>data.has(k)?{value:data.get(k)!,etag:versions.get(k)!}:null,
+    compareAndSet:async (k,v,etag)=>{
+      if((versions.get(k)??null)!==etag)return false;
+      data.set(k,v); versions.set(k,String(++next));return true;
+    },
+    delete: async (k) => {data.delete(k);versions.delete(k);},
     list: async (prefix) => [...data.keys()].filter((k) => k.startsWith(prefix)),
   };
 }
@@ -80,7 +86,7 @@ describe("capture ports", () => {
 });
 
 describe("durable manifest store", () => {
-  it("round-trips put/get/latest/list and re-points latest on remove", async () => {
+  it("round-trips put/get/latest/list and protects latest from removal", async () => {
     const store = new BlobsManifestStore(memoryDriver());
     await store.put("snap-1", manifest("snap-1", 100));
     await store.put("snap-2", manifest("snap-2", 200));
@@ -90,8 +96,42 @@ describe("durable manifest store", () => {
       { snapshotId: "snap-1", createdAt: 100 },
       { snapshotId: "snap-2", createdAt: 200 },
     ]);
-    await store.remove("snap-2");
-    expect((await store.latest())?.snapshotId).toBe("snap-1");
+    await expect(store.remove("snap-2")).rejects.toThrow("BACKUP_RETENTION_PROTECTED");
+    await store.remove("snap-1");
+    expect((await store.latest())?.snapshotId).toBe("snap-2");
+  });
+
+  it("never moves latest backward when a capture completes late",async()=>{
+    const driver=memoryDriver();
+    const a=new BlobsManifestStore(driver),b=new BlobsManifestStore(driver);
+    await Promise.all([a.put("middle",manifest("middle",200)),b.put("newest",manifest("newest",300))]);
+    await a.put("old",manifest("old",100));
+    expect((await b.latest())?.snapshotId).toBe("newest");
+    await expect(a.put("old",manifest("old",400))).rejects.toThrow("BACKUP_MANIFEST_ID_CONFLICT");
+    await a.remove("middle");
+    expect((await b.latest())?.snapshotId).toBe("newest");
+  });
+
+  it("recovers a latest read raced by retention of the previous snapshot",async()=>{
+    const driver=memoryDriver();
+    const original=driver.get;
+    const store=new BlobsManifestStore(driver);
+    let ready!:()=>void,release!:()=>void;
+    const wait=new Promise<void>(r=>{ready=r;});
+    const gate=new Promise<void>(r=>{release=r;});
+    await store.put("old",manifest("old",100));
+    let once=true;
+    driver.get=async k=>{
+      if(once&&k==="manifests/old.json"){once=false;ready();await gate;}
+      return original(k);
+    };
+    const reading=store.latest();
+    await wait;
+    try{
+      await store.put("new",manifest("new",200));
+      await store.remove("old");
+    }finally{release();}
+    expect((await reading)?.snapshotId).toBe("new");
   });
 
   it("refuses corrupt or misaddressed stored bytes", async () => {
