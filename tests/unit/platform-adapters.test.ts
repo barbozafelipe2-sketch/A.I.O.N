@@ -40,6 +40,31 @@ describe("Gateway provider boundary",()=>{
     const denied=new NetlifyGatewayBrain(config,async()=>false,net);
     expect((await denied.generateStep(input)).status).toBe("FAILED");expect(net).not.toHaveBeenCalled();
   });
+  it.each([[429,"PROVIDER_RATE_LIMIT_UNCERTAIN"],[502,"PROVIDER_UPSTREAM_UNCERTAIN"],
+    [504,"PROVIDER_TIMEOUT_UNCERTAIN"],[403,"PROVIDER_REJECTED_UNCERTAIN"]] as const)(
+    "classifies provider HTTP %s without reissuing the call",async(status,code)=>{
+      const net=vi.fn<typeof fetch>().mockResolvedValue(new Response("private fixture", {status}));
+      const adapter=new NetlifyGatewayBrain(config,async()=>true,net);
+      const result=await adapter.generateStep(input);
+      expect(result).toMatchObject({status:"UNCERTAIN",error:{code,retryable:false}});
+      expect(JSON.stringify(result)).not.toContain("private fixture");
+      expect(net).toHaveBeenCalledTimes(1);
+    });
+  it("classifies the local deadline while keeping the outcome uncertain",async()=>{
+    const keepAlive=setTimeout(()=>{},500);
+    const net=vi.fn<typeof fetch>().mockImplementation(async(_url,opts)=>new Promise<Response>((_resolve,reject)=>{
+      const signal=opts?.signal;
+      if(!signal){reject(Error("missing signal"));return;}
+      if(signal.aborted){reject(signal.reason);return;}
+      signal.addEventListener("abort",()=>reject(signal.reason),{once:true});
+    }));
+    try{
+      const adapter=new NetlifyGatewayBrain(config,async()=>true,net);
+      expect(await adapter.generateStep({...input,timeoutMs:20})).toMatchObject({
+        status:"UNCERTAIN",error:{code:"PROVIDER_TIMEOUT_UNCERTAIN",retryable:false}});
+      expect(net).toHaveBeenCalledTimes(1);
+    }finally{clearTimeout(keepAlive);}
+  });
   it("sends once, preserves usage and never retries an uncertain call",async()=>{
     const response={id:"fixture-response",choices:[{message:{content:JSON.stringify({proposals:[{kind:"RESPONSE",text:"done",complete:true}]})},finish_reason:"stop"}],usage:{prompt_tokens:12,completion_tokens:3}};
     const net=vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json(response)).mockRejectedValueOnce(Error("lost response"));

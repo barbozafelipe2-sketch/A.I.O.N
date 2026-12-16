@@ -100,21 +100,26 @@ export class NetlifyGatewayBrain implements BrainAdapter {
     const spec=this.requestSpec(input);
     if(spec.kind==="BLOCKED")return failure(spec.error);
     if(!await this.permit({operationId:input.operationId,maxCostMicrousd:quote.maximumMicros,pricingVersion:this.config.price.version}))return failure("DISPATCH_NOT_AUTHORIZED");
+    const timeout=AbortSignal.timeout(input.timeoutMs);
+    const signal=input.signal?AbortSignal.any([timeout,input.signal]):timeout;
+    // Diagnostics do not prove whether a provider ran or billed the request.
+    const interruption=()=>timeout.aborted?"PROVIDER_TIMEOUT_UNCERTAIN":input.signal?.aborted?"PROVIDER_ABORT_UNCERTAIN":null;
     try{
-      const timeout=AbortSignal.timeout(input.timeoutMs);
-      const signal=input.signal?AbortSignal.any([timeout,input.signal]):timeout;
       const response=await this.request(this.endpoint,{method:"POST",redirect:"error",signal,headers:{"content-type":"application/json",authorization:"Bearer "+this.config.key},
         body:spec.body});
       // Any post-dispatch failure is conservative: reconcile; never automatically retry.
       if(!response.ok){
         void response.body?.cancel().catch(()=>undefined);
-        return failure("PROVIDER_RESPONSE_UNCERTAIN","UNCERTAIN");
+        return failure(response.status===429?"PROVIDER_RATE_LIMIT_UNCERTAIN":
+          response.status===408||response.status===504?"PROVIDER_TIMEOUT_UNCERTAIN":
+          response.status>=500?"PROVIDER_UPSTREAM_UNCERTAIN":
+          response.status>=400?"PROVIDER_REJECTED_UNCERTAIN":"PROVIDER_RESPONSE_UNCERTAIN","UNCERTAIN");
       }
       let payload:unknown;
       try{payload=await boundedResponse(response);}
       catch(error){
-        return failure(error instanceof Error&&error.message==="GATEWAY_RESPONSE_LIMIT"?
-          "PROVIDER_RESPONSE_LIMIT":"PROVIDER_RESPONSE_INVALID","UNCERTAIN");
+        return failure(interruption()??(error instanceof Error&&error.message==="GATEWAY_RESPONSE_LIMIT"?
+          "PROVIDER_RESPONSE_LIMIT":"PROVIDER_RESPONSE_INVALID"),"UNCERTAIN");
       }
       const raw=resultSchema.safeParse(payload);
       if(!raw.success)return failure("PROVIDER_RESPONSE_INVALID","UNCERTAIN");
@@ -163,6 +168,6 @@ export class NetlifyGatewayBrain implements BrainAdapter {
       const stop=first.finish_reason==="stop";
       const contentSegments=valid.data.proposals.flatMap(p=>p.kind==="RESPONSE"?[{text:p.text}]:[]);
       return parseBrainStepResult(input.operationId,{...common,proposals:valid.data.proposals,contentSegments,status:stop?"COMPLETE":"PARTIAL",finishReason:stop?"STOP":first.finish_reason==="length"?"LENGTH":"UNKNOWN"});
-    }catch{return failure("PROVIDER_DISPATCH_UNCERTAIN","UNCERTAIN");}
+    }catch{return failure(interruption()??"PROVIDER_DISPATCH_UNCERTAIN","UNCERTAIN");}
   }
 }

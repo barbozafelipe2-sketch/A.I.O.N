@@ -333,7 +333,17 @@ export class ChatExecutor{
       const result=BrainStepResult.parse(await brain.generateStep(input));
       if(!authorized)throw Error("DISPATCH_NOT_AUTHORIZED");
       const actual=cost(result,this.cfg.price);
-      if(result.operationId!==c.operationId||actual===null)throw Error("PROVIDER_RESULT_UNCERTAIN");
+      if(result.operationId!==c.operationId||actual===null){
+        if(result.operationId===c.operationId&&result.status==="UNCERTAIN"){
+          const reason=result.error?.code;
+          if(reason==="PROVIDER_RATE_LIMIT_UNCERTAIN"||reason==="PROVIDER_TIMEOUT_UNCERTAIN"||
+             reason==="PROVIDER_UPSTREAM_UNCERTAIN"||reason==="PROVIDER_REJECTED_UNCERTAIN"||
+             reason==="PROVIDER_ABORT_UNCERTAIN"||reason==="PROVIDER_DISPATCH_UNCERTAIN"){
+            console.warn("aion.chat.provider_uncertain",reason);
+          }
+        }
+        throw Error("PROVIDER_RESULT_UNCERTAIN");
+      }
       await this.stage(c,ref,result,actual);
       return await this.recover(c.taskId);
     }catch(error){
