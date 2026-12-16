@@ -72,11 +72,20 @@ describe.runIf(enabled)("PostgreSQL authentication across independent instances"
   it("serializes concurrent owner sign-ins and denies foreign or disabled identities", async () => {
     const identity={issuer:"https://accounts.google.com",sub:user};
     const a=await issueOwnerSession(db,user,identity,now,secret);
-    const [b,c]=await Promise.all([issueOwnerSession(db,user,identity,now+1,secret),issueOwnerSession(db,user,identity,now+2,secret)]);
+    const independent=await issueOwnerSession(db,user,identity,now,secret);
+    const [b,c]=await Promise.all([
+      issueOwnerSession(db,user,identity,now+1,secret,a.token),
+      issueOwnerSession(db,user,identity,now+2,secret),
+    ]);
     const store=new PostgresSessionStore(db);
     expect((await validateSession(store,a.token,now+3)).ok).toBe(false);
     const live=await Promise.all([validateSession(store,b.token,now+3),validateSession(store,c.token,now+3)]);
-    expect(live.filter(x=>x.ok)).toHaveLength(1);
+    expect(live.filter(x=>x.ok)).toHaveLength(2);
+    expect((await validateSession(store,independent.token,now+3)).ok).toBe(true);
+    const {rows:[rotation]}=await db.query<{count:number}>(
+      "SELECT count(*)::int AS count FROM sessions WHERE user_id=$1 AND token_hash=$2 AND revoked_at IS NOT NULL",
+      [user,sha256Hex(a.token)]);
+    expect(rotation?.count).toBe(1);
     expect(await lookupOwner(db,user,other)).toBeUndefined();
     await expect(issueOwnerSession(db,user,{...identity,sub:other},now+4,secret)).rejects.toBeInstanceOf(OwnerDenied);
     await db.query("UPDATE users SET status='DISABLED' WHERE id=$1",[user]);
@@ -96,7 +105,7 @@ describe.runIf(enabled)("PostgreSQL authentication across independent instances"
     expect(await refreshActiveSession(b,first.session,now+1)).toBe(true);
     await revokeSession(a,first.session,now+2);
     expect(await refreshActiveSession(b,first.session,now+3)).toBe(false);
-    await touchSession(b,first.session,now+3);
+    await expect(touchSession(b,first.session,now+3)).rejects.toThrow("SESSION_NOT_ACTIVE");
     expect(await validateSession(b,first.token,now+4)).toEqual({ok:false,reason:"revoked"});
     await a.revokeAllForUser(user,now+5);
     expect((await validateSession(b,second.token,now+6)).ok).toBe(true);

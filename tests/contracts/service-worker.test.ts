@@ -12,10 +12,12 @@ describe("service worker (Fase 08, cap. 20.1 FASE 08)", () => {
   it("never intercepts or caches API traffic (session and private data)", () => {
     expect(sw).toContain('url.pathname.startsWith("/api/")');
     expect(sw).toContain('request.method !== "GET"');
+    expect(sw).toContain('url.pathname.startsWith("/.netlify/")');
   });
 
   it("uses a versioned shell cache and cleans older versions on activate", () => {
-    expect(sw).toContain("aion-shell-v1");
+    expect(sw).toContain('const SHELL_CACHE = "aion-shell-release-__AION_RELEASE_CACHE__";');
+    expect(sw).toContain("key !== SHELL_CACHE");
     expect(sw).toContain('addEventListener("activate"');
     expect(sw).toContain("caches.delete");
     expect(sw).toContain("/index.html");

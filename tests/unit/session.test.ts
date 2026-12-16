@@ -77,8 +77,11 @@ describe("sessions (F01-T04/T05)", () => {
     const { session } = await createSession(store, {
       userId: "user_1",
       now: T0,
+      authenticatedAt: T0,
       secureSecret: SECRET,
     });
+    const ordinary=await createSession(store,{userId:"user_1",now:T0,secureSecret:SECRET});
+    expect(hasRecentReauth(ordinary.session,T0)).toBe(false);
     expect(hasRecentReauth(session, T0 + 4 * 60 * 1000)).toBe(true);
     expect(hasRecentReauth(session, T0 + 6 * 60 * 1000)).toBe(false);
   });

@@ -11,7 +11,7 @@ describe("offline Phase 09 mission metrics", () => {
       ...window, missions: [base, base],
       attempts: [detail, detail, { ...detail, attemptId: "a-two", outcome: "FAILED", confirmedMicrousd: 200 }],
     });
-    expect(r.missions).toEqual({ counted: 1, completed: 1, failed: 0, cancelled: 0, nearestRankP95Ms: 100 });
+    expect(r.missions).toEqual({ counted: 1, completed: 1, failed: 0, cancelled: 0, partial: 0, blocked: 0, nearestRankP95Ms: 100 });
     expect(r.attempts).toEqual({ observed: 2, failed: 1, uncertain: 0 });
     expect(r.confirmedCostMicrousd).toEqual({ total: 1400, missingMissions: 0 });
     expect(r.inputTokens.total).toBe(14);
@@ -26,8 +26,8 @@ describe("offline Phase 09 mission metrics", () => {
     const r = summarizeMissionMetrics({
       ...window, missions: [...missions, { ...base, missionId: "excluded", completedAtMs: 2000 }], attempts: [],
     });
-    expect(r.missions).toEqual({ counted: 20, completed: 19, failed: 1, cancelled: 0, nearestRankP95Ms: 18 });
-    expect(r.confirmedCostMicrousd.total).toBe(0);
+    expect(r.missions).toEqual({ counted: 20, completed: 19, failed: 1, cancelled: 0, partial: 0, blocked: 0, nearestRankP95Ms: 18 });
+    expect(r.confirmedCostMicrousd).toEqual({ total: null, missingMissions: 20 });
     expect(summarizeMissionMetrics({ ...window, missions: [], attempts: [] }).missions.nearestRankP95Ms).toBeNull();
   });
 

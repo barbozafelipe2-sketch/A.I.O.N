@@ -1,6 +1,7 @@
 import {randomUUID} from "node:crypto";
 import {createRequire} from "node:module";
 import {afterAll,beforeAll,describe,expect,it,vi} from "vitest";
+import {PostgresControls} from "../../src/server/budget/postgres-controls.js";
 import type {AuthPool} from "../../src/server/auth/identity.js";
 import {issueCsrfToken} from "../../src/server/auth/session.js";
 import {BlobJournal} from "../../src/server/journal/blob-journal.js";
@@ -43,7 +44,7 @@ describe.runIf(enabled)("Phase 02 HTTP admission through recovered durable recei
     db=new Pg({connectionString:env!});fixture.pool=db;
     for(const id of [fixture.owner,fixture.other])
       await db.query("INSERT INTO users(id,google_issuer,google_sub,display_name,status) VALUES($1,'fixture',$2,'HTTP fixture','ACTIVE')",[id,id]);
-    await db.query("INSERT INTO system_controls(user_id,dispatch_enabled,control_epoch,changed_by) VALUES($1,true,1,'fixture')",[fixture.owner]);
+    await new PostgresControls(db,{dailyLimitMicrousd:10000,monthlyLimitMicrousd:10000,missionLimitMicrousd:10000}).setDispatch({userId:fixture.owner,enabled:true,requestId:randomUUID(),reason:"Synthetic test",enablePermitted:true});
   });
   afterAll(async()=>{if(db)await db.end();});
   it("deduplicates admission and reads a single recovery receipt after re-opening the database",async()=>{

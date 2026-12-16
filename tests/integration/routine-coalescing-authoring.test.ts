@@ -35,7 +35,7 @@ describe.runIf(enabled)("private coalescing authoring",()=>{
     const sessions=new InMemorySessionStore(),secret="local-only-coalescing-authoring-secret";
     fixture.runtime={sessions,authPool:db,config:{sessionSecret:secret}};
     const createActor=async(userId:string,now=Date.now())=>{
-      const {cookie,session}=await createSession(sessions,{userId,now,secureSecret:secret});
+      const {cookie,session}=await createSession(sessions,{userId,now,authenticatedAt:now,secureSecret:secret});
       return {cookie:cookie.split(";")[0]!,csrf:issueCsrfToken(secret,session.id)};
     };
     const request=(path:string,method:string,payload:unknown,actor:{cookie:string;csrf:string})=>new Request(

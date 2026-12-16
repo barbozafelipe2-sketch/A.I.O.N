@@ -6,6 +6,7 @@ import {dirname,join} from "node:path";
 import {fileURLToPath} from "node:url";
 import {createRequire} from "node:module";
 import {describe,expect,it} from "vitest";
+import {PostgresControls} from "../../src/server/budget/postgres-controls.js";
 import type {AuthPool} from "../../src/server/auth/identity.js";
 import {makeChatAdmission} from "../../src/server/chat/admission.js";
 import {BlobJournal} from "../../src/server/journal/blob-journal.js";
@@ -72,7 +73,7 @@ describe.runIf(enabled&&!role&&process.platform==="linux")("Phase 02 process cra
     try{
       await mkdir(join(dir,"v1"));
       await db.query("INSERT INTO users(id,google_issuer,google_sub,display_name,status) VALUES($1,'fixture',$2,'Restart fixture','ACTIVE')",[owner,owner]);
-      await db.query("INSERT INTO system_controls(user_id,dispatch_enabled,control_epoch,changed_by) VALUES($1,true,1,'fixture')",[owner]);
+      await new PostgresControls(db,{dailyLimitMicrousd:10000,monthlyLimitMicrousd:10000,missionLimitMicrousd:10000}).setDispatch({userId:owner,enabled:true,requestId:randomUUID(),reason:"Synthetic test",enablePermitted:true});
       const accept=makeChatAdmission({pool:db,authenticate:async()=>({userId:owner,csrfValid:true})});
       const response=await accept(new Request("https://fixture.invalid/api/v1/chat/messages",{method:"POST",headers:{"content-type":"application/json"},
         body:JSON.stringify({clientMessageId:randomUUID(),text:"Verify restart without another model call"})}));

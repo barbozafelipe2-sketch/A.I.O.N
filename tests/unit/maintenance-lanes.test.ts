@@ -37,7 +37,17 @@ describe("maintenance lane rotation and isolation",()=>{
     ];
     await expect(runMaintenanceLanes(lanes,0)).rejects.toThrow("AION_MAINTENANCE_PARTIAL:ROUTINES,BRIEFING");
   });
+  it("defers the next lane once the shared deadline leaves too little admission time",async()=>{
+    let now=0;
+    const visited:string[]=[];
+    const lanes=[
+      lane("ROUTINES",async({canStart})=>{expect(canStart()).toBe(true);visited.push("ROUTINES");now=12_000;expect(canStart()).toBe(false);}),
+      lane("BRIEFING",async()=>{visited.push("BRIEFING");}),
+    ];
+    await expect(runMaintenanceLanes(lanes,0,()=>now,0)).resolves.toEqual(["BRIEFING"]);
+    expect(visited).toEqual(["ROUTINES"]);
+  });
   it("does nothing without lanes",async()=>{
-    await expect(runMaintenanceLanes([],Date.now())).resolves.toBeUndefined();
+    await expect(runMaintenanceLanes([],Date.now())).resolves.toEqual([]);
   });
 });

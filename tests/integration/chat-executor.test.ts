@@ -46,7 +46,7 @@ function executor(pool:AuthPool,overrideLimits?:typeof cfg.limits){
 describe.runIf(enabled)("Durable chat executor: no provider network",()=>{
   beforeAll(async()=>{db=new Pg({connectionString:url!});
     await db.query("INSERT INTO users(id,google_issuer,google_sub,display_name,status) VALUES($1,'https://accounts.google.com',$2,'Fixture','ACTIVE')",[owner,owner]);
-    await db.query("INSERT INTO system_controls(user_id,dispatch_enabled,control_epoch,changed_by) VALUES($1,true,1,'fixture')",[owner]);
+    await new PostgresControls(db,{dailyLimitMicrousd:10000,monthlyLimitMicrousd:10000,missionLimitMicrousd:10000}).setDispatch({userId:owner,enabled:true,requestId:randomUUID(),reason:"Synthetic test",enablePermitted:true});
   });
   afterAll(async()=>{if(db)await db.end();});
   it("recovers staged output alongside an immutable uncertain receipt, never repeats the model or charge",async()=>{

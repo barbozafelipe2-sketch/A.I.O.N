@@ -35,7 +35,10 @@ describe("project mission executor wiring", () => {
   const cognitive = read("../../src/server/missions/cognitive-mission.ts");
   it("advances project missions and matches child evidence to the mission project", () => {
     expect(cognitive).not.toContain("status='QUEUED' AND project_id IS NULL");
-    expect(cognitive).toContain("m.project_id IS NOT DISTINCT FROM $5::uuid");
+    expect(cognitive).toContain('from "./artifact-draft-source.js"');
+    const source = read("../../src/server/missions/artifact-draft-source.ts");
+    expect(source).toContain("t.project_id IS NOT DISTINCT FROM $5::uuid");
+    expect(source).toContain("m.project_id IS NOT DISTINCT FROM $5::uuid");
     // Children inherit the mission project on both the message and the task,
     // so the deliverable lands in the project history.
     expect(cognitive).toContain("INSERT INTO messages(user_id,conversation_id,client_message_id,role,content_text,project_id,status,seq)");

@@ -1,6 +1,6 @@
 import {projectChatEnabled} from "./project-execution.js";
 import {publicChatTaskReason} from "./public-task-reason.js";
-import {lookupOwner} from "../auth/identity.js";
+import {lookupOwner,type AuthPool} from "../auth/identity.js";
 import { createHmac } from "node:crypto";
 import { verifyCsrfToken,hasRecentReauth,REAUTH_WINDOW_MS } from "../auth/session.js";
 import {externalChatReadsEnabled} from "../queue/approved-external-read.js";
@@ -30,8 +30,9 @@ export async function chatHttp(req: Request, waitUntil?: (work:Promise<unknown>)
   const auth = await requireSession(req,requestId);
   if ("response" in auth) return auth.response;
   const {rt,principal,session} = auth.authed;
-  const pool = rt.authPool;
-  if (!pool || !rt.config.sessionSecret) return fail(503,"DEPENDENCY_UNAVAILABLE","durable chat storage unavailable",true,requestId);
+  const candidatePool = rt.authPool;
+  if (!candidatePool || !rt.config.sessionSecret) return fail(503,"DEPENDENCY_UNAVAILABLE","durable chat storage unavailable",true,requestId);
+  const pool: AuthPool = candidatePool;
   const userId = principal.userId;
   const url = new URL(req.url);
   const path = url.pathname;
@@ -41,7 +42,7 @@ export async function chatHttp(req: Request, waitUntil?: (work:Promise<unknown>)
   if(req.method==="GET"&&projectId&&(process.env.AION_PROJECTS_ENABLED!=="1"||!(await pool.query("SELECT id FROM projects WHERE user_id=$1 AND id=$2 AND status='ACTIVE'",[userId,projectId])).rows.length))
     return fail(404,"NOT_FOUND","project unavailable",false,requestId);
   const pilot=ownerChatPilotEnabled()&&!paidExecutionEnabled();
-  const readAdmission=async(scope=projectId,db:Pick<typeof pool,"query">=pool)=>{
+  const readAdmission=async(scope=projectId,db:Pick<AuthPool,"query">=pool)=>{
     if(scope&&(pilot||!projectChatEnabled()))return {state:"PROJECT_CHAT_NOT_ENABLED" as const};
     if(rt.config.appEnv!=="production")return {state:"CHAT_RUNTIME_PENDING" as const,issue:"ENVIRONMENT" as const};
     const issue=platformExecutorConfigIssue(rt.config.modelBrainId);
@@ -54,7 +55,7 @@ export async function chatHttp(req: Request, waitUntil?: (work:Promise<unknown>)
       return {state:control?.dispatch_enabled?"READY" as const:"DISPATCH_PAUSED" as const};
     }catch{return {state:"CHAT_RUNTIME_PENDING" as const,issue:"ACCOUNT_CONTROL_READ" as const};}
   };
-  async function readAndReportAdmission(scope=projectId,db:Pick<typeof pool,"query">=pool){
+  async function readAndReportAdmission(scope=projectId,db:Pick<AuthPool,"query">=pool){
     const decision=await readAdmission(scope,db);
     // A successful history GET can still disable the composer. Log only the
     // enumerated reason and correlation id, never cookie, environment values,
@@ -70,7 +71,7 @@ export async function chatHttp(req: Request, waitUntil?: (work:Promise<unknown>)
       return fail(403,"CSRF_INVALID","invalid CSRF token",false,requestId);
     }
     const externalReadSession=!pilot&&externalChatReadsEnabled()&&!projectId&&!revision&&req.headers.get('origin')===rt.config.appOrigin&&hasRecentReauth(session,Date.now())&&session.reauthenticatedAt!==null?{id:session.id,expiresAt:session.reauthenticatedAt+REAUTH_WINDOW_MS}:undefined;
-    const checkNew=async(db:Pick<typeof pool,"query">,scope:string|null)=>{
+    const checkNew=async(db:Pick<AuthPool,"query">,scope:string|null)=>{
       const {state}=await readAndReportAdmission(scope,db);
       return state==="READY"?null:state;
     };

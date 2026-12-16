@@ -22,7 +22,7 @@
 
 import { execFile } from "node:child_process";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
-import { existsSync, fsyncSync, mkdirSync, openSync, closeSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, fsyncSync, mkdirSync, openSync, closeSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 
@@ -73,7 +73,6 @@ function configFromEnv(env) {
 }
 
 const sha256 = (data) => createHash("sha256").update(data).digest("hex");
-const nowIso = () => new Date().toISOString();
 
 // ------------------------------------------------------- durable journal
 
@@ -86,13 +85,6 @@ function writeDurableNew(path, data) {
   // single-intent guard — an existing intent is never overwritten.
   const fd = openSync(path, "wx", 0o600);
   try { writeFileSync(fd, data); fsyncSync(fd); } finally { closeSync(fd); }
-  fsyncDir(join(path, ".."));
-}
-function writeDurableReplace(path, data) {
-  const tmp = path + ".tmp-" + process.pid + "-" + Date.now();
-  const fd = openSync(tmp, "wx", 0o600);
-  try { writeFileSync(fd, data); fsyncSync(fd); } finally { closeSync(fd); }
-  renameSync(tmp, path);
   fsyncDir(join(path, ".."));
 }
 function readJson(path) {

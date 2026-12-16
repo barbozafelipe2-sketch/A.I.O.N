@@ -53,7 +53,7 @@ describe.runIf(enabled)("memory correction: actual composed chat context",()=>{
       expect((await readProjectRecall(db,a.userId,options)).some(r=>r.id===old)).toBe(false);
       const ranked=await readProjectRecall(db,a.userId,options,undefined,query);
       expect(ranked[0]?.id).toBe(old);
-      expect(ranked.some(r=>[foreign,revoked].includes(r.id))).toBe(false);
+      expect(ranked.some(r=>r.id===foreign||r.id===revoked)).toBe(false);
       expect((await readProjectRecall(db,a.userId,options,[old]))[0]?.id).toBe(old);
       expect(await readProjectRecall(db,a.userId,options,[foreign],query)).toEqual([]);
       const newest=await message(db,a,p.id,++seq,query);

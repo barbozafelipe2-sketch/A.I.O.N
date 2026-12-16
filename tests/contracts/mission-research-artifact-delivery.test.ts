@@ -98,6 +98,7 @@ describe("research -> artifact -> delivery as one resumable mission (Fase 05)", 
     const receipt = {
       operationId: "00000000-0000-4000-8000-0000000000b1", kind: "artifact",
       paramsHash: "c".repeat(64), actualMicrousd: 1, proofKind: "PRIVATE_ARTIFACT_DIGEST",
+      value: { id: "00000000-0000-4000-8000-0000000000b1", taskRef: id, kind: "pdf", name: "pesquisa.pdf", sha256: "e".repeat(64) },
     };
     const h = harness(null);
     // First pass prepares the artifact step; the process then "dies".
@@ -124,6 +125,7 @@ describe("research -> artifact -> delivery as one resumable mission (Fase 05)", 
     const receipt = {
       operationId: "00000000-0000-4000-8000-0000000000b1", kind: "artifact",
       paramsHash: "c".repeat(64), actualMicrousd: 1, proofKind: "PRIVATE_ARTIFACT_DIGEST",
+      value: { id: "00000000-0000-4000-8000-0000000000b1", taskRef: id, kind: "pdf", name: "pesquisa.pdf", sha256: "e".repeat(64) },
     };
     const tampered = { ...receipt, actualMicrousd: 999 };
     const h = harness({ receipt, manifestReceipt: tampered });

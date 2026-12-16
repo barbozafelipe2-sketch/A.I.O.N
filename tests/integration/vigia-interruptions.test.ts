@@ -1,4 +1,5 @@
 import {randomUUID} from "node:crypto";
+import {PostgresControls} from "../../src/server/budget/postgres-controls.js";
 import {spawn} from "node:child_process";
 import {appendFile,mkdir,mkdtemp,readFile,readdir,rm,writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
@@ -134,7 +135,7 @@ describe.runIf(enabled&&!role&&process.platform==="linux")("F04 local crash matr
       await mkdir(join(dir,"v1"));
       await writeFile(join(dir,"input"),JSON.stringify({owner,message}));
       await db.query("INSERT INTO users(id,google_issuer,google_sub,display_name,status) VALUES($1,'fixture',$2,'Fixture','ACTIVE')",[owner,owner]);
-      await db.query("INSERT INTO system_controls(user_id,dispatch_enabled,control_epoch,changed_by) VALUES($1,true,1,'fixture')",[owner]);
+      await new PostgresControls(db,config(owner).limits).setDispatch({userId:owner,enabled:true,requestId:randomUUID(),reason:"Synthetic crash matrix",enablePermitted:true});
       await interrupt(dir,point);
       if(point==="CR01")expect((await db.query("SELECT id FROM tasks WHERE user_id=$1",[owner])).rows).toHaveLength(0);
       const accepted=await admission(db,owner,message);

@@ -24,8 +24,8 @@ describe("local tick composition",()=>{
   it("admits due routines, runs the vigia and advances missions until the queue drains",async()=>{
     advanceHistoryMission.mockResolvedValueOnce({task:"a",next:"RUNNING"}).mockResolvedValueOnce({task:"b",next:"COMPLETED"});
     await expect(runLocalTick(pool,owner,{routines:true,missions:true})).resolves.toEqual({checked:2,queued:1,failed:0});
-    expect(sweepDue).toHaveBeenCalledExactlyOnceWith(pool,owner,{});
-    expect(runVigia).toHaveBeenCalledExactlyOnceWith(pool,owner);
+    expect(sweepDue).toHaveBeenCalledExactlyOnceWith(pool,owner,{canStart:expect.any(Function)});
+    expect(runVigia).toHaveBeenCalledExactlyOnceWith(pool,owner,expect.any(Function));
     expect(advanceHistoryMission).toHaveBeenCalledTimes(3);
     expect(sweepLocalConditions).not.toHaveBeenCalled();
   });
@@ -34,6 +34,15 @@ describe("local tick composition",()=>{
     expect(sweepDue).toHaveBeenCalledTimes(1);
     expect(runVigia).not.toHaveBeenCalled();
     expect(advanceHistoryMission).not.toHaveBeenCalled();
+  });
+  it("does not start worker effects after the tick admission budget closes",async()=>{
+    const canStart=()=>false;
+    await runLocalTick(pool,owner,{routines:true,missions:true,localConditions:true,localCoalescing:true,canStart});
+    expect(sweepDue).toHaveBeenCalledExactlyOnceWith(pool,owner,{allowCoalescing:true,canStart});
+    expect(runVigia).not.toHaveBeenCalled();
+    expect(advanceHistoryMission).not.toHaveBeenCalled();
+    expect(sweepLocalConditions).not.toHaveBeenCalled();
+    expect(claimCoalescedHistory).not.toHaveBeenCalled();
   });
   it("bounds mission advances per tick even when the queue never drains",async()=>{
     advanceHistoryMission.mockResolvedValue({task:"x",next:"RUNNING"});
@@ -49,7 +58,7 @@ describe("local tick composition",()=>{
     const claim={task:"t",fence:3,token:"vigia:x"};
     claimCoalescedHistory.mockResolvedValueOnce({...claim,next:"RUNNING"}).mockResolvedValue(null);
     const got=await runLocalTick(pool,owner,{routines:true,missions:false,localConditions:true,localCoalescing:true});
-    expect(sweepDue).toHaveBeenCalledExactlyOnceWith(pool,owner,{allowCoalescing:true});
+    expect(sweepDue).toHaveBeenCalledExactlyOnceWith(pool,owner,{allowCoalescing:true,canStart:expect.any(Function)});
     expect(claimCoalescedHistory).toHaveBeenCalledTimes(2);
     expect(finishCoalescedHistory).toHaveBeenCalledExactlyOnceWith(pool,owner,{...claim,next:"RUNNING"});
     expect(got).toEqual({checked:2,queued:1,failed:0,conditions:{checked:1,queued:1,completed:1,failed:0}});

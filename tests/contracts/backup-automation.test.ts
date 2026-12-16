@@ -63,7 +63,10 @@ describe("capture ports", () => {
       { table: "users", sizeBytes: 1024, rowCount: 1 },
       { table: "tasks", sizeBytes: 2048, rowCount: 12 },
     ]);
-    expect(captured).toEqual({ ref: "postgres:public", ...expected });
+    expect(captured).toEqual({ ref: "postgres:public", ...expected, tables: [
+      { table: "tasks", sizeBytes: 2048, rowCount: 12 },
+      { table: "users", sizeBytes: 1024, rowCount: 1 },
+    ] });
   });
 
   it("journal port digest is independent of listing order", async () => {
@@ -251,8 +254,8 @@ describe("metrics reader", () => {
         }
         if (sql.includes("FROM cost_ledger")) {
           return { rows: [
-            { attempt_id: "a1", total: "700" },
-            { attempt_id: "a2", total: "50" },
+            { attempt_id: "a1", confirmed: "700", estimated: null },
+            { attempt_id: "a2", confirmed: "50", estimated: null },
           ] };
         }
         if (sql.includes("FROM user_settings")) return { rows: [] };
@@ -268,9 +271,9 @@ describe("metrics reader", () => {
     expect(summary.inputTokens.total).toBeNull();
     expect(summary.attempts.uncertain).toBe(1);
     expect(summary.perMission).toEqual([
-      { missionId: "m1", confirmedCostMicrousd: 750 },
-      { missionId: "m2", confirmedCostMicrousd: null },
-      { missionId: "m3", confirmedCostMicrousd: null },
+      { missionId: "m1", confirmedCostMicrousd: 750, estimatedCostMicrousd: null },
+      { missionId: "m2", confirmedCostMicrousd: null, estimatedCostMicrousd: null },
+      { missionId: "m3", confirmedCostMicrousd: null, estimatedCostMicrousd: null },
     ]);
   });
 

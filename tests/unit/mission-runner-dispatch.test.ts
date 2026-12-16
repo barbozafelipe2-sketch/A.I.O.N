@@ -81,7 +81,7 @@ function fakeTransport(cost:unknown={operation:operationId,pullRequest:7,actualM
     cancelRun: async () => { calls.push("cancel"); },
     inspectPullRequest: async () => ({
       repo: "dono/repo", branch: "aion/corrige-teste", baseSha, merged: false,
-      sha, files: ["src/a.ts"], diff: "diff --git a/src/a.ts", complete: true, checks: "PASSED",
+      sha, files: ["src/a.ts"], diff: "diff --git a/src/a.ts", complete: true, checks: "PASSED", checkEvidence: {workflowId: 1, runId: 2, attempt: 1, headSha: sha},
     }),
     reviewCommit: async () => "APPROVED" as const,
     readRunCost: async () => cost,
@@ -124,11 +124,23 @@ function fakeDb() {
     }
     if (sql.includes("INSERT INTO audit_events")) return { rows: [] }; // durable-dispatch audit
     if (sql.includes("SELECT safe_metadata FROM audit_events")) {
-      return { rows: [{ safe_metadata: { bucketIds: ["bucket-1", "bucket-2"], amount: ceiling } }] };
+      return { rows: [{ safe_metadata: { bucketIds: ["bucket-1", "bucket-2", "bucket-3"], amount: ceiling,
+        missionPolicy: {id: "policy-1", version: 1, policyLimit: ceiling, limit: ceiling} } }] };
     }
+    if (sql.includes("SELECT t.id,t.kind,t.root_task_id FROM operations")) return {rows:[{id:taskId,kind:"MISSION",root_task_id:null}]};
+    if (sql.includes("SELECT id,scope,bucket_key,reserved_microusd")) return {rows:[
+      {id:"bucket-1", scope:"DAILY", bucket_key:"2026-12-16", reserved_microusd:String(ceiling)},
+      {id:"bucket-2", scope:"MONTHLY", bucket_key:"2026-12", reserved_microusd:String(ceiling)},
+      {id:"bucket-3", scope:"MISSION", bucket_key:taskId, reserved_microusd:String(ceiling)},
+    ]};
+    if (sql.includes("SELECT bucket_id,amount_microusd::text FROM reservation_buckets"))
+      return {rows:["bucket-1","bucket-2","bucket-3"].map(bucket_id=>({bucket_id,amount_microusd:String(ceiling)}))};
+    if (sql.includes("SELECT clock_timestamp() AS now")) return {rows:[{now:new Date("2026-12-16T00:00:00.000Z")}]};
+    if (sql.includes("SELECT id,version,limit_microusd::text FROM budget_limits"))
+      return {rows:[{id:"policy-1",version:1,limit_microusd:String(ceiling)}]};
     // claim
     if (sql.includes("SELECT c.control_epoch")) return { rows: [{ control_epoch: 1 }] };
-    if (sql.includes("SELECT t.id,t.project_id,s.id AS step_id")) {
+    if (sql.includes("SELECT t.id,t.project_id,t.deadline_at,s.id AS step_id")) {
       return { rows: [{ id: taskId, project_id: null, step_id: stepId, plan_id: planId, input_ref: inputRef }] };
     }
     if (sql.includes("SELECT a.id FROM approvals")) return { rows: [{ id: approvalId }] };
@@ -201,15 +213,15 @@ function fakeDb() {
     if (sql.includes("UPDATE operation_attempts SET status='CONFIRMED'")) { state.attempt.status = "CONFIRMED"; return { rows: [] }; }
     if (sql.includes("UPDATE operations SET status='CONFIRMED'")) { if (state.op) state.op.status = "CONFIRMED"; return { rows: [] }; }
     // project
-    if (sql.includes("SELECT status,cancel_requested_at,pause_requested_at FROM tasks")) {
+    if (sql.includes("SELECT status,cancel_requested_at,pause_requested_at,COALESCE(deadline_at<=clock_timestamp(),false) AS deadline_passed FROM tasks")) {
       return { rows: [{ status: "RUNNING", cancel_requested_at: null, pause_requested_at: null }] };
     }
     if (sql.includes("SELECT s.status,s.output_ref FROM steps")) return { rows: [{ status: "RUNNING", output_ref: null }] };
-    if (sql.includes("SELECT o.id FROM operations o JOIN budget_reservations")) {
-      return { rows: state.op?.status === "CONFIRMED" && state.reservation.status === "SETTLED" ? [{ id: operationId }] : [] };
+    if (sql.includes("SELECT o.id,r.amount_microusd FROM operations o JOIN budget_reservations")) {
+      return { rows: state.op?.status === "CONFIRMED" && state.reservation.status === "SETTLED" ? [{ id: operationId, amount_microusd: String(ceiling) }] : [] };
     }
-    if (sql.includes("UPDATE steps SET status='DONE'")) { state.stepDone = true; return { rows: [] }; }
-    if (sql.includes("MISSION_TOOL_CONFIRMED")) { state.taskConfirmed = true; return { rows: [] }; }
+    if (sql.includes("UPDATE steps SET status=$4,output_ref=$3")) { state.stepDone = params[3] === "DONE"; return { rows: [] }; }
+    if (sql.includes("UPDATE tasks SET status=$3,reason_code=$4,lease_owner=NULL")) { state.taskConfirmed = params[3] === "MISSION_TOOL_CONFIRMED"; return { rows: [] }; }
     if (sql.includes("INSERT INTO task_events")) return { rows: [] };
     // block path
     if (sql.includes("SELECT id FROM budget_reservations")) return { rows: [] };

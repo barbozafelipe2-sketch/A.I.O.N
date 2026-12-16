@@ -70,7 +70,7 @@ const options: ExternalReadOptions = {
 beforeEach(() => {
   process.env.AION_GMAIL_ENABLED = "true";
   process.env.AION_GMAIL_CLIENT_ID = "client-id";
-  process.env.AION_GMAIL_CLIENT_SECRET = "client-secret";
+  process.env.AION_GMAIL_CLIENT_SECRET = "fixture-client-secret";
   process.env.OAUTH_ACTIVE_VERSION = "v1";
 });
 afterEach(() => {

@@ -83,12 +83,13 @@ describe.runIf(enabled)("history retrieval respects corrections (Fase 03)",()=>{
       const {id:owner,conversation}=await seedUser(db);
       const repo=projectRepository(db,owner);
       const a=(await repo.create({name:"Project A",slug:"ret-alpha"}))!;
-      const old=await seedMessage(db,owner,conversation,1,"o orçamento era de mil reais");
+      const old=await seedMessage(db,owner,conversation,1,"o rascunho estimava mil reais de orçamento");
       await seedMessage(db,owner,conversation,2,"o orçamento era de dois mil reais",null,old);
       await seedMessage(db,owner,conversation,3,"segredo do projeto alpha",a.id);
       const hits=await searchConversationHistory(db,owner,{query:"orçamento"});
       expect(hits.map(h=>h.snippet)).toEqual(["o orçamento era de dois mil reais"]);
-      expect(await searchConversationHistory(db,owner,{query:"de mil reais"})).toEqual([]);
+      expect(await searchConversationHistory(db,owner,{query:"rascunho"})).toEqual([]);
+      expect((await searchConversationHistory(db,owner,{query:"mil reais"})).map(h=>h.snippet)).toEqual(["o orçamento era de dois mil reais"]);
       // Project text is invisible from Main scope and visible in its own.
       expect(await searchConversationHistory(db,owner,{query:"segredo"})).toEqual([]);
       expect((await searchConversationHistory(db,owner,{query:"segredo",projectId:a.id})).length).toBe(1);

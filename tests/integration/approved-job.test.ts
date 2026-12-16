@@ -8,7 +8,9 @@ import {approvedJob} from "../../src/server/artifacts/approved-job.js";
 const url=process.env.DATABASE_URL;
 const enabled=process.env.AION_AUTH_DB_TEST==="1";
 if(enabled&&url!=="postgres://postgres:ci-password@localhost:5432/aion_ci")throw Error("DISPOSABLE_DB_REQUIRED");
-const calls=vi.hoisted(()=>vi.fn(async()=>({kind:"image",bytes:Uint8Array.of(1,2,3)})));
+const png=vi.hoisted(()=>Uint8Array.from(Buffer.from(
+ "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aK1sAAAAASUVORK5CYII=","base64")));
+const calls=vi.hoisted(()=>vi.fn(async()=>({kind:"image",bytes:png})));
 vi.mock("../../src/server/artifacts/capability-dispatch.js",()=>({dispatchCapabilityJob:calls}));
 vi.mock("@netlify/blobs",()=>{const entries=new Map();return {getStore:({name}:{name:string})=>({
  get:async(k:string)=>entries.get(name+k)??null,
@@ -35,7 +37,10 @@ it.runIf(enabled)("binds approval, charges one concurrent image request and rest
   const success=results.filter(r=>r.status==="fulfilled");
   if(!success.length)throw (results[0] as PromiseRejectedResult).reason;
   expect(success).toHaveLength(1);
-  expect(await invoke({action:"recover",operation})).toMatchObject({kind:"image",bytes:Uint8Array.of(1,2,3)});
+  expect(await invoke({action:"recover",operation})).toMatchObject({kind:"image",bytes:png});
+  expect((await db.query(`SELECT a.status, v.mime_type FROM artifacts a
+    JOIN artifact_versions v ON v.user_id=a.user_id AND v.artifact_id=a.id AND v.id=a.current_version_id
+    WHERE a.user_id=$1 AND a.id=$2`,[owner,operation])).rows).toEqual([{status:"READY",mime_type:"image/png"}]);
   expect((await db.query("SELECT amount_microusd::int AS cost FROM cost_ledger WHERE operation_id=$1",[operation])).rows).toEqual([{cost:70}]);
   const second=await invoke({action:"quote",job:{...job,operation:randomUUID()}});
   if(second.kind!=="quote")throw Error("MISSING_QUOTE");

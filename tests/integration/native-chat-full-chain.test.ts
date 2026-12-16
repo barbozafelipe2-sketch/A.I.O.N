@@ -1,0 +1,109 @@
+import {randomUUID} from "node:crypto";
+import {createRequire} from "node:module";
+import {describe,expect,it,vi} from "vitest";
+import {GOOGLE_ISSUER} from "../../src/server/auth/oidc.js";
+import {createSession,issueCsrfToken} from "../../src/server/auth/session.js";
+import {getRuntime,type Runtime} from "../../src/server/http/runtime.js";
+import {PostgresControls} from "../../src/server/budget/postgres-controls.js";
+import {BlobJournal} from "../../src/server/journal/blob-journal.js";
+import {ChatExecutor} from "../../src/server/queue/chat-executor.js";
+import {ChatOutbox} from "../../src/server/queue/outbox.js";
+import {makeNativeChatSender} from "../../src/server/queue/native-chat-transport.js";
+import {parseBrainStepResult,type BrainAdapter} from "../../src/server/models/brain-adapter.js";
+import chat from "../../netlify/functions/chat.js";
+import background from "../../netlify/functions/aion-chat-background.js";
+
+const dbUrl="postgres://postgres:ci-password@localhost:5432/aion_ci";
+const enabled=process.env.AION_AUTH_DB_TEST==="1";
+if(enabled&&process.env.DATABASE_URL!==dbUrl)throw Error("DISPOSABLE_DB_REQUIRED");
+type Wired={executor:ChatExecutor;outbox:ChatOutbox;send:ReturnType<typeof makeNativeChatSender>;probe:undefined};
+const fixture=vi.hoisted(()=>({compose:null as null|((rt:Runtime,id:string)=>Wired)}));
+vi.mock("../../src/server/auth/pool.js",()=>{
+  const {Pool}=createRequire(import.meta.url)("pg") as {Pool:new(o:{connectionString:string})=>unknown};
+  return {makeAuthPool:(url:string)=>{
+    if(url!==dbUrl)throw Error("DISPOSABLE_DB_REQUIRED");
+    // Use the CI loopback socket; certificate validation of hosted PG is outside this fixture.
+    return new Pool({connectionString:dbUrl});
+  }};
+});
+vi.mock("../../src/server/queue/platform-executor.js",async load=>{
+  const actual=await load<typeof import("../../src/server/queue/platform-executor.js")>();
+  return {...actual,platformExecutorConfigIssue:()=>null,composePlatformExecutor:async(rt:Runtime,id:string)=>fixture.compose?.(rt,id)??null};
+});
+
+describe.runIf(enabled)("isolated authenticated native chat chain",()=>{
+  it("accepts, dispatches, and terminally commits the same synthetic request once",async()=>{
+    const ownerSub=randomUUID(),owner=randomUUID(),secret="synthetic-session-secret-never-hosted-123456";
+    const flags={APP_ENV:"production",APP_ORIGIN:"https://fixture.invalid",AION_AUTH_DB_ENABLED:"1",
+      DATABASE_URL:dbUrl,OWNER_GOOGLE_SUB:ownerSub,GOOGLE_CLIENT_ID:"fixture",GOOGLE_CLIENT_SECRET:"fixture",
+      SESSION_SECRET:secret,MODEL_BRAIN_ID:"gpt-6.1-terra",AION_EXECUTOR_ENABLED:"1",
+      AION_GATEWAY_HOMOLOGATED:"1",AION_JOURNAL_HOMOLOGATED:"1",AION_AWL_HOMOLOGATED:"1",
+      AION_AWL_DEPENDENCIES_REVIEWED:"1",AION_PAID_DISPATCH_HOMOLOGATED:"1",AION_CHAT_ADMISSION_ENABLED:"1",
+      AION_HOSTED_CHAT_RECOVERY_ENABLED:"1",AION_NATIVE_CHAT_BACKGROUND_ENABLED:"1",
+      AION_NATIVE_CHAT_BACKGROUND_KEY:"d".repeat(64),AION_SHARED_CORE_DISPATCH_ENABLED:"0"};
+    for(const [key,value] of Object.entries(flags))vi.stubEnv(key,value);
+    vi.stubGlobal("fetch",async()=>{throw Error("FIXTURE_NETWORK_FORBIDDEN");});
+    const rt=getRuntime(),pool=rt.authPool;
+    if(!pool)throw Error("FIXTURE_DB_NOT_BOUND");
+    const {Client}=createRequire(import.meta.url)("pg") as {Client:new(x:{connectionString:string})=>{connect():Promise<void>;query(sql:string,args?:unknown[]):Promise<{rows:Record<string,unknown>[]}>;end():Promise<void>}};
+    let restart:InstanceType<typeof Client>|undefined;
+    try{
+      await pool.query("INSERT INTO users(id,google_issuer,google_sub,display_name,status) VALUES($1,$2,$3,'Synthetic','ACTIVE')",[owner,GOOGLE_ISSUER,ownerSub]);
+      if(process.env.AION_TEST_EXPECT_COLD_LOCK==="1"){
+        expect((await pool.query("SELECT 1 FROM execution_locks WHERE lock_name='brain'")).rows).toHaveLength(0);
+      }
+      const login=await createSession(rt.sessions,{userId:owner,now:Date.now(),secureSecret:secret,authenticatedAt:Date.now()-1000});
+      const receipts=new Map<string,string>(), inbox:Request[]=[], waits:Promise<unknown>[]=[];
+      const c={environment:"production" as const,ownerId:owner,slotVersion:"native-fixture",outputBudget:100,timeoutMs:1000,
+        price:{version:"native-fixture-price",inputPerMillionMicros:1000000,outputPerMillionMicros:2000000},
+        homologated:true,limits:{dailyLimitMicrousd:1000,monthlyLimitMicrousd:1000,missionLimitMicrousd:1000}};
+      expect(await new PostgresControls(pool,c.limits).setDispatch({userId:owner,enabled:true,requestId:randomUUID(),reason:"synthetic native fixture",enablePermitted:true,session:login.session})).toMatchObject({dispatchEnabled:true,controlEpoch:1});
+      const journal=new BlobJournal({get:async k=>receipts.get(k)??null,set:async(k,v)=>{
+        if(receipts.has(k))return {modified:false};receipts.set(k,v);return {modified:true};
+      },list:async()=>({blobs:[...receipts.keys()].map(key=>({key}))})});
+      let calls=0;
+      const executor=new ChatExecutor(pool,journal,c,permit=>({
+        getCapabilities:async()=>({supportsCancellation:false,supportedEfforts:[]}),
+        estimateMaxCost:async()=>({currency:"USD",maximumMicros:100}),normalizeUsage:()=>undefined,cancel:async()=>"UNSUPPORTED",
+        generateStep:async p=>{
+          if(!await permit({operationId:p.operationId,maxCostMicrousd:100,pricingVersion:c.price.version}))throw Error("FIXTURE_DENIED");
+          calls++;
+          return parseBrainStepResult(p.operationId,{operationId:p.operationId,status:"COMPLETE",
+            contentSegments:[{text:"Synthetic native receipt"}],toolCalls:[],proposals:[{kind:"RESPONSE",text:"Synthetic native receipt",complete:true}],finishReason:"STOP",
+            usage:{input:10,output:5},startedAt:new Date().toISOString()});
+        },
+      } satisfies BrainAdapter));
+      fixture.compose=(_rt,id)=>{if(id!==owner)throw Error("FIXTURE_OWNER_MISMATCH");return {executor,
+        outbox:new ChatOutbox(pool,"production"),probe:undefined,
+        send:makeNativeChatSender(flags.APP_ORIGIN,flags,async(url,options)=>{
+          inbox.push(new Request(url,options));return new Response(null,{status:202});
+        })};};
+      const http=(req:Request)=>chat(req,{waitUntil:(p:Promise<unknown>)=>{waits.push(p);}} as Parameters<typeof chat>[1]);
+      const request=(path:string,method:string,auth=true,csrf=true)=>new Request(flags.APP_ORIGIN+path,{
+        method,headers:{"content-type":"application/json",...(auth?{cookie:login.cookie.split(";")[0]!}:{}),
+          ...(csrf?{"x-csrf-token":issueCsrfToken(secret,login.session.id)}:{})},
+        ...(method==="POST"?{body:JSON.stringify({clientMessageId,text:"Synthetic native admission"})}:{}),
+      });
+      const clientMessageId=randomUUID(),path="/api/v1/chat/messages";
+      expect((await http(request(path,"POST",false))).status).toBe(401);
+      expect((await http(request(path,"POST",true,false))).status).toBe(403);
+      const accepted=await http(request(path,"POST"));
+      expect(accepted.status).toBe(202);
+      const {data:{taskId}}=await accepted.json() as {data:{taskId:string}};
+      await Promise.all(waits);
+      expect(inbox).toHaveLength(1);
+      expect(calls).toBe(0);
+      const signed=inbox[0]!;
+      await background(new Request(signed.url,{method:"POST",headers:{"content-type":"application/json"},body:await signed.clone().text()}));
+      expect(calls).toBe(0);
+      await background(signed.clone());
+      await background(signed.clone());
+      expect(calls).toBe(1);
+      const task=await http(request("/api/v1/tasks/"+taskId,"GET"));
+      expect(await task.json()).toMatchObject({data:{status:"COMPLETED",resultRef:expect.any(String)}});
+      restart=new Client({connectionString:dbUrl});await restart.connect();
+      const checked=await restart.query("SELECT t.result_ref,t.status,(SELECT count(*)::int FROM cost_ledger l JOIN operations o ON o.id=l.operation_id AND o.user_id=l.user_id WHERE o.task_id=t.id) AS charges FROM tasks t WHERE t.id=$1",[taskId]);
+      expect(checked.rows).toEqual([{result_ref:expect.any(String),status:"COMPLETED",charges:1}]);
+    }finally{fixture.compose=null;await restart?.end();vi.unstubAllGlobals();vi.unstubAllEnvs();await (pool as typeof pool&{end():Promise<void>}).end();}
+  },15000);
+});

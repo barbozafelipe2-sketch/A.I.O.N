@@ -89,7 +89,7 @@ describe("capability job dispatch (Fase 07 integration)", () => {
       { repository: "dono/repo", allowedFiles: ["src/a.ts"], isolated: true, temporaryCredentials: true, restrictedNetwork: true },
       openGate,
       {
-        createRun: async () => { calls.push("create"); return { pullRequest: 7 }; },
+        createRun: async () => { calls.push("create"); return { jobId: "fixture-runner-job", pullRequest: 7 }; },
         cancelRun: async () => undefined,
         inspectPullRequest: async () => ({
           repo: "dono/repo", branch: "aion/ajuste", baseSha: "b".repeat(40), merged: false,

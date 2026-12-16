@@ -36,7 +36,7 @@ describe("scoped native chat contracts",()=>{
     expect(query.mock.calls[0]?.[0]).toContain("project_id IS NULL");
     expect(query.mock.calls[0]?.[1]).toEqual([id,true]);
     expect(await readContextAnchor(db,id,id)).toEqual({anchor:null});
-    expect(query.mock.calls[1]?.[0]).toContain("conversation_id = $2 AND project_id IS NULL");
-    expect(query.mock.calls[1]?.[1]).toEqual([id,id]);
+    expect(query.mock.calls[1]?.[0]).toContain("conversation_id = $2 AND project_id IS NOT DISTINCT FROM $3::uuid");
+    expect(query.mock.calls[1]?.[1]).toEqual([id,id,null]);
   });
 });

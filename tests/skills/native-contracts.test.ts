@@ -164,10 +164,11 @@ describe("database contract handlers (fake AuthSql)", () => {
 
   it("seals an execution proof over the task's own audit aggregates", async () => {
     const query = vi.fn(async (sql: string) => {
-      if (sql.includes("FROM tasks")) return { rows: [{
+      if (!sql.includes("FROM audit_events") && sql.includes("FROM tasks")) return { rows: [{
         id: TASK, kind: "MISSION", status: "COMPLETED", version: 7, reason_code: null,
         updated_at: new Date("2026-12-14T09:00:00.000Z"),
       }]};
+      if (!sql.includes("FROM audit_events")) throw Error("UNEXPECTED_PROOF_QUERY");
       return { rows: [
         { event_type: "SKILL_USED", count: 2, first_at: new Date("2026-12-14T08:00:00.000Z"), last_at: new Date("2026-12-14T08:30:00.000Z") },
         { event_type: "TASK_COMPLETED", count: 1, first_at: new Date("2026-12-14T09:00:00.000Z"), last_at: new Date("2026-12-14T09:00:00.000Z") },
@@ -304,7 +305,7 @@ function fakePool() {
         resource_id: params[1] as string, metadata: JSON.parse(params[3] as string) });
       return { rows: [] };
     }
-    if (sql.includes("AS count FROM (") && sql.includes("event_type=\'SKILL_USED\'")) {
+    if (sql.includes("AS count FROM (") && sql.includes("event_type='SKILL_USED'")) {
       const count = events.filter(e => e.event_type === "SKILL_USED" && e.resource_id === params[1]).length;
       return { rows: [{ count }] };
     }
