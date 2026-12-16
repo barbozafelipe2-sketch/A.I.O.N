@@ -3,6 +3,7 @@ import {PrivateSecretScan} from "./PrivateSecretScan.js";
 import {PublicSearch} from "./PublicSearch.js";
 import { useCallback,useEffect,useRef,useState,type FormEvent,type MouseEvent } from "react";
 import {PrivateUploads} from "./PrivateUploads.js";
+import {acceptedQueueNotice, preserveHistorySnapshot} from "./accepted-queue-notice.js";
 import {buildGreeting,markGreetingShown,shouldShowGreeting} from "./greeting.js";
 import {createSpeechPlayer,isSpeechSynthesisSupported} from "../voice/speech-synthesis.js";
 import {appendTranscript,createSpeechSession,isSpeechRecognitionSupported,type SpeechSession} from "../voice/speech-recognition.js";
@@ -85,14 +86,18 @@ function readPending(key:string):Pending[]{
     return [...unique.values()];
   }catch{return [];}
 }
-async function api<T>(path:string,init?:RequestInit):Promise<T>{
+async function api<T>(path:string,init?:RequestInit,classifyFetchNetworkFailure=false):Promise<T>{
   const controller=new AbortController();
   const upstream=init?.signal;
   const abort=()=>controller.abort();
   if(upstream?.aborted)abort();else upstream?.addEventListener("abort",abort,{once:true});
   const timer=window.setTimeout(abort,init?.method&&init.method!=="GET"?20000:12000);
   try{
-    const res=await fetch(path,{credentials:"same-origin",cache:"no-store",...init,signal:controller.signal});
+    const res=await fetch(path,{credentials:"same-origin",cache:"no-store",...init,signal:controller.signal}).catch(error=>{
+      // Tag only a rejection from fetch itself, not JSON parsing or history projection.
+      if(classifyFetchNetworkFailure&&error instanceof TypeError)throw Error("BROWSER_NETWORK_FAILURE");
+      throw error;
+    });
     const body=await res.json() as {data?:T;error?:{code?:string}};
     if(!res.ok||body.data===undefined)throw Error(body.error?.code??"REQUEST_UNAVAILABLE");
     return body.data;
@@ -173,11 +178,13 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
     setHistoryStatus("unavailable");
     setReauthRequired(true);
   },[]);
-  const load=useCallback(async(older?:string,background=false,resync=false)=>{
+  const load=useCallback(async(older?:string,background=false,resync=false,
+    options?:{preserveSnapshotOnTransientFailure?:boolean})=>{
     const sequence=older?null:++latestHistory.current;
     const epoch=snapshotEpoch.current;
     try{
-      const data=await api<History>(scoped("/api/v1/chat/messages"+(older?"?cursor="+encodeURIComponent(older):"")));
+      const data=await api<History>(scoped("/api/v1/chat/messages"+(older?"?cursor="+encodeURIComponent(older):"")),
+        undefined,options?.preserveSnapshotOnTransientFailure===true);
       if(!mounted.current||snapshotEpoch.current!==epoch||(sequence!==null&&sequence!==latestHistory.current))return;
       if(resync)snapshotEpoch.current++;
       setMessages(current=>mergeHistory(resync?[]:current,data.messages,sequence!==null));
@@ -192,7 +199,7 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
     }catch(e){
       if(!mounted.current||snapshotEpoch.current!==epoch||(sequence!==null&&sequence!==latestHistory.current))return;
       if(e instanceof Error&&e.message==="UNAUTHENTICATED")lockPrivateChat();
-      else if(sequence!==null){setEnabled(false);setStoredEnabled(false);setHistoryStatus("unavailable");}
+      else if(sequence!==null&&!preserveHistorySnapshot(e,options)){setEnabled(false);setStoredEnabled(false);setHistoryStatus("unavailable");}
       throw e;
     }
   },[messages.length,scoped,lockPrivateChat]);
@@ -230,7 +237,23 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
   },[scoped,lockPrivateChat]);
   useEffect(()=>{mounted.current=true;void initial.current().catch(()=>{});return()=>{mounted.current=false;};},[]);
   const [lastInteractiveAcceptance,setLastInteractiveAcceptance]=useState(0);
+  const queueNotice=acceptedQueueNotice(messages);
   const outstanding=messages.some(m=>m.role==="USER"&&["QUEUED","RUNNING","RECONCILING","RETRY_SCHEDULED"].includes(m.taskStatus??""));
+  const [checkingQueue,setCheckingQueue]=useState(false);
+  const [queueCheckError,setQueueCheckError]=useState("");
+  async function checkAcceptedQueue(){
+    if(flight.current||refreshInFlight.current)return;
+    refreshInFlight.current=true;
+    setCheckingQueue(true);
+    setQueueCheckError("");
+    const options={preserveSnapshotOnTransientFailure:true};
+    try{await load(undefined,true,false,options);}
+    catch(error){
+      if(mounted.current&&preserveHistorySnapshot(error,options))
+        setQueueCheckError("Não consegui consultar o andamento agora. O último estado conhecido continua acima.");
+    }
+    finally{refreshInFlight.current=false;if(mounted.current)setCheckingQueue(false);}
+  }
   useEffect(()=>{
     const baseline=()=>outstanding?(Date.now()-lastInteractiveAcceptance<12000?2000:15000):45000;
     let active=true,delay=baseline(),timer:number|undefined;
@@ -522,6 +545,15 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
         <MessageTime createdAt={m.createdAt}/>
         <small className="block text-slate-400">{taskStatusLabels[m.taskStatus??m.status]??(m.taskStatus??m.status)}{m.taskReason==="CONTEXT_CHUNK_NEXT"?" — Processando trechos do texto original":m.taskReason==="CHUNK_OUTPUT_REQUIRES_REVIEW"?" — Texto preservado; consolidação incompleta":m.taskReason==="CONTEXT_REQUIRES_CHUNKING"?" — Entrada requer processamento em partes":m.taskReason==="RESPONSE_CONTINUATION"?" · Continuando resposta":m.taskReason==="CHAT_REFERENCE_CHANGED"||m.taskReason==="CHAT_REFERENCE_NOT_FOUND"?" · Um texto foi removido ou mudou de versão":m.taskReason==="CHAT_REFERENCE_TOO_LARGE"||m.taskReason==="CHAT_TOOL_RESULTS_NEED_NARROWER_REQUEST"?" · Use textos menores ou uma consulta mais específica":""}</small></div></li>)}
     </ol>
+    {historyStatus==="ready"&&queueNotice.waiting>0&&<section aria-label="Mensagens recebidas em processamento" className="mx-2 shrink-0 rounded-xl border border-sky-400/30 px-3 py-2 text-sm">
+      <p role="status">{queueNotice.reconciling>0
+        ?"Mensagem recebida. O AION está conferindo o resultado de uma execução anterior. Não envie outra cópia."
+        :"Mensagem recebida. O processamento pode continuar em segundo plano. Não é preciso enviar de novo."}</p>
+      <button type="button" className="underline" disabled={checkingQueue||busy} onClick={()=>void checkAcceptedQueue()}>
+        {checkingQueue?"Consultando…":"Consultar andamento"}
+      </button>
+      {queueCheckError&&<p role="status">{queueCheckError}</p>}
+    </section>}
     {mission&&<section className="running" aria-label="Acompanhamento de missão">
       <div><strong>{mission.name}</strong><small>{mission.status}{mission.total&&mission.done!==undefined?" · "+mission.done+"/"+mission.total+" etapas concluídas":""}</small></div>
       <button type="button" onClick={mission.open}>Ver missão</button>
