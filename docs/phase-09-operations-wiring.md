@@ -102,3 +102,13 @@ validar os bytes conforme grava em quarentena, sem guardar o backup inteiro
 descriptografado em memória. A reconciliação e o despacho desligado permanecem.
 O CLI de captura/restauração hospedada continua usando a cápsula única;
 a cadeia não virou um backup automático nem alterou o limite do exportador.
+
+### Revisão financeira na restauração privada
+
+A projeção `quarantine.pending_review` inclui operações em despacho ou sem
+confirmação e reservas `HELD`/`UNCERTAIN`, mesmo com operação terminal ou
+ausente. Uma reserva órfã aparece com o ID da operação vazio; revisar o
+`reservation_id` no relatório da quarentena. Não reconciliar nem liberar por
+inferência. A projeção é só leitura operacional e não muda
+`quarantine.receipt.dispatch_enabled=false`; também não é prova de restauração
+hospedada ou de RPO/RTO.

@@ -13,6 +13,7 @@ const hooks=registerHooks({resolve(spec,ctx,next){
     return next(spec.slice(0,-3)+".ts",ctx);
   return next(spec,ctx);
 }});
+const {quarantinePendingReviewSql}=await import("../src/server/operations/quarantine-pending-review.ts");
 const {ARCHIVE_ENVELOPE_MAX_BYTES,createPrivateBackupCapsule,restorePlanDigest}=await import("../src/server/operations/private-backup-capsule.ts");
 const {BlobJournal}=await import("../src/server/journal/blob-journal.ts");
 const {netlifyMemoryRevocations,replayQuarantineMemoryRevocations}=await import("../src/server/memory/revocation-journal.ts");
@@ -248,7 +249,7 @@ async function restore(plan,digest){
      await db.query("UPDATE recovered.tasks SET lease_owner=NULL,lease_until=NULL,status='BLOCKED' WHERE status NOT IN ('COMPLETED','CANCELLED','FAILED')");
      await db.query("UPDATE recovered.steps SET lease_owner=NULL,lease_until=NULL,status='BLOCKED' WHERE status NOT IN ('COMPLETED','CANCELLED','FAILED')");
      await db.query("UPDATE recovered.approvals SET status='REVOKED' WHERE status IN ('PENDING','APPROVED')");
-     await db.query("CREATE VIEW quarantine.pending_review AS SELECT o.id,o.status,r.id AS reservation_id,r.status AS reservation_status FROM recovered.operations o LEFT JOIN recovered.budget_reservations r ON r.operation_id=o.id WHERE o.status IN ('UNCERTAIN','DISPATCHING') OR r.status='HELD'");
+     await db.query(quarantinePendingReviewSql);
      const journal=await new BlobJournal(stores.JOURNAL).listSince(0);
      for(const entry of journal){
       const found=await db.query("SELECT 1 FROM quarantine.operations WHERE id=$1",[entry.operationId]);

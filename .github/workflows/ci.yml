@@ -82,7 +82,7 @@ jobs:
       - name: Composed memory correction and stale-proof integration
         env:
           AION_AUTH_DB_TEST: "1"
-        run: npm exec -- vitest run --no-file-parallelism tests/integration/memory-correction-context.test.ts
+        run: npm exec -- vitest run --no-file-parallelism tests/integration/memory-correction-context.test.ts tests/integration/quarantine-pending-review.test.ts
 
       - name: VIGIA routine, offline and process interruption checks
         env:
