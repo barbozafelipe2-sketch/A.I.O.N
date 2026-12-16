@@ -74,7 +74,7 @@ export async function prepareExecutionContext(pool:AuthPool,p:Params):Promise<Re
   if(!node||(!p.resultRef&&p.planVersion>schedule.length)||(p.resultRef&&node.kind!=="ANSWER"))throw Error("CHUNK_PLAN_VERSION_INVALID");
   const summaryLimit=Math.floor((p.maxBytes-2048)/3);
   if(summaryLimit<128)throw Error("CHUNK_BUDGET_INVALID");
-  const inputRef:{sourceHash:string;chunkNode:Node&{summaryLimit:number};chunkPlan?:Manifest;memorySources?:unknown;summaryProofs?:unknown;continuationSlice?:unknown}={...(p.planVersion===1?{chunkPlan:plan}:{}),sourceHash:plan.sha256,chunkNode:{...node,summaryLimit}};
+  const inputRef:{sourceHash:string;chunkNode:Node&{summaryLimit:number};chunkPlan?:Manifest;memorySources?:unknown;summaryProofs?:unknown;historyIds?:string[];continuationSlice?:unknown}={...(p.planVersion===1?{chunkPlan:plan}:{}),sourceHash:plan.sha256,chunkNode:{...node,summaryLimit}};
   let messages:readonly Msg[],outputBudget=p.outputBudget;
   if(node.kind==="MAP"){
     const part=plan.chunks[node.first-1]!;
@@ -98,6 +98,7 @@ export async function prepareExecutionContext(pool:AuthPool,p:Params):Promise<Re
     const answer=await buildChatContext(pool,{...p,text:digest,contentRef:null,continuationMessageId:p.resultRef,maxBytes:Math.max(4096,p.maxBytes-512)});
     if(answer.kind!=="READY")return {kind:"BLOCKED",reason:"CHUNK_CONSOLIDATION_CONTEXT_LIMIT",inputRef};
     if(answer.memorySources.length)inputRef.memorySources=answer.memorySources;
+    if(answer.historyIds.length)inputRef.historyIds=answer.historyIds;
     if(answer.summaryProofs.length)inputRef.summaryProofs=answer.summaryProofs;
     if(answer.continuationSlice)inputRef.continuationSlice=answer.continuationSlice;
     messages=[{role:"SYSTEM",text:"AION ANSWER. The current user message is a derived digest of all verified original chunks, not the verbatim request. Answer the extracted objective, retain uncertainty and explain gaps rather than claiming perfect recall. Original source remains available."},...answer.messages];

@@ -2,6 +2,7 @@ import {randomUUID} from "node:crypto";
 import {createRequire} from "node:module";
 import {describe,expect,it,vi} from "vitest";
 import type {AuthPool} from "../../src/server/auth/identity.js";
+import {verifyAutomaticMessageSources} from "../../src/server/memory/automatic-message-policy.js";
 import {buildChatContext} from "../../src/server/chat/context.js";
 import {makeChatRevision} from "../../src/server/chat/revisions.js";
 import {consolidateConversation} from "../../src/server/memory/consolidation.js";
@@ -21,13 +22,38 @@ async function owner(db:Pool){
   await db.query("INSERT INTO conversations(id,user_id,kind) VALUES($1,$2,'MAIN')",[conversationId,userId]);
   return {userId,conversationId};
 }
-async function message(db:Pool,account:Awaited<ReturnType<typeof owner>>,project:string,seq:number,text:string){
+async function message(db:Pool,account:Awaited<ReturnType<typeof owner>>,project:string|null,seq:number,text:string){
   const id=randomUUID();
   await db.query("INSERT INTO messages(id,user_id,conversation_id,project_id,role,status,seq,content_text) VALUES($1,$2,$3,$4,'USER','RECEIVED',$5,$6)",
     [id,account.userId,account.conversationId,project,seq,text]);
   return id;
 }
 describe.runIf(enabled)("memory correction: actual composed chat context",()=>{
+  it("suppresses a forgotten source and a direct reply but retains visible rows",async()=>{
+    const db=new Pg({connectionString:disposable});
+    try{
+      const a=await owner(db),scoped={...a,projectId:null};
+      const forgotten=await message(db,a,null,1,"Synthetic amber");
+      const keep=await message(db,a,null,2,"Synthetic cobalt");
+      const reply=randomUUID();
+      await db.query("INSERT INTO messages(id,user_id,conversation_id,reply_to_id,role,status,seq,content_text) VALUES($1,$2,$3,$4,'ASSISTANT','COMPLETE',3,'Synthetic echo')",[reply,a.userId,a.conversationId,forgotten]);
+      const latest=await message(db,a,null,4,"Current request");
+      const request={...scoped,sourceId:latest,sourceSeq:4,text:"Current request",contentRef:null,maxBytes:12000};
+      const memory=randomUUID();
+      await db.query("INSERT INTO memories(id,user_id,category,type,status,content,source_kind,sensitivity,valid_from,last_confirmed_at) VALUES($1,$2,'WORK','DECISION','ACTIVE','Synthetic memory','MESSAGE','NORMAL',now(),now())",[memory,a.userId]);
+      await db.query("INSERT INTO memory_sources(user_id,memory_id,source_type,source_id,source_version) VALUES($1,$2,'MESSAGE',$3,'1')",[a.userId,memory,forgotten]);
+      const prior=await buildChatContext(db,request);
+      expect(prior).toMatchObject({kind:"READY",historyIds:[forgotten,keep,reply]});
+      await db.query("UPDATE memories SET status='DELETED' WHERE user_id=$1 AND id=$2",[a.userId,memory]);
+      const after=await buildChatContext(db,request);
+      expect(after).toMatchObject({kind:"READY",historyIds:[keep]});
+      expect(await verifyAutomaticMessageSources(db,scoped,[forgotten,reply])).toBe(false);
+      expect(await verifyAutomaticMessageSources(db,scoped,[keep,keep])).toBe(true);
+      const visible=await db.query("SELECT id FROM messages WHERE user_id=$1 AND id=ANY($2::uuid[])",[a.userId,[forgotten,reply]]);
+      expect(visible.rows).toHaveLength(2);
+    } finally {await db.end();}
+  });
+
   it("does not replay a superseded fact, its saved proof or another project's text",async()=>{
     vi.stubEnv("AION_PROJECTS_ENABLED","1");
     vi.stubEnv("AION_PROJECT_MEMORY_ENABLED","1");

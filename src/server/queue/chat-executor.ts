@@ -1,3 +1,4 @@
+import {verifyAutomaticMessageSources} from "../memory/automatic-message-policy.js";
 import {chatReferences,confirmChatReferences,loadChatReferenceMessages,ChatReferenceError} from "../chat/references.js";
 import {dispatchRegisteredTool,toolSchemaVersion} from "./tool-registry.js";
 import {readExternalConsent,type ExternalChatRuntime} from "./approved-external-read.js";
@@ -288,13 +289,15 @@ export class ChatExecutor{
         if(contextHash)await db.query("UPDATE operations SET params_hash=$3 WHERE user_id=$1 AND id=$2 AND status='PREPARED'",[c.userId,c.operationId,contextHash]);
       });
       if(context.kind==="BLOCKED"){await this.block(c,context.reason);return "BLOCKED" as const;}
-      const snapshot=context.inputRef as {summaryProofs?:SummaryProof[];memorySources?:{id:string;version:number;sourceId:string;sourceVersion:string;personal?:true}[]};
+      const snapshot=context.inputRef as {historyIds?:string[];summaryProofs?:SummaryProof[];memorySources?:{id:string;version:number;sourceId:string;sourceVersion:string;personal?:true}[]};
       const summaries=snapshot.summaryProofs??[];
+      const automaticIds=[...(snapshot.historyIds??[]),...(c.resultRef?[c.resultRef]:[])];
       const personal=snapshot.memorySources?.filter(m=>m.personal===true)??[];
       const brain=this.makeBrain(async request=>{
         if(this.cfg.allowDispatch?.()===false||!ref||request.operationId!==c.operationId||request.pricingVersion!==this.cfg.price.version)return false;
         const granted=await this.dispatch.authorize(ref,c,request.maxCostMicrousd,request.pricingVersion,
-          (personal.length||summaries.length||external||references)?async db=>{
+          (automaticIds.length||personal.length||summaries.length||external||references)?async db=>{
+            if(!await verifyAutomaticMessageSources(db,{userId:c.userId,conversationId:c.conversationId,projectId},automaticIds))return false;
             if(references)try{await confirmChatReferences(db,referenceScope,references,true);}catch{return false;}
             if(external&&(!this.cfg.externalReads||!await this.cfg.externalReads.authorize(db,c,external)))return false;
             if(!await verifySummaryRecall(db,{userId:c.userId,conversationId:c.conversationId,projectId},summaries))return false;
