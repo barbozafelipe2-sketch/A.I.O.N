@@ -88,3 +88,8 @@ jobs:
         env:
           AION_AUTH_DB_TEST: "1"
         run: npm exec -- vitest run --no-file-parallelism tests/integration/routine-claim.test.ts tests/integration/vigia-offline.test.ts tests/integration/return-journey.test.ts tests/integration/vigia-interruptions.test.ts
+
+      - name: Durable artifact checkpoint recovery (disposable Postgres)
+        env:
+          AION_AUTH_DB_TEST: "1"
+        run: npm exec -- vitest run --no-file-parallelism tests/integration/artifact-production-recovery.test.ts

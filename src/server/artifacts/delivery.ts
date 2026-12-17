@@ -108,6 +108,10 @@ export async function readOwnedPrivate(pool:AuthPool,user:string,id:string){
 }
 
 export type ProductionAdvance=Readonly<{status:"DONE";entry:ArtifactManifestEntry}|{status:"PENDING"}>;
+type ProductionFence=Readonly<{
+  assert: (db:AuthClient)=>Promise<void>;
+  creditCheckpoint: (db:AuthClient)=>Promise<void>;
+}>;
 
 // An authenticated retry resubmits the same input. Only hashes enter the audit
 // trail. A locked artifact row serializes every checkpoint, never a network call.
@@ -115,7 +119,7 @@ export type ProductionAdvance=Readonly<{status:"DONE";entry:ArtifactManifestEntr
 // bounded caller (the production queue) executes a few steps, returns PENDING
 // and lets a later invocation resume from the persisted receipts — the plan
 // and checkpoints were always durable; only the driver loop was unbounded.
-async function runProduction(pool:AuthPool,user:string,input:Input,stepBudget:number,projectId:string|null,renderInput=render):Promise<ProductionAdvance>{
+async function runProduction(pool:AuthPool,user:string,input:Input,stepBudget:number,projectId:string|null,renderInput=render,fence?:ProductionFence):Promise<ProductionAdvance>{
   const {id,taskRef,name,kind}=input;
   if(input.value===undefined)throw Error("INVALID_OUTPUT");
   const inputHash=hash(JSON.stringify(input));
@@ -148,6 +152,7 @@ async function runProduction(pool:AuthPool,user:string,input:Input,stepBudget:nu
     return decision;
   };
   await transaction(pool,async db=>{
+    await fence?.assert(db);
     await allowed(db,user,taskRef,projectId);
     await db.query(`INSERT INTO artifacts(id,user_id,task_id,kind,display_name,status,project_id)
       VALUES($1,$2,$3,$4,$5,'STAGING',$6) ON CONFLICT(id) DO NOTHING`,[id,user,taskRef,fingerprint,name,projectId]);
@@ -155,7 +160,7 @@ async function runProduction(pool:AuthPool,user:string,input:Input,stepBudget:nu
   });
   let executed=0;
   for(let guard=0;guard<=plan.length+1;guard++){
-    const decision=await transaction(pool,async db=>{await allowed(db,user,taskRef,projectId);return progress(db);});
+    const decision=await transaction(pool,async db=>{await fence?.assert(db);await allowed(db,user,taskRef,projectId);return progress(db);});
     if(decision.status==="DONE"){
       const {rows:[final]}=await pool.query<Row>(scopedLookup+" AND a.status='READY' AND v.status='READY'",[user,id,projectId]);
       if(!final||final.entry.sha256!==decision.completed.at(-1)?.outputHash)throw Error("INTEGRITY");
@@ -192,6 +197,7 @@ async function runProduction(pool:AuthPool,user:string,input:Input,stepBudget:nu
       if(step.stage==="REVIEW")await verify(entry,bytes);
     }
     await transaction(pool,async db=>{
+      await fence?.assert(db);
       await allowed(db,user,taskRef,projectId);
       const latest=await progress(db);
       if(latest.status==="DONE"||latest.next.step.stepKey!==step.stepKey)return;
@@ -205,6 +211,7 @@ async function runProduction(pool:AuthPool,user:string,input:Input,stepBudget:nu
       await db.query(`INSERT INTO audit_events(user_id,actor_type,event_type,resource_type,resource_id,safe_metadata,occurred_at)
         VALUES($1,'SYSTEM','ARTIFACT_CHECKPOINT','ARTIFACT',$2,$3::jsonb,clock_timestamp())`,
         [user,id,JSON.stringify({productionId:id,stepKey:step.stepKey,inputHash:step.inputHash,previousOutputHash,outputHash})]);
+      await fence?.creditCheckpoint(db);
     });
   }
   throw Error("CONFLICT");
@@ -235,7 +242,7 @@ export async function produceChatJsonExport(pool:AuthPool,user:string,
 /** Incremental production: execute at most maxSteps plan steps, persisting a
  * checkpoint per step, and report PENDING when the plan is not finished so a
  * later invocation (queue claim, retry) resumes exactly where this stopped. */
-export async function advanceProduction(pool:AuthPool,user:string,input:Input,maxSteps:number){
+export async function advanceProduction(pool:AuthPool,user:string,input:Input,maxSteps:number,fence?:ProductionFence){
   if(!Number.isSafeInteger(maxSteps)||maxSteps<1||maxSteps>64)throw Error("PRODUCTION_BUDGET_INVALID");
-  return runProduction(pool,user,input,maxSteps,null);
+  return runProduction(pool,user,input,maxSteps,null,render,fence);
 }
