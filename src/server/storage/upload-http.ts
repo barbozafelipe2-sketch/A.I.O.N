@@ -10,6 +10,11 @@ import {UploadError,UploadService} from "./uploads.js";
 import type {Runtime} from "../http/runtime.js";
 
 const uuid=z.string().uuid();
+/** Separate owner-pilot opt-in for verified short text sources only.
+ * Private storage still has to be homologated and composed. */
+export function chatFileSourcesEnabled(env:Record<string,string|undefined>=process.env){
+  return env.AION_CHAT_FILE_SOURCES_ENABLED==="1";
+}
 export function uploadService(rt:Runtime,env:Record<string,string|undefined>=process.env){
   if(env.AION_PRIVATE_STORAGE_ENABLED!=="1"||env.AION_BLOBS_HOMOLOGATED!=="1"||!rt.authPool)return null;
   const n=(key:string)=>{const value=env[key];if(!value||!/^\d+$/.test(value)||!Number.isSafeInteger(Number(value))||Number(value)<=0)throw Error("UPLOAD_POLICY_REQUIRED");return Number(value);};

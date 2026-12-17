@@ -1,15 +1,16 @@
+import {maxChatReferenceBytes,maxChatReferenceFiles} from "../../shared/contracts/chat-text-sources.js";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { readChatSegments } from "./segments.js";
 
 type Db={query<T>(sql:string,args:unknown[]):Promise<{rows:T[]}>};
-export const maxChatReferenceBytes=12_000;
+export {maxChatReferenceBytes} from "../../shared/contracts/chat-text-sources.js";
 const digest=(s:string|Uint8Array)=>createHash("sha256").update(s).digest("hex");
 const hash=z.string().regex(/^[a-f0-9]{64}$/);
 const bytes=z.number().int().min(1).max(maxChatReferenceBytes);
 const file=z.object({id:z.string().uuid(),versionId:z.string().uuid(),version:z.number().int().positive(),sha256:hash,bytes}).strict();
 const reply=z.object({id:z.string().uuid(),version:z.number().int().positive(),sha256:hash,bytes}).strict();
-export const chatReferences=z.object({schemaVersion:z.literal(1),files:z.array(file).max(4),reply:reply.optional()}).strict();
+export const chatReferences=z.object({schemaVersion:z.literal(1),files:z.array(file).max(maxChatReferenceFiles),reply:reply.optional()}).strict();
 type Manifest=z.infer<typeof chatReferences>;
 type Scope={userId:string;projectId:string|null;conversationId:string};
 export class ChatReferenceError extends Error{

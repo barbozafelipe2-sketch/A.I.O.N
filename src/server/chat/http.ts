@@ -14,7 +14,7 @@ import {makeChatRevision} from "./revisions.js";
 import { makeChatHistory } from "./history.js";
 import { readConversationEvents } from "./events.js";
 import { readChatSegments } from "./segments.js";
-import { uploadService } from "../storage/upload-http.js";
+import {chatFileSourcesEnabled,uploadService} from "../storage/upload-http.js";
 import {logEvent} from "../observability/log.js";
 import {publishHostedQueue} from "../queue/hosted-queue.js";
 import {paidExecutionEnabled,ownerChatPilotEnabled,platformExecutorConfigIssue} from "../queue/platform-executor.js";
@@ -45,6 +45,9 @@ export async function chatHttp(req: Request, waitUntil?: (work:Promise<unknown>)
   if(req.method==="GET"&&projectId&&(!projectsEnabled()||!(await pool.query("SELECT id FROM projects WHERE user_id=$1 AND id=$2 AND status='ACTIVE'",[userId,projectId])).rows.length))
     return fail(404,"NOT_FOUND","project unavailable",false,requestId);
   const pilot=ownerChatPilotEnabled()&&!paidExecutionEnabled();
+  const storedTextRequested=!pilot&&process.env.AION_STORED_TEXT_ENABLED==="1";
+  const composerFilesRequested=!projectId&&(storedTextRequested||chatFileSourcesEnabled());
+  const privateStorageReady=()=>{try{return Boolean(uploadService(rt));}catch{return false;}};
   const readAdmission=async(scope=projectId,db:Pick<AuthPool,"query">=pool)=>{
     if(scope&&(pilot||!projectChatEnabled()))return {state:"PROJECT_CHAT_NOT_ENABLED" as const};
     if(rt.config.appEnv!=="production")return {state:"CHAT_RUNTIME_PENDING" as const,issue:"ENVIRONMENT" as const};
@@ -97,7 +100,8 @@ export async function chatHttp(req: Request, waitUntil?: (work:Promise<unknown>)
     const deps={pool,externalReadSession,checkNew,
       ...(revision||projectId?{expectedProjectId:projectId}:{}),
       plainChatLane:true,
-      allowStoredText:!pilot&&process.env.AION_STORED_TEXT_ENABLED==="1"&&Boolean(uploadService(rt)),
+      allowStoredText:storedTextRequested&&privateStorageReady(),
+      allowFileSources:composerFilesRequested&&privateStorageReady(),
       authenticate:async()=>({userId,csrfValid:true})};
     const response=revision?await makeChatRevision(deps)(req,revision[1]!,revision[2]==="revisions"?"EDIT":"REGENERATE"):await makeChatAdmission(deps)(req);
     const data = await response.json() as {code?:string};
@@ -148,7 +152,7 @@ export async function chatHttp(req: Request, waitUntil?: (work:Promise<unknown>)
     const data = await response.json() as {code?:string};
     if (response.status!==200) return fail(response.status,data.code??"HISTORY_UNAVAILABLE","history unavailable",response.status>=500,requestId);
     const {state:admissionState,issue:admissionDiagnostic}=await readAndReportAdmission();
-    return ok({...data,admissionEnabled:admissionState==="READY",admissionState,...(admissionDiagnostic?{admissionDiagnostic}:{}),canActivateDispatch:!projectId&&admissionState==="DISPATCH_PAUSED"&&hasRecentReauth(session,Date.now()),publicPageEnabled:!projectId&&publicPageEnabled(),storedTextEnabled:!pilot&&!projectId&&process.env.AION_STORED_TEXT_ENABLED==="1"&&Boolean(uploadService(rt))},requestId);
+    return ok({...data,admissionEnabled:admissionState==="READY",admissionState,...(admissionDiagnostic?{admissionDiagnostic}:{}),canActivateDispatch:!projectId&&admissionState==="DISPATCH_PAUSED"&&hasRecentReauth(session,Date.now()),publicPageEnabled:!projectId&&publicPageEnabled(),composerFilesEnabled:composerFilesRequested&&privateStorageReady(),storedTextEnabled:!projectId&&storedTextRequested&&privateStorageReady()},requestId);
   }
   if (path === "/api/v1/chat/events") {
     const after=numberParam(url.searchParams,"after",0,0,2147483647);

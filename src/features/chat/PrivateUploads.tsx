@@ -33,11 +33,13 @@ function readComparisonReceipt(key:string):ComparisonReceipt|null{
   }catch{/* Storage may be unavailable. Never store the question as a fallback. */}
   return null;
 }
-export function PrivateUploads({userId,csrfToken,onSend,onUploadBusy,onComparisonAccepted}:{userId:string;csrfToken:string;onSend?:(artifactId:string)=>Promise<void>;onUploadBusy?:(busy:boolean)=>void;onComparisonAccepted?:()=>Promise<void>}){
+export type ComposerFile={id:string;name:string;bytes:number};
+export function PrivateUploads({userId,csrfToken,onSend,onUploadBusy,onComparisonAccepted,onAttach,onFileTransfer}:{userId:string;csrfToken:string;onSend?:(artifactId:string)=>Promise<void>;onUploadBusy?:(busy:boolean)=>void;onComparisonAccepted?:()=>Promise<void>;onAttach?:(file:ComposerFile)=>void;onFileTransfer?:(busy:boolean)=>void}){
   const key="aion.upload."+userId;
   const [id,setId]=useState(()=>{try{return sessionStorage.getItem(key)??"";}catch{return "";}});
   const [file,setFile]=useState<File|null>(null);
   const [purpose,setPurpose]=useState<"CHAT_TEXT"|"ATTACHMENT">("CHAT_TEXT");
+  const [fileTransfer,setFileTransfer]=useState(false);
   const [busy,setBusy]=useState(false),[status,setStatus]=useState(""),[progress,setProgress]=useState("");
   const [ready,setReady]=useState<Upload|null>(null);
   const running=useRef(false);
@@ -113,6 +115,7 @@ export function PrivateUploads({userId,csrfToken,onSend,onUploadBusy,onCompariso
   function remember(value:string){setId(value);try{if(value)sessionStorage.setItem(key,value);else sessionStorage.removeItem(key);}catch{/* resumable by ID */}}
   // Do not reload the app while a comparison may have been accepted without a receipt.
   useEffect(()=>{onUploadBusy?.(busy||comparisonPending);return()=>onUploadBusy?.(false);},[busy,comparisonPending,onUploadBusy]);
+  useEffect(()=>{onFileTransfer?.(fileTransfer);return()=>onFileTransfer?.(false);},[fileTransfer,onFileTransfer]);
   function pickNative(input:HTMLInputElement,kind:"camera"|"photos"|"files"){
     const choice=input.files?.[0];
     input.value="";
@@ -125,11 +128,14 @@ export function PrivateUploads({userId,csrfToken,onSend,onUploadBusy,onCompariso
       return;
     }
     setFile(choice);setPurpose(nextPurpose);
-    void upload(choice,nextPurpose,"");
+    void upload(choice,nextPurpose,"",nextPurpose==="CHAT_TEXT"&&!!onAttach);
   }
-  async function upload(selectedFile:File|null=file,selectedPurpose=purpose,resumeId=id){
+  function attachReady(artifact:Upload,selected:File|null){
+    if(artifact.purpose==="CHAT_TEXT")onAttach?.({id:artifact.artifactId,name:selected?.name??"Texto privado",bytes:artifact.expectedBytes});
+  }
+  async function upload(selectedFile:File|null=file,selectedPurpose=purpose,resumeId=id,attachToComposer=false){
     if(!selectedFile||running.current)return;
-    running.current=true;setBusy(true);setStatus("");setReady(null);setPdfPreview(null);
+    running.current=true;setBusy(true);setFileTransfer(true);setStatus("");setReady(null);setPdfPreview(null);
     try{
       let upload:Upload;
       if(resumeId.trim())upload=await call<Upload>("/api/v1/uploads/"+encodeURIComponent(resumeId.trim()),csrfToken);
@@ -139,7 +145,7 @@ export function PrivateUploads({userId,csrfToken,onSend,onUploadBusy,onCompariso
         remember(upload.uploadId);
       }
       if(upload.expectedBytes!==selectedFile.size)throw Error("Selecione o arquivo original, com o mesmo tamanho.");
-      if(upload.status==="READY"){remember("");setReady(upload);setTextReady(upload.purpose==="CHAT_TEXT");setStatus("Arquivo já verificado.");return;}
+      if(upload.status==="READY"){remember("");setReady(upload);setTextReady(upload.purpose==="CHAT_TEXT");setStatus("Arquivo já verificado.");if(attachToComposer)attachReady(upload,selectedFile);return;}
       if(upload.expired||!["STAGING","VERIFYING"].includes(upload.status))throw Error(upload.reason??upload.status);
       const confirmed=new Map((upload.confirmed??[]).map(p=>[p.partNo,p]));
       for(let n=1;n<=upload.partCount;n++){
@@ -150,10 +156,10 @@ export function PrivateUploads({userId,csrfToken,onSend,onUploadBusy,onCompariso
         setProgress(n+"/"+upload.partCount+" partes confirmadas");
       }
       const result=await call<Upload>("/api/v1/uploads/"+upload.uploadId+"/complete",csrfToken,{method:"POST"});
-      if(result.status==="READY"){remember("");setReady(result);setTextReady(result.purpose==="CHAT_TEXT");setStatus("Arquivo verificado e armazenado.");}
+      if(result.status==="READY"){remember("");setReady(result);setTextReady(result.purpose==="CHAT_TEXT");setStatus("Arquivo verificado e armazenado.");if(attachToComposer)attachReady(result,selectedFile);}
       else setStatus("Arquivo indisponível: "+(result.reason??result.status));
     }catch(e){setStatus(e instanceof Error&&e.message==="BROWSER_REQUEST_TIMEOUT"?"O navegador parou de esperar. Se há um ID de upload, selecione o arquivo original e retome.":e instanceof Error?e.message:"Upload indisponível. Preserve o ID para retomar.");}
-    finally{running.current=false;setBusy(false);}
+    finally{running.current=false;setBusy(false);setFileTransfer(false);}
   }
   async function cancel(){
     if(!id.trim()||running.current)return;
@@ -184,6 +190,7 @@ export function PrivateUploads({userId,csrfToken,onSend,onUploadBusy,onCompariso
       {ready&&pdfPreview?.artifactId===ready.artifactId&&<label>Texto extraído para revisão. Copie só o que você quiser enviar.
         <textarea readOnly rows={8} value={pdfPreview.text} className="w-full rounded border border-slate-600 bg-slate-900"/>
       </label>}
+      {ready&&onAttach&&textReady&&<button type="button" disabled={busy} onClick={()=>attachReady(ready,file)}>Anexar ao próximo pedido</button>}
       {ready&&onSend&&textReady&&<button type="button" disabled={busy} onClick={()=>void onSend(ready.artifactId)}>Enviar texto como mensagem ao AION</button>}
       {ready&&(onSend||comparisonPending)&&textReady&&<button type="button" disabled={busy||comparisonPending||selected.length>=4||selected.some(x=>x.id===ready.artifactId)}
         onClick={()=>setSelected(s=>[...s,{id:ready.artifactId,name:file?.name??"Texto privado"}])}>Adicionar à comparação</button>}

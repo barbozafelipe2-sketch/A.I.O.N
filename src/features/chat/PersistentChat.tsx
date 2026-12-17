@@ -1,3 +1,4 @@
+import {canonicalChatAttachmentIds,maxChatReferenceBytes,maxChatReferenceFiles} from "../../shared/contracts/chat-text-sources.js";
 import {publicPageFromMessage} from "../../shared/contracts/public-page.js";
 import {chatRepositoryRead} from "../../shared/contracts/github-audit.js";
 import {Avatar,Icon} from "../../Visual.js";
@@ -6,7 +7,7 @@ import {PublicSearch} from "./PublicSearch.js";
 import {ChatWebResult,type WebEvidence,type WebTurn} from "./ChatWebResult.js";
 import {publicSearchIntent} from "./public-search-intent.js";
 import { useCallback,useEffect,useLayoutEffect,useRef,useState,type FormEvent,type MouseEvent } from "react";
-import {PrivateUploads} from "./PrivateUploads.js";
+import {PrivateUploads,type ComposerFile} from "./PrivateUploads.js";
 import {chatScrollAfterUpdate,isChatNearBottom} from "./chat-scroll-policy.js";
 import {chatStopCommand,latestChatRequest,mobileChatStatus,specificChatStopSeq} from "./message-presentation.js";
 import {heldReceiptNotice} from "./held-receipt-notice.js";
@@ -54,7 +55,7 @@ function mergeHistory(current:Message[],incoming:Message[],acceptEqualVersion:bo
     !message.superseded&&(revised.has(message.id)||(!!message.replyToId&&revisedPrompts.has(message.replyToId)))
       ?{...message,superseded:true}:message).sort((a,b)=>a.seq-b.seq);
 }
-type History={conversationId:string|null;eventAfter?:number;messages:Message[];nextCursor:string|null;admissionEnabled:boolean;admissionState?:string;admissionDiagnostic?:string;canActivateDispatch?:boolean;storedTextEnabled?:boolean;publicPageEnabled?:boolean};
+type History={conversationId:string|null;eventAfter?:number;messages:Message[];nextCursor:string|null;admissionEnabled:boolean;admissionState?:string;admissionDiagnostic?:string;canActivateDispatch?:boolean;storedTextEnabled?:boolean;publicPageEnabled?:boolean;composerFilesEnabled?:boolean};
 type ChatReplayCursor={id:string;after:number};
 type ChatReplayPage={after:number;hasMore:boolean;messages:Message[]};
 const runtimeIssueText:ReadonlyMap<string,string>=new Map([
@@ -81,7 +82,7 @@ function secureRequestId():string|null{
     return hex.slice(0,8)+"-"+hex.slice(8,12)+"-"+hex.slice(12,16)+"-"+hex.slice(16,20)+"-"+hex.slice(20);
   }catch{return null;}
 }
-type Pending={clientMessageId:string;text:string;pageSource?:string};
+type Pending={clientMessageId:string;text:string;pageSource?:string;attachmentIds?:string[]};
 const outboxLimit=4;
 function readPending(key:string):Pending[]{
   try{
@@ -94,7 +95,9 @@ function readPending(key:string):Pending[]{
       if(row&&typeof row.clientMessageId==="string"&&/^[0-9a-f-]{36}$/i.test(row.clientMessageId)&&
         typeof row.text==="string"&&row.text.trim()&&new TextEncoder().encode(JSON.stringify({clientMessageId:row.clientMessageId,text:row.text})).byteLength<=24000){
         const pageSource=typeof row.pageSource==="string"&&publicPageFromMessage(row.text)===row.pageSource?row.pageSource:undefined;
-        unique.set(row.clientMessageId,{clientMessageId:row.clientMessageId,text:row.text,...(pageSource?{pageSource}:{})});
+        const attachmentIds=row.attachmentIds===undefined?[]:canonicalChatAttachmentIds(row.attachmentIds);
+        if(attachmentIds)unique.set(row.clientMessageId,{clientMessageId:row.clientMessageId,text:row.text,
+          ...(attachmentIds.length?{attachmentIds}:pageSource?{pageSource}:{})});
       }
     }
     return [...unique.values()];
@@ -150,6 +153,9 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
   const autoReadKeys=useRef(new Set<string>());
   const [cursor,setCursor]=useState<string|null>(null);
   const [publicPageEnabled,setPublicPageEnabled]=useState(false);
+  const [composerFilesEnabled,setComposerFilesEnabled]=useState(false);
+  const [composerFiles,setComposerFiles]=useState<ComposerFile[]>([]);
+  const [fileTransferBusy,setFileTransferBusy]=useState(false);
   const [enabled,setEnabled]=useState(false),[storedEnabled,setStoredEnabled]=useState(false);
   const [admission,setAdmission]=useState<{state?:string;diagnostic?:string;canActivate?:boolean}>({});
   const activationId=useRef<string|null>(null);
@@ -212,7 +218,7 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
         if(!data.conversationId)replay.current=null;
         else if(Number.isSafeInteger(data.eventAfter)&&(resync||replay.current?.id!==data.conversationId))replay.current={id:data.conversationId,after:data.eventAfter!};
       }
-      if(sequence!==null){setEnabled(data.admissionEnabled);setAdmission({state:data.admissionState,diagnostic:data.admissionDiagnostic,canActivate:data.canActivateDispatch});setStoredEnabled(Boolean(data.storedTextEnabled));setPublicPageEnabled(data.publicPageEnabled===true);setHistoryStatus("ready");setReauthRequired(false);}
+      if(sequence!==null){setEnabled(data.admissionEnabled);setAdmission({state:data.admissionState,diagnostic:data.admissionDiagnostic,canActivate:data.canActivateDispatch});setStoredEnabled(Boolean(data.storedTextEnabled));setPublicPageEnabled(data.publicPageEnabled===true);setComposerFilesEnabled(data.composerFilesEnabled===true);setHistoryStatus("ready");setReauthRequired(false);}
       if(!background)setError("");
     }catch(e){
       if(!mounted.current||snapshotEpoch.current!==epoch||(sequence!==null&&sequence!==latestHistory.current))return;
@@ -464,10 +470,12 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
       }
       return;
     }
-    const publicQuery=!projectId?publicSearchIntent(draft):null;
+    if(fileTransferBusy){setError("Aguarde a verificação do arquivo antes de enviar a pergunta.");return;}
+    const attachmentIds=composerFiles.map(file=>file.id);
+    const publicQuery=!projectId&&!attachmentIds.length?publicSearchIntent(draft):null;
     if(publicQuery){await startWeb(draft,publicQuery);return;}
     if(!enabled)return;
-    if(pending.current.some(receipt=>receipt.text===draft)){
+    if(pending.current.some(receipt=>receipt.text===draft&&JSON.stringify(receipt.attachmentIds??[])===JSON.stringify(attachmentIds))){
       setError("Já existe um envio não confirmado com esse texto. Use o botão de tentar o mesmo envio na lista abaixo.");return;
     }
     if(pending.current.length>=outboxLimit){
@@ -475,8 +483,8 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
     }
     const clientMessageId=secureRequestId();
     if(!clientMessageId){setError(requestIdUnavailable);return;}
-    const pageSource=!projectId&&publicPageEnabled?publicPageFromMessage(draft):null;
-    const next:Pending={text:draft,clientMessageId,...(pageSource?{pageSource}:{})};
+    const pageSource=!projectId&&!attachmentIds.length&&publicPageEnabled?publicPageFromMessage(draft):null;
+    const next:Pending={text:draft,clientMessageId,...(attachmentIds.length?{attachmentIds}:pageSource?{pageSource}:{})};
     if(new TextEncoder().encode(JSON.stringify(next)).byteLength>24000){setError("Esta mensagem excede o transporte atual. Use Arquivos privados para enviar um texto em partes.");return;}
     await transmit(next,true);
   }
@@ -485,14 +493,15 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
     flight.current=true;setBusy(true);setError("");
     if(fromDraft){lastComposerKind.current="chat";saveOutbox([...pending.current,p]);}
     try{
-      const repository=projectId?null:chatRepositoryRead(p.text);
+      const repository=projectId||p.attachmentIds?.length?null:chatRepositoryRead(p.text);
       const page=!repository&&!projectId?p.pageSource:null;
-      await api(scoped("/api/v1/chat/messages"),{method:"POST",headers:{"content-type":"application/json","x-csrf-token":csrfToken},body:JSON.stringify({clientMessageId:p.clientMessageId,text:p.text,...(projectId?{projectId}:{}),...(repository?{
+      await api(scoped("/api/v1/chat/messages"),{method:"POST",headers:{"content-type":"application/json","x-csrf-token":csrfToken},body:JSON.stringify({clientMessageId:p.clientMessageId,text:p.text,...(p.attachmentIds?.length?{attachmentIds:p.attachmentIds}:{}),...(projectId?{projectId}:{}),...(repository?{
         externalRead:{input:{action:"github.repositorySnapshot",repo:repository.repo},allowModelAccess:true,dispatchMode:repository.dispatchMode}
       }:page?{externalRead:{input:{action:"web.publicPage",url:page},allowModelAccess:true,dispatchMode:"ON_REQUEST"}}:{})})});
       if(!mounted.current)return;
       saveOutbox(pending.current.filter(row=>row.clientMessageId!==p.clientMessageId));
       setDraft(current=>current===p.text?"":current);
+      if(p.attachmentIds?.length)setComposerFiles(files=>files.filter(file=>!p.attachmentIds!.includes(file.id)));
       await refreshAfterAcceptance("A mensagem foi registrada.");
     }catch(error){
       if(!mounted.current)return;
@@ -508,9 +517,23 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
         await load(undefined,true).catch(()=>{});
         if(mounted.current)setError("O servidor não habilitou o envio. Seu rascunho foi mantido.");
       }else if(code==="BROWSER_REQUEST_TIMEOUT")setError("O navegador parou de esperar. O servidor pode ter recebido a mensagem. Confira o envio pendente; não envie outra cópia.");
-      else setError("Envio não confirmado. Confira o envio pendente com o mesmo identificador.");
+      else if(["CHAT_REFERENCE_TOO_LARGE","CHAT_REFERENCE_NOT_FOUND","CHAT_REFERENCE_CHANGED","REFERENCES_NOT_SUPPORTED"].includes(code)){
+        saveOutbox(pending.current.filter(row=>row.clientMessageId!==p.clientMessageId));
+        setError(code==="CHAT_REFERENCE_TOO_LARGE"?"Os textos excedem o limite combinado. Retire um arquivo e tente novamente.":
+          code==="REFERENCES_NOT_SUPPORTED"?"O chat não está aceitando anexos agora. Seu texto e sua seleção foram preservados.":
+          "Um arquivo não está mais disponível ou mudou. Remova-o e anexe a versão atual.");
+      }else setError("Envio não confirmado. Confira o envio pendente com o mesmo identificador.");
     }
     finally{flight.current=false;if(mounted.current)setBusy(false);}
+  }
+  function attachComposerFile(file:ComposerFile){
+    if(!composerFilesEnabled||projectId||!canonicalChatAttachmentIds([file.id]))return;
+    if(composerFiles.some(existing=>existing.id===file.id))return;
+    if(composerFiles.length>=maxChatReferenceFiles||composerFiles.reduce((size,item)=>size+item.bytes,file.bytes)>maxChatReferenceBytes){
+      setError("Os textos do próximo pedido podem somar até 12 KB, em até quatro arquivos. O arquivo enviado continua na sua biblioteca.");
+      return;
+    }
+    setComposerFiles(files=>files.some(item=>item.id===file.id)?files:[...files,file]);
   }
   function toggleMic(){
     if(listening){speechSession.current?.stop();return;}
@@ -783,7 +806,7 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
       <button type="button" disabled={busy} onClick={()=>setEdit(null)}>Cancelar edição</button>
     </div>}
     <div ref={uploads} className="extras">
-    {!projectId&&<PrivateUploads userId={userId} csrfToken={csrfToken} onUploadBusy={setUploadBusy} onComparisonAccepted={()=>refreshAfterAcceptance("O pedido com os textos foi registrado.")} onSend={enabled&&storedEnabled&&!busy?sendStored:undefined}/>}
+    {!projectId&&<PrivateUploads userId={userId} csrfToken={csrfToken} onUploadBusy={setUploadBusy} onFileTransfer={setFileTransferBusy} onAttach={composerFilesEnabled?attachComposerFile:undefined} onComparisonAccepted={()=>refreshAfterAcceptance("O pedido com os textos foi registrado.")} onSend={enabled&&storedEnabled&&!busy?sendStored:undefined}/>}
     {!projectId&&<details className="chat-privacy-tools"><summary>Ferramentas de privacidade</summary><PrivateSecretScan key={userId} csrfToken={csrfToken}/></details>}
     </div>
     {historyStatus==="loading"&&<p id="aion-draft-status" role="status" className="mx-2 shrink-0">Consultando o histórico privado…</p>}
@@ -834,11 +857,16 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
           <button type="button" onClick={()=>chooseAttachment("advanced")}>Opções avançadas</button>
         </div>}
       </div>
+      {!reauthRequired&&composerFiles.length>0&&<ul aria-label="Textos anexados ao próximo pedido" className="flex flex-wrap gap-2">
+        {composerFiles.map(file=><li key={file.id} className="rounded-lg border border-slate-600 p-2">
+          <span>{file.name}</span>{" "}<button type="button" disabled={busy} onClick={()=>setComposerFiles(files=>files.filter(item=>item.id!==file.id))}>Remover<span className="sr-only"> {file.name}</span></button>
+        </li>)}
+      </ul>}
       <label className="sr-only" htmlFor="aion-message">Mensagem</label>
       <textarea id="aion-message" aria-describedby={!enabled?"aion-draft-status":undefined} placeholder={enabled?(latestCancellable?"Digite ou use “para”":"Digite sua mensagem ou fale..."):"Escreva um rascunho…"} rows={1} value={draft} disabled={busy} onChange={e=>setDraft(e.target.value)} className="rounded-lg border border-slate-600 bg-slate-900 p-3"/>
       <div className="flex gap-2">
       <button type="button" disabled={!enabled||busy||!sttSupported} aria-pressed={listening} onClick={toggleMic} title={sttSupported?"O navegador ou sistema pode processar o áudio fora deste dispositivo. O AION recebe só o texto quando você enviar.":"Voz indisponível neste navegador — digite a mensagem"} className="rounded-lg border border-slate-600 p-2 disabled:opacity-50" aria-label={listening?"Parar gravação":"Falar"}><Icon name="mic"/></button>
-      <button type="submit" disabled={busy||!draft.trim()||reauthRequired||(stopDraft?stoppingChat!==null:!enabled||outbox.length>=outboxLimit)} className="flex-1 rounded-lg bg-sky-500 p-2 disabled:opacity-50" aria-label={busy?"Enviando…":stopDraft?"Enviar comando de parada":"Enviar"}>{busy?"…":<Icon name="send"/>}</button>
+      <button type="submit" disabled={busy||!draft.trim()||reauthRequired||(stopDraft?stoppingChat!==null:!enabled||fileTransferBusy||outbox.length>=outboxLimit)} className="flex-1 rounded-lg bg-sky-500 p-2 disabled:opacity-50" aria-label={busy?"Enviando…":stopDraft?"Enviar comando de parada":"Enviar"}>{busy?"…":<Icon name="send"/>}</button>
       </div>
     </form>
   </section>;

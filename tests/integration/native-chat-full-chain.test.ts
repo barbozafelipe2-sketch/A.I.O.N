@@ -1,4 +1,4 @@
-import {randomUUID} from "node:crypto";
+import {createHash,randomUUID} from "node:crypto";
 import {createRequire} from "node:module";
 import {describe,expect,it,vi} from "vitest";
 import {GOOGLE_ISSUER} from "../../src/server/auth/oidc.js";
@@ -12,12 +12,19 @@ import {makeNativeChatSender} from "../../src/server/queue/native-chat-transport
 import {parseBrainStepResult,type BrainAdapter} from "../../src/server/models/brain-adapter.js";
 import {makeExternalChatRuntime} from "../../src/server/queue/approved-external-read.js";
 
+import {UploadService} from "../../src/server/storage/uploads.js";
+import {PrivateObjectStore} from "../../src/server/storage/private-object-store.js";
+
 const dbUrl="postgres://postgres:ci-password@localhost:5432/aion_ci";
 const enabled=process.env.AION_AUTH_DB_TEST==="1";
 if(enabled&&process.env.DATABASE_URL!==dbUrl)throw Error("DISPOSABLE_DB_REQUIRED");
 type Wired={executor:ChatExecutor;outbox:ChatOutbox;send:ReturnType<typeof makeNativeChatSender>;probe:undefined};
-const fixture=vi.hoisted(()=>({compose:null as null|((rt:Runtime,id:string)=>Wired),readPage:vi.fn()}));
+const fixture=vi.hoisted(()=>({compose:null as null|((rt:Runtime,id:string)=>Wired),readPage:vi.fn(),uploads:null as UploadService|null}));
 vi.mock("../../src/server/integrations/public-page/reader.js",()=>({readPublicPage:fixture.readPage}));
+vi.mock("../../src/server/storage/upload-http.js",async load=>{
+  const actual=await load<typeof import("../../src/server/storage/upload-http.js")>();
+  return {...actual,uploadService:()=>fixture.uploads};
+});
 vi.mock("../../src/server/auth/pool.js",()=>{
   const {Pool}=createRequire(import.meta.url)("pg") as {Pool:new(o:{connectionString:string})=>unknown};
   return {makeAuthPool:(url:string)=>{
@@ -32,8 +39,8 @@ vi.mock("../../src/server/queue/platform-executor.js",async load=>{
 });
 
 describe.runIf(enabled)("isolated authenticated native chat chain",()=>{
-  it.each(["plain","repo-selected","repo-declined","page-selected","page-declined"] as const)("accepts and terminally completes %s through native chat",async mode=>{
-    const page=mode.startsWith("page"),linked=mode!=="plain",select=mode==="repo-selected"||mode==="page-selected";
+  it.each(["plain","repo-selected","repo-declined","page-selected","page-declined","file-verified","file-revoked"] as const)("accepts and terminally completes %s through native chat",async mode=>{
+    const file=mode.startsWith("file"),page=mode.startsWith("page"),linked=!file&&mode!=="plain",select=mode==="repo-selected"||mode==="page-selected";
     const pageUrl="https://docs.openai.com/reference";
     fixture.readPage.mockReset().mockImplementation(async url=>{
       expect(url).toBe(pageUrl);
@@ -48,6 +55,7 @@ describe.runIf(enabled)("isolated authenticated native chat chain",()=>{
       AION_HOSTED_CHAT_RECOVERY_ENABLED:"1",AION_NATIVE_CHAT_BACKGROUND_ENABLED:"1",
       AION_NATIVE_CHAT_BACKGROUND_KEY:"d".repeat(64),AION_SHARED_CORE_DISPATCH_ENABLED:"0"};
     if(linked)Object.assign(flags,{AION_OWNER_CHAT_PILOT_ENABLED:"1",AION_PAID_DISPATCH_HOMOLOGATED:"0",AION_CHAT_PUBLIC_GITHUB_ENABLED:"1",AION_CHAT_PUBLIC_PAGE_ENABLED:page?"1":"0"});
+    if(file)Object.assign(flags,{AION_OWNER_CHAT_PILOT_ENABLED:"1",AION_PAID_DISPATCH_HOMOLOGATED:"0",AION_CHAT_FILE_SOURCES_ENABLED:"1"});
     for(const [key,value] of Object.entries(flags))vi.stubEnv(key,value);
     let reads=0;
     const commit="a".repeat(40),tree="b".repeat(40);
@@ -70,14 +78,28 @@ describe.runIf(enabled)("isolated authenticated native chat chain",()=>{
     const legacyHolder=randomUUID();
     try{
       await pool.query("INSERT INTO users(id,google_issuer,google_sub,display_name,status) VALUES($1,$2,$3,'Synthetic','ACTIVE')",[owner,GOOGLE_ISSUER,ownerSub]);
-      if(!linked&&process.env.AION_TEST_EXPECT_COLD_LOCK==="1"){
+      if(mode==="plain"&&process.env.AION_TEST_EXPECT_COLD_LOCK==="1"){
         expect((await pool.query("SELECT 1 FROM execution_locks WHERE lock_name='brain'")).rows).toHaveLength(0);
+      }
+      const bytes=new TextEncoder().encode("Arquivo sintético: os números do relatório são 19 e 23.");
+      const sha256=createHash("sha256").update(bytes).digest("hex");
+      let artifactId:string|undefined;
+      if(file){
+        const blobs=new Map<string,ArrayBuffer>(),partBytes=128;
+        fixture.uploads=new UploadService(pool,new PrivateObjectStore({
+          get:async key=>blobs.get(key)??null,
+          set:async (key,value)=>{if(blobs.has(key))return {modified:false};blobs.set(key,value);return {modified:true};},
+        },partBytes),{partBytes,maxUploadBytes:4096,ownerQuotaBytes:8192,ttlSeconds:3600});
+        const draft=await fixture.uploads.create(owner,{displayName:"fixture.txt",mimeType:"text/plain",expectedBytes:bytes.length,purpose:"CHAT_TEXT"});
+        await fixture.uploads.put(owner,draft.uploadId,1,bytes,sha256);
+        expect((await fixture.uploads.complete(owner,draft.uploadId)).status).toBe("READY");
+        artifactId=draft.artifactId;
       }
       const login=await createSession(rt.sessions,{userId:owner,now:Date.now(),secureSecret:secret,authenticatedAt:Date.now()-1000});
       const receipts=new Map<string,string>(), inbox:Request[]=[], waits:Promise<unknown>[]=[];
       const c={environment:"production" as const,ownerId:owner,slotVersion:"native-fixture",outputBudget:100,timeoutMs:1000,
         price:{version:"native-fixture-price",inputPerMillionMicros:1000000,outputPerMillionMicros:2000000},
-        homologated:true,...(linked?{externalReads:makeExternalChatRuntime(pool,{ownerSub,origin:flags.APP_ORIGIN,secret,env:flags,nativeSourcesOnly:true})}:{}),limits:{dailyLimitMicrousd:1000,monthlyLimitMicrousd:1000,missionLimitMicrousd:1000}};
+        homologated:true,...(file?{openRange:(userId:string,id:string,offset:number,length:number,hash:string)=>fixture.uploads!.readTextRange(userId,id,offset,length,hash)}:{}),...(linked?{externalReads:makeExternalChatRuntime(pool,{ownerSub,origin:flags.APP_ORIGIN,secret,env:flags,nativeSourcesOnly:true})}:{}),limits:{dailyLimitMicrousd:1000,monthlyLimitMicrousd:1000,missionLimitMicrousd:1000}};
       expect(await new PostgresControls(pool,c.limits).setDispatch({userId:owner,enabled:true,requestId:randomUUID(),reason:"synthetic native fixture",enablePermitted:true,session:login.session})).toMatchObject({dispatchEnabled:true,controlEpoch:1});
       const journal=new BlobJournal({get:async k=>receipts.get(k)??null,set:async(k,v)=>{
         if(receipts.has(k))return {modified:false};receipts.set(k,v);return {modified:true};
@@ -91,6 +113,11 @@ describe.runIf(enabled)("isolated authenticated native chat chain",()=>{
           if(!await permit({operationId:p.operationId,maxCostMicrousd:100,pricingVersion:c.price.version}))throw Error("FIXTURE_DENIED");
           calls++;
           inputs.push(p.inputMessages.map(m=>m.text));
+          if(calls===1&&file){
+            expect(p.tools).toHaveLength(0);
+            expect(p.inputMessages.some(m=>m.role==="TOOL"&&m.text.includes("19 e 23"))).toBe(true);
+            expect(p.inputMessages.some(m=>m.role==="USER"&&m.text==="Compare os números no anexo")).toBe(true);
+          }
           if(calls===1&&linked)expect(p.tools.map(t=>t.toolId)).toEqual(["aion_approved_external_read"]);
           if(calls===1&&select)return parseBrainStepResult(p.operationId,{operationId:p.operationId,status:"COMPLETE",
             contentSegments:[],toolCalls:[{toolId:"aion_approved_external_read",schemaVersion:"1",args:{}}],
@@ -109,10 +136,10 @@ describe.runIf(enabled)("isolated authenticated native chat chain",()=>{
       const request=(path:string,method:string,auth=true,csrf=true)=>new Request(flags.APP_ORIGIN+path,{
         method,headers:{"content-type":"application/json",origin:flags.APP_ORIGIN,...(auth?{cookie:login.cookie.split(";")[0]!}:{}),
           ...(csrf?{"x-csrf-token":issueCsrfToken(secret,login.session.id)}:{})},
-        ...(method==="POST"?{body:JSON.stringify({clientMessageId,text:page?"Que informação dá pra tirar dessa página? "+pageUrl:linked?"Como esse código difere do nosso? https://github.com/example/aion":"Synthetic native admission",
-          ...(linked?{externalRead:{input:page?{action:"web.publicPage",url:pageUrl}:{action:"github.repositorySnapshot",repo:"example/aion"},allowModelAccess:true,dispatchMode:"ON_REQUEST"}}:{})})}:{}),
+        ...(method==="POST"?{body:JSON.stringify({clientMessageId,text:file?"Compare os números no anexo":page?"Que informação dá pra tirar dessa página? "+pageUrl:linked?"Como esse código difere do nosso? https://github.com/example/aion":"Synthetic native admission",
+          ...(file?{attachmentIds:[artifactId]}:linked?{externalRead:{input:page?{action:"web.publicPage",url:pageUrl}:{action:"github.repositorySnapshot",repo:"example/aion"},allowModelAccess:true,dispatchMode:"ON_REQUEST"}}:{})})}:{}),
       });
-      if(select)await pool.query("DELETE FROM execution_locks WHERE lock_name='brain' AND owner IS NULL");
+      if(select||file)await pool.query("DELETE FROM execution_locks WHERE lock_name='brain' AND owner IS NULL");
       else await pool.query("UPDATE execution_locks SET owner=$1 WHERE lock_name='brain' AND owner IS NULL",[legacyHolder]);
       const clientMessageId=randomUUID(),path="/api/v1/chat/messages";
       expect((await http(request(path,"POST",false))).status).toBe(401);
@@ -122,11 +149,26 @@ describe.runIf(enabled)("isolated authenticated native chat chain",()=>{
         wire.externalRead.input.url="https://openai.com/";
         expect((await http(new Request(initial.url,{method:"POST",headers:initial.headers,body:JSON.stringify(wire)}))).status).toBe(400);
       }
+      if(file){
+        const initial=request(path,"POST"),wire=await initial.json() as {attachmentIds:string[]};
+        wire.attachmentIds=[randomUUID()];
+        expect((await http(new Request(initial.url,{method:"POST",headers:initial.headers,body:JSON.stringify(wire)}))).status).toBe(404);
+      }
       const accepted=await http(request(path,"POST"));
       expect(accepted.status).toBe(202);
       const {data:{taskId}}=await accepted.json() as {data:{taskId:string}};
       await Promise.all(waits);
       expect(inbox).toHaveLength(1);
+      if(mode==="file-revoked"){
+        const {rows:[project]}=await pool.query<{id:string}>("INSERT INTO projects(user_id,name,slug,status) VALUES($1,'Other scope','other-scope','ACTIVE') RETURNING id",[owner]);
+        await pool.query("UPDATE artifacts SET project_id=$2 WHERE id=$1",[artifactId,project!.id]);
+        await background(inbox[0]!.clone());await background(inbox[0]!.clone());
+        expect(calls).toBe(0);
+        const task=await http(request("/api/v1/tasks/"+taskId,"GET"));
+        expect(await task.json()).toMatchObject({data:{status:"BLOCKED"}});
+        expect((await pool.query("SELECT result_ref FROM tasks WHERE id=$1",[taskId])).rows).toEqual([{result_ref:null}]);
+        return;
+      }
       const second=await http(request(path,"POST"));
       expect(second.status).toBe(202);
       expect((await second.json() as {data:{taskId:string}}).data.taskId).toBe(taskId);
@@ -162,13 +204,13 @@ describe.runIf(enabled)("isolated authenticated native chat chain",()=>{
       const nextView=await http(request("/api/v1/tasks/"+nextTaskId,"GET"));
       expect(await nextView.json()).toMatchObject({data:{status:"COMPLETED",resultRef:expect.any(String)}});
       expect((await pool.query("SELECT owner FROM execution_locks WHERE lock_name='brain'")).rows)
-        .toEqual(select?[]:[{owner:legacyHolder}]);
+        .toEqual(select||file?[]:[{owner:legacyHolder}]);
       await pool.query("UPDATE execution_locks SET owner=NULL WHERE lock_name='brain' AND owner=$1",[legacyHolder]);
       const task=await http(request("/api/v1/tasks/"+taskId,"GET"));
       expect(await task.json()).toMatchObject({data:{status:"COMPLETED",resultRef:expect.any(String)}});
       restart=new Client({connectionString:dbUrl});await restart.connect();
       const checked=await restart.query("SELECT t.result_ref,t.status,(t.acceptance->'externalReadDeclined') AS declined,(SELECT count(*)::int FROM cost_ledger l JOIN operations o ON o.id=l.operation_id AND o.user_id=l.user_id WHERE o.task_id=t.id) AS charges FROM tasks t WHERE t.id=$1",[taskId]);
       expect(checked.rows).toEqual([{result_ref:expect.any(String),status:"COMPLETED",declined:linked&&!select?true:null,charges:select?2:1}]);
-    }finally{await pool.query("UPDATE execution_locks SET owner=NULL WHERE lock_name='brain' AND owner=$1",[legacyHolder]);fixture.compose=null;await restart?.end();vi.unstubAllGlobals();vi.unstubAllEnvs();await (pool as typeof pool&{end():Promise<void>}).end();}
+    }finally{await pool.query("UPDATE execution_locks SET owner=NULL WHERE lock_name='brain' AND owner=$1",[legacyHolder]);fixture.compose=null;fixture.uploads=null;await restart?.end();vi.unstubAllGlobals();vi.unstubAllEnvs();await (pool as typeof pool&{end():Promise<void>}).end();}
   },15000);
 });

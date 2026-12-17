@@ -14,6 +14,7 @@ interface DbClient {
 interface AdmissionDependencies {
   plainChatLane?: boolean;
   pool: { connect(): Promise<DbClient> };
+  allowFileSources?:boolean;
   allowStoredText?: boolean;
   externalReadSession?:{id:string;expiresAt:number;nativeSourcesOnly?:boolean;allowPublicPage?:boolean};
   allowProjectChat?:boolean;
@@ -149,7 +150,8 @@ async function accept(client: DbClient, userId: string, input: Awaited<ReturnTyp
     if(projectId&&deps.allowProjectChat===false)throw new AdmissionError(503,"PROJECT_CHAT_NOT_ENABLED");
     const unavailable=await deps.checkNew?.(client,projectId);
     if(unavailable)throw new AdmissionError(503,unavailable);
-    if((contentRef||input.files.length||input.replyToId)&&!deps.allowStoredText)throw new AdmissionError(422,"REFERENCES_NOT_SUPPORTED");
+    if(!deps.allowStoredText&&(contentRef||input.replyToId||
+      (input.files.length&&(projectId||!deps.allowFileSources))))throw new AdmissionError(422,"REFERENCES_NOT_SUPPORTED");
     if(input.externalRead&&(!externalSession||externalSession.expiresAt<=Date.now()||
       (externalSession.nativeSourcesOnly&&!chatReadIsNativeSource(input.externalRead.input.action))||
       (input.externalRead.input.action==="web.publicPage"&&!externalSession.allowPublicPage)))
@@ -182,7 +184,7 @@ async function accept(client: DbClient, userId: string, input: Awaited<ReturnTyp
     `, [userId, conversation.id, clientMessageId, text, contentRef, projectId,input.replyToId]);
     if (!message) throw new Error("Missing message");
     const snapshot = { schemaVersion: 1, conversationId: conversation.id, throughSeq: message.seq,
-      ...(deps.plainChatLane&&!projectId&&!contentRef&&!references&&(!input.externalRead||chatReadIsNativeSource(externalInput?.action))?{chatLaneVersion:plainChatLaneVersion}:{}),
+      ...(deps.plainChatLane&&!projectId&&!contentRef&&(!references||(deps.allowFileSources&&!references.reply&&references.files.length>0))&&(!input.externalRead||chatReadIsNativeSource(externalInput?.action))?{chatLaneVersion:plainChatLaneVersion}:{}),
       ...(projectId ? { projectId } : {}),...(references?{chatReferences:references}:{}),
       ...(input.externalRead&&externalSession?{externalRead:storedExternalConsent.parse({...input.externalRead,sessionId:externalSession.id,expiresAt:externalSession.expiresAt})}:{}) };
     const { rows: [task] } = await client.query<{ id: string }>(`
