@@ -4,6 +4,26 @@ import {nativeChatRequested,nativeChatTransportReady} from "./native-chat-transp
  * absent or mismatched configured ID with a default. */
 const approvedBrainModelId="gpt-6.1-terra";
 
+/** The retired AWL transport's attestations cannot block the native worker.
+ * Native readiness is distinct: key, recovery, and active scheduler. */
+export function chatTransportOperational(env:Record<string,string|undefined>){
+  const selection=env.AION_NATIVE_CHAT_BACKGROUND_ENABLED;
+  if(selection!==undefined&&selection!=="0"&&selection!=="1")return false;
+  if(nativeChatRequested(env))
+    return nativeChatTransportReady(env)&&env.AION_ROUTINE_SWEEP_ENABLED==="1";
+  return awlTransportOperational(env);
+}
+
+export function awlTransportOperational(env:Record<string,string|undefined>){
+  return env.AION_AWL_HOMOLOGATED==="1"&&env.AION_AWL_DEPENDENCIES_REVIEWED==="1";
+}
+
+export function ownerPilotTransportOperational(env:Record<string,string|undefined>){
+  const selection=env.AION_NATIVE_CHAT_BACKGROUND_ENABLED;
+  if(selection!==undefined&&selection!=="0"&&selection!=="1")return false;
+  return nativeChatRequested(env)?chatTransportOperational(env):env.AION_AWL_DEPENDENCIES_REVIEWED==="1";
+}
+
 /** Netlify issues a paired gateway URL and key. If the provider-specific
  * override is absent or invalid, use that pair rather than trusting the
  * override or sending a credential to a different origin. Manual pins stay exact. */

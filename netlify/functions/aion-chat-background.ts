@@ -9,7 +9,7 @@ export default async function aionChatBackground(req: Request) {
   const wake = await readNativeChatWake(req, process.env);
   if (!wake) return;
   try {
-    const outcome = await handleHostedEvent("aion.chat.wake.v1", wake);
+    const outcome = await handleHostedEvent("aion.chat.wake.v1", wake, process.env, "native");
     console.info("aion.chat.background.outcome", outcome);
   } catch {
     // Leave uncertain work for the same durable receipt reconciliation.

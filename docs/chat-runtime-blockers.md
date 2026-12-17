@@ -1,0 +1,47 @@
+# Chat A.I.O.N.: bloqueios, duração e interrupção
+
+Uma mensagem com HTTP 202 foi aceita; isso não é a resposta do modelo.
+O histórico é persistido no servidor e consultado em requisições separadas.
+Fechar o navegador não cancela uma tarefa já admitida.
+
+| Onde | O que pode impedir resposta | Como agir |
+| --- | --- | --- |
+| Navegador / rede | Sessão expirada, caixa vazia, aceite ainda não confirmado, fila local de confirmações cheia | Autenticar de novo se necessário e consultar o recibo do envio. Não reenviar automaticamente. |
+| Admissão no servidor | Ambiente não produtivo, projeto não habilitado/ativo, conta fora do modo autorizado, despacho pausado | Distinguir o motivo antes de mostrar o estado; respeitar pausa explícita e escopo. |
+| Dependências | Banco, chave e URL do AI Gateway, modelo e tarifa, chave privada do transporte nativo e varredura agendada | Corrigir a dependência real; uma flag não cria o recurso. O worker nativo não exige os atestados do transporte AWL. |
+| Fila do worker | Trava não inicializada, worker ativo, tarefa anterior com recibo pendente, wake não entregue | Recuperar pelo mesmo ID e pela mesma versão. Não repetir uma chamada de efeito incerto nem liberar um worker ativo. |
+| Preço/capacidade | Orçamento insuficiente, modelo indisponível, entrada acima do limite, quota de saída | Usar reserva existente e mensagens claras. Os limites de contexto, saída e tempo são independentes. |
+| Integrações e operações | Credenciais/permissões ausentes, projeto desconectado, escrita sem aprovação | Recurso local não deve depender de integração não relacionada; mantenha autorização na escrita externa. |
+| Rotinas e publicação | Lane desligada, recuperação não rodou, deploy aprovado ainda não publicado | Verificar o SHA servido e a execução com recibo; CI verde não é evidência de produção. |
+
+## Tempo de chamada
+
+- **Confirmação do envio:** o tempo de espera do navegador é da requisição de
+  aceite, não do modelo. Uma confirmação perdida não autoriza reenvio.
+- **Worker nativo:** 5 minutos por chamada ao modelo por padrão. O operador
+  pode configurar `AION_NATIVE_CHAT_TIMEOUT_MS` entre 1.000 e 600.000 no
+  escopo Functions. Valor inválido usa o padrão sem bloquear o chat.
+- **AWL legado:** mantém 2 minutos. Só a Function nativa, autenticada,
+  recebe a janela maior, inclusive durante transição entre transportes.
+- **Trava temporária de execução:** acompanha o prazo do modelo, com margem
+  de 60 segundos e sem ficar abaixo de 180 segundos. Não é confirmação de
+  sucesso ou liquidação de custo.
+- **Plataforma:** [Netlify Functions](https://docs.netlify.com/build/functions/configuration/)
+  documenta 60 segundos para execução síncrona e
+  [15 minutos por invocação em background](https://docs.netlify.com/build/functions/background-functions/).
+  O Gateway e o provedor podem encerrar a conexão antes disso.
+  Um timeout após o despacho continua sendo efeito incerto, não uma chamada
+  gratuita nem motivo para retry automático.
+
+## Parar e recuperar
+
+- **Parar** cancela imediatamente a tarefa na fila quando ainda não há
+  execução ou custo pendente. Numa chamada já entregue ao provedor, registra
+  a interrupção e impede nova continuação; não promete cancelar o provedor
+  nem estornar uma cobrança.
+- A recuperação primeiro tenta retomar a resposta e o recibo do worker
+  anterior. Se só restou um recibo de cobrança verificável, sem resposta,
+  concilia uma única vez, preserva o histórico e encerra a tarefa como
+  parcial (ou cancelada, se Parar foi solicitado). Isso não repete a chamada.
+- Sem recibo suficiente, o registro continua em conferência. Tempo expirado,
+  por si só, não comprova se o provedor executou ou cobrou a chamada.

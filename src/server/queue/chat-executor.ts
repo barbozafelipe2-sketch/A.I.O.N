@@ -1,3 +1,4 @@
+import {chatLeaseSeconds,MAX_CHAT_TIMEOUT_MS} from "./chat-execution-window.js";
 import {verifyAutomaticMessageSources} from "../memory/automatic-message-policy.js";
 import {chatReferences,confirmChatReferences,loadChatReferenceMessages,ChatReferenceError} from "../chat/references.js";
 import {dispatchRegisteredTool,toolSchemaVersion} from "./tool-registry.js";
@@ -56,12 +57,13 @@ export class ChatExecutor{
   constructor(private readonly pool:AuthPool,private readonly journal:Journal,private readonly cfg:Config,
     private readonly makeBrain:(permit:Permit)=>BrainAdapter){
     if(![cfg.price.inputPerMillionMicros,cfg.price.outputPerMillionMicros,cfg.outputBudget,cfg.timeoutMs].every(n=>Number.isSafeInteger(n)&&n>0)||
-      cfg.timeoutMs>120000||!cfg.price.version||!cfg.slotVersion)throw Error("INVALID_EXECUTOR_CONFIG");
+      cfg.timeoutMs>MAX_CHAT_TIMEOUT_MS||!cfg.price.version||!cfg.slotVersion)throw Error("INVALID_EXECUTOR_CONFIG");
     this.controls=new PostgresControls(pool,cfg.limits);this.dispatch=new DurableDispatch(pool,journal);
   }
   private async claim(wake:Wake):Promise<Claim|null>{
     return tx(this.pool,async db=>{
       const userId=this.cfg.ownerId;
+      const leaseSeconds=chatLeaseSeconds(this.cfg.timeoutMs);
       const {rows:[control]}=await db.query<{dispatch_enabled:boolean;control_epoch:number}>(
         "SELECT dispatch_enabled,control_epoch FROM system_controls WHERE user_id=$1 FOR UPDATE",[userId]);
       if(!control?.dispatch_enabled)return null;
@@ -124,8 +126,8 @@ export class ChatExecutor{
       const {rows:[reason]}=await db.query<{reason_code:string|null}>("SELECT reason_code FROM tasks WHERE user_id=$1 AND id=$2",[userId,task.id]);
       if(reason?.reason_code==="PRE_EFFECT_RESUME"){
         if(!resume)return null;
-        const {rows:[s]}=await db.query<{fence:number}>("UPDATE steps SET status='RUNNING',lease_owner=$3,lease_until=clock_timestamp()+interval '180 seconds',fence=fence+1,version=version+1 WHERE user_id=$1 AND id=$2 RETURNING fence",[userId,resume.step_id,worker]);
-        const {rows:[t]}=await db.query<{fence:number;version:number}>("UPDATE tasks SET status='RUNNING',reason_code=NULL,last_served_at=clock_timestamp(),lease_owner=$3,lease_until=clock_timestamp()+interval '180 seconds',fence=fence+1,version=version+1 WHERE user_id=$1 AND id=$2 RETURNING fence,version",[userId,task.id,worker]);
+        const {rows:[s]}=await db.query<{fence:number}>("UPDATE steps SET status='RUNNING',lease_owner=$3,lease_until=clock_timestamp()+make_interval(secs => $4::int),fence=fence+1,version=version+1 WHERE user_id=$1 AND id=$2 RETURNING fence",[userId,resume.step_id,worker,leaseSeconds]);
+        const {rows:[t]}=await db.query<{fence:number;version:number}>("UPDATE tasks SET status='RUNNING',reason_code=NULL,last_served_at=clock_timestamp(),lease_owner=$3,lease_until=clock_timestamp()+make_interval(secs => $4::int),fence=fence+1,version=version+1 WHERE user_id=$1 AND id=$2 RETURNING fence,version",[userId,task.id,worker,leaseSeconds]);
         if(!s||!t)throw Error("RESUME_CLAIM_FAILED");
         await appendConversationEvent(db,{userId,conversationId:scope.conversation_id,eventType:"TASK_RUNNING",entityId:task.id,entityVersion:t.version});
         return {rootTaskId:scope.root_task_id,userId,conversationId:scope.conversation_id,projectId:scope.project_id,taskId:task.id,sourceId:task.source_message_id,stepId:resume.step_id,planId:resume.plan_id,operationId:resume.operation_id,taskFence:t.fence,stepFence:s.fence,worker,eventKey:task.event_key,text:task.content_text,contentRef:task.content_ref,sourceSeq:task.seq,historyBeforeSeq:task.history_before,planVersion:resume.version_no,resultRef:task.result_ref,hasToolReceipt:task.tool_result===true,references:task.chat_references,epoch:control.control_epoch};
@@ -140,8 +142,8 @@ export class ChatExecutor{
       if(!p)throw Error("PLAN_MISSING");
       const {rows:[s]}=await db.query<{id:string;fence:number}>(`
         INSERT INTO steps(user_id,task_id,plan_version_id,step_key,kind,status,lease_owner,lease_until,fence)
-        VALUES($1,$2,$3,$5,'COGNITIVE','RUNNING',$4,clock_timestamp()+interval '180 seconds',1) RETURNING id,fence
-      `,[userId,task.id,p.id,worker,"brain:"+planVersion]);
+        VALUES($1,$2,$3,$5,'COGNITIVE','RUNNING',$4,clock_timestamp()+make_interval(secs => $6::int),1) RETURNING id,fence
+      `,[userId,task.id,p.id,worker,"brain:"+planVersion,leaseSeconds]);
       if(!s)throw Error("STEP_MISSING");
       const {rows:[op]}=await db.query<{id:string}>(`
         INSERT INTO operations(user_id,task_id,step_id,tool_id,tool_version,params_hash,risk,status,correlation_key)
@@ -149,9 +151,9 @@ export class ChatExecutor{
       `,[userId,task.id,s.id,sha(JSON.stringify([task.content_text,task.content_ref,this.cfg.slotVersion,this.cfg.outputBudget])),"chat:"+task.id+":"+planVersion]);
       if(!op)throw Error("OPERATION_MISSING");
       const {rows:[t]}=await db.query<{fence:number;version:number}>(`
-        UPDATE tasks SET status='RUNNING',active_plan_version=$4,last_served_at=clock_timestamp(),lease_owner=$3,lease_until=clock_timestamp()+interval '180 seconds',
+        UPDATE tasks SET status='RUNNING',active_plan_version=$4,last_served_at=clock_timestamp(),lease_owner=$3,lease_until=clock_timestamp()+make_interval(secs => $5::int),
           fence=fence+1,version=version+1,updated_at=clock_timestamp() WHERE user_id=$1 AND id=$2 RETURNING fence,version
-      `,[userId,task.id,worker,planVersion]);
+      `,[userId,task.id,worker,planVersion,leaseSeconds]);
       if(!t)throw Error("TASK_MISSING");
       await appendConversationEvent(db,{userId,conversationId:scope.conversation_id,eventType:"TASK_RUNNING",entityId:task.id,entityVersion:t.version});
       return {rootTaskId:scope.root_task_id,userId,conversationId:scope.conversation_id,projectId:scope.project_id,taskId:task.id,sourceId:task.source_message_id,stepId:s.id,planId:p.id,
@@ -179,7 +181,15 @@ export class ChatExecutor{
   private async block(c:Claim,reason:string){
     await tx(this.pool,async db=>{
       if(!await lockConversation(db,c.userId,c.conversationId))throw Error("CONVERSATION_MISSING");
-      const {rows:[task]}=await db.query<{version:number}>("UPDATE tasks SET status='BLOCKED',reason_code=$5,lease_owner=NULL,lease_until=NULL,version=version+1,updated_at=clock_timestamp() WHERE user_id=$1 AND id=$2 AND lease_owner=$3 AND fence=$4 AND status='RUNNING' RETURNING version",
+      const {rows:[task]}=await db.query<{version:number;status:string}>(`
+        UPDATE tasks SET status=CASE WHEN cancel_requested_at IS NOT NULL THEN 'CANCELLED' ELSE 'BLOCKED' END,
+          reason_code=CASE WHEN cancel_requested_at IS NOT NULL THEN 'CHAT_STOPPED_BEFORE_DISPATCH' ELSE $5 END,
+          lease_owner=NULL,lease_until=NULL,version=version+1,updated_at=clock_timestamp()
+        WHERE user_id=$1 AND id=$2 AND lease_owner=$3 AND fence=$4 AND status='RUNNING'
+          AND NOT EXISTS(SELECT 1 FROM operations o WHERE o.user_id=$1 AND o.task_id=$2 AND
+            (o.status IN ('DISPATCHING','UNCERTAIN') OR EXISTS(SELECT 1 FROM budget_reservations r
+              WHERE r.user_id=o.user_id AND r.operation_id=o.id AND r.status IN ('HELD','UNCERTAIN'))))
+        RETURNING version,status`,
         [c.userId,c.taskId,c.worker,c.taskFence,reason]);
       if(!task)return;
       await db.query("UPDATE steps SET status='WAITING',lease_owner=NULL,lease_until=NULL,version=version+1 WHERE user_id=$1 AND id=$2 AND lease_owner=$3 AND fence=$4 AND status='RUNNING'",
@@ -188,7 +198,7 @@ export class ChatExecutor{
         const {rows:[m]}=await db.query<{version:number}>("UPDATE messages SET status='PARTIAL',version=version+1,updated_at=clock_timestamp() WHERE user_id=$1 AND id=$2 AND conversation_id=$3 AND project_id IS NOT DISTINCT FROM $4::uuid AND status='STREAMING' RETURNING version",[c.userId,c.resultRef,c.conversationId,c.projectId]);
         if(m)await appendConversationEvent(db,{userId:c.userId,conversationId:c.conversationId,eventType:"MESSAGE_PARTIAL",entityId:c.resultRef,entityVersion:m.version});
       }
-      await appendConversationEvent(db,{userId:c.userId,conversationId:c.conversationId,eventType:"TASK_BLOCKED",entityId:c.taskId,entityVersion:task.version});
+      await appendConversationEvent(db,{userId:c.userId,conversationId:c.conversationId,eventType:task.status==="CANCELLED"?"TASK_RECOVERED":"TASK_BLOCKED",entityId:c.taskId,entityVersion:task.version});
     });
   }
   /** A wake is a claim check, never a permission or an arbitrary prompt.

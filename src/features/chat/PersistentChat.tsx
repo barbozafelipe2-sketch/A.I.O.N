@@ -16,7 +16,11 @@ const taskStatusLabels:Readonly<Record<string,string>>={
   PARTIAL:"Resultado parcial",BLOCKED:"Bloqueada",FAILED:"Falhou",ERROR:"Indisponível",
   CANCELLED:"Interrompida",PAUSED:"Pausada"
 };
-type Message={id:string;seq:number;version:number;role:string;status:string;preview:string|null;contentText:string|null;contentDeferred:boolean;generationId?:string|null;taskStatus?:string|null;taskReason?:string|null;revisionOfId?:string|null;superseded?:boolean;replyToId?:string|null;createdAt?:string|null};
+type Message={chatTaskId?:string|null;chatStopRequested?:boolean;id:string;seq:number;version:number;role:string;status:string;preview:string|null;contentText:string|null;contentDeferred:boolean;generationId?:string|null;taskStatus?:string|null;taskReason?:string|null;revisionOfId?:string|null;superseded?:boolean;replyToId?:string|null;createdAt?:string|null};
+const stopEligibleStatuses=new Set(["QUEUED","RUNNING","RECONCILING","WAITING_BUDGET","PAUSED"]);
+function canStopChat(m:Message){
+  return m.role==="USER"&&!!m.chatTaskId&&!m.chatStopRequested&&!m.superseded&&stopEligibleStatuses.has(m.taskStatus??"");
+}
 const messageClock=new Intl.DateTimeFormat("pt-BR",{hour:"2-digit",minute:"2-digit",hourCycle:"h23"});
 const messageDateTime=new Intl.DateTimeFormat("pt-BR",{dateStyle:"short",timeStyle:"short"});
 function MessageTime({createdAt}:{createdAt?:string|null}){
@@ -245,6 +249,36 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
   const outstanding=messages.some(m=>m.role==="USER"&&["QUEUED","RUNNING","RECONCILING","RETRY_SCHEDULED"].includes(m.taskStatus??""));
   const [checkingQueue,setCheckingQueue]=useState(false);
   const [queueCheckError,setQueueCheckError]=useState("");
+  const [stoppingChat,setStoppingChat]=useState<string|null>(null);
+  const stoppingChatRef=useRef(false);
+  const [stopNotice,setStopNotice]=useState("");
+  const currentStop=[...messages].reverse().filter(canStopChat);
+  const composerStop=currentStop.find(m=>m.taskStatus==="RUNNING")??currentStop.find(m=>m.taskStatus==="RECONCILING")??currentStop[0];
+  async function requestChatStop(message:Message){
+    if(stoppingChatRef.current||!canStopChat(message))return;
+    stoppingChatRef.current=true;
+    const epoch=snapshotEpoch.current;
+    setStoppingChat(message.id);
+    setStopNotice("");
+    try{
+      const result=await api<{status:string;local:string}>(scoped("/api/v1/chat/messages/"+encodeURIComponent(message.id)+"/stop?taskId="+encodeURIComponent(message.chatTaskId!)),{
+        method:"POST",headers:{"x-csrf-token":csrfToken},
+      });
+      if(!mounted.current||snapshotEpoch.current!==epoch)return;
+      setMessages(current=>current.map(m=>m.id===message.id&&m.chatTaskId===message.chatTaskId?
+        {...m,taskStatus:result.status,chatStopRequested:result.local==="REQUESTED"||result.local==="STOPPED"}:m));
+      setStopNotice(result.local==="STOPPED"?"Execução interrompida.":result.local==="REQUESTED"?
+        "Interrupção solicitada. Se uma chamada já foi enviada, o provedor ainda pode concluí-la e cobrar o uso.":"Esta execução já terminou.");
+      void load(undefined,true,false,{preserveSnapshotOnTransientFailure:true}).catch(()=>{});
+    }catch(e){
+      if(!mounted.current||snapshotEpoch.current!==epoch)return;
+      if(e instanceof Error&&e.message==="UNAUTHENTICATED")lockPrivateChat();
+      else setStopNotice("Não consegui confirmar a interrupção. Confira o estado da mensagem antes de continuar.");
+    }finally{
+      stoppingChatRef.current=false;
+      if(mounted.current)setStoppingChat(null);
+    }
+  }
   async function checkAcceptedQueue(recoverHeldReceipt=false){
     if(flight.current||refreshInFlight.current)return;
     refreshInFlight.current=true;
@@ -602,7 +636,10 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
           </details>}
         {ttsSupported&&m.role==="ASSISTANT"&&(segments[m.id]?.text??m.contentText)&&<button type="button" className="block text-sky-300" onClick={()=>toggleSpeak(m)}><Icon name="sound"/>{speakingId===m.id?"Parar leitura":"Ouvir resposta"}</button>}
         <MessageTime createdAt={m.createdAt}/>
-        <small className="block text-slate-400">{taskStatusLabels[m.taskStatus??m.status]??(m.taskStatus??m.status)}{m.taskReason==="CONTEXT_CHUNK_NEXT"?" — Processando trechos do texto original":m.taskReason==="CHUNK_OUTPUT_REQUIRES_REVIEW"?" — Texto preservado; consolidação incompleta":m.taskReason==="CONTEXT_REQUIRES_CHUNKING"?" — Entrada requer processamento em partes":m.taskReason==="RESPONSE_CONTINUATION"?" · Continuando resposta":m.taskReason==="CHAT_REFERENCE_CHANGED"||m.taskReason==="CHAT_REFERENCE_NOT_FOUND"?" · Um texto foi removido ou mudou de versão":m.taskReason==="CHAT_REFERENCE_TOO_LARGE"||m.taskReason==="CHAT_TOOL_RESULTS_NEED_NARROWER_REQUEST"?" · Use textos menores ou uma consulta mais específica":""}</small></div></li>)}
+        {canStopChat(m)&&<button type="button" className="block text-amber-200 underline" disabled={stoppingChat!==null||reauthRequired}
+          onClick={()=>void requestChatStop(m)}>Interromper esta execução</button>}
+        {m.chatStopRequested&&stopEligibleStatuses.has(m.taskStatus??"")&&<small className="block text-amber-200">Interrupção solicitada</small>}
+        <small className="block text-slate-400">{taskStatusLabels[m.taskStatus??m.status]??(m.taskStatus??m.status)}{m.taskReason==="CHAT_RESPONSE_UNAVAILABLE"?" · A chamada foi conciliada, mas a resposta não pôde ser recuperada.":m.taskReason==="CONTEXT_CHUNK_NEXT"?" — Processando trechos do texto original":m.taskReason==="CHUNK_OUTPUT_REQUIRES_REVIEW"?" — Texto preservado; consolidação incompleta":m.taskReason==="CONTEXT_REQUIRES_CHUNKING"?" — Entrada requer processamento em partes":m.taskReason==="RESPONSE_CONTINUATION"?" · Continuando resposta":m.taskReason==="CHAT_REFERENCE_CHANGED"||m.taskReason==="CHAT_REFERENCE_NOT_FOUND"?" · Um texto foi removido ou mudou de versão":m.taskReason==="CHAT_REFERENCE_TOO_LARGE"||m.taskReason==="CHAT_TOOL_RESULTS_NEED_NARROWER_REQUEST"?" · Use textos menores ou uma consulta mais específica":""}</small></div></li>)}
     </ol>
     {historyStatus==="ready"&&queueNotice.waiting>0&&<section aria-label="Mensagens recebidas em processamento" className="mx-2 shrink-0 rounded-xl border border-sky-400/30 px-3 py-2 text-sm">
       <p role="status">{queueNotice.reconciling>0
@@ -658,6 +695,7 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
         }}>Remover da lista local</button>
       </div>)}
     </section>}
+    {stopNotice&&!reauthRequired&&<p role="status" className="text-sm text-amber-200">{stopNotice}</p>}
     <form onSubmit={e=>void submit(e)} className="grid gap-2">
       <div className="attachment-trigger" onKeyDown={e=>{if(e.key==="Escape"&&clipOpen){setClipOpen(false);clipTrigger.current?.focus();}}}>
         <button ref={clipTrigger} type="button" disabled={!!projectId||uploadBusy} aria-label="Anexar arquivo" aria-expanded={clipOpen}
@@ -673,6 +711,10 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
       <textarea id="aion-message" aria-describedby={!enabled?"aion-draft-status":undefined} placeholder={enabled?"Digite sua mensagem ou fale...":"Escreva um rascunho…"} rows={1} value={draft} disabled={busy} onChange={e=>setDraft(e.target.value)} className="rounded-lg border border-slate-600 bg-slate-900 p-3"/>
       <div className="flex gap-2">
       <button type="button" disabled={!enabled||busy||!sttSupported} aria-pressed={listening} onClick={toggleMic} title={sttSupported?"O navegador ou sistema pode processar o áudio fora deste dispositivo. O AION recebe só o texto quando você enviar.":"Voz indisponível neste navegador — digite a mensagem"} className="rounded-lg border border-slate-600 p-2 disabled:opacity-50" aria-label={listening?"Parar gravação":"Falar"}><Icon name="mic"/></button>
+      {composerStop&&<button type="button" aria-label="Interromper resposta" disabled={stoppingChat!==null||reauthRequired}
+        onClick={()=>void requestChatStop(composerStop)} className="rounded-lg border border-amber-300/50 px-3 py-2 text-amber-200">
+        <span aria-hidden="true">■</span> Parar
+      </button>}
       <button type="submit" disabled={busy||!draft.trim()||!enabled||reauthRequired||outbox.length>=outboxLimit} className="flex-1 rounded-lg bg-sky-500 p-2 disabled:opacity-50" aria-label={busy?"Enviando…":"Enviar"}>{busy?"…":<Icon name="send"/>}</button>
       </div>
     </form>

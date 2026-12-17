@@ -1,3 +1,4 @@
+import {MAX_CHAT_TIMEOUT_MS} from "../queue/chat-execution-window.js";
 import {z} from "zod";
 import {BrainUsage,CognitiveOutput,parseBrainStepResult,type BrainAdapter,type BrainStepInput,type BrainStepOutput} from "./brain-adapter.js";
 
@@ -96,7 +97,7 @@ export class NetlifyGatewayBrain implements BrainAdapter {
     const base={operationId:input.operationId,startedAt,proposals:[],contentSegments:[],toolCalls:[]};
     const failure=(code:string,status:"FAILED"|"UNCERTAIN"="FAILED")=>parseBrainStepResult(input.operationId,{...base,status,finishReason:"ERROR",finishedAt:new Date().toISOString(),error:{code,retryable:false}});
     const quote=await this.estimateMaxCost(input);
-    if(!quote||!Number.isSafeInteger(input.timeoutMs)||input.timeoutMs<1||input.timeoutMs>120000||input.signal?.aborted)return failure("GATEWAY_NOT_HOMOLOGATED");
+    if(!quote||!Number.isSafeInteger(input.timeoutMs)||input.timeoutMs<1||input.timeoutMs>MAX_CHAT_TIMEOUT_MS||input.signal?.aborted)return failure("GATEWAY_NOT_HOMOLOGATED");
     const spec=this.requestSpec(input);
     if(spec.kind==="BLOCKED")return failure(spec.error);
     if(!await this.permit({operationId:input.operationId,maxCostMicrousd:quote.maximumMicros,pricingVersion:this.config.price.version}))return failure("DISPATCH_NOT_AUTHORIZED");

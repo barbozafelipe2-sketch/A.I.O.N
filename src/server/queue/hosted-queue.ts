@@ -1,3 +1,6 @@
+import {netlifyIndependentJournal} from "../journal/blob-journal.js";
+import {settleHeldChatReceiptOnly} from "./chat-receipt-only.js";
+import {awlTransportOperational} from "./platform-executor-config.js";
 import {queueFailure,recoveryWindow} from "./recovery-window.js";
 import {AsyncWorkloadsClient} from "@netlify/async-workloads";
 import {executeMissionTool,recoverMissionTool,missionToolWake,missionToolsEnabled,resumeMissionToolBudget} from "../missions/mission-tool-runtime.js";
@@ -48,12 +51,12 @@ async function redriveProbedWake(pool:AuthPool,ownerId:string,wake:Wake,pilot:bo
   `,[ownerId,wake.eventId,wake.taskId,wake.expectedVersion,pilot]);
   return rows.length===1;
 }
-async function resolve(rt:Runtime,env:Record<string,string|undefined>){
+async function resolve(rt:Runtime,env:Record<string,string|undefined>,host:"native"|"awl"="awl"){
   if(!rt.authPool||!rt.config.ownerGoogleSub)return null;
   const {rows:[owner]}=await rt.authPool.query<{id:string}>(
     "SELECT id FROM users WHERE google_issuer=$1 AND google_sub=$2 AND status='ACTIVE'",[GOOGLE_ISSUER,rt.config.ownerGoogleSub]);
   if(!owner)return null;
-  const services=await composePlatformExecutor(rt,owner.id,env);
+  const services=await composePlatformExecutor(rt,owner.id,env,host);
   return services?{...services,pool:rt.authPool,ownerId:owner.id,limits:rt.config.budget}:null;
 }
 /** Fast-path for one already-authorized chat whose last worker staged a
@@ -98,6 +101,12 @@ async function recoverBlockingChat(services:NonNullable<Awaited<ReturnType<typeo
   if(!state?.dispatch_enabled){console.info("aion.chat.dispatch.gate","DISPATCH_PAUSED");return "DISPATCH_PAUSED" as const;}
   if(state.gate==="UNLOCKED")return "LOCK_FREE" as const;
   console.info("aion.chat.dispatch.gate",state.gate);
+  if(!state.recoverable_task_id&&state.gate==="RECEIPT_REVIEW_REQUIRED"&&(!window||window.hasTime())){
+    try{
+      if(await settleHeldChatReceiptOnly(pool,netlifyIndependentJournal(),ownerId))
+        return "COST_RECEIPT_PROCESSED" as const;
+    }catch(error){console.warn("aion.chat.dispatch.receipt_only",queueFailure(error));}
+  }
   if(!state.recoverable_task_id)return state.gate==="WORKER_LEASE_ACTIVE"?"WORKER_LEASE_ACTIVE" as const:
     state.gate==="LOCK_NOT_INITIALIZED"?"LOCK_NOT_INITIALIZED" as const:"RECEIPT_REVIEW_REQUIRED" as const;
   if(window&&!window.hasTime())throw Error("WINDOW_ELAPSED");
@@ -141,7 +150,7 @@ async function publishChatWake(rt:Runtime,ownerId:string,env:Record<string,strin
   return services.outbox.publishOne(ownerId,services.send,taskId,services.probe);
 }
 async function publishToolWake(rt:Runtime,user:string,env:Record<string,string|undefined>,task:string){
-  if(!missionToolsEnabled(env)||!paidExecutionEnabled(env)||!rt.authPool||!env.AWL_API_KEY)return "DISABLED" as const;
+  if(!missionToolsEnabled(env)||!paidExecutionEnabled(env)||!awlTransportOperational(env)||!rt.authPool||!env.AWL_API_KEY)return "DISABLED" as const;
   const {rows:[row]}=await rt.authPool.query<{step_id:string;operation_id:string}>(`SELECT s.id AS step_id,s.input_ref::jsonb->'prepared'->>'operationId' AS operation_id FROM tasks t JOIN plan_versions p ON p.user_id=t.user_id AND p.task_id=t.id AND p.version_no=t.active_plan_version JOIN steps s ON s.user_id=t.user_id AND s.task_id=t.id AND s.plan_version_id=p.id WHERE t.user_id=$1 AND t.id=$2 AND t.kind='MISSION' AND t.status='QUEUED' AND t.cancel_requested_at IS NULL AND t.pause_requested_at IS NULL AND s.kind='TOOL' AND s.status='WAITING' AND s.input_ref::jsonb ? 'prepared' LIMIT 1`,[user,task]);
   if(!row)return "EMPTY" as const;
   const data=missionToolWake.parse({schemaVersion:1,taskId:task,stepId:row.step_id,operationId:row.operation_id});
@@ -296,12 +305,12 @@ export async function recoverHostedChat(rt:Runtime,env:Record<string,string|unde
 
 /** No event-supplied owner or prompt is trusted. SDK performs transport
  * authentication; the executor checks the version and ownership in SQL. */
-export async function handleHostedEvent(name:string,data:unknown,env:Record<string,string|undefined>=process.env){
+export async function handleHostedEvent(name:string,data:unknown,env:Record<string,string|undefined>=process.env,host:"native"|"awl"="awl"){
   if(!platformExecutorEnabled(env)&&!ownerChatPilotEnabled(env))return "DISABLED";
   const isWake=name==="aion.chat.wake.v1",isSweep=name==="aion.chat.recover.v1";
   const isTool=name==="aion.mission.tool.v1";
   if(!isWake&&!isSweep&&!isTool)return "INVALID_EVENT";
-  if(isTool&&!paidExecutionEnabled(env))return "DISABLED";
+  if(isTool&&(!paidExecutionEnabled(env)||!awlTransportOperational(env)))return "DISABLED";
   const wake=wakeSchema.safeParse(data);
   if(isWake&&(!wake.success||wake.data.environment!=="production"))return "INVALID_EVENT";
   if(isSweep&&!wake.success&&data!==null&&data!==undefined&&(typeof data!=="object"||Array.isArray(data)||Object.keys(data).length!==0))return "INVALID_EVENT";
@@ -315,7 +324,7 @@ export async function handleHostedEvent(name:string,data:unknown,env:Record<stri
     return !pilot&&sharedCoreDispatchEnabled(rt.config.appEnv,env)?publishHostedQueue(rt,s.ownerId,env):publishChatWake(rt,s.ownerId,env,wake.data.taskId);
   }
   if(isSweep)return recoverHostedChat(rt,env);
-  const s=await resolve(rt,env);
+  const s=await resolve(rt,env,host);
   if(!s)return "DISABLED";
   if(isTool){
     const tool=missionToolWake.safeParse(data);

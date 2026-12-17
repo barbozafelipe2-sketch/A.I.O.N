@@ -1,3 +1,4 @@
+import {appendConversationEvent,lockConversation} from "../chat/events.js";
 import {assertBoundBudgetBuckets,currentMissionPolicyMatches} from "./postgres-controls.js";
 import type {AuthClient,AuthPool} from "../auth/identity.js";
 import {validLateReceipt,verifyEntryHash,type DurableJournal,type JournalEntry} from "../journal/journal.js";
@@ -12,7 +13,7 @@ async function tx<T>(pool:AuthPool,fn:(db:AuthClient)=>Promise<T>):Promise<T>{
   catch(e){await db.query("ROLLBACK").catch(()=>undefined);throw e;}finally{db.release();}
 }
 type MissionToolBinding={id:string;paramsHash:string};
-async function lock(db:AuthClient,ref:Ref,searchHash?:string,missionTool?:MissionToolBinding,legacyRecovery=false){
+async function lock(db:AuthClient,ref:Ref,searchHash?:string,missionTool?:MissionToolBinding,legacyRecovery=false,recoverConversationId?:string){
   const {rows:[control]}=await db.query<{dispatch_enabled:boolean;control_epoch:number}>("SELECT dispatch_enabled,control_epoch FROM system_controls WHERE user_id=$1 FOR UPDATE",[ref.userId]);
   if(!control)throw Error("CONTROL_MISSING");
   // External tools use their existing operation and attempt fences. During
@@ -25,6 +26,7 @@ async function lock(db:AuthClient,ref:Ref,searchHash?:string,missionTool?:Missio
   }else if(legacyRecovery){
     ({rows:[brain]}=await db.query<{owner:string|null;fence:number}>("SELECT owner,fence FROM execution_locks WHERE lock_name='brain' AND owner=$1 FOR UPDATE",[ref.operationId]));
   }
+  if(recoverConversationId&&!await lockConversation(db,ref.userId,recoverConversationId))throw Error("CONVERSATION_MISSING");
   const {rows:[op]}=await db.query<Row>("SELECT id,task_id,step_id,params_hash,tool_id,risk,status,approval_id FROM operations WHERE user_id=$1 AND id=$2",[ref.userId,ref.operationId]);
   if((usesBrain&&!brain)||!op)throw Error("OPERATION_MISSING");
   const {rows:[task]}=await db.query<{status:string;lease_owner:string|null;fence:number;valid:boolean;allowed:boolean}>(
@@ -119,7 +121,7 @@ export class DurableDispatch{
    * cost is not zero. The exact original buckets are used even after midnight.
    * This records the expense, not task completion or verified model output.
    */
-  async settle(ref:Ref):Promise<{duplicate:boolean;overrun:boolean}>{
+  async settle(ref:Ref,missingChatOutput?:{taskId:string;conversationId:string}):Promise<{duplicate:boolean;overrun:boolean}>{
     const original=assertEvidence(await this.journal.getReceipt(ref.operationId,ref.attemptNo),ref,"RECEIPT");
     let receipt=original;
     if(original.state==="UNCERTAIN"){
@@ -133,7 +135,7 @@ export class DurableDispatch{
     if(receipt.state!=="CONFIRMED"||typeof actual!=="number"||!Number.isSafeInteger(actual)||actual<0||
       (accuracy!=="REPORTED"&&accuracy!=="VERIFIED"&&accuracy!=="ESTIMATED"))throw Error("CONFIRMED_COST_REQUIRED");
     return tx(this.pool,async db=>{
-      const {brain,usesBrain,op}=await lock(db,ref,this.searchHash,this.missionTool,true);
+      const {control,brain,usesBrain,op}=await lock(db,ref,this.searchHash,this.missionTool,true,missingChatOutput?.conversationId);
       const eventKey="settle:"+ref.operationId+":"+ref.attemptNo;
       const {rows:[prior]}=await db.query<{reservation_id:string;amount_microusd:string;accuracy:string}>("SELECT reservation_id,amount_microusd,accuracy FROM cost_ledger WHERE user_id=$1 AND event_key=$2",[ref.userId,eventKey]);
       if(prior){
@@ -157,6 +159,33 @@ export class DurableDispatch{
       await db.query("UPDATE budget_reservations SET status='SETTLED',settled_at=clock_timestamp() WHERE id=$1",[r.id]);
       await db.query("UPDATE operation_attempts SET status='CONFIRMED',finished_at=clock_timestamp() WHERE id=$1",[a.id]);
       await db.query("UPDATE operations SET status='CONFIRMED',version=version+1 WHERE id=$1",[op.id]);
+      if(missingChatOutput){
+        // Accounting and the missing-output disposition are atomic. A failed
+        // projection rolls the ledger, reservation and lock transition back.
+        if(!control.dispatch_enabled||this.searchHash!==undefined||this.missionTool!==undefined||op.task_id!==missingChatOutput.taskId||op.status!=="UNCERTAIN")
+          throw Error("MISSING_CHAT_OUTPUT_SCOPE_CHANGED");
+        const {rows:[ended]}=await db.query<{version:number;status:string}>(`
+          UPDATE tasks t SET status=CASE WHEN t.cancel_requested_at IS NOT NULL THEN 'CANCELLED' ELSE 'PARTIAL' END,
+            reason_code='CHAT_RESPONSE_UNAVAILABLE',lease_owner=NULL,lease_until=NULL,
+            fence=fence+1,version=version+1,updated_at=clock_timestamp()
+          WHERE t.user_id=$1 AND t.id=$2 AND t.conversation_id=$3 AND t.kind='CHAT'
+            AND t.project_id IS NULL AND t.root_task_id IS NULL AND t.result_ref IS NULL
+            AND t.status='RECONCILING' AND t.pause_requested_at IS NULL AND (t.lease_until IS NULL OR t.lease_until<=clock_timestamp())
+            AND EXISTS(SELECT 1 FROM steps s JOIN plan_versions p ON p.user_id=s.user_id AND p.task_id=s.task_id AND p.id=s.plan_version_id
+              WHERE s.user_id=t.user_id AND s.task_id=t.id AND s.id=$4 AND s.kind='COGNITIVE' AND s.status='RECONCILING'
+                AND p.version_no=t.active_plan_version AND (s.lease_until IS NULL OR s.lease_until<=clock_timestamp()))
+            AND NOT EXISTS(SELECT 1 FROM checkpoints cp WHERE cp.user_id=t.user_id AND cp.task_id=t.id AND cp.step_id=$4)
+            AND NOT EXISTS(SELECT 1 FROM messages m WHERE m.user_id=t.user_id AND m.conversation_id=t.conversation_id
+              AND m.reply_to_id=t.source_message_id AND m.role='ASSISTANT')
+            AND NOT EXISTS(SELECT 1 FROM operations other WHERE other.user_id=t.user_id AND other.task_id=t.id AND
+              (other.status IN ('DISPATCHING','UNCERTAIN') OR EXISTS(SELECT 1 FROM budget_reservations r
+                WHERE r.user_id=other.user_id AND r.operation_id=other.id AND r.status IN ('HELD','UNCERTAIN'))))
+          RETURNING version,status`,[ref.userId,op.task_id,missingChatOutput.conversationId,op.step_id]);
+        if(!ended)throw Error("MISSING_CHAT_OUTPUT_SCOPE_CHANGED");
+        await db.query("UPDATE steps SET status='DONE',lease_owner=NULL,lease_until=NULL,fence=fence+1,version=version+1 WHERE user_id=$1 AND id=$2",[ref.userId,op.step_id]);
+        await appendConversationEvent(db,{userId:ref.userId,conversationId:missingChatOutput.conversationId,
+          eventType:ended.status==="CANCELLED"?"TASK_RECOVERED":"TASK_PARTIAL",entityId:op.task_id,entityVersion:ended.version});
+      }
       if(brain?.owner===op.id)await releaseBrain(db,op.id);
       const overrun=actual>Number(r.amount_microusd);
       if(overrun)await db.query("UPDATE system_controls SET dispatch_enabled=false,control_epoch=control_epoch+1,reason='BUDGET_OVERRUN',changed_by='system',updated_at=clock_timestamp() WHERE user_id=$1",[ref.userId]);

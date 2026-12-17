@@ -7,6 +7,7 @@ import { verifyCsrfToken,hasRecentReauth,REAUTH_WINDOW_MS } from "../auth/sessio
 import {externalChatReadsEnabled} from "../queue/approved-external-read.js";
 import { fail, jsonResponse, newRequestId, ok, requireSession } from "../http/handler.js";
 import { successBody } from "../../shared/contracts/api.js";
+import {stopChat} from "./stop.js";
 import { makeChatAdmission } from "./admission.js";
 import {makeChatRevision} from "./revisions.js";
 import { makeChatHistory } from "./history.js";
@@ -66,6 +67,18 @@ export async function chatHttp(req: Request, waitUntil?: (work:Promise<unknown>)
     return decision;
   }
   if (req.method === "POST") {
+    const stop=path.match(/^\/api\/v1\/chat\/messages\/([^/]+)\/stop$/);
+    if(stop){
+      const taskId=url.searchParams.get("taskId");
+      if(!uuid.test(stop[1]!)||!taskId||!uuid.test(taskId)||url.searchParams.getAll("taskId").length!==1)
+        return fail(400,"INVALID_CHAT_STOP","invalid chat stop target",false,requestId);
+      if(req.headers.get("origin")!==rt.config.appOrigin)
+        return fail(403,"ORIGIN_INVALID","invalid origin",false,requestId);
+      if(!verifyCsrfToken(rt.config.sessionSecret,session.id,req.headers.get("x-csrf-token")))
+        return fail(403,"CSRF_INVALID","invalid CSRF token",false,requestId);
+      const result=await stopChat(pool,{userId,projectId,messageId:stop[1]!,taskId});
+      return result?ok(result,requestId):fail(404,"NOT_FOUND","chat task not found",false,requestId);
+    }
     const revision=path.match(/^\/api\/v1\/chat\/messages\/([^/]+)\/(revisions|regenerate)$/);
     if(path!=="/api/v1/chat/messages"&&(!revision||!uuid.test(revision[1]!)))return fail(405,"METHOD_NOT_ALLOWED","GET required",false,requestId);
     if (!verifyCsrfToken(rt.config.sessionSecret,session.id,req.headers.get("x-csrf-token"))) {

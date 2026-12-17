@@ -29,17 +29,17 @@ export async function parkBudget(pool:AuthPool,c:Scope,quote:number){
   return tx(pool,async db=>{
     await db.query("SELECT user_id FROM system_controls WHERE user_id=$1 FOR UPDATE",[c.userId]);
     if(!await lockConversation(db,c.userId,c.conversationId))return false;
-    const {rows:[t]}=await db.query<{root_task_id:string|null}>("SELECT root_task_id FROM tasks WHERE user_id=$1 AND id=$2 AND conversation_id=$3 AND status='RUNNING' AND lease_owner=$4 AND fence=$5 FOR UPDATE",[c.userId,c.taskId,c.conversationId,c.worker,c.taskFence]);
+    const {rows:[t]}=await db.query<{root_task_id:string|null;cancel_requested_at:Date|null}>("SELECT root_task_id,cancel_requested_at FROM tasks WHERE user_id=$1 AND id=$2 AND conversation_id=$3 AND status='RUNNING' AND lease_owner=$4 AND fence=$5 FOR UPDATE",[c.userId,c.taskId,c.conversationId,c.worker,c.taskFence]);
     if(!t)return false;
     const p=await prepared(db,c.userId,c.taskId);
     if(!p||p.step_id!==c.stepId||p.operation_id!==c.operationId||p.step_status!=="RUNNING")return false;
     const input=JSON.parse(p.input_ref??"{}") as object;
     const {rows:[step]}=await db.query("UPDATE steps SET status='WAITING',input_ref=$5,lease_owner=NULL,lease_until=NULL,fence=fence+1,version=version+1 WHERE user_id=$1 AND id=$2 AND lease_owner=$3 AND fence=$4 RETURNING id",[c.userId,c.stepId,c.worker,c.stepFence,JSON.stringify({...input,budgetQuoteMicrousd:quote})]);
     if(!step)throw Error("BUDGET_STEP_FENCE_LOST");
-    const {rows:[next]}=await db.query<{version:number}>("UPDATE tasks SET status='WAITING_BUDGET',reason_code='INSUFFICIENT_BUDGET',lease_owner=NULL,lease_until=NULL,fence=fence+1,version=version+1 WHERE user_id=$1 AND id=$2 RETURNING version",[c.userId,c.taskId]);
+    const {rows:[next]}=await db.query<{version:number}>("UPDATE tasks SET status=$3,reason_code=$4,lease_owner=NULL,lease_until=NULL,fence=fence+1,version=version+1 WHERE user_id=$1 AND id=$2 RETURNING version",[c.userId,c.taskId,t.cancel_requested_at?"CANCELLED":"WAITING_BUDGET",t.cancel_requested_at?"CHAT_STOPPED_BEFORE_DISPATCH":"INSUFFICIENT_BUDGET"]);
     if(!next)throw Error("BUDGET_TASK_MISSING");
-    if(t.root_task_id)await db.query("UPDATE tasks SET status='WAITING_BUDGET',reason_code='MISSION_CHILD_INSUFFICIENT_BUDGET',version=version+1 WHERE user_id=$1 AND id=$2 AND status='QUEUED' AND cancel_requested_at IS NULL AND pause_requested_at IS NULL",[c.userId,t.root_task_id]);
-    await appendConversationEvent(db,{userId:c.userId,conversationId:c.conversationId,eventType:"TASK_WAITING_BUDGET",entityId:c.taskId,entityVersion:next.version});
+    if(t.root_task_id&&!t.cancel_requested_at)await db.query("UPDATE tasks SET status='WAITING_BUDGET',reason_code='MISSION_CHILD_INSUFFICIENT_BUDGET',version=version+1 WHERE user_id=$1 AND id=$2 AND status='QUEUED' AND cancel_requested_at IS NULL AND pause_requested_at IS NULL",[c.userId,t.root_task_id]);
+    await appendConversationEvent(db,{userId:c.userId,conversationId:c.conversationId,eventType:t.cancel_requested_at?"TASK_RECOVERED":"TASK_WAITING_BUDGET",entityId:c.taskId,entityVersion:next.version});
     return true;
   });
 }

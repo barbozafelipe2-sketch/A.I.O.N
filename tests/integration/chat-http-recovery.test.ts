@@ -22,7 +22,7 @@ vi.mock("../../src/server/http/handler.js",async original=>{
     const user=req.headers.get("x-fixture-auth");
     if(user!=="owner"&&user!=="other")
       return {response:actual.fail(401,"UNAUTHENTICATED","fixture auth missing",false,actual.newRequestId())};
-    return {authed:{rt:{authPool:fixture.pool,config:{sessionSecret:fixture.secret,appEnv:"production",modelBrainId:"gpt-6.1-terra"}},
+    return {authed:{rt:{authPool:fixture.pool,config:{sessionSecret:fixture.secret,appEnv:"production",appOrigin:"https://fixture.invalid",modelBrainId:"gpt-6.1-terra"}},
       principal:{userId:user==="owner"?fixture.owner:fixture.other},session:{id:fixture.session}}};
   }};
 });
@@ -30,7 +30,7 @@ vi.mock("../../src/server/queue/platform-executor.js",()=>({paidExecutionEnabled
 vi.mock("../../src/server/queue/hosted-queue.js",()=>({publishHostedQueue:async()=>{fixture.wakes++;}}));
 
 function input(user:string|null,method:string,path:string,body?:object,withCsrf=true){
-  const headers=new Headers();
+  const headers=new Headers({origin:"https://fixture.invalid"});
   if(user)headers.set("x-fixture-auth",user);
   if(withCsrf)headers.set("x-csrf-token",issueCsrfToken(fixture.secret,fixture.session));
   if(body)headers.set("content-type","application/json");
@@ -47,7 +47,7 @@ describe.runIf(enabled)("Phase 02 HTTP admission through recovered durable recei
     await new PostgresControls(db,{dailyLimitMicrousd:10000,monthlyLimitMicrousd:10000,missionLimitMicrousd:10000}).setDispatch({userId:fixture.owner,enabled:true,requestId:randomUUID(),reason:"Synthetic test",enablePermitted:true});
   });
   afterAll(async()=>{if(db)await db.end();});
-  it("deduplicates admission and reads a single recovery receipt after re-opening the database",async()=>{
+  it.each([false,true])("deduplicates and settles a single receipt after reopening (stop requested: %s)",async stop=>{
     const pending:Promise<unknown>[]=[];
     const http=(req:Request)=>handler(req,{waitUntil:(p:Promise<unknown>)=>{pending.push(p);}} as Parameters<typeof handler>[1]);
     const path="/api/v1/chat/messages",body={clientMessageId:randomUUID(),text:"HTTP recovery fixture"};
@@ -65,7 +65,7 @@ describe.runIf(enabled)("Phase 02 HTTP admission through recovered durable recei
     const values=await Promise.all(resp.map(r=>r.json() as Promise<{data:{taskId:string,messageId:string}}>));
     expect(values[0]!.data).toEqual(values[1]!.data);
     await Promise.all(pending);
-    const {taskId}=values[0]!.data;
+    const {taskId,messageId}=values[0]!.data;
     expect((await db.query<{n:number}>("SELECT count(*)::int AS n FROM outbox WHERE aggregate_id=$1",[taskId])).rows[0]?.n).toBe(1);
     const statePath="/api/v1/tasks/"+taskId;
     expect((await http(input("other","GET",statePath))).status).toBe(404);
@@ -91,21 +91,66 @@ describe.runIf(enabled)("Phase 02 HTTP admission through recovered durable recei
     const dispatch=await new ChatOutbox(db,"test").claim(fixture.owner);
     expect(dispatch?.wake.taskId).toBe(taskId);
     expect(await runner(db).consume(dispatch!.wake)).toBe("RECONCILING");
+    if(stop){
+      const stopped=await http(input("owner","POST","/api/v1/chat/messages/"+messageId+"/stop?taskId="+taskId));
+      expect(stopped.status).toBe(200);
+      expect(await stopped.json()).toMatchObject({data:{status:"RECONCILING",local:"REQUESTED",provider:"NOT_CONFIRMED"}});
+    }
     const reopened=new Pg({connectionString:env!});
     try{
       fixture.pool=reopened;intercept=false;
       const service=runner(reopened);
-      expect((await Promise.all([service.recover(taskId),service.recover(taskId)])).sort()).toEqual(["ALREADY_COMMITTED","COMPLETED"]);
+      if(stop){
+        expect(await service.recover(taskId)).toBe("CANCELLED");
+      }else{
+        expect((await Promise.all([service.recover(taskId),service.recover(taskId)])).sort()).toEqual(["ALREADY_COMMITTED","COMPLETED"]);
+      }
       expect(await service.consume(dispatch!.wake)).toBe("STALE");
       const state=await (await http(input("owner","GET",statePath))).json() as {data:{status:string,resultRef:string}};
-      expect(state.data.status).toBe("COMPLETED");
-      expect((await http(input("owner","GET","/api/v1/chat/messages/"+state.data.resultRef+"/content"))).status).toBe(200);
-      expect((await http(input("other","GET","/api/v1/chat/messages/"+state.data.resultRef+"/content"))).status).toBe(404);
+      expect(state.data.status).toBe(stop?"CANCELLED":"COMPLETED");
+      if(stop){
+        expect(state.data.resultRef).toBeNull();
+        expect((await reopened.query("SELECT count(*)::int AS n FROM messages WHERE user_id=$1 AND reply_to_id=$2 AND role='ASSISTANT'",[fixture.owner,messageId])).rows)
+          .toEqual([{n:0}]);
+      }else{
+        expect((await http(input("owner","GET","/api/v1/chat/messages/"+state.data.resultRef+"/content"))).status).toBe(200);
+        expect((await http(input("other","GET","/api/v1/chat/messages/"+state.data.resultRef+"/content"))).status).toBe(404);
+      }
       const {rows:[totals]}=await reopened.query<{n:number;cost:string}>(
-        "SELECT COUNT(*)::int AS n,SUM(amount_microusd)::text AS cost FROM cost_ledger WHERE user_id=$1",[fixture.owner]);
+        `SELECT COUNT(*)::int AS n,SUM(l.amount_microusd)::text AS cost FROM cost_ledger l
+          JOIN operations o ON o.user_id=l.user_id AND o.id=l.operation_id WHERE l.user_id=$1 AND o.task_id=$2`,[fixture.owner,taskId]);
       expect(totals).toEqual({n:1,cost:"20"});
       expect(calls).toBe(1);
     }finally{fixture.pool=db;await reopened.end();}
+  });
+  it("stops the exact accepted task through the chat endpoint without publishing another wake",async()=>{
+    const pending:Promise<unknown>[]=[];
+    const http=(req:Request)=>handler(req,{waitUntil:(p:Promise<unknown>)=>{pending.push(p);}} as Parameters<typeof handler>[1]);
+    const accepted=await http(input("owner","POST","/api/v1/chat/messages",{clientMessageId:randomUUID(),text:"Stop HTTP fixture"}));
+    expect(accepted.status).toBe(202);
+    const {data:{taskId,messageId}}=await accepted.json() as {data:{taskId:string;messageId:string}};
+    await Promise.all(pending);
+    const wakes=fixture.wakes;
+    const path="/api/v1/chat/messages/"+messageId+"/stop?taskId="+taskId;
+    expect((await http(input(null,"POST",path))).status).toBe(401);
+    expect((await http(input("owner","POST",path,undefined,false))).status).toBe(403);
+    const crossOrigin=input("owner","POST",path);crossOrigin.headers.set("origin","https://different.invalid");
+    expect((await http(crossOrigin)).status).toBe(403);
+    expect((await http(input("other","POST",path))).status).toBe(404);
+    expect((await http(input("owner","POST",path+"&projectId="+randomUUID()))).status).toBe(404);
+    fixture.runtimeReady=false;
+    try{
+      for(let n=0;n<2;n++){
+        const response=await http(input("owner","POST",path));
+        expect(response.status).toBe(200);
+        expect(await response.json()).toMatchObject({data:{status:"CANCELLED",local:"STOPPED"}});
+      }
+      const history=await (await http(input("owner","GET","/api/v1/chat/messages"))).json();
+      expect(history).toMatchObject({data:{admissionEnabled:false,messages:expect.arrayContaining([
+        expect.objectContaining({id:messageId,chatTaskId:taskId,taskStatus:"CANCELLED",chatStopRequested:true}),
+      ])}});
+    }finally{fixture.runtimeReady=true;}
+    expect(fixture.wakes).toBe(wakes);
   });
   it("returns only public task reasons from history and task status",async()=>{
     const pending:Promise<unknown>[]=[];
