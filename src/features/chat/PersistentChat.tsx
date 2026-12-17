@@ -4,6 +4,7 @@ import {PublicSearch} from "./PublicSearch.js";
 import { useCallback,useEffect,useLayoutEffect,useRef,useState,type FormEvent,type MouseEvent } from "react";
 import {PrivateUploads} from "./PrivateUploads.js";
 import {chatScrollAfterUpdate,isChatNearBottom} from "./chat-scroll-policy.js";
+import {chatStopCommand,latestChatRequest,mobileChatStatus,specificChatStopSeq} from "./message-presentation.js";
 import {heldReceiptNotice} from "./held-receipt-notice.js";
 import {acceptedQueueNotice, preserveHistorySnapshot} from "./accepted-queue-notice.js";
 import {buildGreeting,markGreetingShown,shouldShowGreeting} from "./greeting.js";
@@ -252,8 +253,12 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
   const [stoppingChat,setStoppingChat]=useState<string|null>(null);
   const stoppingChatRef=useRef(false);
   const [stopNotice,setStopNotice]=useState("");
+  const [choosingStop,setChoosingStop]=useState(false);
   const currentStop=[...messages].reverse().filter(canStopChat);
-  const composerStop=currentStop.find(m=>m.taskStatus==="RUNNING")??currentStop.find(m=>m.taskStatus==="RECONCILING")??currentStop[0];
+  const latestRequest=latestChatRequest(messages);
+  const latestCancellable=latestRequest&&canStopChat(latestRequest)?latestRequest:undefined;
+  const stopDraft=chatStopCommand(draft);
+  const canRecover=!projectId&&enabled&&queueNotice.reconciling>0;
   async function requestChatStop(message:Message){
     if(stoppingChatRef.current||!canStopChat(message))return;
     stoppingChatRef.current=true;
@@ -363,7 +368,33 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
   }
   async function submit(e:FormEvent<HTMLFormElement>){
     e.preventDefault();
-    if(!enabled||flight.current||reauthRequired||!draft.trim())return;
+    if(flight.current||reauthRequired||!draft.trim())return;
+    const stopCommand=chatStopCommand(draft);
+    if(stopCommand){
+      if(stoppingChatRef.current)return;
+      const number=specificChatStopSeq(draft);
+      setDraft("");
+      if(stopCommand==="LATEST"&&pending.current.length){
+        setChoosingStop(false);
+        setStopNotice("O envio mais recente ainda não foi confirmado. Confira o envio pendente antes de interromper.");
+      }else if(number!==null){
+        setChoosingStop(false);
+        const target=currentStop.find(message=>message.seq===number);
+        if(target)await requestChatStop(target);
+        else setStopNotice("Esse pedido não está disponível para interromper.");
+      }else if(stopCommand==="CHOOSE"&&currentStop.length){
+        setStopNotice("");
+        setChoosingStop(true);
+      }else if(stopCommand==="LATEST"&&latestCancellable){
+        setChoosingStop(false);
+        await requestChatStop(latestCancellable);
+      }else{
+        setChoosingStop(false);
+        setStopNotice(stopCommand==="LATEST"?"A última mensagem não tem uma resposta ativa para interromper.":"Não há uma resposta ativa para interromper.");
+      }
+      return;
+    }
+    if(!enabled)return;
     if(pending.current.some(receipt=>receipt.text===draft)){
       setError("Já existe um envio não confirmado com esse texto. Use o botão de tentar o mesmo envio na lista abaixo.");return;
     }
@@ -621,7 +652,7 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
     <ol ref={log} tabIndex={-1} onScroll={event=>onHistoryScroll(event.currentTarget)} style={{overflowAnchor:"none"}}
       aria-label="Histórico" className="max-h-[55vh] overflow-auto space-y-3" aria-live="polite">
       {(greetingVisible||(!messages.length&&historyStatus==="ready"))&&<li className="flex welcome"><Avatar/><div><strong>{greeting.split("! ")[0]}!</strong>Como posso ajudar hoje?</div></li>}
-      {messages.map(m=><li key={m.id} data-chat-message="1" className={"flex gap-2 "+(m.role==="USER"?"flex-row-reverse":"flex-row")}>
+      {messages.map(m=>{const shortStatus=mobileChatStatus(m.taskStatus??m.status,m.chatStopRequested===true,m.taskReason);return <li key={m.id} data-chat-message="1" className={"flex gap-2 "+(m.role==="USER"?"flex-row-reverse":"flex-row")}>
         <Avatar name={m.role==="USER"?preferredName||"Barboza":undefined}/>
         <div className={"max-w-[85%] whitespace-pre-wrap break-words rounded-2xl px-3 py-2 "+(m.role==="USER"?"border border-sky-700/50 bg-sky-600/25":"border border-slate-700 bg-slate-800/80")}>
         <strong className="sr-only">{m.role==="USER"?"Você":"A.I.O.N."}</strong>
@@ -636,19 +667,18 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
           </details>}
         {ttsSupported&&m.role==="ASSISTANT"&&(segments[m.id]?.text??m.contentText)&&<button type="button" className="block text-sky-300" onClick={()=>toggleSpeak(m)}><Icon name="sound"/>{speakingId===m.id?"Parar leitura":"Ouvir resposta"}</button>}
         <MessageTime createdAt={m.createdAt}/>
-        {canStopChat(m)&&<button type="button" className="block text-amber-200 underline" disabled={stoppingChat!==null||reauthRequired}
-          onClick={()=>void requestChatStop(m)}>Interromper esta execução</button>}
-        {m.chatStopRequested&&stopEligibleStatuses.has(m.taskStatus??"")&&<small className="block text-amber-200">Interrupção solicitada</small>}
-        <small className="block text-slate-400">{taskStatusLabels[m.taskStatus??m.status]??(m.taskStatus??m.status)}{m.taskReason==="CHAT_RESPONSE_UNAVAILABLE"?" · A chamada foi conciliada, mas a resposta não pôde ser recuperada.":m.taskReason==="CONTEXT_CHUNK_NEXT"?" — Processando trechos do texto original":m.taskReason==="CHUNK_OUTPUT_REQUIRES_REVIEW"?" — Texto preservado; consolidação incompleta":m.taskReason==="CONTEXT_REQUIRES_CHUNKING"?" — Entrada requer processamento em partes":m.taskReason==="RESPONSE_CONTINUATION"?" · Continuando resposta":m.taskReason==="CHAT_REFERENCE_CHANGED"||m.taskReason==="CHAT_REFERENCE_NOT_FOUND"?" · Um texto foi removido ou mudou de versão":m.taskReason==="CHAT_REFERENCE_TOO_LARGE"||m.taskReason==="CHAT_TOOL_RESULTS_NEED_NARROWER_REQUEST"?" · Use textos menores ou uma consulta mais específica":""}</small></div></li>)}
+        {shortStatus&&<small className="block text-xs text-slate-400 sm:hidden">{shortStatus}</small>}
+        {m.chatStopRequested&&stopEligibleStatuses.has(m.taskStatus??"")&&<small className="hidden text-amber-200 sm:block">Interrupção solicitada</small>}
+        <small className="hidden text-slate-400 sm:block">{taskStatusLabels[m.taskStatus??m.status]??(m.taskStatus??m.status)}{m.taskReason==="CHAT_RESPONSE_UNAVAILABLE"?" · A chamada foi conciliada, mas a resposta não pôde ser recuperada.":m.taskReason==="CONTEXT_CHUNK_NEXT"?" — Processando trechos do texto original":m.taskReason==="CHUNK_OUTPUT_REQUIRES_REVIEW"?" — Texto preservado; consolidação incompleta":m.taskReason==="CONTEXT_REQUIRES_CHUNKING"?" — Entrada requer processamento em partes":m.taskReason==="RESPONSE_CONTINUATION"?" · Continuando resposta":m.taskReason==="CHAT_REFERENCE_CHANGED"||m.taskReason==="CHAT_REFERENCE_NOT_FOUND"?" · Um texto foi removido ou mudou de versão":m.taskReason==="CHAT_REFERENCE_TOO_LARGE"||m.taskReason==="CHAT_TOOL_RESULTS_NEED_NARROWER_REQUEST"?" · Use textos menores ou uma consulta mais específica":""}</small></div></li>;})}
     </ol>
-    {historyStatus==="ready"&&queueNotice.waiting>0&&<section aria-label="Mensagens recebidas em processamento" className="mx-2 shrink-0 rounded-xl border border-sky-400/30 px-3 py-2 text-sm">
-      <p role="status">{queueNotice.reconciling>0
+    {historyStatus==="ready"&&(queueNotice.waiting>0||queueCheckError)&&<section aria-label="Mensagens recebidas em processamento" className={(canRecover||queueCheckError?"block ":"hidden ")+"mx-2 shrink-0 text-sm sm:block sm:rounded-xl sm:border sm:border-sky-400/30 sm:px-3 sm:py-2"}>
+      {queueNotice.waiting>0&&<p role="status" className="hidden sm:block">{queueNotice.reconciling>0
         ?"Mensagem recebida. O AION está conferindo o resultado de uma execução anterior. Não envie outra cópia."
-        :"Mensagem recebida. O processamento pode continuar em segundo plano. Não é preciso enviar de novo."}</p>
-      <button type="button" className="underline" disabled={checkingQueue||busy} onClick={()=>void checkAcceptedQueue()}>
+        :"Mensagem recebida. O processamento pode continuar em segundo plano. Não é preciso enviar de novo."}</p>}
+      {queueNotice.waiting>0&&<button type="button" className="hidden underline sm:inline" disabled={checkingQueue||busy} onClick={()=>void checkAcceptedQueue()}>
         {checkingQueue?"Consultando…":"Consultar andamento"}
-      </button>
-      {!projectId&&enabled&&queueNotice.reconciling>0&&<button type="button" className="ml-3 underline" disabled={checkingQueue||busy} onClick={()=>void checkAcceptedQueue(true)}>Tentar recuperar resposta anterior</button>}
+      </button>}
+      {canRecover&&<button type="button" className="min-h-11 text-sky-300 underline sm:ml-3 sm:min-h-0" disabled={checkingQueue||busy} onClick={()=>void checkAcceptedQueue(true)}>Tentar recuperar resposta anterior</button>}
       {queueCheckError&&<p role="status">{queueCheckError}</p>}
     </section>}
     {mission&&<section className="running" aria-label="Acompanhamento de missão">
@@ -695,6 +725,17 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
         }}>Remover da lista local</button>
       </div>)}
     </section>}
+    {choosingStop&&!reauthRequired&&historyStatus==="ready"&&<section aria-label="Escolher resposta para interromper" className="grid gap-2 rounded-lg border border-slate-600 p-3 text-sm">
+      <p>Qual resposta você quer interromper?</p>
+      {!currentStop.length&&<p role="status">Não há mais respostas ativas.</p>}
+      {currentStop.map(message=><button key={message.id} type="button" disabled={stoppingChat!==null}
+        className="min-h-11 break-words rounded-lg border border-slate-600 px-2 text-left"
+        onClick={()=>{setChoosingStop(false);void requestChatStop(message);}}>
+        <span>Pedido {message.seq}: {(message.contentText??message.preview??"Mensagem").slice(0,90)}</span>
+        <MessageTime createdAt={message.createdAt}/>
+      </button>)}
+      <button type="button" className="min-h-11 self-start underline" onClick={()=>setChoosingStop(false)}>Voltar sem interromper</button>
+    </section>}
     {stopNotice&&!reauthRequired&&<p role="status" className="text-sm text-amber-200">{stopNotice}</p>}
     <form onSubmit={e=>void submit(e)} className="grid gap-2">
       <div className="attachment-trigger" onKeyDown={e=>{if(e.key==="Escape"&&clipOpen){setClipOpen(false);clipTrigger.current?.focus();}}}>
@@ -708,14 +749,10 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
         </div>}
       </div>
       <label className="sr-only" htmlFor="aion-message">Mensagem</label>
-      <textarea id="aion-message" aria-describedby={!enabled?"aion-draft-status":undefined} placeholder={enabled?"Digite sua mensagem ou fale...":"Escreva um rascunho…"} rows={1} value={draft} disabled={busy} onChange={e=>setDraft(e.target.value)} className="rounded-lg border border-slate-600 bg-slate-900 p-3"/>
+      <textarea id="aion-message" aria-describedby={!enabled?"aion-draft-status":undefined} placeholder={enabled?(latestCancellable?"Digite ou use “para”":"Digite sua mensagem ou fale..."):"Escreva um rascunho…"} rows={1} value={draft} disabled={busy} onChange={e=>setDraft(e.target.value)} className="rounded-lg border border-slate-600 bg-slate-900 p-3"/>
       <div className="flex gap-2">
       <button type="button" disabled={!enabled||busy||!sttSupported} aria-pressed={listening} onClick={toggleMic} title={sttSupported?"O navegador ou sistema pode processar o áudio fora deste dispositivo. O AION recebe só o texto quando você enviar.":"Voz indisponível neste navegador — digite a mensagem"} className="rounded-lg border border-slate-600 p-2 disabled:opacity-50" aria-label={listening?"Parar gravação":"Falar"}><Icon name="mic"/></button>
-      {composerStop&&<button type="button" aria-label="Interromper resposta" disabled={stoppingChat!==null||reauthRequired}
-        onClick={()=>void requestChatStop(composerStop)} className="rounded-lg border border-amber-300/50 px-3 py-2 text-amber-200">
-        <span aria-hidden="true">■</span> Parar
-      </button>}
-      <button type="submit" disabled={busy||!draft.trim()||!enabled||reauthRequired||outbox.length>=outboxLimit} className="flex-1 rounded-lg bg-sky-500 p-2 disabled:opacity-50" aria-label={busy?"Enviando…":"Enviar"}>{busy?"…":<Icon name="send"/>}</button>
+      <button type="submit" disabled={busy||!draft.trim()||reauthRequired||(stopDraft?stoppingChat!==null:!enabled||outbox.length>=outboxLimit)} className="flex-1 rounded-lg bg-sky-500 p-2 disabled:opacity-50" aria-label={busy?"Enviando…":stopDraft?"Enviar comando de parada":"Enviar"}>{busy?"…":<Icon name="send"/>}</button>
       </div>
     </form>
   </section>;

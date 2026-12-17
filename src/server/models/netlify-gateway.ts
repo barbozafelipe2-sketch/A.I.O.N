@@ -127,6 +127,16 @@ export class NetlifyGatewayBrain implements BrainAdapter {
       const first=raw.data.choices[0]!;
       const usage=this.normalizeUsage(raw.data.usage);
       const common={...base,...(raw.data.id?{providerRequestId:raw.data.id}:{}),...(usage?{usage}:{}),finishedAt:new Date().toISOString()};
+      const plainPartial=(code:string,finishReason:"LENGTH"|"UNKNOWN"|"TOOL_PROPOSAL"="UNKNOWN")=>
+        parseBrainStepResult(input.operationId,{...common,status:"PARTIAL",finishReason,error:{code,retryable:false}});
+      // Never project content explicitly marked unsafe by the provider. Do this
+      // before considering any tool call for the casual chat path.
+      const refusal=first.message.refusal;
+      if(spec.plain){
+        if(first.finish_reason==="content_filter"||(typeof refusal==="string"&&refusal.trim()))
+          return plainPartial("CHAT_PROVIDER_FILTERED");
+        if(refusal!=null&&typeof refusal!=="string")return plainPartial("CHAT_PROVIDER_OUTPUT_INVALID");
+      }
       if(first.finish_reason==="tool_calls"||first.message.tool_calls?.length){
         const [call]=first.message.tool_calls??[];
         const registered=call&&input.tools.find(t=>t.toolId===call.function.name);
@@ -134,15 +144,19 @@ export class NetlifyGatewayBrain implements BrainAdapter {
         try{value=call?JSON.parse(call.function.arguments):null;}catch{value=null;}
         const args=z.record(z.string(),z.unknown()).safeParse(value);
         if(first.finish_reason!=="tool_calls"||first.message.tool_calls?.length!==1||!registered||!args.success||first.message.content?.trim())
-          return parseBrainStepResult(input.operationId,{...common,status:"PARTIAL",finishReason:"TOOL_PROPOSAL"});
+          return spec.plain?plainPartial("CHAT_PROVIDER_TOOL_INVALID","TOOL_PROPOSAL"):
+            parseBrainStepResult(input.operationId,{...common,status:"PARTIAL",finishReason:"TOOL_PROPOSAL"});
         return parseBrainStepResult(input.operationId,{...common,status:"COMPLETE",finishReason:"TOOL_PROPOSAL",
           toolCalls:[{toolId:registered.toolId,schemaVersion:registered.schemaVersion,args:args.data}]});
       }
       if(spec.plain){
         const body=first.message.content??"";
         const finish=first.finish_reason;
-        if((finish!=="stop"&&finish!=="length")||!body.trim()||body.includes("\0"))
-          return parseBrainStepResult(input.operationId,{...common,status:"PARTIAL",finishReason:finish==="length"?"LENGTH":"UNKNOWN"});
+        if(body.includes("\0"))return plainPartial("CHAT_PROVIDER_OUTPUT_INVALID");
+        if(finish!=null&&finish!=="stop"&&finish!=="length")return plainPartial("CHAT_PROVIDER_FINISH_UNRECOGNIZED");
+        if(!body.trim())return finish==="length"?plainPartial("CHAT_PROVIDER_LIMIT_NO_TEXT","LENGTH"):plainPartial("CHAT_PROVIDER_NO_TEXT");
+        // Absence of a finish signal is not proof of completion. Preserve
+        // readable text, but never promote it to COMPLETE or retry it.
         // This path cannot produce tool or plan proposals. Text received at
         // the provider output limit can still be checkpointed and continued.
         const parts:string[]=[];
@@ -158,7 +172,8 @@ export class NetlifyGatewayBrain implements BrainAdapter {
           i=end;
         }
         const stop=finish==="stop"&&i===body.length;
-        return parseBrainStepResult(input.operationId,{...common,status:stop?"COMPLETE":"PARTIAL",finishReason:stop?"STOP":"LENGTH",
+        return parseBrainStepResult(input.operationId,{...common,status:stop?"COMPLETE":"PARTIAL",finishReason:stop?"STOP":finish==null?"UNKNOWN":"LENGTH",
+          ...(finish==null?{error:{code:"CHAT_PROVIDER_FINISH_MISSING",retryable:false}}:{}),
           proposals:parts.map(text=>({kind:"RESPONSE",text,complete:stop})),contentSegments:parts.map(text=>({text}))});
       }
       let parsed:unknown;try{parsed=JSON.parse(first.message.content??"");}catch{parsed=null;}

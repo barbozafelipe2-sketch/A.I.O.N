@@ -35,7 +35,7 @@ Fechar o navegador não cancela uma tarefa já admitida.
 
 ## Parar e recuperar
 
-- **Parar** cancela imediatamente a tarefa na fila quando ainda não há
+- O comando **para** cancela imediatamente a tarefa na fila quando ainda não há
   execução ou custo pendente. Numa chamada já entregue ao provedor, registra
   a interrupção e impede nova continuação; não promete cancelar o provedor
   nem estornar uma cobrança.
@@ -45,3 +45,21 @@ Fechar o navegador não cancela uma tarefa já admitida.
   parcial (ou cancelada, se Parar foi solicitado). Isso não repete a chamada.
 - Sem recibo suficiente, o registro continua em conferência. Tempo expirado,
   por si só, não comprova se o provedor executou ou cobrou a chamada.
+
+
+## Conversas curtas e múltiplos pedidos
+
+- O chat pessoal sem arquivos, referências nem leitura externa explícita usa
+  uma trava pela conversa, na mesma fila e dentro do orçamento da conta.
+  Mensagens aceitas antes da mudança, projetos e missões mantêm sua faixa.
+- Pedidos pessoais são processados na ordem de envio. Um pedido posterior
+  inclui a resposta que chegou depois da sua admissão, desde que responda a
+  um pedido anterior do mesmo chat e continue autorizada como contexto.
+- Se o transporte nativo estiver completo, ele atende o chat simples mesmo
+  com AWL instalado. Uma configuração explícita em `0` mantém AWL.
+- Digite `para` para interromper só o último pedido. Um número exato pode
+  indicar outro pedido; para instruções ambíguas, o chat pede que selecione.
+  Não há uma nova chamada ao modelo para interpretar o comando. Se já foi
+  despachado, pode haver uso cobrado mesmo quando a resposta é interrompida.
+- Texto útil sem indicação confiável de fim fica disponível como parcial.
+  Respostas filtradas ou vazias não são inventadas, nem disparadas de novo.

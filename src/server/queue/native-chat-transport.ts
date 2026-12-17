@@ -8,9 +8,9 @@ type Env = Record<string, string | undefined>;
 export function nativeChatRequested(env: Env) {
   const explicit = env.AION_NATIVE_CHAT_BACKGROUND_ENABLED;
   if (explicit !== undefined) return explicit === "1";
-  // Existing sites with AWL keep their transport. A native-only site can
-  // use its provisioned transport without a second activation switch.
-  return !env.AWL_API_KEY?.trim() && env.AION_ROUTINE_SWEEP_ENABLED === "1" &&
+  // A ready native chat uses its own transport. Legacy in-flight events
+  // still reach the same task/version fence; explicit 0 rolls back routing.
+  return env.AION_ROUTINE_SWEEP_ENABLED === "1" &&
     env.AION_HOSTED_CHAT_RECOVERY_ENABLED === "1" && configuredKey(env) !== undefined;
 }
 

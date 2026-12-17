@@ -1,3 +1,4 @@
+import {chatReadySql,brainLockSql} from "./plain-chat-lane.js";
 import {netlifyIndependentJournal} from "../journal/blob-journal.js";
 import {settleHeldChatReceiptOnly} from "./chat-receipt-only.js";
 import {awlTransportOperational} from "./platform-executor-config.js";
@@ -65,7 +66,7 @@ async function resolve(rt:Runtime,env:Record<string,string|undefined>,host:"nati
  * gates afterward. Never unlock an owner held by an unproven operation. */
 async function recoverBlockingChat(services:NonNullable<Awaited<ReturnType<typeof composePlatformExecutor>>>,
   pool:AuthPool,ownerId:string,pilot:boolean,window?:ReturnType<typeof recoveryWindow>){
-  type GateState={dispatch_enabled:boolean;gate:string;recoverable_task_id:string|null};
+  type GateState={dispatch_enabled:boolean;gate:string;recoverable_task_id:string|null;lock_name:string|null};
   const sql=`
     SELECT c.dispatch_enabled,
       CASE WHEN l.lock_name IS NULL THEN 'LOCK_NOT_INITIALIZED'
@@ -74,8 +75,14 @@ async function recoverBlockingChat(services:NonNullable<Awaited<ReturnType<typeo
            WHEN l.owner IS NOT NULL AND ready.id IS NOT NULL THEN 'STAGED_RECEIPT_RECOVERY'
            WHEN l.owner IS NOT NULL THEN 'RECEIPT_REVIEW_REQUIRED'
            ELSE 'UNLOCKED' END AS gate,
-      ready.id AS recoverable_task_id
-    FROM system_controls c LEFT JOIN execution_locks l ON l.lock_name='brain'
+      ready.id AS recoverable_task_id,l.lock_name
+    FROM system_controls c LEFT JOIN LATERAL (
+      SELECT l.* FROM execution_locks l
+      LEFT JOIN operations op ON op.user_id=c.user_id AND op.id::text=l.owner
+      LEFT JOIN tasks t ON t.user_id=op.user_id AND t.id=op.task_id
+      WHERE l.lock_name='brain' OR (l.owner IS NOT NULL AND l.lock_name=(${brainLockSql()}) AND l.lock_name<>'brain')
+      ORDER BY CASE WHEN l.owner IS NOT NULL AND l.lock_name<>'brain' THEN 0 ELSE 1 END LIMIT 1
+    ) l ON true
     LEFT JOIN operations o ON o.user_id=c.user_id AND o.id=CASE WHEN l.owner ~* $3::text
       THEN l.owner::uuid END
     LEFT JOIN tasks held ON held.user_id=o.user_id AND held.id=o.task_id
@@ -103,7 +110,7 @@ async function recoverBlockingChat(services:NonNullable<Awaited<ReturnType<typeo
   console.info("aion.chat.dispatch.gate",state.gate);
   if(!state.recoverable_task_id&&state.gate==="RECEIPT_REVIEW_REQUIRED"&&(!window||window.hasTime())){
     try{
-      if(await settleHeldChatReceiptOnly(pool,netlifyIndependentJournal(),ownerId))
+      if(await settleHeldChatReceiptOnly(pool,netlifyIndependentJournal(),ownerId,state.lock_name??"brain"))
         return "COST_RECEIPT_PROCESSED" as const;
     }catch(error){console.warn("aion.chat.dispatch.receipt_only",queueFailure(error));}
   }
@@ -144,6 +151,17 @@ async function publishChatWake(rt:Runtime,ownerId:string,env:Record<string,strin
   `,[ownerId]);
   const gate=state?.gate??"CONTROL_NOT_INITIALIZED";
   if(gate!=="UNLOCKED"){
+    // The legacy lane may be busy. An eligible plain turn can still use its
+    // own held operation; the outbox and consumer recheck exact eligibility.
+    const {rows:[ready]}=await rt.authPool.query(`
+      SELECT 1 FROM tasks t JOIN outbox o ON o.user_id=t.user_id AND o.aggregate_id=t.id
+      JOIN system_controls c ON c.user_id=t.user_id AND c.dispatch_enabled
+      WHERE t.user_id=$1 AND ($2::uuid IS NULL OR t.id=$2) AND t.kind='CHAT' AND t.status='QUEUED'
+        AND t.cancel_requested_at IS NULL AND t.pause_requested_at IS NULL AND t.available_at<=clock_timestamp()
+        AND o.event_type IN ('CHAT_ACCEPTED','CHAT_WAKE') AND o.published_at IS NULL
+        AND o.available_at<=clock_timestamp() AND t.version::text=CASE WHEN o.event_type='CHAT_ACCEPTED' THEN '1' ELSE o.payload->>'expectedVersion' END
+        AND ${chatReadySql} LIMIT 1`,[ownerId,taskId??null]);
+    if(ready)return services.outbox.publishOne(ownerId,services.send,taskId,services.probe);
     console.info("aion.chat.wake.deferred",gate);
     return "DEFERRED";
   }

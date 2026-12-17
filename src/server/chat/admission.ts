@@ -1,3 +1,4 @@
+import {plainChatLaneVersion} from "../queue/plain-chat-lane.js";
 import {accountTextManifestSql, projectTextManifestSql} from "../storage/uploads.js";
 import { ChatReferenceError, pinChatReferences } from "./references.js";
 import { appendConversationEvent } from "./events.js";
@@ -9,6 +10,7 @@ interface DbClient {
   release(): void;
 }
 interface AdmissionDependencies {
+  plainChatLane?: boolean;
   pool: { connect(): Promise<DbClient> };
   allowStoredText?: boolean;
   externalReadSession?:{id:string;expiresAt:number};
@@ -166,6 +168,7 @@ async function accept(client: DbClient, userId: string, input: Awaited<ReturnTyp
     `, [userId, conversation.id, clientMessageId, text, contentRef, projectId,input.replyToId]);
     if (!message) throw new Error("Missing message");
     const snapshot = { schemaVersion: 1, conversationId: conversation.id, throughSeq: message.seq,
+      ...(deps.plainChatLane&&!projectId&&!contentRef&&!references&&!input.externalRead?{chatLaneVersion:plainChatLaneVersion}:{}),
       ...(projectId ? { projectId } : {}),...(references?{chatReferences:references}:{}),
       ...(input.externalRead&&externalSession?{externalRead:storedExternalConsent.parse({...input.externalRead,sessionId:externalSession.id,expiresAt:externalSession.expiresAt})}:{}) };
     const { rows: [task] } = await client.query<{ id: string }>(`

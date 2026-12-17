@@ -1,5 +1,6 @@
+import {isPlainChatSql} from "./plain-chat-lane.js";
 import {chatExecutionWindow} from "./chat-execution-window.js";
-import {chatTransportOperational,ownerPilotTransportOperational,readPlatformExecutorConfig} from "./platform-executor-config.js";
+import {awlTransportOperational,chatTransportOperational,ownerPilotTransportOperational,readPlatformExecutorConfig} from "./platform-executor-config.js";
 export {platformOpenAiGatewayUrl,platformExecutorConfigIssue,readPlatformExecutorConfig} from "./platform-executor-config.js";
 import {cognitiveMissionEnabled} from "../missions/cognitive-mission.js";
 import {externalChatReadsEnabled,makeExternalChatRuntime} from "./approved-external-read.js";
@@ -51,7 +52,18 @@ export async function composePlatformExecutor(rt:Runtime,ownerId:string,env:Reco
     permit=>new NetlifyGatewayBrain({baseUrl,key,modelId,slotVersion,price,homologated:!pilot,mode:gatewayMode},permit));
   const outbox=new ChatOutbox(rt.authPool,"production",projectChatEnabled(full),cognitiveMissionEnabled(full));
   if(transport.kind==="native"){
-    return {executor,outbox,send:makeNativeChatSender(rt.config.appOrigin,env),probe:undefined};
+    const native=makeNativeChatSender(rt.config.appOrigin,env);
+    // A ready native lane makes ordinary chat independent, without moving
+    // existing mission or project execution when the legacy target remains valid.
+    const legacyKey=env.AWL_API_KEY?.trim(),pool=rt.authPool;
+    if(!legacyKey||!awlTransportOperational(env))return {executor,outbox,send:native,probe:undefined};
+    const legacy=makeSdkWakeSender(new AsyncWorkloadsClient({baseUrl:rt.config.appOrigin,apiKey:legacyKey}));
+    return {executor,outbox,probe:undefined,send:async(wake:Wake)=>{
+      const {rows:[row]}=await pool.query<{plain:boolean}>(`SELECT ${isPlainChatSql()} AS plain
+        FROM tasks t WHERE t.user_id=$1 AND t.id=$2 AND t.version=$3 AND t.kind='CHAT'`,[ownerId,wake.taskId,wake.expectedVersion]);
+      if(!row)return {accepted:false};
+      return row.plain?native(wake):legacy(wake);
+    }};
   }
   const client=new AsyncWorkloadsClient({baseUrl:rt.config.appOrigin,apiKey:transport.apiKey});
   return {executor,outbox,send:makeSdkWakeSender(client),

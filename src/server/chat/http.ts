@@ -91,6 +91,7 @@ export async function chatHttp(req: Request, waitUntil?: (work:Promise<unknown>)
     };
     const deps={pool,externalReadSession,checkNew,
       ...(revision||projectId?{expectedProjectId:projectId}:{}),
+      plainChatLane:true,
       allowStoredText:!pilot&&process.env.AION_STORED_TEXT_ENABLED==="1"&&Boolean(uploadService(rt)),
       authenticate:async()=>({userId,csrfValid:true})};
     const response=revision?await makeChatRevision(deps)(req,revision[1]!,revision[2]==="revisions"?"EDIT":"REGENERATE"):await makeChatAdmission(deps)(req);

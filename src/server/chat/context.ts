@@ -64,7 +64,7 @@ async function historicalText(open:OpenText,userId:string,id:string,limit:number
     return text.trim()&&!text.includes(String.fromCharCode(0))?text:null;
   }catch{return null;}finally{if(reader){await reader.cancel().catch(()=>undefined);reader.releaseLock();}}
 }
-export async function buildChatContext(pool:AuthPool,input:{userId:string;conversationId:string;sourceId:string;sourceSeq:number;projectId?:string|null;historyBeforeSeq?:number;
+export async function buildChatContext(pool:AuthPool,input:{userId:string;conversationId:string;sourceId:string;sourceSeq:number;projectId?:string|null;historyBeforeSeq?:number;includeEarlierReplies?:boolean;
   text:string|null;contentRef:string|null;maxBytes:number;openText?:OpenText;openProjectText?:OpenText;personalRecall?:boolean;linkedPersonalRecall?:boolean;summaryRecall?:boolean;continuationMessageId?:string|null}){
   const max=input.maxBytes,before=input.historyBeforeSeq??input.sourceSeq;
   if(!Number.isSafeInteger(before)||before<1||before>input.sourceSeq)throw Error("CONTEXT_HISTORY_SCOPE_INVALID");
@@ -116,8 +116,16 @@ export async function buildChatContext(pool:AuthPool,input:{userId:string;conver
   }
   if(measure([system,current,...continuation])>max)return chunkRequired();
   const {rows}=await pool.query<{id:string;role:string;content_text:string|null;content_ref:string|null;generation_id:string|null}>(
-    `SELECT m.id,m.role,CASE WHEN octet_length(m.content_text)<=$4 THEN m.content_text ELSE NULL END AS content_text,m.content_ref,m.generation_id FROM messages m WHERE m.user_id=$1 AND m.conversation_id=$2 AND m.seq<$3 AND m.project_id IS NOT DISTINCT FROM $5::uuid AND ((m.role='USER' AND m.status='RECEIVED') OR (m.role='ASSISTANT' AND m.status='COMPLETE')) AND NOT EXISTS(SELECT 1 FROM messages n WHERE n.user_id=m.user_id AND n.conversation_id=m.conversation_id AND n.seq<$3 AND n.project_id IS NOT DISTINCT FROM m.project_id AND n.revision_of_id=m.id) AND NOT EXISTS(SELECT 1 FROM messages n WHERE n.user_id=m.user_id AND n.conversation_id=m.conversation_id AND n.seq<$3 AND n.project_id IS NOT DISTINCT FROM m.project_id AND n.role='USER' AND n.revision_of_id=m.reply_to_id) AND ${liveAutomaticMessageSql} ORDER BY m.seq DESC LIMIT 24`,
-    [input.userId,input.conversationId,before,max,input.projectId??null]);
+    `SELECT m.id,m.role,CASE WHEN octet_length(m.content_text)<=$4 THEN m.content_text ELSE NULL END AS content_text,m.content_ref,m.generation_id FROM messages m LEFT JOIN messages asked ON $6::boolean AND m.role='ASSISTANT'
+      AND asked.user_id=m.user_id AND asked.id=m.reply_to_id AND asked.conversation_id=m.conversation_id
+      AND asked.project_id IS NOT DISTINCT FROM m.project_id AND asked.role='USER' AND asked.seq<$3
+    WHERE m.user_id=$1 AND m.conversation_id=$2 AND (
+      m.seq<$3 OR ($6::boolean AND asked.id IS NOT NULL AND m.revision_of_id IS NULL
+        AND NOT EXISTS(SELECT 1 FROM messages newer WHERE newer.user_id=m.user_id
+          AND newer.conversation_id=m.conversation_id AND newer.project_id IS NOT DISTINCT FROM m.project_id
+          AND newer.revision_of_id=m.id))
+    ) AND m.project_id IS NOT DISTINCT FROM $5::uuid AND ((m.role='USER' AND m.status='RECEIVED') OR (m.role='ASSISTANT' AND m.status='COMPLETE')) AND NOT EXISTS(SELECT 1 FROM messages n WHERE n.user_id=m.user_id AND n.conversation_id=m.conversation_id AND n.seq<$3 AND n.project_id IS NOT DISTINCT FROM m.project_id AND n.revision_of_id=m.id) AND NOT EXISTS(SELECT 1 FROM messages n WHERE n.user_id=m.user_id AND n.conversation_id=m.conversation_id AND n.seq<$3 AND n.project_id IS NOT DISTINCT FROM m.project_id AND n.role='USER' AND n.revision_of_id=m.reply_to_id) AND ${liveAutomaticMessageSql} ORDER BY COALESCE(asked.seq,m.seq) DESC,m.seq DESC LIMIT 24`,
+    [input.userId,input.conversationId,before,max,input.projectId??null,input.includeEarlierReplies===true&&!input.projectId]);
   const recall:Msg[]=[],memorySources:{id:string;version:number;sourceId:string;sourceVersion:string;personal?:true}[]=[];
   if(input.projectId&&projectsEnabled()&&process.env.AION_PROJECT_MEMORY_ENABLED==="1"){
     for(const m of await readProjectRecall(pool,input.userId,{projectId:input.projectId,limit:4},undefined,input.text??undefined)){

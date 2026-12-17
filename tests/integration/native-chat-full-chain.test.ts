@@ -47,6 +47,7 @@ describe.runIf(enabled)("isolated authenticated native chat chain",()=>{
     if(!pool)throw Error("FIXTURE_DB_NOT_BOUND");
     const {Client}=createRequire(import.meta.url)("pg") as {Client:new(x:{connectionString:string})=>{connect():Promise<void>;query(sql:string,args?:unknown[]):Promise<{rows:Record<string,unknown>[]}>;end():Promise<void>}};
     let restart:InstanceType<typeof Client>|undefined;
+    const legacyHolder=randomUUID();
     try{
       await pool.query("INSERT INTO users(id,google_issuer,google_sub,display_name,status) VALUES($1,$2,$3,'Synthetic','ACTIVE')",[owner,GOOGLE_ISSUER,ownerSub]);
       if(process.env.AION_TEST_EXPECT_COLD_LOCK==="1"){
@@ -62,12 +63,14 @@ describe.runIf(enabled)("isolated authenticated native chat chain",()=>{
         if(receipts.has(k))return {modified:false};receipts.set(k,v);return {modified:true};
       },list:async()=>({blobs:[...receipts.keys()].map(key=>({key}))})});
       let calls=0;
+      const inputs:string[][]=[];
       const executor=new ChatExecutor(pool,journal,c,permit=>({
         getCapabilities:async()=>({supportsCancellation:false,supportedEfforts:[]}),
         estimateMaxCost:async()=>({currency:"USD",maximumMicros:100}),normalizeUsage:()=>undefined,cancel:async()=>"UNSUPPORTED",
         generateStep:async p=>{
           if(!await permit({operationId:p.operationId,maxCostMicrousd:100,pricingVersion:c.price.version}))throw Error("FIXTURE_DENIED");
           calls++;
+          inputs.push(p.inputMessages.map(m=>m.text));
           return parseBrainStepResult(p.operationId,{operationId:p.operationId,status:"COMPLETE",
             contentSegments:[{text:"Synthetic native receipt"}],toolCalls:[],proposals:[{kind:"RESPONSE",text:"Synthetic native receipt",complete:true}],finishReason:"STOP",
             usage:{input:10,output:5},startedAt:new Date().toISOString()});
@@ -84,12 +87,24 @@ describe.runIf(enabled)("isolated authenticated native chat chain",()=>{
           ...(csrf?{"x-csrf-token":issueCsrfToken(secret,login.session.id)}:{})},
         ...(method==="POST"?{body:JSON.stringify({clientMessageId,text:"Synthetic native admission"})}:{}),
       });
+      await pool.query("UPDATE execution_locks SET owner=$1 WHERE lock_name='brain' AND owner IS NULL",[legacyHolder]);
       const clientMessageId=randomUUID(),path="/api/v1/chat/messages";
       expect((await http(request(path,"POST",false))).status).toBe(401);
       expect((await http(request(path,"POST",true,false))).status).toBe(403);
       const accepted=await http(request(path,"POST"));
       expect(accepted.status).toBe(202);
       const {data:{taskId}}=await accepted.json() as {data:{taskId:string}};
+      await Promise.all(waits);
+      expect(inbox).toHaveLength(1);
+      const second=await http(request(path,"POST"));
+      expect(second.status).toBe(202);
+      expect((await second.json() as {data:{taskId:string}}).data.taskId).toBe(taskId);
+      const nextRequest=new Request(flags.APP_ORIGIN+path,{method:"POST",
+        headers:request(path,"POST").headers,
+        body:JSON.stringify({clientMessageId:randomUUID(),text:"Follow up before first response"})});
+      const queued=await http(nextRequest);
+      expect(queued.status).toBe(202);
+      const {data:{taskId:nextTaskId}}=await queued.json() as {data:{taskId:string}};
       await Promise.all(waits);
       expect(inbox).toHaveLength(1);
       expect(calls).toBe(0);
@@ -99,11 +114,22 @@ describe.runIf(enabled)("isolated authenticated native chat chain",()=>{
       await background(signed.clone());
       await background(signed.clone());
       expect(calls).toBe(1);
+      expect(inbox).toHaveLength(2);
+      await background(inbox[1]!.clone());
+      await background(inbox[1]!.clone());
+      expect(calls).toBe(2);
+      expect(inputs[0]).not.toContain("Follow up before first response");
+      expect(inputs[1]).toContain("Synthetic native receipt");
+      const nextView=await http(request("/api/v1/tasks/"+nextTaskId,"GET"));
+      expect(await nextView.json()).toMatchObject({data:{status:"COMPLETED",resultRef:expect.any(String)}});
+      expect((await pool.query("SELECT owner FROM execution_locks WHERE lock_name='brain'")).rows)
+        .toEqual([{owner:legacyHolder}]);
+      await pool.query("UPDATE execution_locks SET owner=NULL WHERE lock_name='brain' AND owner=$1",[legacyHolder]);
       const task=await http(request("/api/v1/tasks/"+taskId,"GET"));
       expect(await task.json()).toMatchObject({data:{status:"COMPLETED",resultRef:expect.any(String)}});
       restart=new Client({connectionString:dbUrl});await restart.connect();
       const checked=await restart.query("SELECT t.result_ref,t.status,(SELECT count(*)::int FROM cost_ledger l JOIN operations o ON o.id=l.operation_id AND o.user_id=l.user_id WHERE o.task_id=t.id) AS charges FROM tasks t WHERE t.id=$1",[taskId]);
       expect(checked.rows).toEqual([{result_ref:expect.any(String),status:"COMPLETED",charges:1}]);
-    }finally{fixture.compose=null;await restart?.end();vi.unstubAllGlobals();vi.unstubAllEnvs();await (pool as typeof pool&{end():Promise<void>}).end();}
+    }finally{await pool.query("UPDATE execution_locks SET owner=NULL WHERE lock_name='brain' AND owner=$1",[legacyHolder]);fixture.compose=null;await restart?.end();vi.unstubAllGlobals();vi.unstubAllEnvs();await (pool as typeof pool&{end():Promise<void>}).end();}
   },15000);
 });

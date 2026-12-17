@@ -1,3 +1,4 @@
+import {brainLockSql} from "../queue/plain-chat-lane.js";
 import {appendConversationEvent,lockConversation} from "../chat/events.js";
 import {assertBoundBudgetBuckets,currentMissionPolicyMatches} from "./postgres-controls.js";
 import type {AuthClient,AuthPool} from "../auth/identity.js";
@@ -20,9 +21,15 @@ async function lock(db:AuthClient,ref:Ref,searchHash?:string,missionTool?:Missio
   // reconciliation release any brain lock held by an older runtime for this operation.
   const usesBrain=missionTool===undefined;
   let brain:{owner:string|null;fence:number}|undefined;
+  // Derive the same namespace in dispatch and receipt recovery. Existing
+  // operations never change lanes as a result of a new deploy or env value.
+  const {rows:[scope]}=usesBrain&&searchHash===undefined?await db.query<{lock_name:string}>(`
+    SELECT ${brainLockSql()} AS lock_name FROM operations o JOIN tasks t ON t.user_id=o.user_id AND t.id=o.task_id
+    WHERE o.user_id=$1 AND o.id=$2 AND o.tool_id='brain.generate'`,[ref.userId,ref.operationId]):{rows:[]};
+  const brainLockName=scope?.lock_name??"brain";
   if(usesBrain){
-    await db.query("INSERT INTO execution_locks(lock_name) VALUES('brain') ON CONFLICT(lock_name) DO NOTHING");
-    ({rows:[brain]}=await db.query<{owner:string|null;fence:number}>("SELECT owner,fence FROM execution_locks WHERE lock_name='brain' FOR UPDATE"));
+    await db.query("INSERT INTO execution_locks(lock_name) VALUES($1) ON CONFLICT(lock_name) DO NOTHING",[brainLockName]);
+    ({rows:[brain]}=await db.query<{owner:string|null;fence:number}>("SELECT owner,fence FROM execution_locks WHERE lock_name=$1 FOR UPDATE",[brainLockName]));
   }else if(legacyRecovery){
     ({rows:[brain]}=await db.query<{owner:string|null;fence:number}>("SELECT owner,fence FROM execution_locks WHERE lock_name='brain' AND owner=$1 FOR UPDATE",[ref.operationId]));
   }
@@ -41,10 +48,10 @@ async function lock(db:AuthClient,ref:Ref,searchHash?:string,missionTool?:Missio
     : lockedOp.tool_id==="gateway.web_search" && step.kind==="SEARCH" &&
       /^[a-f0-9]{64}$/.test(searchHash) && lockedOp.params_hash===searchHash;
   if(!supported||lockedOp.risk!==(missionTool&&missionTool.id!=="mission.artifact"?"MEDIUM":"LOW")||(lockedOp.approval_id!==null&&lockedOp.tool_id!=="mission.workspace_write"&&lockedOp.tool_id!=="mission.runner"&&lockedOp.tool_id!=="mission.image"&&!lockedOp.tool_id.startsWith("capability.")))throw Error("OPERATION_NOT_SUPPORTED");
-  return {control,brain,usesBrain,op:lockedOp,task,step};
+  return {control,brain,brainLockName,usesBrain,op:lockedOp,task,step};
 }
-async function releaseBrain(db:AuthClient,operationId:string){
-  await db.query("UPDATE execution_locks SET owner=NULL,lease_until=NULL,updated_at=clock_timestamp() WHERE lock_name='brain' AND owner=$1",[operationId]);
+async function releaseBrain(db:AuthClient,operationId:string,brainLockName:string){
+  await db.query("UPDATE execution_locks SET owner=NULL,lease_until=NULL,updated_at=clock_timestamp() WHERE lock_name=$2 AND owner=$1",[operationId,brainLockName]);
 }
 async function reservation(db:AuthClient,ref:Ref){
   const {rows:[r]}=await db.query<Held>("SELECT id,amount_microusd,pricing_version,status,attempt_no FROM budget_reservations WHERE user_id=$1 AND operation_id=$2 AND attempt_no=$3 AND id=$4 FOR UPDATE",[ref.userId,ref.operationId,ref.attemptNo,ref.reservationId]);
@@ -71,7 +78,7 @@ export class DurableDispatch{
     const intent=assertEvidence(await this.journal.getIntent(ref.operationId,ref.attemptNo),ref,"INTENT");
     if(intent.state!=="RECORDED"||intent.maxCostMicrousd!==quote||intent.metadata.pricingVersion!==pricingVersion)return false;
     return tx(this.pool,async db=>{
-      const {control,brain,usesBrain,op,task,step}=await lock(db,ref,this.searchHash,this.missionTool);
+      const {control,brain,brainLockName,usesBrain,op,task,step}=await lock(db,ref,this.searchHash,this.missionTool);
       if(!control.dispatch_enabled||(usesBrain&&brain?.owner!==null)||!["PREPARED","NOT_EXECUTED"].includes(op.status)||
         task.status!=="RUNNING"||step.status!=="RUNNING"||!task.valid||!step.valid||!task.allowed||
         task.lease_owner!==lease.worker||step.lease_owner!==lease.worker||task.fence!==lease.taskFence||step.fence!==lease.stepFence)return false;
@@ -91,7 +98,7 @@ export class DurableDispatch{
       if(!await currentMissionPolicyMatches(db,ref.userId,binding))return false;
       if((op.tool_id==="mission.workspace_write"||op.tool_id==="mission.runner"||op.tool_id==="mission.image"||op.tool_id.startsWith("capability."))&&(!op.approval_id||!consume))return false;
       if(consume&&!await consume(db,op.approval_id))return false;
-      if(usesBrain)await db.query("UPDATE execution_locks SET owner=$1,fence=fence+1,lease_until=NULL,updated_at=clock_timestamp() WHERE lock_name='brain'",[ref.operationId]);
+      if(usesBrain)await db.query("UPDATE execution_locks SET owner=$1,fence=fence+1,lease_until=NULL,updated_at=clock_timestamp() WHERE lock_name=$2",[ref.operationId,brainLockName]);
       await db.query("UPDATE operation_attempts SET status='DISPATCHING',started_at=clock_timestamp(),dispatch_started_at=clock_timestamp() WHERE id=$1",[a.id]);
       await db.query("UPDATE operations SET status='DISPATCHING',version=version+1,updated_at=clock_timestamp() WHERE id=$1",[op.id]);
       await audit(db,ref,"DISPATCH_AUTHORIZED",{reservationId:r.id,epoch:control.control_epoch,taskFence:lease.taskFence,stepFence:lease.stepFence});
@@ -101,10 +108,10 @@ export class DurableDispatch{
   /** Uncertainty preserves the hold and operation fence. Actual model calls also keep the brain lock. */
   async markUncertain(ref:Ref):Promise<void>{
     await tx(this.pool,async db=>{
-      const {brain,usesBrain,op}=await lock(db,ref,this.searchHash,this.missionTool,true);
+      const {brain,brainLockName,usesBrain,op}=await lock(db,ref,this.searchHash,this.missionTool,true);
       const {r,a}=await reservation(db,ref);
       if(r.status==="UNCERTAIN"&&a.status==="UNCERTAIN"){
-        if(!usesBrain&&brain?.owner===op.id)await releaseBrain(db,op.id);
+        if(!usesBrain&&brain?.owner===op.id)await releaseBrain(db,op.id,brainLockName);
         return;
       }
       if((usesBrain&&brain?.owner!==op.id)||op.status!=="DISPATCHING"||r.status!=="HELD"||a.status!=="DISPATCHING"||!a.dispatch_started_at)throw Error("NOT_IN_FLIGHT");
@@ -113,7 +120,7 @@ export class DurableDispatch{
       await db.query("UPDATE operations SET status='UNCERTAIN',version=version+1 WHERE id=$1",[op.id]);
       await db.query("UPDATE tasks SET status='RECONCILING',reason_code='EFFECT_UNCERTAIN',version=version+1,lease_owner=NULL,lease_until=NULL WHERE user_id=$1 AND id=$2 AND status='RUNNING'",[ref.userId,op.task_id]);
       await db.query("UPDATE steps SET status='RECONCILING',version=version+1,lease_owner=NULL,lease_until=NULL WHERE user_id=$1 AND id=$2 AND status='RUNNING'",[ref.userId,op.step_id]);
-      if(!usesBrain&&brain?.owner===op.id)await releaseBrain(db,op.id);
+      if(!usesBrain&&brain?.owner===op.id)await releaseBrain(db,op.id,brainLockName);
       await audit(db,ref,"DISPATCH_UNCERTAIN",{reservationId:r.id});
     });
   }
@@ -135,7 +142,7 @@ export class DurableDispatch{
     if(receipt.state!=="CONFIRMED"||typeof actual!=="number"||!Number.isSafeInteger(actual)||actual<0||
       (accuracy!=="REPORTED"&&accuracy!=="VERIFIED"&&accuracy!=="ESTIMATED"))throw Error("CONFIRMED_COST_REQUIRED");
     return tx(this.pool,async db=>{
-      const {control,brain,usesBrain,op}=await lock(db,ref,this.searchHash,this.missionTool,true,missingChatOutput?.conversationId);
+      const {control,brain,brainLockName,usesBrain,op}=await lock(db,ref,this.searchHash,this.missionTool,true,missingChatOutput?.conversationId);
       const eventKey="settle:"+ref.operationId+":"+ref.attemptNo;
       const {rows:[prior]}=await db.query<{reservation_id:string;amount_microusd:string;accuracy:string}>("SELECT reservation_id,amount_microusd,accuracy FROM cost_ledger WHERE user_id=$1 AND event_key=$2",[ref.userId,eventKey]);
       if(prior){
@@ -186,7 +193,7 @@ export class DurableDispatch{
         await appendConversationEvent(db,{userId:ref.userId,conversationId:missingChatOutput.conversationId,
           eventType:ended.status==="CANCELLED"?"TASK_RECOVERED":"TASK_PARTIAL",entityId:op.task_id,entityVersion:ended.version});
       }
-      if(brain?.owner===op.id)await releaseBrain(db,op.id);
+      if(brain?.owner===op.id)await releaseBrain(db,op.id,brainLockName);
       const overrun=actual>Number(r.amount_microusd);
       if(overrun)await db.query("UPDATE system_controls SET dispatch_enabled=false,control_epoch=control_epoch+1,reason='BUDGET_OVERRUN',changed_by='system',updated_at=clock_timestamp() WHERE user_id=$1",[ref.userId]);
       await audit(db,ref,"COST_SETTLED",{reservationId:r.id,actualMicrousd:actual,overrun});

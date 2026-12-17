@@ -1,3 +1,4 @@
+import {chatReadySql} from "./plain-chat-lane.js";
 import {releaseLockedHold} from "../budget/postgres-controls.js";
 import type {AuthClient,AuthPool} from "../auth/identity.js";
 import {appendConversationEvent,lockConversation} from "../chat/events.js";
@@ -45,6 +46,7 @@ export class ChatOutbox{
     AND EXISTS(SELECT 1 FROM projects p WHERE p.user_id=t.user_id AND p.id=t.project_id AND p.status='ACTIVE'))))
             AND t.version=CASE WHEN o.event_type='CHAT_ACCEPTED' THEN 1 ELSE (o.payload->>'expectedVersion')::int END
             AND t.cancel_requested_at IS NULL AND t.pause_requested_at IS NULL
+            AND ${chatReadySql}
             ${selectedTaskId===undefined?"":"AND t.id=$4"}
           ORDER BY CASE
              WHEN t.deadline_at<=clock_timestamp()+interval '5 seconds' THEN 0

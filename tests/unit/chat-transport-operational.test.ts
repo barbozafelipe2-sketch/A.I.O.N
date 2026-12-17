@@ -9,6 +9,7 @@ describe("independent readiness of the primary chat worker",()=>{
     expect(chatTransportOperational(native)).toBe(true);
     expect(ownerPilotTransportOperational(native)).toBe(true);
     expect(chatTransportOperational({...native,AION_NATIVE_CHAT_BACKGROUND_ENABLED:undefined})).toBe(true);
+    expect(chatTransportOperational({...native,AWL_API_KEY:"legacy-fixture",AION_NATIVE_CHAT_BACKGROUND_ENABLED:undefined})).toBe(true);
   });
   it("does not pretend an explicitly selected but incomplete native transport works",()=>{
     for(const changed of [{AION_NATIVE_CHAT_BACKGROUND_KEY:undefined},{AION_ROUTINE_SWEEP_ENABLED:"0"},{AION_HOSTED_CHAT_RECOVERY_ENABLED:"0"}]){
