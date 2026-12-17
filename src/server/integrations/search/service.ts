@@ -57,7 +57,13 @@ export async function execute(ctx:Context,query:string,consent:Approval){
     const inserted=await db.query(`INSERT INTO tasks(id,user_id,kind,title,objective,acceptance,status,lease_owner,lease_until,fence)
       VALUES($1,$2,'PUBLIC_SEARCH','Pesquisa pública','Fontes públicas',$3::jsonb,'RUNNING',$4,LEAST(now()+interval '90 seconds',to_timestamp($5::float8/1000)),1)
       ON CONFLICT(id) DO NOTHING RETURNING id`,[id,user,JSON.stringify({paramsHash:p.paramsHash,expires}),worker,expires]);
-    if(!inserted.rows.length)return null;
+    if(!inserted.rows.length){
+      const prior=await db.query(`SELECT id FROM tasks
+        WHERE user_id=$1 AND id=$2 AND kind='PUBLIC_SEARCH' AND project_id IS NULL
+          AND acceptance->>'paramsHash'=$3 FOR SHARE`,[user,id,p.paramsHash]);
+      if(!prior.rows.length)throw Error("SEARCH_RECEIPT_CONFLICT");
+      return null;
+    }
     await db.query(`INSERT INTO plan_versions(id,user_id,task_id,version_no,objective,expected_result,criteria,
       dependencies,constraints,hypotheses,strategy,alternatives,estimated_cost_microusd,review_condition,reason)
       VALUES($1,$2,$1,1,'Public search','Citations','[]','[]','[]','[]','Gateway','[]',$3,'Sources required','User confirmed')`,[id,user,p.maxMicros]);
@@ -147,12 +153,12 @@ export async function recoverSearch(pool:AuthPool,user:string,id:string){
   await finish(pool,user,id,usable?"COMPLETED":"FAILED",usable?row.result_ref:null);
   return true;
 }
-export async function recent(pool:AuthPool,user:string){
+export async function recent(pool:AuthPool,user:string,receipt?:string){
   const {rows}=await pool.query<{id:string;status:string;created:Date;amount:string|null}>(`
     SELECT t.id,CASE WHEN t.status='RUNNING' AND t.lease_until<now() THEN 'RECONCILING' ELSE t.status END AS status,
       t.created_at AS created,l.amount_microusd::text AS amount FROM tasks t
       LEFT JOIN cost_ledger l ON l.user_id=t.user_id AND l.event_key='settle:'||t.id::text||':1'
-    WHERE t.user_id=$1 AND t.kind='PUBLIC_SEARCH' AND t.project_id IS NULL ORDER BY t.created_at DESC LIMIT 20`,[user]);
+    WHERE t.user_id=$1 AND t.kind='PUBLIC_SEARCH' AND t.project_id IS NULL AND ($2::uuid IS NULL OR t.id=$2) ORDER BY t.created_at DESC,t.id LIMIT 20`,[user,receipt??null]);
   return rows;
 }
 export async function sources(pool:AuthPool,user:string,id:string){

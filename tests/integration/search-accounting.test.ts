@@ -1,3 +1,4 @@
+import {executeFromChat,recent} from "../../src/server/integrations/search/service.js";
 import {planSearch,reserveSearch,recordSearchCost} from "../../src/server/integrations/search/accounting.js";
 import {randomUUID} from "node:crypto";
 import {createRequire} from "node:module";
@@ -30,6 +31,26 @@ describe.runIf(enabled)("Search accounting, no provider network",()=>{
     await db.query("INSERT INTO system_controls(user_id,dispatch_enabled,control_epoch,changed_by) VALUES($1,true,1,'fixture')",[owner]);
   });
   afterAll(async()=>{if(db)await db.end();});
+
+  it("binds an old search receipt to the same user, kind and query",async()=>{
+    const id=randomUUID(),query="public fixture search";
+    const tariff={modelId:"fixture",slotVersion:"local",maxToolCalls:1,maxOutputTokens:100,
+      pricingVersion:"search-v1",maxInitialInputTokens:5000,maxInputTokensPerToolCall:2000,
+      inputMicrousdPerMillion:1000,outputMicrousdPerMillion:10000,toolFeeMicrousdPerCall:50};
+    const plan=planSearch(query,tariff,tariff);
+    if(plan.status!=="PREPARED")throw Error("BAD_FIXTURE");
+    const ctx={user:owner,pool:db,session:"fixture",secret:"fixture",limits,
+      gateway:{endpoint:new URL("https://example.invalid"),key:"fixture",tariff}};
+    await db.query(`INSERT INTO tasks(id,user_id,kind,title,objective,acceptance,status,created_at)
+      SELECT CASE WHEN i=0 THEN $1::uuid ELSE gen_random_uuid() END,$2,'PUBLIC_SEARCH','Fixture','Test',$3::jsonb,
+        'BLOCKED',now()-((21-i)*interval '1 minute') FROM generate_series(0,21) i`,[id,owner,JSON.stringify({paramsHash:plan.paramsHash})]);
+    expect((await recent(db,owner)).some(row=>row.id===id)).toBe(false);
+    expect(await recent(db,owner,id)).toMatchObject([{id,status:"BLOCKED"}]);
+    expect(await recent(db,randomUUID(),id)).toEqual([]);
+    expect(await executeFromChat(ctx,query,id)).toBe(id);
+    await expect(executeFromChat(ctx,"different public search",id)).rejects.toThrow("SEARCH_RECEIPT_CONFLICT");
+    expect((await db.query("SELECT id FROM operations WHERE task_id=$1",[id])).rows).toEqual([]);
+  });
 
   it("binds the public query, enforces budget and settles once across concurrent retries",async()=>{
     const plan={modelId:"fixture",slotVersion:"local",maxToolCalls:1,maxOutputTokens:100};

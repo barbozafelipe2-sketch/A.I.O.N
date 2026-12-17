@@ -27,7 +27,13 @@ export default safeHandler("/api/v1/public-search",async req=>{
   if(!pool)return deny(503,"STORAGE_UNAVAILABLE");
   const headers={"cache-control":"private, no-store"};
   if(req.method==="GET"){
-    const id=new URL(req.url).searchParams.get("id");
+    const params=new URL(req.url).searchParams;
+    const id=params.get("id");
+    if(params.has("receipt")){
+      const receipt=uuid.safeParse(params.get("receipt"));
+      if(!receipt.success||id!==null||params.getAll("receipt").length!==1)return deny(400,"INVALID_INPUT");
+      return ok(await recent(pool,user,receipt.data),rid,headers);
+    }
     if(id===null)return ok(await recent(pool,user),rid,headers);
     const parsed=uuid.safeParse(id);
     const result=parsed.success?await sources(pool,user,parsed.data):null;
@@ -63,7 +69,7 @@ export default safeHandler("/api/v1/public-search",async req=>{
     return ok({id},rid,headers);
   }catch(error){
     const code=error instanceof Error?error.message:"";
-    if(["CONSENT_INVALID","PLAN_BLOCKED","INSUFFICIENT_BUDGET","SEARCH_NOT_AUTHORIZED"].includes(code))
+    if(["SEARCH_RECEIPT_CONFLICT","CONSENT_INVALID","PLAN_BLOCKED","INSUFFICIENT_BUDGET","SEARCH_NOT_AUTHORIZED"].includes(code))
       return deny(409,code);
     return deny(503,"CHECK_HISTORY");
   }

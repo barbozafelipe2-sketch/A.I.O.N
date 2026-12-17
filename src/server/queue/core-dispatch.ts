@@ -128,9 +128,9 @@ export async function dispatchCoreTurn(input:{
         case "CHAT":
           if(!publishChat||attemptedChat)break;
           {
-            const result=await publishChat(row.id);
-            if(result==="EMPTY")break;
             attemptedChat=true;
+            const result=await publishChat(row.id);
+            if(result==="EMPTY"){attemptedChat=false;break;}
             if(result==="PUBLISHED"||result==="REDELIVERY_POSSIBLE")advanced++;
             wake=combineWake(wake,result);
           }

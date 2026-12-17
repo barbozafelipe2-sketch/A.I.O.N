@@ -166,6 +166,16 @@ export async function verifyQuarantineRevocations(db:Pick<AuthClient,"query">,ow
           SELECT 1 FROM jsonb_to_recordset($6::jsonb) AS wanted(id text,version text)
           WHERE NOT EXISTS (SELECT 1 FROM recovered.memory_sources s WHERE s.user_id=$1
             AND s.memory_id=$3 AND s.source_type='MESSAGE' AND s.source_id=wanted.id AND s.source_version=wanted.version)
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM recovered.context_summaries cs
+          JOIN recovered.memory_sources s ON s.user_id=cs.user_id AND s.memory_id=$3 AND s.source_type='MESSAGE'
+          WHERE cs.user_id=$1 AND cs.project_id IS NOT DISTINCT FROM $2::uuid
+            AND (cs.valid IS DISTINCT FROM false OR cs.content IS DISTINCT FROM '')
+            AND ((cs.source_manifest->'messageIds') ? s.source_id OR EXISTS(
+              SELECT 1 FROM recovered.messages reply WHERE reply.user_id=cs.user_id
+                AND reply.conversation_id=cs.conversation_id AND reply.project_id IS NOT DISTINCT FROM cs.project_id
+                AND reply.reply_to_id::text=s.source_id AND (cs.source_manifest->'messageIds') ? reply.id::text))
         ) AS ok
       FROM recovered.memories m WHERE m.id=$3
     `,[owner,r.projectId,r.memoryId,r.projectId===null?"DELETED":"REVOKED",r.version,JSON.stringify(r.sources)]);

@@ -84,6 +84,9 @@ describe.runIf(enabled)("isolated encrypted restore drill",()=>{
         }},()=>2);
         expect(result.dispatchEnabled).toBe(false);
         const seal=(await db.query<{count:number;sha256:string}>("SELECT * FROM quarantine.memory_revocations")).rows[0]!;
+        await db.query("UPDATE recovered.context_summaries SET content='stale'");
+        await expect(verifyQuarantineRevocations(db,ownerId,journal,seal)).rejects.toThrow("MEMORY_REVOCATION_PROJECTION_MISMATCH");
+        await db.query("UPDATE recovered.context_summaries SET content=''");
         await db.query("UPDATE recovered.memories SET status='ACTIVE' WHERE id=$1",[memoryId]);
         await expect(verifyQuarantineRevocations(db,ownerId,journal,seal)).rejects.toThrow("MEMORY_REVOCATION_PROJECTION_MISMATCH");
       }finally{

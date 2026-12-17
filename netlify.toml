@@ -30,7 +30,7 @@
 
 [functions."uploads"]
   included_files = ["src/server/files/*.mjs"]
-  external_node_modules = ["pg", "pdfjs-dist", "saxes", "yauzl"]
+  external_node_modules = ["pg", "pdfjs-dist", "mammoth", "saxes", "yauzl"]
 
 [functions."routine-sweep"]
   included_files = ["src/server/files/*.mjs"]

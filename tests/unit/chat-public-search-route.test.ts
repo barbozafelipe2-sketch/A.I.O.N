@@ -1,6 +1,6 @@
 import {beforeEach,describe,expect,it,vi} from "vitest";
 const f=vi.hoisted(()=>({
-  owner:vi.fn(),ready:vi.fn(),csrf:vi.fn(),reauth:vi.fn(),run:vi.fn(),auth:vi.fn(),
+  recent:vi.fn(),owner:vi.fn(),ready:vi.fn(),csrf:vi.fn(),reauth:vi.fn(),run:vi.fn(),auth:vi.fn(),
 }));
 vi.mock("../../src/server/http/handler.js",()=>({
   safeHandler:(_path:string,fn:(req:Request)=>Promise<Response>)=>fn,
@@ -13,7 +13,7 @@ vi.mock("../../src/server/auth/session.js",()=>({verifyCsrfToken:f.csrf,hasRecen
 vi.mock("../../src/server/auth/identity.js",()=>({lookupOwner:f.owner}));
 vi.mock("../../src/server/integrations/search/transport.js",()=>({searchConfig:f.ready}));
 vi.mock("../../src/server/integrations/search/service.js",()=>({
-  executeFromChat:f.run,execute:vi.fn(),quote:vi.fn(),recent:vi.fn(),sources:vi.fn(),recoverSearch:vi.fn(),
+  executeFromChat:f.run,execute:vi.fn(),quote:vi.fn(),recent:f.recent,sources:vi.fn(),recoverSearch:vi.fn(),
 }));
 import handler from "../../netlify/functions/public-search.js";
 const call=(query:string)=>{
@@ -52,4 +52,15 @@ describe("auto web search entry point",()=>{
     expect((await call("O que tem nos meus arquivos hoje?")).status).toBe(400);
     expect(f.run).not.toHaveBeenCalled();
   });
+});
+
+it("looks up one receipt without executing another search",async()=>{
+  const id="b39b3c47-aad1-470c-b86b-ce7d5da825e5";
+  const get=(query:string)=>(handler as unknown as (request:Request)=>Promise<Response>)(new Request("https://example.invalid/api/v1/public-search?"+query));
+  f.recent.mockResolvedValue([{id,status:"COMPLETED"}]);
+  expect((await get("receipt="+id)).status).toBe(200);
+  expect((await get("receipt="+id+"&id="+id)).status).toBe(400);
+  expect((await get("receipt=invalid")).status).toBe(400);
+  expect(f.recent).toHaveBeenCalledExactlyOnceWith({},"fixture-user",id);
+  expect(f.run).not.toHaveBeenCalled();
 });

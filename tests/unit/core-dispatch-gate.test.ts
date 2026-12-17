@@ -37,3 +37,13 @@ describe("shared dispatch receipt handling",()=>{
     expect(result.wake).toBe("REDELIVERY_POSSIBLE");
   });
 });
+
+it("does not publish a second chat after losing the first confirmation",async()=>{
+  const pool={query:async()=>({rows:[{id:"one",lane:"CHAT"},{id:"two",lane:"CHAT"}]})} as unknown as AuthPool;
+  const attempts:string[]=[];
+  const result=await dispatchCoreTurn({pool,env:on,ownerSub:"fixture",publishChat:async id=>{
+    attempts.push(id);throw Error("NO_RECEIPT");
+  }});
+  expect(attempts).toEqual(["one"]);
+  expect(result.failed).toBe(1);
+});

@@ -1,3 +1,4 @@
+import {readFileSync} from "node:fs";
 import {describe,expect,it} from "vitest";
 import {documentSections,documentOutputBytes,previewKind} from "../../src/shared/contracts/document-preview.js";
 import {maxChatReferenceBytes} from "../../src/shared/contracts/chat-text-sources.js";
@@ -6,6 +7,11 @@ import {netlifyRunnerCapability,netlifyRunnerUnavailable} from "../../src/server
 import {codec} from "../../src/server/files/codec.js";
 
 describe("reviewed private document sources",()=>{
+  it("packages the isolated readers with the uploads function",()=>{
+    const config=readFileSync("netlify.toml","utf8").split('[functions."uploads"]')[1]?.split("[functions.")[0]??"";
+    for(const dep of ["mammoth","pdfjs-dist","saxes","yauzl","src/server/files/*.mjs"])
+      expect(config).toContain('"'+dep+'"');
+  });
   it.each(["a","é","水","🦉","\r\n"])("preserves complete text at UTF-8 boundaries %s",suffix=>{
     const input="x".repeat(maxChatReferenceBytes-1)+suffix.repeat(13000);
     const parts=documentSections(input);

@@ -45,6 +45,8 @@ export function PrivateUploads({remainingBytes=maxChatReferenceBytes,userId,csrf
   const [busy,setBusy]=useState(false),[status,setStatus]=useState(""),[progress,setProgress]=useState("");
   const [ready,setReady]=useState<Upload|null>(null);
   const running=useRef(false);
+  const active=useRef(false);
+  useEffect(()=>{active.current=true;return()=>{active.current=false;};},[]);
   const comparisonKey="aion.pending-comparison.v1."+userId;
   const [restoredComparison]=useState(()=>readComparisonReceipt(comparisonKey));
   const [selected,setSelected]=useState<{id:string;name:string}[]>(()=>
@@ -139,7 +141,7 @@ export function PrivateUploads({remainingBytes=maxChatReferenceBytes,userId,csrf
         body:JSON.stringify({...payload,clientMessageId:receiptId})});
       try{clearComparison();setQuestion("");setSelected([]);setStatus("Pedido aceito. Acompanhe a resposta no chat.");}
       catch{setStatus("Pedido aceito. O registro local não pôde ser limpo. Não é necessário reenviar.");}
-      await onComparisonAccepted?.().catch(()=>{});
+      if(active.current)await onComparisonAccepted?.().catch(()=>{});
     }catch(error){
       const code=error instanceof Error?error.message:"";
       const rejected=["CHAT_REFERENCE_TOO_LARGE","CHAT_REFERENCE_NOT_FOUND","CHAT_REFERENCE_CHANGED","INVALID_BODY","INVALID_MESSAGE","REFERENCES_NOT_SUPPORTED"].includes(code);
@@ -169,7 +171,7 @@ export function PrivateUploads({remainingBytes=maxChatReferenceBytes,userId,csrf
     void upload(choice,nextPurpose,"",nextPurpose==="CHAT_TEXT"&&!!onAttach&&choice.size<=maxChatReferenceBytes);
   }
   function attachReady(artifact:Upload,selected:File|null){
-    if(artifact.purpose==="CHAT_TEXT")onAttach?.({id:artifact.artifactId,name:selected?.name??"Texto privado",bytes:artifact.expectedBytes});
+    if(active.current&&artifact.purpose==="CHAT_TEXT")onAttach?.({id:artifact.artifactId,name:selected?.name??"Texto privado",bytes:artifact.expectedBytes});
   }
   async function upload(selectedFile:File|null=file,selectedPurpose=purpose,resumeId=id,attachToComposer=false,copyPart=false){
     if(!selectedFile||running.current)return;
@@ -184,7 +186,18 @@ export function PrivateUploads({remainingBytes=maxChatReferenceBytes,userId,csrf
         remember(upload.uploadId);
       }
       if(upload.expectedBytes!==selectedFile.size)throw Error("Selecione o arquivo original, com o mesmo tamanho.");
-      if(upload.status==="READY"){remember("");setReady(upload);setTextReady(upload.purpose==="CHAT_TEXT");setStatus("Arquivo já verificado.");if(attachToComposer)attachReady(upload,selectedFile);return;}
+      if(upload.status==="READY"){
+        // A resumed ID can point to another same-sized upload. Verify every part
+        // before associating the local file name with the stored source.
+        const parts=new Map((upload.confirmed??[]).map(p=>[p.partNo,p]));
+        if(parts.size!==upload.partCount)throw Error("Não consegui verificar todas as partes do arquivo salvo.");
+        for(let n=1;n<=upload.partCount;n++){
+          const part=selectedFile.slice((n-1)*upload.partBytes,n*upload.partBytes);
+          const stored=parts.get(n);
+          if(!stored||stored.bytes!==part.size||stored.sha256!==await sha(await part.arrayBuffer()))
+            throw Error("O conteúdo selecionado diverge do arquivo salvo. Selecione o original.");
+        }
+        remember("");setReady(upload);setTextReady(upload.purpose==="CHAT_TEXT");setStatus("Arquivo já verificado.");if(attachToComposer)attachReady(upload,selectedFile);return;}
       if(upload.expired||!["STAGING","VERIFYING"].includes(upload.status))throw Error(upload.reason??upload.status);
       const confirmed=new Map((upload.confirmed??[]).map(p=>[p.partNo,p]));
       for(let n=1;n<=upload.partCount;n++){
@@ -218,8 +231,8 @@ export function PrivateUploads({remainingBytes=maxChatReferenceBytes,userId,csrf
       <p className="text-sm text-slate-400">Uploads em partes após homologação do armazenamento. Se interromper, selecione o mesmo arquivo e retome pelo ID.</p>
       <label>Tipo<select value={purpose} disabled={busy} onChange={e=>setPurpose(e.target.value==="CHAT_TEXT"?"CHAT_TEXT":"ATTACHMENT")}>
         <option value="CHAT_TEXT">Texto UTF-8</option><option value="ATTACHMENT">Anexo (quarentena até verificação)</option></select></label>
-      <input aria-label="Selecionar arquivo privado" type="file" disabled={busy} accept={purpose==="CHAT_TEXT"?".txt,text/plain":undefined} onChange={e=>setFile(e.target.files?.[0]??null)}/>
-      <label>ID para retomar<input className="w-full rounded border border-slate-600 bg-slate-900" value={id} disabled={busy} onChange={e=>remember(e.target.value)}/></label>
+      <input aria-label="Selecionar arquivo privado" type="file" disabled={busy} accept={purpose==="CHAT_TEXT"?".txt,text/plain":undefined} onChange={e=>{setReady(null);setReview(null);setPdfPreview(null);setFile(e.target.files?.[0]??null);}}/>
+      <label>ID para retomar<input className="w-full rounded border border-slate-600 bg-slate-900" value={id} disabled={busy} onChange={e=>{setReady(null);setReview(null);setPdfPreview(null);remember(e.target.value);}}/></label>
       <button type="button" disabled={busy||!file} onClick={()=>void upload()}>{busy?"Processando…":id?"Retomar upload":"Iniciar upload"}</button>
       <button type="button" disabled={busy||!id||Boolean(ready)} onClick={()=>void cancel()}>Cancelar upload incompleto</button>
       <button type="button" disabled={busy||!!id} onClick={()=>{remember("");setReady(null);setFile(null);setProgress("");setStatus("");setPdfPreview(null);setReview(null);}}>Novo upload</button>

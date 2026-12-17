@@ -193,6 +193,7 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
     setCursor(null);
     setMessages([]);
     setWebTurns([]);
+    setComposerFiles([]);setComposerFilesEnabled(false);setClipOpen(false);
     setSegments({});
     setEdit(null);
     speechPlayer.current.stop();
@@ -392,7 +393,8 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
     if(readingWeb.current.has(id))return;
     readingWeb.current.add(id);
     try{
-      const rows=snapshot??await api<{id:string;status:string}[]>(searchEndpoint);
+      const rows=snapshot?.some(row=>row.id===id)?snapshot:
+        await api<{id:string;status:string}[]>(searchEndpoint+"?receipt="+encodeURIComponent(id));
       const status=rows.find(row=>row.id===id)?.status;
       if(status==="COMPLETED"){
         const evidence=await api<WebEvidence>(searchEndpoint+"?id="+encodeURIComponent(id));
@@ -404,23 +406,28 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
       }else{
         updateWeb(id,{pending:true,status:status==="RECONCILING"?"Estou conferindo o resultado anterior. Não é preciso enviar de novo.":"Ainda não confirmei o resultado. Não é preciso enviar de novo."});
       }
-    }catch{updateWeb(id,{pending:true,status:"Não consegui consultar o resultado. Confira a mesma busca sem reenviar."});}
+    }catch(error){
+      if(error instanceof Error&&error.message==="UNAUTHENTICATED"){lockPrivateChat();return;}
+      updateWeb(id,{pending:true,status:"Não consegui consultar o resultado. Confira a mesma busca sem reenviar."});}
     finally{readingWeb.current.delete(id);}
-  },[]);
+  },[lockPrivateChat]);
   const pendingWebIds=webTurns.filter(t=>t.pending).map(t=>t.id).join(",");
   useEffect(()=>{
     if(!pendingWebIds||projectId||reauthRequired||!searchEnabled)return;
     const ids=pendingWebIds.split(",");
     let active=true;
     const stop=watchWebReceipts(async()=>{
-      const rows=await api<{id:string;status:string}[]>(searchEndpoint);
+      const rows=await api<{id:string;status:string}[]>(searchEndpoint).catch(error=>{
+        if(active&&error instanceof Error&&error.message==="UNAUTHENTICATED")lockPrivateChat();
+        throw error;
+      });
       if(active)await Promise.all(ids.map(id=>refreshWeb(id,rows)));
     },()=>document.visibilityState==="visible"&&navigator.onLine!==false,(run,delay)=>{
       const timer=window.setTimeout(run,delay);
       return ()=>window.clearTimeout(timer);
     });
     return ()=>{active=false;stop();};
-  },[pendingWebIds,projectId,reauthRequired,searchEnabled,refreshWeb]);
+  },[pendingWebIds,projectId,reauthRequired,searchEnabled,refreshWeb,lockPrivateChat]);
   async function startWeb(text:string,query:string){
     if(!enabled||!searchEnabled){
       setError(!enabled?"O envio está pausado. Mantive seu rascunho.":"A pesquisa web está indisponível. Mantive seu rascunho.");
@@ -447,7 +454,12 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
       await refreshWeb(id);
     }catch(error){
       const code=error instanceof Error?error.message:"";
+      if(code==="UNAUTHENTICATED"||code==="CSRF_INVALID"){
+        lockPrivateChat();setDraft(current=>current||text);return;
+      }
       const reason:Record<string,string>={
+        SEARCH_RECEIPT_CONFLICT:"Esse identificador já pertence a outro pedido. Nenhuma nova busca foi iniciada.",
+        SEARCH_NOT_AUTHORIZED:"A conta não autorizou esta pesquisa.",
         SEARCH_DISABLED:"A pesquisa web não está disponível neste ambiente.",
         OWNER_REQUIRED:"Esta conta não tem acesso à pesquisa automática.",
         NOT_PUBLIC_QUERY:"Não enviei essa consulta para a web.",
@@ -455,7 +467,10 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
         PLAN_BLOCKED:"A busca excedeu os limites do orçamento configurado.",
         CONSENT_INVALID:"O despacho está pausado ou a janela da pesquisa expirou.",
       };
-      if(reason[code])updateWeb(id,{pending:false,status:reason[code]});
+      if(Object.hasOwn(reason,code)){
+        updateWeb(id,{pending:false,status:reason[code]});
+        setDraft(current=>current||text);
+      }
       else await refreshWeb(id); // Read-only lookup of the original ID; never repost.
     }finally{webFlights.current.delete(query);}
   }
@@ -528,8 +543,7 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
       if(!mounted.current)return;
       const code=error instanceof Error?error.message:"";
       if(code==="UNAUTHENTICATED"||code==="CSRF_INVALID"){
-        if(code==="UNAUTHENTICATED")lockPrivateChat();
-        else {setEnabled(false);setStoredEnabled(false);setReauthRequired(true);}
+        lockPrivateChat();
         setError("A sessão precisa ser confirmada. Seu rascunho foi mantido.");
       }else if(["DISPATCH_PAUSED","CHAT_RUNTIME_PENDING","CHAT_NOT_HOMOLOGATED","PROJECT_CHAT_NOT_ENABLED"].includes(code)){
         setEnabled(false);setStoredEnabled(false);
@@ -800,7 +814,7 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
         {m.chatStopRequested&&stopEligibleStatuses.has(m.taskStatus??"")&&<small className="hidden text-amber-200 sm:block">Interrupção solicitada</small>}
         <small className="hidden text-slate-400 sm:block">{taskStatusLabels[m.taskStatus??m.status]??(m.taskStatus??m.status)}{m.taskReason==="CHAT_RESPONSE_UNAVAILABLE"?" · A chamada foi conciliada, mas a resposta não pôde ser recuperada.":m.taskReason==="CONTEXT_CHUNK_NEXT"?" — Processando trechos do texto original":m.taskReason==="CHUNK_OUTPUT_REQUIRES_REVIEW"?" — Texto preservado; consolidação incompleta":m.taskReason==="CONTEXT_REQUIRES_CHUNKING"?" — Entrada requer processamento em partes":m.taskReason==="RESPONSE_CONTINUATION"?" · Continuando resposta":m.taskReason==="CHAT_REFERENCE_CHANGED"||m.taskReason==="CHAT_REFERENCE_NOT_FOUND"?" · Um texto foi removido ou mudou de versão":m.taskReason==="CHAT_REFERENCE_TOO_LARGE"||m.taskReason==="CHAT_TOOL_RESULTS_NEED_NARROWER_REQUEST"?" · Use textos menores ou uma consulta mais específica":m.taskReason==="EXTERNAL_READ_REVIEW_REQUIRED"?" · Não consegui confirmar a leitura da fonte.":""}</small></div></li>];})}
       {renderSearches("")}
-      {!projectId&&searchEnabled&&<li><PublicSearch csrfToken={csrfToken} files={!!exportEnabled} historyOnly/></li>}
+      {!reauthRequired&&!projectId&&searchEnabled&&<li><PublicSearch csrfToken={csrfToken} files={!!exportEnabled} historyOnly/></li>}
     </ol>
     {historyStatus==="ready"&&(queueNotice.waiting>0||queueCheckError)&&<section aria-label="Mensagens recebidas em processamento" className={(canRecover||queueCheckError?"block ":"hidden ")+"mx-2 shrink-0 text-sm sm:block sm:rounded-xl sm:border sm:border-sky-400/30 sm:px-3 sm:py-2"}>
       {queueNotice.waiting>0&&<p role="status" className="hidden sm:block">{queueNotice.reconciling>0
@@ -827,7 +841,7 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
       <button type="button" disabled={busy} onClick={()=>setEdit(null)}>Cancelar edição</button>
     </div>}
     <div ref={uploads} className="extras">
-    {!projectId&&<PrivateUploads remainingBytes={composerFiles.length>=maxChatReferenceFiles?0:maxChatReferenceBytes-composerFiles.reduce((total,item)=>total+item.bytes,0)} userId={userId} csrfToken={csrfToken} onUploadBusy={setUploadBusy} onFileTransfer={setFileTransferBusy} onAttach={composerFilesEnabled?attachComposerFile:undefined} onComparisonAccepted={()=>refreshAfterAcceptance("O pedido com os textos foi registrado.")} onSend={enabled&&storedEnabled&&!busy?sendStored:undefined}/>}
+    {!reauthRequired&&!projectId&&<PrivateUploads remainingBytes={composerFiles.length>=maxChatReferenceFiles?0:maxChatReferenceBytes-composerFiles.reduce((total,item)=>total+item.bytes,0)} userId={userId} csrfToken={csrfToken} onUploadBusy={setUploadBusy} onFileTransfer={setFileTransferBusy} onAttach={composerFilesEnabled?attachComposerFile:undefined} onComparisonAccepted={()=>refreshAfterAcceptance("O pedido com os textos foi registrado.")} onSend={enabled&&storedEnabled&&!busy?sendStored:undefined}/>}
     {!projectId&&<details className="chat-privacy-tools"><summary>Ferramentas de privacidade</summary><PrivateSecretScan key={userId} csrfToken={csrfToken}/></details>}
     </div>
     {historyStatus==="loading"&&<p id="aion-draft-status" role="status" className="mx-2 shrink-0">Consultando o histórico privado…</p>}
@@ -869,7 +883,7 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
     {stopNotice&&!reauthRequired&&<p role="status" className="text-sm text-amber-200">{stopNotice}</p>}
     <form onSubmit={e=>void submit(e)} className="grid gap-2">
       <div className="attachment-trigger" onKeyDown={e=>{if(e.key==="Escape"&&clipOpen){setClipOpen(false);clipTrigger.current?.focus();}}}>
-        <button ref={clipTrigger} type="button" disabled={!!projectId||uploadBusy} aria-label="Anexar arquivo" aria-expanded={clipOpen}
+        <button ref={clipTrigger} type="button" disabled={reauthRequired||!!projectId||uploadBusy} aria-label="Anexar arquivo" aria-expanded={clipOpen}
           onClick={()=>setClipOpen(open=>!open)}><Icon name="clip"/></button>
         {clipOpen&&<div role="group" aria-label="Escolher origem do anexo" className="attachment-popover">
           <button type="button" onClick={()=>chooseAttachment("camera")}>Câmera</button>
