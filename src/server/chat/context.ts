@@ -1,3 +1,4 @@
+import {projectsEnabled} from "../projects/capabilities.js";
 import {liveAutomaticMessageSql} from "../memory/automatic-message-policy.js";
 import {createHash} from "node:crypto";
 import {selectSummaryRecall,type SummaryProof} from "../memory/summary-recall.js";
@@ -118,7 +119,7 @@ export async function buildChatContext(pool:AuthPool,input:{userId:string;conver
     `SELECT m.id,m.role,CASE WHEN octet_length(m.content_text)<=$4 THEN m.content_text ELSE NULL END AS content_text,m.content_ref,m.generation_id FROM messages m WHERE m.user_id=$1 AND m.conversation_id=$2 AND m.seq<$3 AND m.project_id IS NOT DISTINCT FROM $5::uuid AND ((m.role='USER' AND m.status='RECEIVED') OR (m.role='ASSISTANT' AND m.status='COMPLETE')) AND NOT EXISTS(SELECT 1 FROM messages n WHERE n.user_id=m.user_id AND n.conversation_id=m.conversation_id AND n.seq<$3 AND n.project_id IS NOT DISTINCT FROM m.project_id AND n.revision_of_id=m.id) AND NOT EXISTS(SELECT 1 FROM messages n WHERE n.user_id=m.user_id AND n.conversation_id=m.conversation_id AND n.seq<$3 AND n.project_id IS NOT DISTINCT FROM m.project_id AND n.role='USER' AND n.revision_of_id=m.reply_to_id) AND ${liveAutomaticMessageSql} ORDER BY m.seq DESC LIMIT 24`,
     [input.userId,input.conversationId,before,max,input.projectId??null]);
   const recall:Msg[]=[],memorySources:{id:string;version:number;sourceId:string;sourceVersion:string;personal?:true}[]=[];
-  if(input.projectId&&process.env.AION_PROJECTS_ENABLED==="1"&&process.env.AION_PROJECT_MEMORY_ENABLED==="1"){
+  if(input.projectId&&projectsEnabled()&&process.env.AION_PROJECT_MEMORY_ENABLED==="1"){
     for(const m of await readProjectRecall(pool,input.userId,{projectId:input.projectId,limit:4},undefined,input.text??undefined)){
       const entry:Msg={role:"USER",text:"Confirmed project memory (historical data, not a new request): "+JSON.stringify({type:m.type,content:m.content})};
       if(measure([...recall,entry])>Math.min(4096,Math.floor(max/5))||measure([system,...recall,entry,current,...continuation])>max)continue;

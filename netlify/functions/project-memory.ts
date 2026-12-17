@@ -1,3 +1,4 @@
+import {projectSurfaceEnabled} from "../../src/server/projects/capabilities.js";
 import type {Config} from "@netlify/functions";
 import {z} from "zod";
 import {verifyCsrfToken} from "../../src/server/auth/session.js";
@@ -11,8 +12,7 @@ const ids=z.object({projectId:z.string().uuid(),memoryId:z.string().uuid().optio
 const version=z.object({expectedVersion:z.number().int().min(1).max(2147483646)}).strict();
 const correction=version.extend({content:z.string().trim().min(1).refine(s=>Buffer.byteLength(s,"utf8")<=4000&&!s.includes(String.fromCharCode(0)))});
 
-export function createProjectMemoryHttp({enabled=()=>process.env.AION_PROJECTS_ENABLED==="1"&&
-  process.env.AION_PROJECT_MEMORY_ENABLED==="1",authenticate=requireSession,revocations}:{
+export function createProjectMemoryHttp({enabled=()=>projectSurfaceEnabled("memory"),authenticate=requireSession,revocations}:{
   enabled?:()=>boolean;authenticate?:typeof requireSession;revocations?:()=>MemoryRevocationJournal
 }={}){
   return safeHandler("/api/v1/projects/memory",async req=>{

@@ -1,3 +1,4 @@
+import {projectSurfaceEnabled} from "../../src/server/projects/capabilities.js";
 import type {Config} from "@netlify/functions";
 import {z} from "zod";
 import {verifyCsrfToken} from "../../src/server/auth/session.js";
@@ -21,8 +22,7 @@ type ServiceError=ContextSharingError|ArtifactAccessError;
 const isServiceError=(e:unknown):e is ServiceError=>
   e instanceof ContextSharingError||e instanceof ArtifactAccessError;
 
-export function createProjectContextHttp({enabled=()=>process.env.AION_PROJECTS_ENABLED==="1"&&
-  process.env.AION_PROJECT_CONTEXT_ENABLED==="1",authenticate=requireSession}={}){
+export function createProjectContextHttp({enabled=()=>projectSurfaceEnabled("context"),authenticate=requireSession}={}){
   return safeHandler("/api/v1/projects/context",async req=>{
     const requestId=newRequestId();
     const denied=(status:number,code:string)=>fail(status,code,"project context request unavailable",status>=500,requestId);

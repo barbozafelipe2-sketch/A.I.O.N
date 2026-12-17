@@ -1,3 +1,4 @@
+import {projectSurfaceEnabled} from "../../src/server/projects/capabilities.js";
 import {createHmac,timingSafeEqual} from "node:crypto";
 import type {Config} from "@netlify/functions";
 import {z} from "zod";
@@ -5,8 +6,7 @@ import {fail,newRequestId,ok,requireSession,safeHandler} from "../../src/server/
 
 const uuid=z.string().uuid();
 type Row={id:string|null;seq:number|null;role:"USER"|"ASSISTANT"|null;text:string|null;createdAt:Date|null;version:number|null;bodyKind:"INLINE"|"PRIVATE_TEXT"|"SEGMENTS"|null;generationId:string|null};
-export function createProjectHistoryHttp({enabled=()=>process.env.AION_PROJECTS_ENABLED==="1"&&
-  process.env.AION_PROJECT_HISTORY_ENABLED==="1",authenticate=requireSession}={}){
+export function createProjectHistoryHttp({enabled=()=>projectSurfaceEnabled("history"),authenticate=requireSession}={}){
   return safeHandler("/api/v1/projects/chat/history",async req=>{
     const requestId=newRequestId();
     const denied=(status:number,code:string)=>fail(status,code,"project chat history unavailable",status>=500,requestId);

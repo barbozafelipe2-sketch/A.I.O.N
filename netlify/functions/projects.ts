@@ -1,3 +1,4 @@
+import {projectsEnabled} from "../../src/server/projects/capabilities.js";
 import {readProjectJson} from "../../src/server/projects/project-json.js";
 import type {Config} from "@netlify/functions";
 import {z} from "zod";
@@ -7,7 +8,7 @@ import {createProjectInput,listProjectInput,patchProjectInput,projectRepository}
 import {projectSharing} from "../../src/server/projects/sharing.js";
 
 const base="/api/v1/projects";
-export function createProjectsHttp({enabled=()=>process.env.AION_PROJECTS_ENABLED==="1",authenticate=requireSession}={}){
+export function createProjectsHttp({enabled=()=>projectsEnabled(),authenticate=requireSession}={}){
   return safeHandler(base,async req=>{
     const requestId=newRequestId();
     const response=(status:number,code:string)=>fail(status,code,code==="NOT_FOUND"?"project not found":"project request unavailable",status>=500,requestId);

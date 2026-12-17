@@ -1,3 +1,4 @@
+import {projectsEnabled} from "../projects/capabilities.js";
 import {projectChatEnabled} from "./project-execution.js";
 import {publicChatTaskReason} from "./public-task-reason.js";
 import {lookupOwner,type AuthPool} from "../auth/identity.js";
@@ -39,7 +40,7 @@ export async function chatHttp(req: Request, waitUntil?: (work:Promise<unknown>)
   const projectRaw=url.searchParams.get("projectId");
   if(url.searchParams.getAll("projectId").length>1||(projectRaw!==null&&!uuid.test(projectRaw)))return fail(400,"INVALID_PROJECT","invalid project scope",false,requestId);
   const projectId=projectRaw?.toLowerCase()??null;
-  if(req.method==="GET"&&projectId&&(process.env.AION_PROJECTS_ENABLED!=="1"||!(await pool.query("SELECT id FROM projects WHERE user_id=$1 AND id=$2 AND status='ACTIVE'",[userId,projectId])).rows.length))
+  if(req.method==="GET"&&projectId&&(!projectsEnabled()||!(await pool.query("SELECT id FROM projects WHERE user_id=$1 AND id=$2 AND status='ACTIVE'",[userId,projectId])).rows.length))
     return fail(404,"NOT_FOUND","project unavailable",false,requestId);
   const pilot=ownerChatPilotEnabled()&&!paidExecutionEnabled();
   const readAdmission=async(scope=projectId,db:Pick<AuthPool,"query">=pool)=>{
