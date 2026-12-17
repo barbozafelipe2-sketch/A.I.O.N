@@ -53,7 +53,7 @@ describe("Phase 10 integrated release gate",()=>{
   const fixture=()=>({version:1,release,expectedSeal:releaseDigest(release),ci:{commitSha,runId:"123",conclusion:"success",evidenceSha256:digest},
     chapters:Array.from({length:20},(_,i)=>({chapter:i+1,...evidence})),
     checks:phase10Checks.map(key=>({...evidence,key,environment:key==="physical_safari"?"PHYSICAL_DEVICE":"PRIVATE_HOSTED",
-      metrics:{durationSeconds:259200,interruptions:10,duplicateEffects:0,unauthorizedModelCalls:0,unresolvedCritical:0,unreconciledCosts:0}}))});
+      metrics:{...(key==="restore"?{postgresVerified:true,blobsVerified:true,journalVerified:true,revocationsVerified:true,dispatchEnabled:false,pendingReviewCount:0}:{}),durationSeconds:259200,interruptions:10,duplicateEffects:0,unauthorizedModelCalls:0,unresolvedCritical:0,unreconciledCosts:0}}))});
   const review=(data)=>evaluatePhase10(data,{currentMain:commitSha,nowMs});
   it("requires exact current SHA, seal, CI, all chapters and checks",()=>{
     const data=fixture();
@@ -73,6 +73,12 @@ describe("Phase 10 integrated release gate",()=>{
     data.checks.find(x=>x.key==="restore").metrics.duplicateEffects=1;
     data.checks.find(x=>x.key==="physical_safari").status="NOT_RUN";
     expect(review(data).blockers).toEqual(expect.arrayContaining(["app_closed:HOSTED_REQUIRED","idle_24h:IDLE_PROOF_REQUIRED","operation_72h:SOAK_PROOF_REQUIRED","interruptions:TEN_INTERRUPTION_PROOFS_REQUIRED","restore:ZERO_DUPLICATES_REQUIRED","physical_safari:EVIDENCE_NOT_ACCEPTED"]));
+  });
+  it.each([{postgresVerified:false},{blobsVerified:false},{journalVerified:false},{revocationsVerified:false},
+    {dispatchEnabled:true},{pendingReviewCount:1},{dispatchEnabled:undefined}])("rejects unsafe restore evidence %j",change=>{
+    const data=fixture();
+    Object.assign(data.checks.find(x=>x.key==="restore").metrics,change);
+    expect(review(data).blockers).toContain("restore:ISOLATED_RESTORE_INCOMPLETE");
   });
   it("binds separate owner review to exact evidence without authorizing automatic publication",()=>{
     const result=review(fixture());

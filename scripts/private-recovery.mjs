@@ -13,10 +13,10 @@ const hooks=registerHooks({resolve(spec,ctx,next){
     return next(spec.slice(0,-3)+".ts",ctx);
   return next(spec,ctx);
 }});
-const {quarantinePendingReviewSql}=await import("../src/server/operations/quarantine-pending-review.ts");
+const {quarantinePendingReviewSql,issueQuarantineReceipt}=await import("../src/server/operations/quarantine-pending-review.ts");
 const {ARCHIVE_ENVELOPE_MAX_BYTES,createPrivateBackupCapsule,restorePlanDigest}=await import("../src/server/operations/private-backup-capsule.ts");
 const {BlobJournal}=await import("../src/server/journal/blob-journal.ts");
-const {netlifyMemoryRevocations,replayQuarantineMemoryRevocations}=await import("../src/server/memory/revocation-journal.ts");
+const {netlifyMemoryRevocations,replayQuarantineMemoryRevocations,verifyQuarantineRevocations}=await import("../src/server/memory/revocation-journal.ts");
 hooks.deregister();
 
 const tables=["projects","conversations","messages","message_segments","memories","memory_sources",
@@ -288,7 +288,8 @@ async function restore(plan,digest){
       }
      }
      check(!remote.size&&!expected.size,"INCOMPLETE_RESTORE");
-     await db.query("CREATE TABLE quarantine.verified AS SELECT plan_hash,clock_timestamp() AS verified_at FROM quarantine.receipt WHERE dispatch_enabled=false");
+     await verifyQuarantineRevocations(db,plan.ownerId,revocations,memoryReplay);
+     await issueQuarantineReceipt(db,digest);
     },
     async abort(){
      // A lost COMMIT response is ambiguous. Preserve evidence until inspected.

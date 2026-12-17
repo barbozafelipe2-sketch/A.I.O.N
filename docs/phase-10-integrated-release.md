@@ -23,3 +23,9 @@ Manter bloqueio de autopublicação. Não iniciar build pago sem autorização. 
 ## Estado inicial
 
 Implementação do gate e testes de contrato: pendentes de CI deste commit. Homologação hospedada, janela 72h, restore, aprovação e publicação: NOT_RUN. Nenhum gasto ou deploy nesta entrega. Ver docs/roteiro-validacao-00-10.md e docs/rollback.md.
+
+## Prova de recuperação isolada
+
+A CI gera o selo de assets e migrações para o SHA em teste. O pacote de Functions e as provas hospedadas continuam independentes. O ensaio quarantine-restore-drill usa PostgreSQL descartável, bytes sintéticos e um diário simulado. Não usar esse resultado como PASS hospedado.
+
+Para restore, registrar em metrics os booleanos postgresVerified, blobsVerified, journalVerified e revocationsVerified com valor true, dispatchEnabled com valor false e pendingReviewCount e duplicateEffects iguais a zero. Validar o recibo de quarantine.verified contra o plano e comparar o inventário, os bytes e o diário. Se houver pendências financeiras, reconciliar com prova independente e repetir o ensaio. Preservar a quarentena em caso de divergência após COMMIT. Uma cópia verificada não autoriza ativar o despacho.

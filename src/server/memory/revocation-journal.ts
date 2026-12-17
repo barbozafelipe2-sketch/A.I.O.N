@@ -142,3 +142,35 @@ export async function replayQuarantineMemoryRevocations(db:Pick<AuthClient,"quer
     throw Error("MEMORY_REVOCATION_SOURCE_CHANGED");
   return {count:records.length,sha256:digest};
 }
+
+/** Last read after the quarantine COMMIT, before issuing a verification receipt.
+ * A changed external journal invalidates the drill. Never resume or roll back
+ * live work on this path. Keep the quarantined copy for investigation. */
+export async function verifyQuarantineRevocations(db:Pick<AuthClient,"query">,ownerId:string,
+  source:MemoryRevocationJournal,expected:{count:number;sha256:string}){
+  const owner=uuid.parse(ownerId);
+  const records=await source.list(owner);
+  const digest=createHash("sha256").update(JSON.stringify(records),"utf8").digest("hex");
+  if(records.length!==expected.count||digest!==expected.sha256)throw Error("MEMORY_REVOCATION_SOURCE_CHANGED");
+  const {rows}=await db.query<{ok:boolean}>(`
+    SELECT count(*)=1 AND bool_and(coalesce(count=$1 AND sha256=$2,false)) AS ok FROM quarantine.memory_revocations
+  `,[expected.count,expected.sha256]);
+  if(rows[0]?.ok!==true)throw Error("MEMORY_REVOCATION_RECEIPT_MISMATCH");
+  for(const input of records){
+    const r=payload.parse(input);
+    if(r.ownerId!==owner)throw Error("MEMORY_REVOCATION_SCOPE");
+    const found=await db.query<{ok:boolean}>(`
+      SELECT count(*)=1 AND bool_and(coalesce(m.user_id=$1 AND m.project_id IS NOT DISTINCT FROM $2::uuid
+          AND m.status=$4 AND m.content='' AND m.version>=$5,false))
+        AND NOT EXISTS (
+          SELECT 1 FROM jsonb_to_recordset($6::jsonb) AS wanted(id text,version text)
+          WHERE NOT EXISTS (SELECT 1 FROM recovered.memory_sources s WHERE s.user_id=$1
+            AND s.memory_id=$3 AND s.source_type='MESSAGE' AND s.source_id=wanted.id AND s.source_version=wanted.version)
+        ) AS ok
+      FROM recovered.memories m WHERE m.id=$3
+    `,[owner,r.projectId,r.memoryId,r.projectId===null?"DELETED":"REVOKED",r.version,JSON.stringify(r.sources)]);
+    if(found.rows[0]?.ok!==true)throw Error("MEMORY_REVOCATION_PROJECTION_MISMATCH");
+  }
+  if(createHash("sha256").update(JSON.stringify(await source.list(owner)),"utf8").digest("hex")!==digest)
+    throw Error("MEMORY_REVOCATION_SOURCE_CHANGED");
+}

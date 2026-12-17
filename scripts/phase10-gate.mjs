@@ -18,7 +18,9 @@ const evidence=z.object({
   environment:z.enum(["LOCAL","PRIVATE_HOSTED","PHYSICAL_DEVICE"]),
   evidenceRef:reference, evidenceSha256:digest, responsible:reference,
   startedAt:instant, endedAt:instant,
-  metrics:z.object({durationSeconds:z.number().int().nonnegative().optional(),interruptions:z.number().int().nonnegative().optional(),
+  metrics:z.object({postgresVerified:z.boolean().optional(),blobsVerified:z.boolean().optional(),
+    journalVerified:z.boolean().optional(),revocationsVerified:z.boolean().optional(),dispatchEnabled:z.boolean().optional(),
+    pendingReviewCount:z.number().int().nonnegative().optional(),durationSeconds:z.number().int().nonnegative().optional(),interruptions:z.number().int().nonnegative().optional(),
     duplicateEffects:z.number().int().nonnegative().optional(),unauthorizedModelCalls:z.number().int().nonnegative().optional(),
     unresolvedCritical:z.number().int().nonnegative().optional(),unreconciledCosts:z.number().int().nonnegative().optional()}).strict().optional(),
 }).strict();
@@ -55,6 +57,9 @@ export function evaluatePhase10(raw,{currentMain,nowMs}){
     if(hosted.has(key)&&item.environment!=="PRIVATE_HOSTED")blockers.push(key+":HOSTED_REQUIRED");
     if(key==="physical_safari"&&item.environment!=="PHYSICAL_DEVICE")blockers.push(key+":PHYSICAL_DEVICE_REQUIRED");
     const m=item.metrics??{};
+    if(key==="restore"&&(m.postgresVerified!==true||m.blobsVerified!==true||m.journalVerified!==true||
+      m.revocationsVerified!==true||m.dispatchEnabled!==false||m.pendingReviewCount!==0))
+      blockers.push(key+":ISOLATED_RESTORE_INCOMPLETE");
     if(key==="interruptions"&&(m.interruptions??0)<10)blockers.push(key+":TEN_INTERRUPTION_PROOFS_REQUIRED");
     if(key==="idle_24h"&&(elapsed<86400||(m.durationSeconds??0)<86400||m.unauthorizedModelCalls!==0))blockers.push(key+":IDLE_PROOF_REQUIRED");
     if(key==="operation_72h"&&(elapsed<259200||(m.durationSeconds??0)<259200||m.unresolvedCritical!==0||m.unreconciledCosts!==0||m.unauthorizedModelCalls!==0))
