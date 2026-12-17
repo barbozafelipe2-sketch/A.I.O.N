@@ -2,6 +2,7 @@ import {createHash} from "node:crypto";
 import {z} from "zod";
 import type {AuthPool,AuthClient} from "../auth/identity.js";
 import {integrationReadInput,executeGoogleRead,executeGitHubRead,githubReadConfig} from "../integrations/hosted-read.js";
+import {publicGitHubSnapshot} from "../integrations/github/linked-account.js";
 import {grant,oauthServices,settings} from "../integrations/workspace/oauth.js";
 
 export const externalReadConsent=z.object({input:integrationReadInput,allowModelAccess:z.literal(true),dispatchMode:z.enum(["BEFORE_BRAIN","ON_REQUEST"]).optional()}).strict();
@@ -9,7 +10,7 @@ export const storedExternalConsent=externalReadConsent.extend({sessionId:z.strin
 type Consent=z.infer<typeof storedExternalConsent>;
 type Lease={userId:string;taskId:string;worker:string;taskFence:number;projectId:string|null};
 type Receipt={text:string;hash:string;consent:Consent;credentialHash:string};
-type Options={ownerSub:string;origin:string;secret:string;keys?:string;env:Record<string,string|undefined>};
+type Options={ownerSub:string;origin:string;secret:string;keys?:string;env:Record<string,string|undefined>;publicGitHubOnly?:boolean};
 export type ExternalReadOptions=Options;
 const route="CORE_APPROVED_EXTERNAL_READ_V1";
 const hash=(s:string)=>createHash("sha256").update(s,"utf8").digest("hex");
@@ -26,10 +27,15 @@ export async function readExternalConsent(db:Pick<AuthPool,"query">,userId:strin
   if(!row||row.value===null||row.value===undefined)return null;
   return storedExternalConsent.parse(row.value);
 }
+function allowsExternalRead(c:Consent,o:Options){
+  if(c.input.action==="github.publicSnapshot")return o.env.AION_CHAT_PUBLIC_GITHUB_ENABLED!=="0";
+  return !o.publicGitHubOnly&&externalChatReadsEnabled(o.env);
+}
 async function credential(db:Pick<AuthPool,"query">,userId:string,c:Consent,o:Options,lock=false){
-  if(!externalChatReadsEnabled(o.env)||c.expiresAt<=Date.now())return null;
+  if(!allowsExternalRead(c,o)||c.expiresAt<=Date.now())return null;
   const {rows:[session]}=await db.query("SELECT id FROM sessions WHERE id=$1 AND user_id=$2 AND revoked_at IS NULL AND expires_at>clock_timestamp()"+(lock?" FOR SHARE":""),[c.sessionId,userId]);
   if(!session)return null;
+  if(c.input.action==="github.publicSnapshot")return hash("PUBLIC_GITHUB_NO_CREDENTIAL");
   if(c.input.action.startsWith("github.")){
     const cfg=githubReadConfig(o.env);
     return cfg?hash(JSON.stringify([cfg.appId,cfg.installation,cfg.repos,cfg.pem])):null;
@@ -46,7 +52,7 @@ export function makeExternalChatRuntime(pool:AuthPool,o:Options){
       await credential(db,lease.userId,live,o,true)===receipt.credentialHash;
   }
   async function execute(lease:Lease,c:Consent):Promise<Receipt>{
-    if(lease.projectId!==null||!externalChatReadsEnabled(o.env))throw Error("EXTERNAL_READ_NOT_AUTHORIZED");
+    if(lease.projectId!==null||!allowsExternalRead(c,o))throw Error("EXTERNAL_READ_NOT_AUTHORIZED");
     const paramsHash=hash(JSON.stringify(c));
     const claim=await tx(pool,async db=>{
       const {rows:[control]}=await db.query<{dispatch_enabled:boolean}>("SELECT dispatch_enabled FROM system_controls WHERE user_id=$1 FOR UPDATE",[lease.userId]);
@@ -73,7 +79,10 @@ export function makeExternalChatRuntime(pool:AuthPool,o:Options){
       const {rows:[allowed]}=await pool.query("SELECT t.id FROM tasks t JOIN system_controls c ON c.user_id=t.user_id AND c.dispatch_enabled WHERE t.user_id=$1 AND t.id=$2 AND t.status='RUNNING' AND t.lease_owner=$3 AND t.fence=$4 AND t.lease_until>clock_timestamp() AND t.cancel_requested_at IS NULL AND t.pause_requested_at IS NULL",[lease.userId,lease.taskId,lease.worker,lease.taskFence]);
       if(!allowed)throw Error("EXTERNAL_READ_NOT_AUTHORIZED");
       let result:unknown;
-      if(c.input.action.startsWith("github.")){
+      if(c.input.action==="github.publicSnapshot"){
+        result=await publicGitHubSnapshot(c.input.repo).catch(()=>({
+          status:"UNAVAILABLE",message:"GitHub não retornou um repositório público acessível. Não afirme que leu o código."}));
+      }else if(c.input.action.startsWith("github.")){
         const cfg=githubReadConfig(o.env);if(!cfg)throw Error("DISABLED");
         result=await executeGitHubRead(c.input,cfg);
       }else{

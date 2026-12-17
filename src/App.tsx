@@ -36,7 +36,7 @@ const pages={chat:"Chat",missions:"Missões",routines:"Rotinas",memory:"Memória
 type Page=keyof typeof pages;
 function Workspace({session}:{session:Extract<SessionState,{kind:"authenticated"}>}){
  const {userId,csrfToken,missionProofEnabled,searchEnabled,exportEnabled,libraryEnabled}=session;
- const [focus,setFocus]=useState<Page>("chat"),[open,toggle]=useState(false);
+ const [focus,setFocus]=useState<Page>(()=>typeof window!=="undefined"&&["connected","cancelled","error","settings"].includes(new URLSearchParams(window.location.search).get("github")??"")?"settings":"chat"),[open,toggle]=useState(false);
  const [preferences,setPreferences]=useState<UserSettings|null>(null);
  const applyPreferences=useCallback((next:UserSettings)=>{
   setPreferences(current=>!current||next.version>=current.version?next:current);

@@ -84,7 +84,11 @@ export async function chatHttp(req: Request, waitUntil?: (work:Promise<unknown>)
     if (!verifyCsrfToken(rt.config.sessionSecret,session.id,req.headers.get("x-csrf-token"))) {
       return fail(403,"CSRF_INVALID","invalid CSRF token",false,requestId);
     }
-    const externalReadSession=!pilot&&externalChatReadsEnabled()&&!projectId&&!revision&&req.headers.get('origin')===rt.config.appOrigin&&hasRecentReauth(session,Date.now())&&session.reauthenticatedAt!==null?{id:session.id,expiresAt:session.reauthenticatedAt+REAUTH_WINDOW_MS}:undefined;
+    const fullExternalSession=!pilot&&externalChatReadsEnabled()&&!projectId&&!revision&&req.headers.get('origin')===rt.config.appOrigin&&hasRecentReauth(session,Date.now())&&session.reauthenticatedAt!==null?{id:session.id,expiresAt:session.reauthenticatedAt+REAUTH_WINDOW_MS}:undefined;
+    const publicExternalSession=!projectId&&!revision&&req.headers.get("origin")===rt.config.appOrigin&&
+      process.env.AION_CHAT_PUBLIC_GITHUB_ENABLED!=="0"?
+      {id:session.id,expiresAt:Math.min(session.expiresAt,Date.now()+10*60_000),publicGitHubOnly:true}:undefined;
+    const externalReadSession=fullExternalSession??publicExternalSession;
     const checkNew=async(db:Pick<AuthPool,"query">,scope:string|null)=>{
       const {state}=await readAndReportAdmission(scope,db);
       return state==="READY"?null:state;

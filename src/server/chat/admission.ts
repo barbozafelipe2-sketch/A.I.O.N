@@ -1,3 +1,4 @@
+import {publicRepositoryFromMessage} from "../../shared/contracts/github-audit.js";
 import {plainChatLaneVersion} from "../queue/plain-chat-lane.js";
 import {accountTextManifestSql, projectTextManifestSql} from "../storage/uploads.js";
 import { ChatReferenceError, pinChatReferences } from "./references.js";
@@ -13,7 +14,7 @@ interface AdmissionDependencies {
   plainChatLane?: boolean;
   pool: { connect(): Promise<DbClient> };
   allowStoredText?: boolean;
-  externalReadSession?:{id:string;expiresAt:number};
+  externalReadSession?:{id:string;expiresAt:number;publicGitHubOnly?:boolean};
   allowProjectChat?:boolean;
   expectedProjectId?:string|null;
   checkNew?(db:DbClient,projectId:string|null):Promise<string|null>;
@@ -148,7 +149,12 @@ async function accept(client: DbClient, userId: string, input: Awaited<ReturnTyp
     const unavailable=await deps.checkNew?.(client,projectId);
     if(unavailable)throw new AdmissionError(503,unavailable);
     if((contentRef||input.files.length||input.replyToId)&&!deps.allowStoredText)throw new AdmissionError(422,"REFERENCES_NOT_SUPPORTED");
-    if(input.externalRead&&(!externalSession||externalSession.expiresAt<=Date.now()))throw new AdmissionError(403,"EXTERNAL_READ_APPROVAL_REQUIRED");
+    if(input.externalRead&&(!externalSession||externalSession.expiresAt<=Date.now()||
+      (externalSession.publicGitHubOnly&&input.externalRead.input.action!=="github.publicSnapshot")))
+      throw new AdmissionError(403,"EXTERNAL_READ_APPROVAL_REQUIRED");
+    if(input.externalRead?.input.action==="github.publicSnapshot"&&
+      publicRepositoryFromMessage(text??"")?.toLowerCase()!==input.externalRead.input.repo.toLowerCase())
+      throw new AdmissionError(400,"INVALID_MESSAGE");
     if (contentRef) {
       // The stored-text manifest must match the admission scope exactly:
       // project turns resolve only files filed under that project, Main

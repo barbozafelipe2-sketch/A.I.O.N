@@ -1,3 +1,4 @@
+import { GitHubConnection } from "./GitHubConnection.js";
 import { Workspace } from "../chat/Workspace.js";
 import { DailyBriefingPreference } from "../chat/DailyBriefingPreference.js";
 import { useEffect, useRef, useState, type FormEvent } from "react";
@@ -142,6 +143,7 @@ export function SettingsPane({ csrfToken, onSettings }: { csrfToken: string; onS
           <DailyBriefingPreference csrfToken={csrfToken}/>
         </section>
       )}
+      <GitHubConnection csrfToken={csrfToken}/>
       <Workspace csrfToken={csrfToken} showProviderStatus/>
       <NativeSkillControl csrfToken={csrfToken}/>
     </section>
