@@ -27,6 +27,12 @@ function proposal(ctx:Context,query:string,id:string,expires:number){
 export function quote(ctx:Context,query:string){
   return proposal(ctx,query,randomUUID(),Date.now()+120000);
 }
+// Only the owner-authenticated chat route calls this. The signed approval is
+// internal: the browser cannot bypass ownership, dispatch or tariff checks.
+export function executeFromChat(ctx:Context,query:string,id:string){
+  const approval=proposal(ctx,query,id,Date.now()+120000);
+  return execute(ctx,query,approval);
+}
 async function transaction<T>(pool:AuthPool,fn:(db:AuthClient)=>Promise<T>){
   const db=await pool.connect();
   try{

@@ -3,11 +3,15 @@ import { z } from "zod";
 import {newRequestId,requireSession,safeHandler,ok,fail} from "../../src/server/http/handler.js";
 import {verifyCsrfToken,hasRecentReauth} from "../../src/server/auth/session.js";
 import {searchConfig} from "../../src/server/integrations/search/transport.js";
-import {execute,quote,recent,sources,recoverSearch} from "../../src/server/integrations/search/service.js";
+import {execute,executeFromChat,quote,recent,sources,recoverSearch} from "../../src/server/integrations/search/service.js";
+
+import {lookupOwner} from "../../src/server/auth/identity.js";
+import {publicSearchIntent} from "../../src/features/chat/public-search-intent.js";
 
 const query=z.string().min(1).max(4096);
 const uuid=z.string().uuid().toLowerCase();
 const body=z.discriminatedUnion("action",[
+  z.object({action:z.literal("chat-search"),id:uuid,query:query.max(500)}).strict(),
   z.object({action:z.literal("recover"),id:uuid}).strict(),
   z.object({action:z.literal("quote"),query}).strict(),
   z.object({action:z.literal("confirm"),query,id:uuid,expires:z.number().int().safe().positive(),
@@ -45,6 +49,14 @@ export default safeHandler("/api/v1/public-search",async req=>{
   const ctx={user,pool,secret,gateway,session:session.id,limits:rt.config.budget};
   const input=parsed.data;
   try{
+    if(input.action==="chat-search"){
+      if(!rt.config.ownerGoogleSub||!await lookupOwner(pool,user,rt.config.ownerGoogleSub))
+        return deny(403,"OWNER_REQUIRED");
+      // Reject other content, even if a client calls the route outside the composer.
+      const target=publicSearchIntent(input.query);
+      if(!target)return deny(400,"NOT_PUBLIC_QUERY");
+      return ok({id:await executeFromChat(ctx,target,input.id)},rid,headers);
+    }
     if(input.action==="quote")return ok(quote(ctx,input.query),rid,headers);
     if(!hasRecentReauth(session,Date.now()))return deny(403,"REAUTH_REQUIRED");
     const id=await execute(ctx,input.query,input);

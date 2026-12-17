@@ -18,7 +18,7 @@ const messages:Record<string,string>={
 const states:Record<string,string>={COMPLETED:"Fontes disponíveis",FAILED:"Sem fontes utilizáveis",
   RUNNING:"Em andamento",BLOCKED:"Bloqueada",RECONCILING:"Custo ou resultado pendente de conciliação"};
 
-export function PublicSearch({csrfToken,files}:{csrfToken:string;files:boolean}){
+export function PublicSearch({csrfToken,files,historyOnly=false}:{csrfToken:string;files:boolean;historyOnly?:boolean}){
   const [query,setQuery]=useState(""),[proposal,setProposal]=useState<Proposal>();
   const [rows,setRows]=useState<Row[]>([]),[busy,setBusy]=useState(false),[notice,setNotice]=useState("");
   const [result,setResult]=useState<{id:string;value:Evidence}>(),[file,setFile]=useState<string>();
@@ -61,9 +61,9 @@ export function PublicSearch({csrfToken,files}:{csrfToken:string;files:boolean})
   return <details className="rounded-lg border border-slate-600 p-3" onToggle={e=>{
     if(e.currentTarget.open&&!busy)void run(refresh);
   }}>
-    <summary className="cursor-pointer">Pesquisa pública</summary>
+    <summary className="cursor-pointer">{historyOnly?"Buscas anteriores":"Pesquisa pública"}</summary>
     <fieldset disabled={busy} className="mt-3 grid gap-3">
-      <label>Enviar somente esta consulta ao provedor
+      {!historyOnly&&<><label>Enviar somente esta consulta ao provedor
         <textarea className="block w-full rounded bg-slate-900 p-2" value={query} maxLength={4096}
           onChange={e=>{setQuery(e.target.value);setProposal(undefined);}} placeholder="Não inclua dados privados"/>
       </label>
@@ -76,6 +76,7 @@ export function PublicSearch({csrfToken,files}:{csrfToken:string;files:boolean})
         <button className="rounded bg-sky-600 p-2" type="button" onClick={()=>void run(()=>confirm(proposal))}>Autorizar uma busca</button>
         <button type="button" onClick={()=>setProposal(undefined)}>Cancelar</button>
       </div>}
+      </>}
       <button type="button" onClick={()=>void run(refresh)}>Atualizar últimas pesquisas</button>
       {rows.map(row=><div key={row.id} className="text-sm">
         {new Date(row.created).toLocaleString()} · {states[row.status]??"Pendente"}
