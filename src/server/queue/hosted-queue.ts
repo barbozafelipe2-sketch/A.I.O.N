@@ -1,3 +1,4 @@
+import {acceptsLegacyChatWake} from "./chat-wake-routing.js";
 import {chatReadySql,brainLockSql} from "./plain-chat-lane.js";
 import {netlifyIndependentJournal} from "../journal/blob-journal.js";
 import {settleHeldChatReceiptOnly} from "./chat-receipt-only.js";
@@ -356,6 +357,9 @@ export async function handleHostedEvent(name:string,data:unknown,env:Record<stri
   // Use the chat-only admission policy here, too. resolve() binds the owner;
   // composePlatformExecutor disables project, mission and tool paths in the pilot.
   if(!hostedChatEnabled(env))return "DISABLED";
+  // The SDK may still deliver previously accepted account turns. It cannot
+  // host new account tasks admitted by the native-only version.
+  if(host==="awl"&&!await acceptsLegacyChatWake(s.pool,s.ownerId,wake.data))return "STALE";
   const outcome=await s.executor.consume(wake.data);
   if(outcome==="COMPLETED"||outcome==="PARTIAL"||outcome==="BLOCKED"||outcome==="CONTINUE_QUEUED"||outcome==="WAITING_BUDGET"||outcome==="CANCELLED"){
     const accountOnly=host==="native"&&env.AION_ROUTINE_SWEEP_ENABLED!=="1";

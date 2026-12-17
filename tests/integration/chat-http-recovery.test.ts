@@ -40,13 +40,16 @@ function input(user:string|null,method:string,path:string,body?:object,withCsrf=
 describe.runIf(enabled)("Phase 02 HTTP admission through recovered durable receipt",()=>{
   let db:Pool;
   beforeAll(async()=>{
+    vi.stubEnv("AION_NATIVE_CHAT_BACKGROUND_ENABLED","1");
+    vi.stubEnv("AION_NATIVE_CHAT_BACKGROUND_KEY","e".repeat(64));
+    vi.stubEnv("AION_HOSTED_CHAT_RECOVERY_ENABLED","1");
     fixture.owner=randomUUID();fixture.other=randomUUID();
     db=new Pg({connectionString:env!});fixture.pool=db;
     for(const id of [fixture.owner,fixture.other])
       await db.query("INSERT INTO users(id,google_issuer,google_sub,display_name,status) VALUES($1,'fixture',$2,'HTTP fixture','ACTIVE')",[id,id]);
     await new PostgresControls(db,{dailyLimitMicrousd:10000,monthlyLimitMicrousd:10000,missionLimitMicrousd:10000}).setDispatch({userId:fixture.owner,enabled:true,requestId:randomUUID(),reason:"Synthetic test",enablePermitted:true});
   });
-  afterAll(async()=>{if(db)await db.end();});
+  afterAll(async()=>{vi.unstubAllEnvs();if(db)await db.end();});
   it.each([false,true])("deduplicates and settles a single receipt after reopening (stop requested: %s)",async stop=>{
     const pending:Promise<unknown>[]=[];
     const http=(req:Request)=>handler(req,{waitUntil:(p:Promise<unknown>)=>{pending.push(p);}} as Parameters<typeof handler>[1]);

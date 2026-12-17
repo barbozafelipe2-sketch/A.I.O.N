@@ -1,3 +1,4 @@
+import {accountChatTransportVersion} from "../queue/chat-wake-routing.js";
 import {chatReferences} from "./references.js";
 import {createHash} from "node:crypto";
 import {z} from "zod";
@@ -28,7 +29,7 @@ const terminal="('COMPLETED','PARTIAL','BLOCKED','FAILED','CANCELLED')";
 /** An immutable revision is a new request. It never mutates old messages
  * or replays previous operations. The conversation lock serializes edits,
  * regenerations and normal admission; replay is checked before staleness. */
-export function makeChatRevision(deps:{pool:AuthPool;allowStoredText?:boolean;allowProjectChat?:boolean;expectedProjectId?:string|null;checkNew?(db:Pick<AuthPool,"query">,projectId:string|null):Promise<string|null>;authenticate(req:Request):Promise<{userId:string;csrfValid:boolean}|null>}){
+export function makeChatRevision(deps:{pool:AuthPool;nativeAccountChat?:boolean;allowStoredText?:boolean;allowProjectChat?:boolean;expectedProjectId?:string|null;checkNew?(db:Pick<AuthPool,"query">,projectId:string|null):Promise<string|null>;authenticate(req:Request):Promise<{userId:string;csrfValid:boolean}|null>}){
   return async(req:Request,targetId:string,action:Action)=>{
     if(req.method!=="POST")return response({code:"METHOD_NOT_ALLOWED"},405);
     try{
@@ -115,7 +116,7 @@ export function makeChatRevision(deps:{pool:AuthPool;allowStoredText?:boolean;al
           await appendConversationEvent(db,{userId,conversationId,eventType:"MESSAGE_RECEIVED",entityId:messageId,entityVersion:1});
         }else if(source.content_ref&&!deps.allowStoredText)throw new RevisionError(422,"REFERENCES_NOT_SUPPORTED");
         const snapshot={schemaVersion:1,conversationId,throughSeq:seq,historyBeforeSeq,revisionAction:action,revisionTargetId:targetId,
-          ...(projectId?{projectId}:{}),...(references?.data?{chatReferences:references.data}:{}),
+          ...(projectId?{projectId}:{}),...(deps.nativeAccountChat&&!projectId?{chatWakeTransport:accountChatTransportVersion}:{}),...(references?.data?{chatReferences:references.data}:{}),
           ...(action==="REGENERATE"?{revisionOfResponseId:targetId}:{})};
         const {rows:[task]}=await db.query<{id:string;created_at:Date}>("INSERT INTO tasks(user_id,conversation_id,project_id,kind,title,objective,acceptance,authorized_scope,status,source_message_id,request_hash) VALUES($1,$2,$3,'CHAT',$4,'Answer accepted revision',$5::jsonb,$6::jsonb,'QUEUED',$7,$8) RETURNING id,created_at",[userId,conversationId,projectId,action==="EDIT"?"Edited prompt response":"Regenerate response",JSON.stringify(snapshot),projectId?JSON.stringify({kind:"AION_PROJECT_CHAT_V1",projectId}):null,messageId,hash]);
         if(!task)throw Error("REVISION_TASK_MISSING");

@@ -1,7 +1,6 @@
 import type { AuthPool } from "../auth/identity.js";
 import type { Runtime } from "../http/runtime.js";
 import { grant, settings } from "../integrations/workspace/oauth.js";
-import { composeCodeRunner } from "../coding/netlify-runner.js";
 import { prepareCodeReview, type Runner } from "../coding/runner.js";
 import { composeImageSlot } from "../media/gateway-image.js";
 import { renderImage, type ImageSlot } from "../media/image.js";
@@ -10,12 +9,10 @@ import { deliverArtifact, type DrivePort } from "./drive.js";
 import { composeDriveDelivery, type DriveTokenProvider } from "./drive-http.js";
 
 /**
- * Hosted dispatch for the F07 capability jobs (image, runner, drive).
- *
- * The executors — renderImage, prepareCodeReview, deliverArtifact — and
- * their composers existed without a single hosted caller: the components
- * were implemented but not connected. This module is that connection,
- * behind the same discipline the executors already enforce:
+ * Hosted dispatch for F07 image and Drive jobs. The legacy Runner job
+ * type remains parseable for compatibility, without a second hosted
+ * dispatch path; Runner requests belong to the separate mission runtime.
+ * The executors still enforce:
  *
  * - The job's owner is bound to the authenticated principal; a job naming
  *   anyone else is refused before any composition happens.
@@ -34,9 +31,8 @@ export interface CapabilityComposers {
   drive(pool: AuthPool, tokenProvider: DriveTokenProvider | null): DrivePort | null;
 }
 
-const defaultComposers: CapabilityComposers = {
+const defaultComposers: Pick<CapabilityComposers, "image" | "drive"> = {
   image: (rt) => composeImageSlot(rt),
-  runner: (rt) => composeCodeRunner(rt),
   drive: (pool, tokenProvider) => composeDriveDelivery(pool, tokenProvider),
 };
 
@@ -85,7 +81,8 @@ export async function dispatchCapabilityJob(
     return { kind: "image", bytes };
   }
   if (req.kind === "runner") {
-    const adapter = composers.runner(rt);
+    // Only trusted internal callers can explicitly inject a runner here.
+    const adapter = deps.composers?.runner(rt);
     if (!adapter) throw Error("RUNNER_DISABLED");
     const value = await prepareCodeReview(req, adapter, signal);
     return { kind: "runner", value };

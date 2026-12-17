@@ -72,9 +72,9 @@ describe("capability job dispatch (Fase 07 integration)", () => {
     expect(result).toEqual({ kind: "image", bytes: new Uint8Array([1, 2, 3]) });
   });
 
-  it("surfaces RUNNER_DISABLED while no runner contract is verified", async () => {
+  it("surfaces RUNNER_DISABLED for hosted artifact jobs without an explicitly injected runner", async () => {
     await expect(dispatchCapabilityJob(
-      { rt: rtWithPool(), userId: owner, sessionId: "s", composers: nullComposers },
+      { rt: rtWithPool(), userId: owner, sessionId: "s" },
       {
         ...base, kind: "runner", objective: "ajustar o módulo", repo: "acme/app",
         baseSha: "b".repeat(40), branch: "aion/ajuste", files: ["src/a.ts"], actions: ["open-pr"],

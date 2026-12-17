@@ -5,13 +5,19 @@ import {nativeChatRequested,nativeChatTransportReady} from "./native-chat-transp
 const approvedBrainModelId="gpt-6.1-terra";
 
 /** The retired AWL transport's attestations cannot block the native worker.
- * Native readiness is distinct: key, recovery, and active scheduler. */
+ * Native readiness is distinct: key and recovery. This shared check still serves legacy scoped work and already-delivered receipts, not new account-chat admission. */
 export function chatTransportOperational(env:Record<string,string|undefined>){
   const selection=env.AION_NATIVE_CHAT_BACKGROUND_ENABLED;
   if(selection!==undefined&&selection!=="0"&&selection!=="1")return false;
   if(nativeChatRequested(env))
     return nativeChatTransportReady(env);
   return awlTransportOperational(env);
+}
+
+export function accountChatNativeConfigIssue(env:Record<string,string|undefined>=process.env){
+  const configured=env.AION_NATIVE_CHAT_BACKGROUND_ENABLED;
+  if(configured!==undefined&&configured!=="0"&&configured!=="1")return "CHAT_TRANSPORT_CONFIG" as const;
+  return nativeChatTransportReady(env)?null:"NATIVE_CHAT_RECOVERY" as const;
 }
 
 export function awlTransportOperational(env:Record<string,string|undefined>){

@@ -1,3 +1,4 @@
+import {accountChatTransportVersion} from "../queue/chat-wake-routing.js";
 import {publicPageFromMessage} from "../../shared/contracts/public-page.js";
 import {chatRepositoryRead} from "../../shared/contracts/github-audit.js";
 import {plainChatLaneVersion} from "../queue/plain-chat-lane.js";
@@ -13,6 +14,7 @@ interface DbClient {
 }
 interface AdmissionDependencies {
   plainChatLane?: boolean;
+  nativeAccountChat?: boolean;
   pool: { connect(): Promise<DbClient> };
   allowFileSources?:boolean;
   allowStoredText?: boolean;
@@ -184,6 +186,7 @@ async function accept(client: DbClient, userId: string, input: Awaited<ReturnTyp
     `, [userId, conversation.id, clientMessageId, text, contentRef, projectId,input.replyToId]);
     if (!message) throw new Error("Missing message");
     const snapshot = { schemaVersion: 1, conversationId: conversation.id, throughSeq: message.seq,
+      ...(deps.nativeAccountChat&&!projectId?{chatWakeTransport:accountChatTransportVersion}:{}),
       ...(deps.plainChatLane&&!projectId&&!contentRef&&(!references||(deps.allowFileSources&&!references.reply&&references.files.length>0))&&(!input.externalRead||chatReadIsNativeSource(externalInput?.action))?{chatLaneVersion:plainChatLaneVersion}:{}),
       ...(projectId ? { projectId } : {}),...(references?{chatReferences:references}:{}),
       ...(input.externalRead&&externalSession?{externalRead:storedExternalConsent.parse({...input.externalRead,sessionId:externalSession.id,expiresAt:externalSession.expiresAt})}:{}) };

@@ -13,7 +13,7 @@ async function tx<T>(pool:AuthPool,fn:(db:AuthClient)=>Promise<T>):Promise<T>{
  * Publication acknowledgement means delivery accepted, not task completed.
  */
 export class ChatOutbox{
-  constructor(private readonly pool:AuthPool,private readonly environment:Wake["environment"],private readonly projectChat=false,private readonly cognitiveMissions=false,private readonly checkReady=false){}
+  constructor(private readonly pool:AuthPool,private readonly environment:Wake["environment"],private readonly projectChat=false,private readonly cognitiveMissions=false,private readonly checkReady=false,private readonly accountChatReady=true){}
   async claim(userId:string,selectedTaskId?:string,accountOnly=false):Promise<Claim|null>{
     return tx(this.pool,async db=>{
       const {rows:[row]}=await db.query<{id:string;event_key:string;aggregate_id:string;version:number;claim_until:string;delivery_count:number}>(`
@@ -48,6 +48,7 @@ export class ChatOutbox{
             AND t.cancel_requested_at IS NULL AND t.pause_requested_at IS NULL
             ${this.checkReady?`AND ${chatReadySql}`:""}
             ${accountOnly?"AND t.root_task_id IS NULL AND t.project_id IS NULL":""}
+            ${this.accountChatReady?"":"AND (t.root_task_id IS NOT NULL OR t.project_id IS NOT NULL)"}
             ${selectedTaskId===undefined?"":"AND t.id=$4"}
           ORDER BY CASE
              WHEN t.deadline_at<=clock_timestamp()+interval '5 seconds' THEN 0

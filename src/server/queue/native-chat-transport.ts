@@ -9,7 +9,8 @@ export function nativeChatRequested(env: Env) {
   const explicit = env.AION_NATIVE_CHAT_BACKGROUND_ENABLED;
   if (explicit !== undefined) return explicit === "1";
   // A ready native chat uses its own transport. Legacy in-flight events
-  // still reach the same task/version fence; explicit 0 rolls back routing.
+  // still reach the same task/version fence. Explicit 0 stops new account
+  // admissions/publications; it does not enable a second account sender.
   return env.AION_HOSTED_CHAT_RECOVERY_ENABLED === "1" && configuredKey(env) !== undefined;
 }
 

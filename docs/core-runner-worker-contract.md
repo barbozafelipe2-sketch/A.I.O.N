@@ -139,7 +139,7 @@ treats the number alone as proof.
 
 | Route | Purpose | Transport method |
 |---|---|---|
-| `/v1/runs` | record intent, `agents:create`, return the real job ID | `createRun` |
+| `/v1/runs` | compatibility endpoint: returns `409 RUNNER_PROVIDER_CAP_UNAVAILABLE`; no new run or acceptance | `createRun` (blocked) |
 | `/v1/runs/accepted` | read an already persisted acceptance by exact dispatch digest; no CLI call | `recoverAcceptedRun` |
 | `/v1/runs/show` | `agents:show` by the recorded ID; separated states | (diagnostics) |
 | `/v1/runs/result` | finished + verified result for recovery | `readRunResult` |

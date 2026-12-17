@@ -39,8 +39,8 @@ vi.mock("../../src/server/queue/platform-executor.js",async load=>{
 });
 
 describe.runIf(enabled)("isolated authenticated native chat chain",()=>{
-  it.each(["plain","repo-selected","repo-declined","page-selected","page-declined","file-verified","file-revoked"] as const)("accepts and terminally completes %s through native chat",async mode=>{
-    const file=mode.startsWith("file"),page=mode.startsWith("page"),linked=!file&&mode!=="plain",select=mode==="repo-selected"||mode==="page-selected";
+  it.each(["plain","repo-selected","repo-declined","page-selected","page-declined","file-verified","file-revoked","old-awl","native-only-rollback"] as const)("accepts and terminally completes %s through native chat",async mode=>{
+    const file=mode.startsWith("file"),page=mode.startsWith("page"),linked=page||mode.startsWith("repo"),select=mode==="repo-selected"||mode==="page-selected";
     const pageUrl="https://docs.openai.com/reference";
     fixture.readPage.mockReset().mockImplementation(async url=>{
       expect(url).toBe(pageUrl);
@@ -71,6 +71,7 @@ describe.runIf(enabled)("isolated authenticated native chat chain",()=>{
     const {getRuntime}=await import("../../src/server/http/runtime.js");
     const {default:chat}=await import("../../netlify/functions/chat.js");
     const {default:background}=await import("../../netlify/functions/aion-chat-background.js");
+    const {handleHostedEvent}=await import("../../src/server/queue/hosted-queue.js");
     const rt=getRuntime(),pool=rt.authPool;
     if(!pool)throw Error("FIXTURE_DB_NOT_BOUND");
     const {Client}=createRequire(import.meta.url)("pg") as {Client:new(x:{connectionString:string})=>{connect():Promise<void>;query(sql:string,args?:unknown[]):Promise<{rows:Record<string,unknown>[]}>;end():Promise<void>}};
@@ -167,6 +168,35 @@ describe.runIf(enabled)("isolated authenticated native chat chain",()=>{
         const task=await http(request("/api/v1/tasks/"+taskId,"GET"));
         expect(await task.json()).toMatchObject({data:{status:"BLOCKED"}});
         expect((await pool.query("SELECT result_ref FROM tasks WHERE id=$1",[taskId])).rows).toEqual([{result_ref:null}]);
+        return;
+      }
+      if(mode==="old-awl"||mode==="native-only-rollback"){
+        const before=await pool.query("SELECT acceptance->>'chatWakeTransport' AS transport FROM tasks WHERE id=$1",[taskId]);
+        expect(before.rows).toEqual([{transport:"netlify-background-v1"}]);
+        const wake=await inbox[0]!.clone().json();
+        expect(await handleHostedEvent("aion.chat.wake.v1",wake,process.env,"awl")).toBe("STALE");
+        expect(calls).toBe(0);
+        vi.stubEnv("AION_NATIVE_CHAT_BACKGROUND_ENABLED","0");
+        vi.stubEnv("AION_AWL_HOMOLOGATED","1");
+        vi.stubEnv("AION_AWL_DEPENDENCIES_REVIEWED","1");
+        const fresh=new Request(flags.APP_ORIGIN+path,{method:"POST",headers:request(path,"POST").headers,
+          body:JSON.stringify({clientMessageId:randomUUID(),text:"No AWL fallback"})});
+        expect((await http(fresh)).status).toBe(503);
+        expect((await (await http(request(path,"GET"))).json())).toMatchObject({data:{admissionEnabled:false,admissionDiagnostic:"NATIVE_CHAT_RECOVERY"}});
+        expect((await http(request(path,"POST"))).status).toBe(202);
+        expect((await new ChatOutbox(pool,"production",false,false,true,false).claim(owner,taskId))).toBeNull();
+        expect(await handleHostedEvent("aion.chat.wake.v1",wake,process.env,"awl")).toBe("STALE");
+        if(mode==="old-awl"){
+          // Model a row accepted by the old deployment, which had no transport marker.
+          await pool.query("UPDATE tasks SET acceptance=acceptance-'chatWakeTransport' WHERE id=$1",[taskId]);
+          expect(await handleHostedEvent("aion.chat.wake.v1",wake,process.env,"awl")).toBe("COMPLETED");
+          expect(await handleHostedEvent("aion.chat.wake.v1",wake,process.env,"awl")).toBe("STALE");
+        }
+        vi.stubEnv("AION_NATIVE_CHAT_BACKGROUND_ENABLED","1");
+        await background(inbox[0]!.clone());await background(inbox[0]!.clone());
+        expect(calls).toBe(1);
+        const proof=await pool.query("SELECT status,(SELECT count(*)::int FROM cost_ledger l JOIN operations o ON o.id=l.operation_id AND o.user_id=l.user_id WHERE o.task_id=t.id) AS charges FROM tasks t WHERE t.id=$1",[taskId]);
+        expect(proof.rows).toEqual([{status:"COMPLETED",charges:1}]);
         return;
       }
       const second=await http(request(path,"POST"));

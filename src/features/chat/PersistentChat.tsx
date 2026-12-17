@@ -64,7 +64,7 @@ const runtimeIssueText:ReadonlyMap<string,string>=new Map([
   ["GATEWAY_ROUTE","O endereço do AI Gateway não passou na verificação."],
   ["ASYNC_QUEUE","O servidor não recebeu a conexão com a fila da Netlify."],
   ["CHAT_TRANSPORT_CONFIG","A seleção do transporte do chat é inválida."],
-  ["NATIVE_CHAT_RECOVERY","O worker nativo precisa de uma chave interna válida e da recuperação agendada ativa."],
+  ["NATIVE_CHAT_RECOVERY","O chat precisa do worker nativo ativo, com a chave interna e a recuperação configuradas."],
   ["MODEL_SELECTION","O modelo de conversa não está configurado neste ambiente."],
   ["PRICE_CONFIGURATION","A configuração de preços ou limites do modelo está incompleta."],
   ["ACCOUNT_CONTROL_READ","O servidor não conseguiu consultar o estado de execução da conta."],
