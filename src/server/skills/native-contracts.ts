@@ -208,7 +208,7 @@ export async function recallMemories(db: AuthSql, userId: string, input: z.infer
     SELECT id, category, type, content, version, last_confirmed_at FROM memories
     WHERE user_id = $1 AND project_id IS NULL
       AND status = 'ACTIVE' AND sensitivity = 'NORMAL'
-      AND last_confirmed_at IS NOT NULL
+      AND last_confirmed_at IS NOT NULL AND last_confirmed_at<=clock_timestamp()
       AND valid_from <= clock_timestamp()
       AND (valid_until IS NULL OR valid_until > clock_timestamp())
       AND content ILIKE $2 ESCAPE '\\'
@@ -228,8 +228,8 @@ export async function recallMemories(db: AuthSql, userId: string, input: z.infer
         SELECT 1 FROM memories successor
         WHERE successor.user_id = memories.user_id
           AND successor.supersedes_id = memories.id
-          AND successor.status IN ('ACTIVE', 'DELETED'))
-    ORDER BY last_confirmed_at DESC, created_at DESC
+          AND successor.status IN ('ACTIVE', 'DELETED', 'REVOKED'))
+    ORDER BY last_confirmed_at DESC, created_at DESC, id DESC
     LIMIT $3
   `, [userId, pattern, input.limit]);
   return recallOutput.parse({ results: rows.map(r => ({

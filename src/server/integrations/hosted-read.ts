@@ -94,18 +94,28 @@ const driveFiles=z.object({files:z.array(z.object({id:fileId,name:z.string().max
   modifiedTime:z.string().optional() })).max(100).optional(),nextPageToken:z.string().max(512).optional(),
   incompleteSearch:z.boolean().optional()});
 const spreadsheet=z.object({range:z.string().max(512),values:z.array(z.array(z.union([z.string().max(10000),z.number(),z.boolean(),z.null()])).max(256)).max(2000).optional()});
-const document=z.object({documentId:fileId,title:z.string().max(1024),body:z.object({content:z.array(z.unknown()).max(10000)})});
-function projectDocument(raw:unknown){
-  const doc=document.parse(raw);let text="",truncated=false;
+const docBody=z.object({content:z.array(z.unknown()).max(10000)});
+const tabList=z.array(z.unknown()).max(256);
+const document=z.object({documentId:fileId,title:z.string().max(1024),body:docBody.optional(),tabs:tabList.optional()});
+const documentTab=z.object({title:z.string().max(1024).optional(),documentTab:z.object({body:docBody}),childTabs:tabList.optional()});
+function projectDocument(raw:unknown,expectedId:string){
+  const doc=document.parse(raw);
+  if(doc.documentId!==expectedId)throw new IntegrationReadError("INVALID_RESPONSE");
+  let text="",truncated=false;
+  function append(value:string){
+    const remaining=100000-text.length;
+    if(value.length<=remaining){text+=value;return;}
+    truncated=true;
+    const last=value.charCodeAt(remaining-1);
+    text+=value.slice(0,last>=0xd800&&last<=0xdbff?remaining-1:remaining);
+  }
   const walk=(value:unknown,depth=0)=>{
     if(depth>24){truncated=true;return;}
     if(Array.isArray(value)){for(const item of value){if(truncated)break;walk(item,depth+1);}return;}
     if(!value||typeof value!=="object")return;
     const node=value as Record<string,unknown>,run=node.textRun as {content?:unknown}|undefined;
     if(typeof run?.content==="string"){
-      const remaining=100000-text.length;
-      if(run.content.length>remaining)truncated=true;
-      text+=run.content.slice(0,remaining);
+      append(run.content);
     }
     // Only structural body children, not arbitrary provider-supplied fields.
     for(const key of ["paragraph","elements","table","tableRows","tableCells","content","tableOfContents"]){
@@ -113,7 +123,21 @@ function projectDocument(raw:unknown){
       if(Object.hasOwn(node,key))walk(node[key],depth+1);
     }
   };
-  walk(doc.body.content);
+  let visited=0;
+  function visitTabs(tabs:unknown[],depth:number){
+    for(const rawTab of tabs){
+      if(truncated)return;
+      if(depth>8||++visited>256){truncated=true;return;}
+      const tab=documentTab.parse(rawTab);
+      if(visited>1)append("\n\n");
+      if(tab.title&&!truncated)append(tab.title+"\n");
+      if(!truncated)walk(tab.documentTab.body.content);
+      if(tab.childTabs)visitTabs(tab.childTabs,depth+1);
+    }
+  }
+  if(doc.tabs?.length)visitTabs(doc.tabs,0);
+  else if(doc.body)walk(doc.body.content);
+  else throw new IntegrationReadError("INVALID_RESPONSE");
   return {id:doc.documentId,title:doc.title,text,truncated};
 }
 export async function executeGoogleRead(input:IntegrationReadInput,access:()=>Promise<string>):Promise<unknown>{
@@ -134,7 +158,7 @@ export async function executeGoogleRead(input:IntegrationReadInput,access:()=>Pr
       q:"trashed=false"+(name?" and name contains '"+name+"'":""),pageSize:"50",fields:"nextPageToken,incompleteSearch,files(id,name,mimeType,modifiedTime)",
       ...(input.pageToken?{pageToken:input.pageToken}:{})}));
   }
-  if(input.action==="docs.get")return projectDocument(await get("docs","v1/documents/"+input.fileId));
+  if(input.action==="docs.get")return projectDocument(await get("docs","v1/documents/"+input.fileId,{includeTabsContent:"true"}),input.fileId);
   if(input.action==="sheets.get")return spreadsheet.parse(await get("sheets","v4/spreadsheets/"+input.fileId+"/values/"+encodeURIComponent(input.range),{valueRenderOption:"FORMATTED_VALUE"}));
   throw new IntegrationReadError("DENIED");
 }

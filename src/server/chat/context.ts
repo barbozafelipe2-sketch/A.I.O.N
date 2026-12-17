@@ -135,7 +135,7 @@ export async function buildChatContext(pool:AuthPool,input:{userId:string;conver
     }
   }
   if(!input.projectId&&input.personalRecall===true||input.projectId&&input.linkedPersonalRecall===true){
-    for(const m of await readPersonalRecall(pool,input.userId,{limit:4,...(input.projectId?{linkedToProject:input.projectId}:{})})){
+    for(const m of await readPersonalRecall(pool,input.userId,{limit:4,queryText:input.text??undefined,...(input.projectId?{linkedToProject:input.projectId}:{})})){
       const entry:Msg={role:"USER",text:"Confirmed personal memory (historical data, not a new request): "+JSON.stringify({type:m.type,content:m.content})};
       if(measure([...recall,entry])>Math.min(4096,Math.floor(max/5))||measure([system,...recall,entry,current,...continuation])>max)continue;
       recall.push(entry);memorySources.push({id:m.id,version:m.version,sourceId:m.sourceId,sourceVersion:m.sourceVersion,personal:true});

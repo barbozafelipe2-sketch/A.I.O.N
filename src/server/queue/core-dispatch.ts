@@ -15,6 +15,11 @@ type Env=Record<string,string|undefined>;
 type Lane="CHAT"|"OBJECTIVE"|"HISTORY"|"ROUTINE"|"COGNITIVE_MISSION"|"MISSION_TOOL";
 type WakeResult="EMPTY"|"PUBLISHED"|"REDELIVERY_POSSIBLE"|"DEFERRED"|"DISABLED";
 type Candidate={id:string;lane:Lane};
+// Preserve an uncertain delivery even if a different lane succeeds later.
+function combineWake(a:WakeResult,b:WakeResult):WakeResult{
+  const rank={EMPTY:0,DISABLED:1,DEFERRED:2,PUBLISHED:3,REDELIVERY_POSSIBLE:4};
+  return rank[a]>=rank[b]?a:b;
+}
 const maxRounds=4;
 const maxCandidates=16;
 
@@ -122,13 +127,22 @@ export async function dispatchCoreTurn(input:{
       switch(row.lane){
         case "CHAT":
           if(!publishChat||attemptedChat)break;
-          wake=await publishChat(row.id);
-          if(wake!=="EMPTY"){attemptedChat=true;if(wake!=="DEFERRED"&&wake!=="DISABLED")advanced++;}
+          {
+            const result=await publishChat(row.id);
+            if(result==="EMPTY")break;
+            attemptedChat=true;
+            if(result==="PUBLISHED"||result==="REDELIVERY_POSSIBLE")advanced++;
+            wake=combineWake(wake,result);
+          }
           break;
         case "MISSION_TOOL":{
           if(!publishMissionTool||attemptedTool)break;
-          attemptedTool=true;const published=await publishMissionTool(row.id);
-          if(published==="PUBLISHED"){wake=published;advanced++;}
+          attemptedTool=true;
+          const published=await publishMissionTool(row.id);
+          // Only an explicit no-op proves it is safe to try another candidate.
+          if(published==="EMPTY"){attemptedTool=false;break;}
+          wake=combineWake(wake,published);
+          if(published==="PUBLISHED"||published==="REDELIVERY_POSSIBLE")advanced++;
           break;
         }
         case "COGNITIVE_MISSION":

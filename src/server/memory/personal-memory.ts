@@ -297,18 +297,20 @@ export async function changePersonalMemory(
 export async function readPersonalRecall(
   pool: Pick<AuthPool,"query">,
   userId: string,
-  input: { limit?: number; linkedToProject?:string; lock?:boolean } = {},
+  input: { limit?: number; linkedToProject?:string; lock?:boolean; queryText?:string; pinnedIds?:readonly string[] } = {},
 ): Promise<PersonalMemory[]> {
   const limit = Math.min(50, Math.max(1, Math.floor(input.limit ?? 20)));
-  const { rows } = await pool.query<MemoryRow>(
-    `SELECT ${memoryColumns}
+  const terms=input.pinnedIds||input.lock?[]:[...new Set((input.queryText??"").slice(0,2000)
+    .toLowerCase().match(/[\p{L}\p{N}]{4,40}/gu)??[])].slice(0,12);
+  const ranked=terms.length>0;
+  const select=`SELECT ${memoryColumns}${ranked?",mem.created_at":""}
      FROM memories mem
      JOIN memory_sources src ON src.user_id = mem.user_id AND src.memory_id = mem.id
      JOIN messages msg ON msg.user_id = mem.user_id AND msg.id::text = src.source_id
      WHERE mem.user_id = $1 AND mem.project_id IS NULL
        AND mem.category IN ('PERSONAL', 'EXPERIENCE')
        AND mem.status = 'ACTIVE'
-       AND mem.last_confirmed_at IS NOT NULL
+       AND mem.last_confirmed_at IS NOT NULL AND mem.last_confirmed_at<=clock_timestamp()
        AND mem.sensitivity = 'NORMAL'
        AND mem.valid_from <= clock_timestamp()
        AND (mem.valid_until IS NULL OR mem.valid_until > clock_timestamp())
@@ -319,20 +321,28 @@ export async function readPersonalRecall(
          SELECT 1 FROM memories blocked JOIN memory_sources prior
            ON prior.user_id=blocked.user_id AND prior.memory_id=blocked.id
          WHERE blocked.user_id=mem.user_id AND blocked.project_id IS NULL
-           AND blocked.status='DELETED' AND prior.source_type='MESSAGE'
+           AND blocked.status IN ('DELETED','REVOKED') AND prior.source_type='MESSAGE'
            AND prior.source_id=src.source_id)
        AND NOT EXISTS (
          SELECT 1 FROM memories successor
          WHERE successor.user_id = mem.user_id
            AND successor.supersedes_id = mem.id
-           AND successor.status IN ('ACTIVE', 'DELETED'))
+           AND successor.status IN ('ACTIVE', 'DELETED','REVOKED'))
        AND ($3::uuid IS NULL OR EXISTS (
          SELECT 1 FROM project_context_links l JOIN projects p ON p.id=l.project_id AND p.user_id=l.user_id AND p.status='ACTIVE'
          WHERE l.user_id=mem.user_id AND l.project_id=$3 AND l.entity_type='MEMORY'
            AND l.relation='SHARED_CONTEXT' AND l.entity_id=mem.id))
+     ${input.pinnedIds?"AND mem.id=ANY($4::uuid[])":""}
      ORDER BY mem.last_confirmed_at DESC, mem.created_at DESC, mem.id DESC
-     LIMIT $2 ${input.lock?"FOR SHARE OF mem,src,msg":""}`,
-    [userId, limit,input.linkedToProject??null]);
+     LIMIT ${ranked?"512":"$2"} ${input.lock?"FOR SHARE OF mem,src,msg":""}`;
+  // Rank only eligible rows. Dispatch reopens the selected IDs, never a new top-N.
+  const sql=ranked?`WITH shortlist AS MATERIALIZED (${select})
+    SELECT * FROM shortlist m
+    ORDER BY (SELECT count(*) FROM unnest($4::text[]) AS terms(term)
+      WHERE strpos(lower(m.content),terms.term)>0) DESC,
+      m.last_confirmed_at DESC,m.created_at DESC,m.id DESC LIMIT $2`:select;
+  const {rows}=await pool.query<MemoryRow>(sql,[userId,limit,input.linkedToProject??null,
+    ...(input.pinnedIds?[input.pinnedIds]:ranked?[terms]:[])]);
   return rows.map(mapRow);
 }
 

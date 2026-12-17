@@ -15,7 +15,7 @@ const intactOwnerMessage=`msg.project_id=p.id AND msg.role='USER' AND msg.status
 /** Narrow Phase 03 reader. A linkage to the same owner's confirmed project
  * message is required. Personal, sensitive and unconfirmed items are never
  * returned; this module does not inject text into a model. */
-export async function readProjectRecall(pool:Pick<AuthPool,"query">,ownerId:string,raw:unknown,pinnedIds?:readonly string[],queryText?:string){
+export async function readProjectRecall(pool:Pick<AuthPool,"query">,ownerId:string,raw:unknown,pinnedIds?:readonly string[],queryText?:string,lock=false){
   const owner=z.string().uuid().parse(ownerId),{projectId,limit}=input.parse(raw);
   const terms=pinnedIds?[]:[...new Set((queryText??"").slice(0,2000).toLowerCase()
     .match(/[\p{L}\p{N}]{4,40}/gu)??[])].slice(0,12);
@@ -35,7 +35,7 @@ export async function readProjectRecall(pool:Pick<AuthPool,"query">,ownerId:stri
           WHERE blocked.user_id=m.user_id AND blocked.project_id=m.project_id
             AND blocked.status='REVOKED' AND prior.source_type='MESSAGE'
             AND prior.source_id=ms.source_id)
-      ORDER BY ms.created_at DESC,ms.id LIMIT 1
+      ORDER BY ms.created_at DESC,ms.id LIMIT 1 ${lock?"FOR SHARE OF ms,msg":""}
     ) source ON true
     WHERE p.user_id=$1 AND p.id=$2 AND p.status='ACTIVE'
       AND m.category='WORK' AND m.status='ACTIVE' AND m.sensitivity='NORMAL'
@@ -45,7 +45,7 @@ export async function readProjectRecall(pool:Pick<AuthPool,"query">,ownerId:stri
         AND successor.project_id=m.project_id AND successor.supersedes_id=m.id AND successor.status IN ('ACTIVE','REVOKED'))
       AND octet_length(m.content)<=4000
       ${pinnedIds?"AND m.id=ANY($4::uuid[])":""}
-    ORDER BY m.last_confirmed_at DESC,m.id LIMIT ${ranked?"512":"$3"}
+    ORDER BY m.last_confirmed_at DESC,m.id LIMIT ${ranked?"512":"$3"} ${lock?"FOR SHARE OF p,m":""}
   `;
   // Preserve the original query for no terms and pinned proof reads. Scoring
   // inspects at most 512 eligible project memories; older outliers outside
@@ -145,4 +145,14 @@ export async function changeProjectMemory(pool:AuthPool,ownerId:string,raw:unkno
   }
   return row??null;
   });
+}
+
+/** Recheck the exact provenance used to compose the prompt in the dispatch transaction. */
+export async function verifyProjectRecall(db:Pick<AuthPool,"query">,userId:string,projectId:string|null,
+  pins:readonly {id:string;version:number;sourceId:string;sourceVersion:string}[]){
+  if(!pins.length)return true;
+  if(!projectId||pins.length>4)return false;
+  const rows=await readProjectRecall(db,userId,{projectId,limit:pins.length},pins.map(p=>p.id),undefined,true);
+  return pins.every(pin=>rows.some(row=>row.id===pin.id&&row.version===pin.version&&
+    row.source_id===pin.sourceId&&row.source_version===pin.sourceVersion));
 }

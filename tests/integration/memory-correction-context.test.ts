@@ -1,3 +1,5 @@
+import {readPersonalRecall} from "../../src/server/memory/personal-memory.js";
+import {recallMemories} from "../../src/server/skills/native-contracts.js";
 import {randomUUID} from "node:crypto";
 import {createRequire} from "node:module";
 import {describe,expect,it,vi} from "vitest";
@@ -7,7 +9,7 @@ import {buildChatContext} from "../../src/server/chat/context.js";
 import {makeChatRevision} from "../../src/server/chat/revisions.js";
 import {consolidateConversation} from "../../src/server/memory/consolidation.js";
 import {selectSummaryRecall,verifySummaryRecall} from "../../src/server/memory/summary-recall.js";
-import {readProjectRecall} from "../../src/server/memory/project-recall.js";
+import {readProjectRecall,verifyProjectRecall} from "../../src/server/memory/project-recall.js";
 import {projectRepository} from "../../src/server/projects/repository.js";
 
 const enabled=process.env.AION_AUTH_DB_TEST==="1";
@@ -59,6 +61,11 @@ describe.runIf(enabled)("memory correction: actual composed chat context",()=>{
       const newest=await message(db,a,p.id,++seq,query);
       const context=await buildChatContext(db,{...a,projectId:p.id,sourceId:newest,sourceSeq:seq,text:query,contentRef:null,maxBytes:12000});
       expect(context).toMatchObject({kind:"READY",memorySources:expect.arrayContaining([expect.objectContaining({id:old})])});
+      if(context.kind!=="READY")throw Error("CONTEXT_MISSING");
+      expect(await verifyProjectRecall(db,a.userId,p.id,context.memorySources)).toBe(true);
+      expect(await verifyProjectRecall(db,a.userId,other.id,context.memorySources)).toBe(false);
+      await db.query("UPDATE memories SET status='REVOKED' WHERE user_id=$1 AND id=$2",[a.userId,old]);
+      expect(await verifyProjectRecall(db,a.userId,p.id,context.memorySources)).toBe(false);
     }finally{vi.unstubAllEnvs();await db.end();}
   });
   it("suppresses a forgotten source and a direct reply but retains visible rows",async()=>{
@@ -146,5 +153,35 @@ describe.runIf(enabled)("memory correction: actual composed chat context",()=>{
       vi.unstubAllEnvs();
       await db.end();
     }
+  });
+});
+
+describe.runIf(enabled)("personal retrieval in chat and approved skill reads",()=>{
+  it("recovers an older decision outside the most recent 50 and invalidates its exact proof after forgetting",async()=>{
+    const db=new Pg({connectionString:disposable});
+    try{
+      const a=await owner(db),other=await owner(db);
+      const src=await message(db,a,null,1,"Chicago venue");
+      const ids=Array.from({length:55},()=>randomUUID());
+      await db.query(`INSERT INTO memories(id,user_id,category,type,status,content,source_kind,sensitivity,valid_from,last_confirmed_at)
+        SELECT id,$1,'PERSONAL','PREFERENCE','ACTIVE',CASE WHEN ord=1 THEN 'Chicago venue' ELSE 'Other fixture' END,
+          'OWNER_MESSAGE','NORMAL',now()-interval '100 days',now()-((60-ord)::int*interval '1 day')
+        FROM unnest($2::uuid[]) WITH ORDINALITY AS x(id,ord)`,[a.userId,ids]);
+      await db.query(`INSERT INTO memory_sources(user_id,memory_id,source_type,source_id,source_version)
+        SELECT $1,id,'MESSAGE',$3,'1' FROM unnest($2::uuid[]) AS x(id)`,[a.userId,ids,src]);
+      const pin={pinnedIds:[ids[0]!],lock:true};
+      expect((await readPersonalRecall(db,a.userId,{limit:50})).some(m=>m.id===ids[0])).toBe(false);
+      const text="Which Chicago venue?",sourceId=await message(db,a,null,2,text);
+      const context=await buildChatContext(db,{...a,projectId:null,personalRecall:true,sourceId,sourceSeq:2,text,contentRef:null,maxBytes:12000});
+      expect(context).toMatchObject({kind:"READY",memorySources:expect.arrayContaining([expect.objectContaining({id:ids[0],personal:true})])});
+      expect(await readPersonalRecall(db,other.userId,pin)).toEqual([]);
+      expect(await readPersonalRecall(db,a.userId,{...pin,linkedToProject:randomUUID()})).toEqual([]);
+      expect(await readPersonalRecall(db,a.userId,pin)).toHaveLength(1);
+      const skill=()=>recallMemories(db,a.userId,{query:"Chicago",limit:4});
+      expect((await skill()).results).toHaveLength(1);
+      await db.query("UPDATE memories SET status='DELETED' WHERE user_id=$1 AND id=$2",[a.userId,ids[0]]);
+      expect(await readPersonalRecall(db,a.userId,pin)).toEqual([]);
+      expect((await skill()).results).toEqual([]);
+    }finally{await db.end();}
   });
 });

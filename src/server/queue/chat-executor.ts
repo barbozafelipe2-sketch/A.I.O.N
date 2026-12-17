@@ -1,3 +1,4 @@
+import {verifyProjectRecall} from "../memory/project-recall.js";
 import {isChatGitHubSnapshot} from "../../shared/contracts/github-audit.js";
 import {chatReadySql,isPlainChatSql} from "./plain-chat-lane.js";
 import {chatLeaseSeconds,MAX_CHAT_TIMEOUT_MS} from "./chat-execution-window.js";
@@ -306,15 +307,17 @@ export class ChatExecutor{
       const snapshot=context.inputRef as {historyIds?:string[];summaryProofs?:SummaryProof[];memorySources?:{id:string;version:number;sourceId:string;sourceVersion:string;personal?:true}[]};
       const summaries=snapshot.summaryProofs??[];
       const automaticIds=[...(snapshot.historyIds??[]),...(c.resultRef?[c.resultRef]:[])];
+      const projectPins=snapshot.memorySources?.filter(m=>!m.personal)??[];
       const personal=snapshot.memorySources?.filter(m=>m.personal===true)??[];
       const brain=this.makeBrain(async request=>{
         if(this.cfg.allowDispatch?.()===false||!ref||request.operationId!==c.operationId||request.pricingVersion!==this.cfg.price.version)return false;
         const granted=await this.dispatch.authorize(ref,c,request.maxCostMicrousd,request.pricingVersion,
-          (automaticIds.length||personal.length||summaries.length||external||references)?async db=>{
+          (automaticIds.length||projectPins.length||personal.length||summaries.length||external||references)?async db=>{
             if(!await verifyAutomaticMessageSources(db,{userId:c.userId,conversationId:c.conversationId,projectId},automaticIds))return false;
             if(references)try{await confirmChatReferences(db,referenceScope,references,true);}catch{return false;}
             if(external&&(!this.cfg.externalReads||!await this.cfg.externalReads.authorize(db,c,external)))return false;
             if(!await verifySummaryRecall(db,{userId:c.userId,conversationId:c.conversationId,projectId},summaries))return false;
+            if(!await verifyProjectRecall(db,c.userId,projectId,projectPins))return false;
             if(!personal.length)return true;
             if(projectId){
               const {rows:links}=await db.query<{entity_id:string}>(`
@@ -325,7 +328,7 @@ export class ChatExecutor{
               const held=new Set(links.map(l=>l.entity_id));
               if(!personal.every(m=>held.has(m.id)))return false;
             }
-            const live=await readPersonalRecall(db,c.userId,{limit:50,lock:true,...(projectId?{linkedToProject:projectId}:{})});
+            const live=await readPersonalRecall(db,c.userId,{limit:50,lock:true,pinnedIds:personal.map(m=>m.id),...(projectId?{linkedToProject:projectId}:{})});
             return personal.every(x=>live.some(m=>m.id===x.id&&m.version===x.version&&m.sourceId===x.sourceId&&m.sourceVersion===x.sourceVersion));
           }:undefined);
         if(granted)authorized=true;
