@@ -28,7 +28,9 @@ export function unpack(bytes) {
       zip.on("entry",async e=>{
         try {
           const name=e.fileName;
-          safeName(name);
+          // OPC packages require this exact root relationship part. It is
+          // still subject to package XML validation; no other dot entry is allowed.
+          if(name!=="_rels/.rels")safeName(name);
           const key=name.normalize("NFC").toLowerCase();
           ensure(++count<=256 && !seen.has(key) && !(e.generalPurposeBitFlag&1) &&
             [0,8].includes(e.compressionMethod) && ((e.externalFileAttributes>>>16)&0xf000)!==0xa000 &&
