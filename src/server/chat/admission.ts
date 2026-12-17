@@ -1,4 +1,4 @@
-import {isChatGitHubSnapshot,publicRepositoryFromMessage} from "../../shared/contracts/github-audit.js";
+import {isChatGitHubSnapshot,chatRepositoryRead} from "../../shared/contracts/github-audit.js";
 import {plainChatLaneVersion} from "../queue/plain-chat-lane.js";
 import {accountTextManifestSql, projectTextManifestSql} from "../storage/uploads.js";
 import { ChatReferenceError, pinChatReferences } from "./references.js";
@@ -153,9 +153,12 @@ async function accept(client: DbClient, userId: string, input: Awaited<ReturnTyp
       (externalSession.publicGitHubOnly&&!isChatGitHubSnapshot(input.externalRead.input.action))))
       throw new AdmissionError(403,"EXTERNAL_READ_APPROVAL_REQUIRED");
     const externalInput=input.externalRead?.input;
-    if(externalInput&&(externalInput.action==="github.publicSnapshot"||externalInput.action==="github.repositorySnapshot")&&
-      publicRepositoryFromMessage(text??"")?.toLowerCase()!==externalInput.repo.toLowerCase())
-      throw new AdmissionError(400,"INVALID_MESSAGE");
+    if(externalInput&&(externalInput.action==="github.publicSnapshot"||externalInput.action==="github.repositorySnapshot")){
+      const repository=chatRepositoryRead(text??"");
+      if(!repository||repository.repo.toLowerCase()!==externalInput.repo.toLowerCase()||
+        (repository.dispatchMode==="ON_REQUEST"&&input.externalRead?.dispatchMode!=="ON_REQUEST"))
+        throw new AdmissionError(400,"INVALID_MESSAGE");
+    }
     if (contentRef) {
       // The stored-text manifest must match the admission scope exactly:
       // project turns resolve only files filed under that project, Main
@@ -175,7 +178,7 @@ async function accept(client: DbClient, userId: string, input: Awaited<ReturnTyp
     `, [userId, conversation.id, clientMessageId, text, contentRef, projectId,input.replyToId]);
     if (!message) throw new Error("Missing message");
     const snapshot = { schemaVersion: 1, conversationId: conversation.id, throughSeq: message.seq,
-      ...(deps.plainChatLane&&!projectId&&!contentRef&&!references&&!input.externalRead?{chatLaneVersion:plainChatLaneVersion}:{}),
+      ...(deps.plainChatLane&&!projectId&&!contentRef&&!references&&(!input.externalRead||isChatGitHubSnapshot(externalInput?.action))?{chatLaneVersion:plainChatLaneVersion}:{}),
       ...(projectId ? { projectId } : {}),...(references?{chatReferences:references}:{}),
       ...(input.externalRead&&externalSession?{externalRead:storedExternalConsent.parse({...input.externalRead,sessionId:externalSession.id,expiresAt:externalSession.expiresAt})}:{}) };
     const { rows: [task] } = await client.query<{ id: string }>(`

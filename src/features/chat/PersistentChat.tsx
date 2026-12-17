@@ -1,4 +1,4 @@
-import {publicRepositoryFromMessage} from "../../shared/contracts/github-audit.js";
+import {chatRepositoryRead} from "../../shared/contracts/github-audit.js";
 import {Avatar,Icon} from "../../Visual.js";
 import {PrivateSecretScan} from "./PrivateSecretScan.js";
 import {PublicSearch} from "./PublicSearch.js";
@@ -481,8 +481,9 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
     flight.current=true;setBusy(true);setError("");
     if(fromDraft){lastComposerKind.current="chat";saveOutbox([...pending.current,p]);}
     try{
-      await api(scoped("/api/v1/chat/messages"),{method:"POST",headers:{"content-type":"application/json","x-csrf-token":csrfToken},body:JSON.stringify({...p,...(projectId?{projectId}:{}),...(!projectId&&publicRepositoryFromMessage(p.text)?{
-        externalRead:{input:{action:"github.repositorySnapshot",repo:publicRepositoryFromMessage(p.text)},allowModelAccess:true,dispatchMode:"BEFORE_BRAIN"}
+      const repository=projectId?null:chatRepositoryRead(p.text);
+      await api(scoped("/api/v1/chat/messages"),{method:"POST",headers:{"content-type":"application/json","x-csrf-token":csrfToken},body:JSON.stringify({...p,...(projectId?{projectId}:{}),...(repository?{
+        externalRead:{input:{action:"github.repositorySnapshot",repo:repository.repo},allowModelAccess:true,dispatchMode:repository.dispatchMode}
       }:{})})});
       if(!mounted.current)return;
       saveOutbox(pending.current.filter(row=>row.clientMessageId!==p.clientMessageId));

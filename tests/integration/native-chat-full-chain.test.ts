@@ -3,15 +3,14 @@ import {createRequire} from "node:module";
 import {describe,expect,it,vi} from "vitest";
 import {GOOGLE_ISSUER} from "../../src/server/auth/oidc.js";
 import {createSession,issueCsrfToken} from "../../src/server/auth/session.js";
-import {getRuntime,type Runtime} from "../../src/server/http/runtime.js";
+import type {Runtime} from "../../src/server/http/runtime.js";
 import {PostgresControls} from "../../src/server/budget/postgres-controls.js";
 import {BlobJournal} from "../../src/server/journal/blob-journal.js";
 import {ChatExecutor} from "../../src/server/queue/chat-executor.js";
 import {ChatOutbox} from "../../src/server/queue/outbox.js";
 import {makeNativeChatSender} from "../../src/server/queue/native-chat-transport.js";
 import {parseBrainStepResult,type BrainAdapter} from "../../src/server/models/brain-adapter.js";
-import chat from "../../netlify/functions/chat.js";
-import background from "../../netlify/functions/aion-chat-background.js";
+import {makeExternalChatRuntime} from "../../src/server/queue/approved-external-read.js";
 
 const dbUrl="postgres://postgres:ci-password@localhost:5432/aion_ci";
 const enabled=process.env.AION_AUTH_DB_TEST==="1";
@@ -32,7 +31,8 @@ vi.mock("../../src/server/queue/platform-executor.js",async load=>{
 });
 
 describe.runIf(enabled)("isolated authenticated native chat chain",()=>{
-  it("accepts, dispatches, and terminally commits the same synthetic request once",async()=>{
+  it.each(["plain","repo-selected","repo-declined"] as const)("accepts and terminally completes %s through native chat",async mode=>{
+    const linked=mode!=="plain",select=mode==="repo-selected";
     const ownerSub=randomUUID(),owner=randomUUID(),secret="synthetic-session-secret-never-hosted-123456";
     const flags={APP_ENV:"production",APP_ORIGIN:"https://fixture.invalid",AION_AUTH_DB_ENABLED:"1",
       DATABASE_URL:dbUrl,OWNER_GOOGLE_SUB:ownerSub,GOOGLE_CLIENT_ID:"fixture",GOOGLE_CLIENT_SECRET:"fixture",
@@ -41,8 +41,22 @@ describe.runIf(enabled)("isolated authenticated native chat chain",()=>{
       AION_AWL_DEPENDENCIES_REVIEWED:"0",AION_ROUTINE_SWEEP_ENABLED:"1",AION_PAID_DISPATCH_HOMOLOGATED:"1",AION_CHAT_ADMISSION_ENABLED:"1",
       AION_HOSTED_CHAT_RECOVERY_ENABLED:"1",AION_NATIVE_CHAT_BACKGROUND_ENABLED:"1",
       AION_NATIVE_CHAT_BACKGROUND_KEY:"d".repeat(64),AION_SHARED_CORE_DISPATCH_ENABLED:"0"};
+    if(linked)Object.assign(flags,{AION_OWNER_CHAT_PILOT_ENABLED:"1",AION_PAID_DISPATCH_HOMOLOGATED:"0",AION_CHAT_PUBLIC_GITHUB_ENABLED:"1"});
     for(const [key,value] of Object.entries(flags))vi.stubEnv(key,value);
-    vi.stubGlobal("fetch",async()=>{throw Error("FIXTURE_NETWORK_FORBIDDEN");});
+    let reads=0;
+    const commit="a".repeat(40),tree="b".repeat(40);
+    vi.stubGlobal("fetch",async (url:URL,init:RequestInit)=>{
+      if(!select||url.origin!=="https://api.github.com"||!url.pathname.startsWith("/repos/example/aion")||new Headers(init.headers).has("authorization"))
+        throw Error("FIXTURE_NETWORK_FORBIDDEN");
+      reads++;
+      if(url.pathname.endsWith("/commits/main"))return Response.json({sha:commit,commit:{tree:{sha:tree}}});
+      if(url.pathname.endsWith(tree))return Response.json({truncated:false,tree:[]});
+      return Response.json({default_branch:"main",private:false});
+    });
+    vi.resetModules(); // Each case supplies a fresh owner and must not reuse the closed runtime pool.
+    const {getRuntime}=await import("../../src/server/http/runtime.js");
+    const {default:chat}=await import("../../netlify/functions/chat.js");
+    const {default:background}=await import("../../netlify/functions/aion-chat-background.js");
     const rt=getRuntime(),pool=rt.authPool;
     if(!pool)throw Error("FIXTURE_DB_NOT_BOUND");
     const {Client}=createRequire(import.meta.url)("pg") as {Client:new(x:{connectionString:string})=>{connect():Promise<void>;query(sql:string,args?:unknown[]):Promise<{rows:Record<string,unknown>[]}>;end():Promise<void>}};
@@ -50,14 +64,14 @@ describe.runIf(enabled)("isolated authenticated native chat chain",()=>{
     const legacyHolder=randomUUID();
     try{
       await pool.query("INSERT INTO users(id,google_issuer,google_sub,display_name,status) VALUES($1,$2,$3,'Synthetic','ACTIVE')",[owner,GOOGLE_ISSUER,ownerSub]);
-      if(process.env.AION_TEST_EXPECT_COLD_LOCK==="1"){
+      if(!linked&&process.env.AION_TEST_EXPECT_COLD_LOCK==="1"){
         expect((await pool.query("SELECT 1 FROM execution_locks WHERE lock_name='brain'")).rows).toHaveLength(0);
       }
       const login=await createSession(rt.sessions,{userId:owner,now:Date.now(),secureSecret:secret,authenticatedAt:Date.now()-1000});
       const receipts=new Map<string,string>(), inbox:Request[]=[], waits:Promise<unknown>[]=[];
       const c={environment:"production" as const,ownerId:owner,slotVersion:"native-fixture",outputBudget:100,timeoutMs:1000,
         price:{version:"native-fixture-price",inputPerMillionMicros:1000000,outputPerMillionMicros:2000000},
-        homologated:true,limits:{dailyLimitMicrousd:1000,monthlyLimitMicrousd:1000,missionLimitMicrousd:1000}};
+        homologated:true,...(linked?{externalReads:makeExternalChatRuntime(pool,{ownerSub,origin:flags.APP_ORIGIN,secret,env:flags,publicGitHubOnly:true})}:{}),limits:{dailyLimitMicrousd:1000,monthlyLimitMicrousd:1000,missionLimitMicrousd:1000}};
       expect(await new PostgresControls(pool,c.limits).setDispatch({userId:owner,enabled:true,requestId:randomUUID(),reason:"synthetic native fixture",enablePermitted:true,session:login.session})).toMatchObject({dispatchEnabled:true,controlEpoch:1});
       const journal=new BlobJournal({get:async k=>receipts.get(k)??null,set:async(k,v)=>{
         if(receipts.has(k))return {modified:false};receipts.set(k,v);return {modified:true};
@@ -71,6 +85,10 @@ describe.runIf(enabled)("isolated authenticated native chat chain",()=>{
           if(!await permit({operationId:p.operationId,maxCostMicrousd:100,pricingVersion:c.price.version}))throw Error("FIXTURE_DENIED");
           calls++;
           inputs.push(p.inputMessages.map(m=>m.text));
+          if(calls===1&&linked)expect(p.tools.map(t=>t.toolId)).toEqual(["aion_approved_external_read"]);
+          if(calls===1&&select)return parseBrainStepResult(p.operationId,{operationId:p.operationId,status:"COMPLETE",
+            contentSegments:[],toolCalls:[{toolId:"aion_approved_external_read",schemaVersion:"1",args:{}}],
+            proposals:[],finishReason:"TOOL_PROPOSAL",usage:{input:10,output:5},startedAt:new Date().toISOString()});
           return parseBrainStepResult(p.operationId,{operationId:p.operationId,status:"COMPLETE",
             contentSegments:[{text:"Synthetic native receipt"}],toolCalls:[],proposals:[{kind:"RESPONSE",text:"Synthetic native receipt",complete:true}],finishReason:"STOP",
             usage:{input:10,output:5},startedAt:new Date().toISOString()});
@@ -83,11 +101,13 @@ describe.runIf(enabled)("isolated authenticated native chat chain",()=>{
         })};};
       const http=(req:Request)=>chat(req,{waitUntil:(p:Promise<unknown>)=>{waits.push(p);}} as Parameters<typeof chat>[1]);
       const request=(path:string,method:string,auth=true,csrf=true)=>new Request(flags.APP_ORIGIN+path,{
-        method,headers:{"content-type":"application/json",...(auth?{cookie:login.cookie.split(";")[0]!}:{}),
+        method,headers:{"content-type":"application/json",origin:flags.APP_ORIGIN,...(auth?{cookie:login.cookie.split(";")[0]!}:{}),
           ...(csrf?{"x-csrf-token":issueCsrfToken(secret,login.session.id)}:{})},
-        ...(method==="POST"?{body:JSON.stringify({clientMessageId,text:"Synthetic native admission"})}:{}),
+        ...(method==="POST"?{body:JSON.stringify({clientMessageId,text:linked?"Como esse código difere do nosso? https://github.com/example/aion":"Synthetic native admission",
+          ...(linked?{externalRead:{input:{action:"github.repositorySnapshot",repo:"example/aion"},allowModelAccess:true,dispatchMode:"ON_REQUEST"}}:{})})}:{}),
       });
-      await pool.query("UPDATE execution_locks SET owner=$1 WHERE lock_name='brain' AND owner IS NULL",[legacyHolder]);
+      if(select)await pool.query("DELETE FROM execution_locks WHERE lock_name='brain' AND owner IS NULL");
+      else await pool.query("UPDATE execution_locks SET owner=$1 WHERE lock_name='brain' AND owner IS NULL",[legacyHolder]);
       const clientMessageId=randomUUID(),path="/api/v1/chat/messages";
       expect((await http(request(path,"POST",false))).status).toBe(401);
       expect((await http(request(path,"POST",true,false))).status).toBe(403);
@@ -117,19 +137,26 @@ describe.runIf(enabled)("isolated authenticated native chat chain",()=>{
       expect(inbox).toHaveLength(2);
       await background(inbox[1]!.clone());
       await background(inbox[1]!.clone());
-      expect(calls).toBe(2);
+      if(select){
+        expect(inbox).toHaveLength(3);
+        expect(inputs[1]?.some(text=>text.includes(commit)&&text.includes("FIRST_PASS_ONLY"))).toBe(true);
+        await background(inbox[2]!.clone());
+        await background(inbox[2]!.clone());
+      }
+      expect(calls).toBe(select?3:2);
+      expect(reads).toBe(select?3:0);
       expect(inputs[0]).not.toContain("Follow up before first response");
-      expect(inputs[1]).toContain("Synthetic native receipt");
+      expect(inputs[select?2:1]).toContain("Synthetic native receipt");
       const nextView=await http(request("/api/v1/tasks/"+nextTaskId,"GET"));
       expect(await nextView.json()).toMatchObject({data:{status:"COMPLETED",resultRef:expect.any(String)}});
       expect((await pool.query("SELECT owner FROM execution_locks WHERE lock_name='brain'")).rows)
-        .toEqual([{owner:legacyHolder}]);
+        .toEqual(select?[]:[{owner:legacyHolder}]);
       await pool.query("UPDATE execution_locks SET owner=NULL WHERE lock_name='brain' AND owner=$1",[legacyHolder]);
       const task=await http(request("/api/v1/tasks/"+taskId,"GET"));
       expect(await task.json()).toMatchObject({data:{status:"COMPLETED",resultRef:expect.any(String)}});
       restart=new Client({connectionString:dbUrl});await restart.connect();
       const checked=await restart.query("SELECT t.result_ref,t.status,(SELECT count(*)::int FROM cost_ledger l JOIN operations o ON o.id=l.operation_id AND o.user_id=l.user_id WHERE o.task_id=t.id) AS charges FROM tasks t WHERE t.id=$1",[taskId]);
-      expect(checked.rows).toEqual([{result_ref:expect.any(String),status:"COMPLETED",charges:1}]);
+      expect(checked.rows).toEqual([{result_ref:expect.any(String),status:"COMPLETED",charges:select?2:1}]);
     }finally{await pool.query("UPDATE execution_locks SET owner=NULL WHERE lock_name='brain' AND owner=$1",[legacyHolder]);fixture.compose=null;await restart?.end();vi.unstubAllGlobals();vi.unstubAllEnvs();await (pool as typeof pool&{end():Promise<void>}).end();}
   },15000);
 });

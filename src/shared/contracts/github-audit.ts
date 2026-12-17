@@ -9,6 +9,20 @@ export function publicRepositoryFromMessage(text:string):string|null{
   return owner+"/"+repository;
 }
 
+/** Discover one source without guessing intent. Never substitute a repository
+ * snapshot for an explicitly linked PR, branch, or file. */
+export function chatRepositoryRead(text:string):{repo:string;dispatchMode:"BEFORE_BRAIN"|"ON_REQUEST"}|null{
+  const explicit=publicRepositoryFromMessage(text);
+  if(explicit)return {repo:explicit,dispatchMode:"BEFORE_BRAIN"};
+  if(text.includes(String.fromCharCode(96))||text.split(/\r?\n/).some(line=>line.trimStart().startsWith(">")))return null;
+  const urls=text.match(/https?:\/\/[^\s<>"']+/gi)??[];
+  if(urls.length!==1)return null;
+  const literal=urls[0]!.replace(/\)[?!.,;]*$/,"").replace(/[.,;!]+$/,"");
+  if (/[?#]/.test(literal)) return null;
+  const repo=publicRepositoryFromMessage(literal);
+  return repo?{repo,dispatchMode:"ON_REQUEST"}:null;
+}
+
 export function isChatGitHubSnapshot(action:string|undefined){
   return action==="github.publicSnapshot"||action==="github.repositorySnapshot";
 }

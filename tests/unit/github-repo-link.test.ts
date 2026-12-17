@@ -1,5 +1,5 @@
 import {describe,expect,it} from "vitest";
-import {publicRepositoryFromMessage} from "../../src/shared/contracts/github-audit.js";
+import {chatRepositoryRead,publicRepositoryFromMessage} from "../../src/shared/contracts/github-audit.js";
 import {githubLinkConfig,githubLinkStateHash,sealGitHubLink,openGitHubLink,linkedRepoRequest} from "../../src/server/integrations/github/linked-account.js";
 
 describe("GitHub repository link in the composer",()=>{
@@ -8,6 +8,23 @@ describe("GitHub repository link in the composer",()=>{
   it.each(["Confira este PR https://github.com/example/aion/pull/1","https://evil.example/github.com/example/aion",
     "https://github.com/example/aion?token=abc","https://github.com/example/..","https://github.com/example/aion#anchor",
     "compare https://github.com/example/aion com outra coisa"])("does not trigger on %s",text=>expect(publicRepositoryFromMessage(text)).toBeNull());
+  it.each(["O que eu preciso saber antes de contribuir nesse projeto? https://github.com/example/aion",
+    "Compared with our earlier design, what stands out in (https://github.com/example/aion)?",
+    "¿Qué dependencias utiliza [este proyecto](https://github.com/example/aion)?",
+    "O que o projeto faz? https://github.com/example/aion."])(
+    "offers an optional source for %s",
+    text=>expect(chatRepositoryRead(text)).toEqual({repo:"example/aion",dispatchMode:"ON_REQUEST"}));
+  it.each(["https://github.com/example/aion/pull/1","Veja https://github.com/example/aion/tree/main",
+    "Leia https://github.com/example/aion?token=fixture",
+    "Compare https://github.com/example/aion com https://github.com/other/repo",
+    "https://example.com/github.com/example/aion",
+    "> https://github.com/example/aion"])(
+    "does not offer an ambiguous or unsupported source in %s",
+    text=>expect(chatRepositoryRead(text)).toBeNull());
+  it("keeps bare links compatible with the existing automatic first-pass receipt",()=>{
+    expect(chatRepositoryRead("https://github.com/example/aion"))
+      .toEqual({repo:"example/aion",dispatchMode:"BEFORE_BRAIN"});
+  });
   it("pins reads to an exact commit and rejects path traversal",()=>{
     const base={action:"file",repo:"example/aion",commit:"a".repeat(40)};
     expect(linkedRepoRequest.safeParse({...base,path:"src/app.ts"}).success).toBe(true);
