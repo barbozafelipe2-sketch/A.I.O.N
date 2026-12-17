@@ -1,3 +1,5 @@
+import {nativeChatRequested,nativeChatTransportReady} from "./native-chat-transport.js";
+
 /** Only the explicitly approved model is admitted. Never replace an
  * absent or mismatched configured ID with a default. */
 const approvedBrainModelId="gpt-6.1-terra";
@@ -24,10 +26,17 @@ export function platformOpenAiGatewayUrl(env:Record<string,string|undefined>){
 /** The chat entrypoint and worker share one configuration check. It performs
  * no network call and is not proof that a provider has accepted a request. */
 function inspectPlatformExecutorConfig(modelId:string|undefined,env:Record<string,string|undefined>=process.env){
-  const key=env.NETLIFY_AI_GATEWAY_KEY,baseUrl=platformOpenAiGatewayUrl(env),apiKey=env.AWL_API_KEY;
+  const key=env.NETLIFY_AI_GATEWAY_KEY,baseUrl=platformOpenAiGatewayUrl(env);
   if(!key)return {issue:"GATEWAY_CREDENTIAL" as const};
   if(!baseUrl)return {issue:"GATEWAY_ROUTE" as const};
-  if(!apiKey)return {issue:"ASYNC_QUEUE" as const};
+  const selection=env.AION_NATIVE_CHAT_BACKGROUND_ENABLED;
+  if(selection!==undefined&&selection!=="0"&&selection!=="1")return {issue:"CHAT_TRANSPORT_CONFIG" as const};
+  const native=nativeChatRequested(env);
+  if(native&&(!nativeChatTransportReady(env)||env.AION_ROUTINE_SWEEP_ENABLED!=="1"))
+    return {issue:"NATIVE_CHAT_RECOVERY" as const};
+  const apiKey=env.AWL_API_KEY?.trim();
+  const transport=native?{kind:"native" as const}:apiKey?{kind:"awl" as const,apiKey}:null;
+  if(!transport)return {issue:"ASYNC_QUEUE" as const};
   if(modelId!==approvedBrainModelId)return {issue:"MODEL_SELECTION" as const};
   if(!env.AION_PRICE_VERSION)return {issue:"PRICE_CONFIGURATION" as const};
   const parse=(name:string)=>{
@@ -38,7 +47,7 @@ function inspectPlatformExecutorConfig(modelId:string|undefined,env:Record<strin
     maxInputTokens:parse("AION_MAX_INPUT_TOKENS"),maxOutputTokens:parse("AION_MAX_OUTPUT_TOKENS")};
   const outputBudget=parse("AION_OUTPUT_BUDGET"),slotVersion="terra:"+price.version;
   if(!price.inputPerMillionMicros||!price.outputPerMillionMicros||price.maxInputTokens<8192||!outputBudget||outputBudget>price.maxOutputTokens)return {issue:"PRICE_CONFIGURATION" as const};
-  return {settings:{key,baseUrl,apiKey,modelId,price,outputBudget,slotVersion}};
+  return {settings:{key,baseUrl,transport,modelId,price,outputBudget,slotVersion}};
 }
 
 

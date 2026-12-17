@@ -35,6 +35,24 @@ describe("private chat readiness diagnosis",()=>{
     expect(platformExecutorConfigIssue(model,env)).toBeNull();
     expect(readPlatformExecutorConfig(model,env)).toMatchObject({baseUrl:gateway,key:base.NETLIFY_AI_GATEWAY_KEY});
   });
+  it("uses ready native chat without requiring unrelated AWL credentials",()=>{
+    const native={...base,AWL_API_KEY:undefined,AION_ROUTINE_SWEEP_ENABLED:"1",AION_HOSTED_CHAT_RECOVERY_ENABLED:"1",
+      AION_NATIVE_CHAT_BACKGROUND_KEY:"d".repeat(64)};
+    expect(readPlatformExecutorConfig(model,native)).toMatchObject({transport:{kind:"native"}});
+    expect(readPlatformExecutorConfig(model,{...native,AWL_API_KEY:base.AWL_API_KEY})).toMatchObject({transport:{kind:"awl"}});
+    expect(platformExecutorConfigIssue(model,{...native,AION_NATIVE_CHAT_BACKGROUND_ENABLED:"0"})).toBe("ASYNC_QUEUE");
+    expect(platformExecutorConfigIssue(model,{...native,AION_NATIVE_CHAT_BACKGROUND_ENABLED:"true"})).toBe("CHAT_TRANSPORT_CONFIG");
+  });
+  it("does not admit with an explicit native selection and unavailable recovery",()=>{
+    const env={...base,AION_NATIVE_CHAT_BACKGROUND_ENABLED:"1",AION_ROUTINE_SWEEP_ENABLED:"1",
+      AION_HOSTED_CHAT_RECOVERY_ENABLED:"1",AION_NATIVE_CHAT_BACKGROUND_KEY:"d".repeat(64)};
+    expect(readPlatformExecutorConfig(model,env)).toMatchObject({transport:{kind:"native"}});
+    for(const change of [{AION_ROUTINE_SWEEP_ENABLED:"0"},{AION_HOSTED_CHAT_RECOVERY_ENABLED:"0"},
+      {AION_NATIVE_CHAT_BACKGROUND_KEY:"invalid"}]){
+      expect(platformExecutorConfigIssue(model,{...env,...change})).toBe("NATIVE_CHAT_RECOVERY");
+      expect(readPlatformExecutorConfig(model,{...env,...change})).toBeNull();
+    }
+  });
   it("identifies an unsupported model without exposing its identifier",()=>{
     expect(platformExecutorConfigIssue("different-model",base)).toBe("MODEL_SELECTION");
   });

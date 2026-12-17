@@ -6,7 +6,12 @@ const maxBody = 2048;
 type Env = Record<string, string | undefined>;
 
 export function nativeChatRequested(env: Env) {
-  return env.AION_NATIVE_CHAT_BACKGROUND_ENABLED === "1";
+  const explicit = env.AION_NATIVE_CHAT_BACKGROUND_ENABLED;
+  if (explicit !== undefined) return explicit === "1";
+  // Existing sites with AWL keep their transport. A native-only site can
+  // use its provisioned transport without a second activation switch.
+  return !env.AWL_API_KEY?.trim() && env.AION_ROUTINE_SWEEP_ENABLED === "1" &&
+    env.AION_HOSTED_CHAT_RECOVERY_ENABLED === "1" && configuredKey(env) !== undefined;
 }
 
 function configuredKey(env: Env) {
