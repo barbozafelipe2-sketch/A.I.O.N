@@ -1,6 +1,6 @@
 import {describe,expect,it} from "vitest";
-import {artifactLibraryReadRoute,libraryEnabled,libraryReadEnabled,exportEnabled,productionQueueEnabled} from "../../src/server/artifacts/flags.js";
-import {nativeSkillRouteEnabled} from "../../src/server/skills/catalog-flags.js";
+import {artifactLibraryReadRoute,libraryEnabled,libraryReadEnabled,exportEnabled,productionQueueEnabled,localStructuredArtifact,manualArtifactRoute} from "../../src/server/artifacts/flags.js";
+import {nativeSkillCommandEnabled,nativeSkillRouteEnabled} from "../../src/server/skills/catalog-flags.js";
 
 describe("manual catalogs are independent of execution",()=>{
   it("defaults to library reads without arming artifact exports or background production",()=>{
@@ -18,7 +18,7 @@ describe("manual catalogs are independent of execution",()=>{
       expect(artifactLibraryReadRoute("GET",path)).toBe(false);
     for(const method of ["POST","PUT","DELETE","HEAD"])expect(artifactLibraryReadRoute(method,"/api/v1/artifacts")).toBe(false);
   });
-  it("does not enable generation, execution or approval by omitting their switches",()=>{
+  it("does not arm artifact workers or sensitive skills by omitting their switches",()=>{
     const prior=process.env.AION_F07_ARTIFACTS_ENABLED;
     try{
       delete process.env.AION_F07_ARTIFACTS_ENABLED;
@@ -31,8 +31,22 @@ describe("manual catalogs are independent of execution",()=>{
     }
     expect(nativeSkillRouteEnabled("GET",false,{})).toBe(true);
     expect(nativeSkillRouteEnabled("GET",true,{})).toBe(false);
-    expect(nativeSkillRouteEnabled("POST",false,{})).toBe(false);
+    expect(nativeSkillRouteEnabled("POST",false,{})).toBe(true);
+    expect(nativeSkillRouteEnabled("POST",true,{})).toBe(false);
+    expect(nativeSkillCommandEnabled("ancora",{})).toBe(true);
+    expect(nativeSkillCommandEnabled("guardiao-de-segredo",{})).toBe(false);
+    expect(nativeSkillCommandEnabled("ancora",{AION_NATIVE_SKILLS_ENABLED:"0"})).toBe(false);
     expect(nativeSkillRouteEnabled("GET",false,{AION_NATIVE_SKILLS_ENABLED:"0"})).toBe(false);
     expect(nativeSkillRouteEnabled("POST",false,{AION_NATIVE_SKILLS_ENABLED:"1"})).toBe(true);
   });
+  it("only offers on-demand deterministic JSON and CSV by default",()=>{
+    expect(manualArtifactRoute("POST","/api/v1/artifacts")).toBe(true);
+    for(const path of ["/api/v1/artifacts/jobs","/api/v1/artifacts/chat/id/json"])
+      expect(manualArtifactRoute("POST",path)).toBe(false);
+    for(const kind of ["json","csv"])expect(localStructuredArtifact({source:"generate",kind})).toBe(true);
+    for(const kind of ["pdf","docx","pptx","xlsx","png"])
+      expect(localStructuredArtifact({source:"generate",kind})).toBe(false);
+    expect(localStructuredArtifact({source:"upload",kind:"json"})).toBe(false);
+  });
+
 });

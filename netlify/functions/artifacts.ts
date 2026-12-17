@@ -1,4 +1,4 @@
-import { artifactLibraryReadRoute,exportEnabled,libraryReadEnabled } from "../../src/server/artifacts/flags.js";
+import { artifactLibraryReadRoute,exportEnabled,libraryReadEnabled,localStructuredArtifact,manualArtifactRoute } from "../../src/server/artifacts/flags.js";
 import { chatExport,exportKind } from "../../src/server/artifacts/chat-export.js";
 import type { Config } from "@netlify/functions";
 import { z } from "zod";
@@ -9,8 +9,7 @@ import { approvedJob } from "../../src/server/artifacts/approved-job.js";
 import { listArtifacts, previewArtifact } from "../../src/server/artifacts/library.js";
 import { uploadService } from "../../src/server/storage/upload-http.js";
 
-async function readBounded(req:Request){
-  const max=5_700_000;
+async function readBounded(req:Request,max=5_700_000){
   const reader=req.body?.getReader();
   if(!reader||Number(req.headers.get("content-length"))>max)throw Error("INVALID_BODY");
   const chunks:Uint8Array[]=[];
@@ -47,7 +46,7 @@ export default safeHandler("/api/v1/artifacts",async req=>{
   const deny=(status:number,code:string)=>fail(status,code,"Artifact unavailable",status>=500,requestId);
   const path=new URL(req.url).pathname;
   const full=process.env.AION_F07_ARTIFACTS_ENABLED==="1"&&Number(process.versions.node.split(".")[0])>=24;
-  if(!full&&!(artifactLibraryReadRoute(req.method,path)&&libraryReadEnabled()))return deny(503,"CAPABILITY_UNAVAILABLE");
+  if(!full&&!(libraryReadEnabled()&&(artifactLibraryReadRoute(req.method,path)||manualArtifactRoute(req.method,path))))return deny(503,"CAPABILITY_UNAVAILABLE");
   const auth=await requireSession(req,requestId);
   if("response" in auth)return auth.response;
   const {principal,rt,session}=auth.authed;
@@ -98,8 +97,9 @@ export default safeHandler("/api/v1/artifacts",async req=>{
     if(!rt.config.sessionSecret||!verifyCsrfToken(rt.config.sessionSecret,session.id,req.headers.get("x-csrf-token")))
       return deny(403,"CSRF_INVALID");
     if(req.headers.get("content-type")?.split(";")[0]?.trim()!=="application/json")return deny(415,"JSON_REQUIRED");
-    const input=await readBounded(req).catch(()=>null);
+    const input=await readBounded(req,full?undefined:128*1024).catch(()=>null);
     if(!input)return deny(400,"INVALID_BODY");
+    if(!full&&!localStructuredArtifact(input))return deny(503,"CAPABILITY_UNAVAILABLE");
     try{return ok(await produce(rt.authPool,principal.userId,input),requestId,headers);}
     catch(error){
       const code=error instanceof Error?error.message:"";

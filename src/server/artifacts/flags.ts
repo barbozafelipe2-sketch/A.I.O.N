@@ -30,3 +30,12 @@ export function artifactLibraryReadRoute(method:string,path:string){
   return method==="GET"&&(path==="/api/v1/artifacts"||
     /^\/api\/v1\/artifacts\/[a-f0-9-]{36}(?:\/(?:download|text|preview))?$/i.test(path));
 }
+
+/** The default only admits an explicit request to render JSON/CSV from
+ * supplied values. It never accepts uploads, office documents or paid jobs. */
+export function manualArtifactRoute(method:string,path:string){
+  return method==="POST"&&path==="/api/v1/artifacts";
+}
+export function localStructuredArtifact(input:{source:string;kind:string}){
+  return input.source==="generate"&&(input.kind==="json"||input.kind==="csv");
+}

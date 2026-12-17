@@ -1,4 +1,4 @@
-import {nativeSkillRouteEnabled} from "../../src/server/skills/catalog-flags.js";
+import {nativeSkillCommandEnabled,nativeSkillRouteEnabled} from "../../src/server/skills/catalog-flags.js";
 import type { Config } from "@netlify/functions";
 import { z } from "zod";
 import { fail, newRequestId, ok, requireSession, safeHandler } from "../../src/server/http/handler.js";
@@ -41,7 +41,7 @@ export default safeHandler(path, async req => {
   try { raw = await readProjectJson(req); }
   catch (e) { return e instanceof Error && e.message === "BODY_LIMIT" ? deny(413, "BODY_LIMIT") : deny(400, "SKILL_COMMAND_INVALID"); }
   const input = command.safeParse(raw); if (!input.success) return deny(400, "SKILL_COMMAND_INVALID");
-  if (privateScan && input.data.skillId !== scanSkillId) return deny(404,"NOT_FOUND");
+  if ((privateScan && input.data.skillId !== scanSkillId)||!nativeSkillCommandEnabled(input.data.skillId)) return deny(404,"NOT_FOUND");
   const contract = getNativeContract(input.data.skillId);
   if (!contract) return deny(404, "NOT_FOUND");
   if (input.data.action === "EXECUTE") {

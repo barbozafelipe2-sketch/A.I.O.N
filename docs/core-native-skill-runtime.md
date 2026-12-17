@@ -79,4 +79,4 @@ No mesmo endpoint e sob a mesma flag, `POST {action:"READ_STATUS",requestId,task
 
 ## Disponibilidade da interface
 
-O catálogo de skills nativas pode ser consultado por uma sessão autorizada mesmo sem a flag de execução. `AION_NATIVE_SKILLS_ENABLED=0` desativa o catálogo; `=1` continua obrigatório para aprovar, executar ou usar a rota privada de varredura, além da reautenticação e das permissões por skill.
+O catálogo de skills nativas pode ser consultado por uma sessão autorizada mesmo sem a flag de execução. `AION_NATIVE_SKILLS_ENABLED=0` desativa o catálogo; a reautenticação, a aprovação da versão exata e as permissões continuam necessárias para executar manualmente. A varredura de segredos (inclusive pelo endpoint genérico) e o uso automático pelo cérebro continuam exigindo `=1`.

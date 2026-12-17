@@ -74,4 +74,4 @@ A API de biblioteca (`GET /api/v1/artifacts`, `/:id/preview`, `/:id/download`) g
 
 ## Disponibilidade da interface
 
-A biblioteca de artefatos existentes (lista, prévia e downloads autorizados) fica visível por padrão em Node 24, fora do piloto isolado. `AION_F07_ARTIFACTS_ENABLED=0` continua desativando essa leitura. Upload, produção de novos arquivos, fila de exportação e jobs pagos preservam a ativação, os escopos e as aprovações existentes.
+A biblioteca de artefatos existentes (lista, prévia e downloads autorizados) fica visível por padrão em Node 24, fora do piloto isolado. `AION_F07_ARTIFACTS_ENABLED=0` continua desativando essa leitura. A criação manual de JSON/CSV a partir de valores fornecidos usa o endpoint autenticado, com CSRF, tarefa própria e verificação de integridade, sem chamada ao modelo. Upload, criação de outros formatos, fila de exportação e jobs pagos preservam a ativação, os escopos e as aprovações existentes.
