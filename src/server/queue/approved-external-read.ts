@@ -1,3 +1,5 @@
+import {readPublicPage} from "../integrations/public-page/reader.js";
+import {publicPageTarget} from "../../shared/contracts/public-page.js";
 import {isChatGitHubSnapshot} from "../../shared/contracts/github-audit.js";
 import {createHash} from "node:crypto";
 import {z} from "zod";
@@ -6,12 +8,19 @@ import {integrationReadInput,executeGoogleRead,executeGitHubRead,githubReadConfi
 import {activeGitHubGrant,githubLinkConfig,linkedGitHub,permittedGitHubSnapshot,publicGitHubSnapshot} from "../integrations/github/linked-account.js";
 import {grant,oauthServices,settings} from "../integrations/workspace/oauth.js";
 
-export const externalReadConsent=z.object({input:integrationReadInput,allowModelAccess:z.literal(true),dispatchMode:z.enum(["BEFORE_BRAIN","ON_REQUEST"]).optional()}).strict();
+const publicPageRead=z.object({action:z.literal("web.publicPage"),url:z.string().max(2048).refine(url=>publicPageTarget(url)?.href===url)}).strict();
+export function publicPageEnabled(env:Record<string,string|undefined>=process.env){
+  return env.AION_CHAT_PUBLIC_PAGE_ENABLED==="1";
+}
+export function chatReadIsNativeSource(action:string|undefined){
+  return isChatGitHubSnapshot(action)||action==="web.publicPage";
+}
+export const externalReadConsent=z.object({input:z.union([publicPageRead,integrationReadInput]),allowModelAccess:z.literal(true),dispatchMode:z.enum(["BEFORE_BRAIN","ON_REQUEST"]).optional()}).strict();
 export const storedExternalConsent=externalReadConsent.extend({sessionId:z.string().uuid(),expiresAt:z.number().int().positive()}).strict();
 type Consent=z.infer<typeof storedExternalConsent>;
 type Lease={userId:string;taskId:string;worker:string;taskFence:number;projectId:string|null};
 type Receipt={text:string;hash:string;consent:Consent;credentialHash:string};
-type Options={ownerSub:string;origin:string;secret:string;keys?:string;env:Record<string,string|undefined>;publicGitHubOnly?:boolean};
+type Options={ownerSub:string;origin:string;secret:string;keys?:string;env:Record<string,string|undefined>;nativeSourcesOnly?:boolean};
 export type ExternalReadOptions=Options;
 const route="CORE_APPROVED_EXTERNAL_READ_V1";
 const hash=(s:string)=>createHash("sha256").update(s,"utf8").digest("hex");
@@ -29,13 +38,15 @@ export async function readExternalConsent(db:Pick<AuthPool,"query">,userId:strin
   return storedExternalConsent.parse(row.value);
 }
 function allowsExternalRead(c:Consent,o:Options){
+  if(c.input.action==="web.publicPage")return c.dispatchMode==="ON_REQUEST"&&publicPageEnabled(o.env);
   if(isChatGitHubSnapshot(c.input.action))return o.env.AION_CHAT_PUBLIC_GITHUB_ENABLED!=="0";
-  return !o.publicGitHubOnly&&externalChatReadsEnabled(o.env);
+  return !o.nativeSourcesOnly&&externalChatReadsEnabled(o.env);
 }
 async function credential(db:Pick<AuthPool,"query">,userId:string,c:Consent,o:Options,lock=false){
   if(!allowsExternalRead(c,o)||c.expiresAt<=Date.now())return null;
   const {rows:[session]}=await db.query("SELECT id FROM sessions WHERE id=$1 AND user_id=$2 AND revoked_at IS NULL AND expires_at>clock_timestamp()"+(lock?" FOR SHARE":""),[c.sessionId,userId]);
   if(!session)return null;
+  if(c.input.action==="web.publicPage")return hash("PUBLIC_HTTPS_NO_CREDENTIAL");
   if(c.input.action==="github.publicSnapshot")return hash("PUBLIC_GITHUB_NO_CREDENTIAL");
   if(c.input.action==="github.repositorySnapshot"){
     const cfg=githubLinkConfig(o.origin,o.keys,o.env);
@@ -85,7 +96,9 @@ export function makeExternalChatRuntime(pool:AuthPool,o:Options){
       const {rows:[allowed]}=await pool.query("SELECT t.id FROM tasks t JOIN system_controls c ON c.user_id=t.user_id AND c.dispatch_enabled WHERE t.user_id=$1 AND t.id=$2 AND t.status='RUNNING' AND t.lease_owner=$3 AND t.fence=$4 AND t.lease_until>clock_timestamp() AND t.cancel_requested_at IS NULL AND t.pause_requested_at IS NULL",[lease.userId,lease.taskId,lease.worker,lease.taskFence]);
       if(!allowed)throw Error("EXTERNAL_READ_NOT_AUTHORIZED");
       let result:unknown;
-      if(c.input.action==="github.publicSnapshot"||c.input.action==="github.repositorySnapshot"){
+      if(c.input.action==="web.publicPage"){
+        result=await readPublicPage(c.input.url).catch(()=>({status:"UNAVAILABLE",message:"Não foi possível ler esta página. Não diga que a abriu."}));
+      }else if(c.input.action==="github.publicSnapshot"||c.input.action==="github.repositorySnapshot"){
         const linkCfg=c.input.action==="github.repositorySnapshot"&&claim.credentialHash!==hash("PUBLIC_GITHUB_NO_CREDENTIAL")
           ?githubLinkConfig(o.origin,o.keys,o.env):null;
         const load=linkCfg?

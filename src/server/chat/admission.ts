@@ -1,10 +1,11 @@
-import {isChatGitHubSnapshot,chatRepositoryRead} from "../../shared/contracts/github-audit.js";
+import {publicPageFromMessage} from "../../shared/contracts/public-page.js";
+import {chatRepositoryRead} from "../../shared/contracts/github-audit.js";
 import {plainChatLaneVersion} from "../queue/plain-chat-lane.js";
 import {accountTextManifestSql, projectTextManifestSql} from "../storage/uploads.js";
 import { ChatReferenceError, pinChatReferences } from "./references.js";
 import { appendConversationEvent } from "./events.js";
 import { createHash } from "node:crypto";
-import {externalReadConsent,storedExternalConsent} from "../queue/approved-external-read.js";
+import {chatReadIsNativeSource,externalReadConsent,storedExternalConsent} from "../queue/approved-external-read.js";
 
 interface DbClient {
   query<T>(sql: string, params?: unknown[]): Promise<{ rows: T[] }>;
@@ -14,7 +15,7 @@ interface AdmissionDependencies {
   plainChatLane?: boolean;
   pool: { connect(): Promise<DbClient> };
   allowStoredText?: boolean;
-  externalReadSession?:{id:string;expiresAt:number;publicGitHubOnly?:boolean};
+  externalReadSession?:{id:string;expiresAt:number;nativeSourcesOnly?:boolean;allowPublicPage?:boolean};
   allowProjectChat?:boolean;
   expectedProjectId?:string|null;
   checkNew?(db:DbClient,projectId:string|null):Promise<string|null>;
@@ -150,7 +151,8 @@ async function accept(client: DbClient, userId: string, input: Awaited<ReturnTyp
     if(unavailable)throw new AdmissionError(503,unavailable);
     if((contentRef||input.files.length||input.replyToId)&&!deps.allowStoredText)throw new AdmissionError(422,"REFERENCES_NOT_SUPPORTED");
     if(input.externalRead&&(!externalSession||externalSession.expiresAt<=Date.now()||
-      (externalSession.publicGitHubOnly&&!isChatGitHubSnapshot(input.externalRead.input.action))))
+      (externalSession.nativeSourcesOnly&&!chatReadIsNativeSource(input.externalRead.input.action))||
+      (input.externalRead.input.action==="web.publicPage"&&!externalSession.allowPublicPage)))
       throw new AdmissionError(403,"EXTERNAL_READ_APPROVAL_REQUIRED");
     const externalInput=input.externalRead?.input;
     if(externalInput&&(externalInput.action==="github.publicSnapshot"||externalInput.action==="github.repositorySnapshot")){
@@ -159,6 +161,8 @@ async function accept(client: DbClient, userId: string, input: Awaited<ReturnTyp
         (repository.dispatchMode==="ON_REQUEST"&&input.externalRead?.dispatchMode!=="ON_REQUEST"))
         throw new AdmissionError(400,"INVALID_MESSAGE");
     }
+    if(externalInput?.action==="web.publicPage"&&(publicPageFromMessage(text??"")!==externalInput.url||
+      input.externalRead?.dispatchMode!=="ON_REQUEST"))throw new AdmissionError(400,"INVALID_MESSAGE");
     if (contentRef) {
       // The stored-text manifest must match the admission scope exactly:
       // project turns resolve only files filed under that project, Main
@@ -178,7 +182,7 @@ async function accept(client: DbClient, userId: string, input: Awaited<ReturnTyp
     `, [userId, conversation.id, clientMessageId, text, contentRef, projectId,input.replyToId]);
     if (!message) throw new Error("Missing message");
     const snapshot = { schemaVersion: 1, conversationId: conversation.id, throughSeq: message.seq,
-      ...(deps.plainChatLane&&!projectId&&!contentRef&&!references&&(!input.externalRead||isChatGitHubSnapshot(externalInput?.action))?{chatLaneVersion:plainChatLaneVersion}:{}),
+      ...(deps.plainChatLane&&!projectId&&!contentRef&&!references&&(!input.externalRead||chatReadIsNativeSource(externalInput?.action))?{chatLaneVersion:plainChatLaneVersion}:{}),
       ...(projectId ? { projectId } : {}),...(references?{chatReferences:references}:{}),
       ...(input.externalRead&&externalSession?{externalRead:storedExternalConsent.parse({...input.externalRead,sessionId:externalSession.id,expiresAt:externalSession.expiresAt})}:{}) };
     const { rows: [task] } = await client.query<{ id: string }>(`

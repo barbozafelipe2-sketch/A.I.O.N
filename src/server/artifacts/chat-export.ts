@@ -73,7 +73,7 @@ export function exportValue(kind:Format,messageId:string,text:string):unknown{
 }
 type Message={id:string;generation_id:string;version:number;task_id:string;has_external_read:boolean};
 const origin=`SELECT m.id,m.generation_id,m.version,t.id AS task_id,
-  COALESCE(t.acceptance ? 'externalRead',false) AS has_external_read FROM messages m
+  COALESCE(t.acceptance ? 'externalRead' AND t.acceptance->'externalReadDeclined' IS DISTINCT FROM 'true'::jsonb,false) AS has_external_read FROM messages m
   JOIN tasks t ON t.user_id=m.user_id AND t.conversation_id=m.conversation_id AND t.result_ref=m.id::text AND t.kind='CHAT'
   JOIN users u ON u.id=m.user_id AND u.status='ACTIVE'
   WHERE m.user_id=$1 AND m.id=$2 AND m.project_id IS NOT DISTINCT FROM $3::uuid
@@ -141,10 +141,10 @@ export async function consumeChatExport(pool:AuthPool,ownerSub:string,externalRe
       if(!page.hasMore)break;
       after=page.after;
     }
-    if(projectId===null&&externalReadOptions){
+    if(m.has_external_read&&projectId===null&&externalReadOptions){
       const reference=await openExternalReferenceForExport(pool,user,m.task_id,externalReadOptions);
-      if(!reference&&m.has_external_read)throw Error("EXPORT_REFERENCE_UNAVAILABLE");
-      if(reference)text+="\n\n---\nReferências externas privadas (reverificadas na exportação)\nAção: "+
+      if(!reference)throw Error("EXPORT_REFERENCE_UNAVAILABLE");
+      text+="\n\n---\nReferências externas privadas (reverificadas na exportação)\nAção: "+
         reference.action+"\nSHA-256: "+reference.hash+"\n\n"+reference.text;
     }
     // Recheck the owner, project and exact task/version after reference

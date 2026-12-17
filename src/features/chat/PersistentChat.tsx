@@ -1,3 +1,4 @@
+import {publicPageFromMessage} from "../../shared/contracts/public-page.js";
 import {chatRepositoryRead} from "../../shared/contracts/github-audit.js";
 import {Avatar,Icon} from "../../Visual.js";
 import {PrivateSecretScan} from "./PrivateSecretScan.js";
@@ -53,7 +54,7 @@ function mergeHistory(current:Message[],incoming:Message[],acceptEqualVersion:bo
     !message.superseded&&(revised.has(message.id)||(!!message.replyToId&&revisedPrompts.has(message.replyToId)))
       ?{...message,superseded:true}:message).sort((a,b)=>a.seq-b.seq);
 }
-type History={conversationId:string|null;eventAfter?:number;messages:Message[];nextCursor:string|null;admissionEnabled:boolean;admissionState?:string;admissionDiagnostic?:string;canActivateDispatch?:boolean;storedTextEnabled?:boolean};
+type History={conversationId:string|null;eventAfter?:number;messages:Message[];nextCursor:string|null;admissionEnabled:boolean;admissionState?:string;admissionDiagnostic?:string;canActivateDispatch?:boolean;storedTextEnabled?:boolean;publicPageEnabled?:boolean};
 type ChatReplayCursor={id:string;after:number};
 type ChatReplayPage={after:number;hasMore:boolean;messages:Message[]};
 const runtimeIssueText:ReadonlyMap<string,string>=new Map([
@@ -80,7 +81,7 @@ function secureRequestId():string|null{
     return hex.slice(0,8)+"-"+hex.slice(8,12)+"-"+hex.slice(12,16)+"-"+hex.slice(16,20)+"-"+hex.slice(20);
   }catch{return null;}
 }
-type Pending={clientMessageId:string;text:string};
+type Pending={clientMessageId:string;text:string;pageSource?:string};
 const outboxLimit=4;
 function readPending(key:string):Pending[]{
   try{
@@ -92,7 +93,8 @@ function readPending(key:string):Pending[]{
     for(const row of rows.slice(0,outboxLimit)){
       if(row&&typeof row.clientMessageId==="string"&&/^[0-9a-f-]{36}$/i.test(row.clientMessageId)&&
         typeof row.text==="string"&&row.text.trim()&&new TextEncoder().encode(JSON.stringify({clientMessageId:row.clientMessageId,text:row.text})).byteLength<=24000){
-        unique.set(row.clientMessageId,{clientMessageId:row.clientMessageId,text:row.text});
+        const pageSource=typeof row.pageSource==="string"&&publicPageFromMessage(row.text)===row.pageSource?row.pageSource:undefined;
+        unique.set(row.clientMessageId,{clientMessageId:row.clientMessageId,text:row.text,...(pageSource?{pageSource}:{})});
       }
     }
     return [...unique.values()];
@@ -147,6 +149,7 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
   const reading=useRef(new Set<string>());
   const autoReadKeys=useRef(new Set<string>());
   const [cursor,setCursor]=useState<string|null>(null);
+  const [publicPageEnabled,setPublicPageEnabled]=useState(false);
   const [enabled,setEnabled]=useState(false),[storedEnabled,setStoredEnabled]=useState(false);
   const [admission,setAdmission]=useState<{state?:string;diagnostic?:string;canActivate?:boolean}>({});
   const activationId=useRef<string|null>(null);
@@ -209,7 +212,7 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
         if(!data.conversationId)replay.current=null;
         else if(Number.isSafeInteger(data.eventAfter)&&(resync||replay.current?.id!==data.conversationId))replay.current={id:data.conversationId,after:data.eventAfter!};
       }
-      if(sequence!==null){setEnabled(data.admissionEnabled);setAdmission({state:data.admissionState,diagnostic:data.admissionDiagnostic,canActivate:data.canActivateDispatch});setStoredEnabled(Boolean(data.storedTextEnabled));setHistoryStatus("ready");setReauthRequired(false);}
+      if(sequence!==null){setEnabled(data.admissionEnabled);setAdmission({state:data.admissionState,diagnostic:data.admissionDiagnostic,canActivate:data.canActivateDispatch});setStoredEnabled(Boolean(data.storedTextEnabled));setPublicPageEnabled(data.publicPageEnabled===true);setHistoryStatus("ready");setReauthRequired(false);}
       if(!background)setError("");
     }catch(e){
       if(!mounted.current||snapshotEpoch.current!==epoch||(sequence!==null&&sequence!==latestHistory.current))return;
@@ -472,7 +475,8 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
     }
     const clientMessageId=secureRequestId();
     if(!clientMessageId){setError(requestIdUnavailable);return;}
-    const next={text:draft,clientMessageId};
+    const pageSource=!projectId&&publicPageEnabled?publicPageFromMessage(draft):null;
+    const next:Pending={text:draft,clientMessageId,...(pageSource?{pageSource}:{})};
     if(new TextEncoder().encode(JSON.stringify(next)).byteLength>24000){setError("Esta mensagem excede o transporte atual. Use Arquivos privados para enviar um texto em partes.");return;}
     await transmit(next,true);
   }
@@ -482,9 +486,10 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
     if(fromDraft){lastComposerKind.current="chat";saveOutbox([...pending.current,p]);}
     try{
       const repository=projectId?null:chatRepositoryRead(p.text);
-      await api(scoped("/api/v1/chat/messages"),{method:"POST",headers:{"content-type":"application/json","x-csrf-token":csrfToken},body:JSON.stringify({...p,...(projectId?{projectId}:{}),...(repository?{
+      const page=!repository&&!projectId?p.pageSource:null;
+      await api(scoped("/api/v1/chat/messages"),{method:"POST",headers:{"content-type":"application/json","x-csrf-token":csrfToken},body:JSON.stringify({clientMessageId:p.clientMessageId,text:p.text,...(projectId?{projectId}:{}),...(repository?{
         externalRead:{input:{action:"github.repositorySnapshot",repo:repository.repo},allowModelAccess:true,dispatchMode:repository.dispatchMode}
-      }:{})})});
+      }:page?{externalRead:{input:{action:"web.publicPage",url:page},allowModelAccess:true,dispatchMode:"ON_REQUEST"}}:{})})});
       if(!mounted.current)return;
       saveOutbox(pending.current.filter(row=>row.clientMessageId!==p.clientMessageId));
       setDraft(current=>current===p.text?"":current);

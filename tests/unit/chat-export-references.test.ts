@@ -19,11 +19,12 @@ const options: ExternalReadOptions = {
 };
 const pool = (query: ReturnType<typeof vi.fn>) => ({ query }) as unknown as AuthPool;
 
-function claimQuery() {
+function claimQuery(hasExternalRead=false) {
+  const projected={...m,has_external_read:hasExternalRead};
   return vi.fn()
     .mockResolvedValueOnce({ rows: [{ id: "outbox", user_id: "owner", aggregate_id: "artifact", delivery_count: 1, payload: { message: m.id, kind: "pdf", version: m.version, generation: m.generation_id } }] })
-    .mockResolvedValueOnce({ rows: [m] })
-    .mockResolvedValueOnce({ rows: [m] })
+    .mockResolvedValueOnce({ rows: [projected] })
+    .mockResolvedValueOnce({ rows: [projected] })
     .mockResolvedValue({ rows: [] });
 }
 
@@ -33,7 +34,7 @@ describe("chat export with private external references (Fases 02-03)", () => {
   it("appends the re-verified reference as a delimited section", async () => {
     vi.mocked(readChatSegments).mockResolvedValueOnce({ kind: "PAGE", status: "COMPLETE", after: 1, hasMore: false, generationId: m.generation_id, segments: [{ segmentNo: 1, text: "resposta", sha256: "fixture", bytes: 8 }] });
     vi.mocked(openExternalReferenceForExport).mockResolvedValueOnce({ action: "gmail.list", text: "{\"result\":1}", hash: "a".repeat(64) });
-    const query = claimQuery();
+    const query = claimQuery(true);
     await consumeChatExport(pool(query), "subject", options);
     expect(openExternalReferenceForExport).toHaveBeenCalledWith(expect.anything(), "owner", m.task_id, options);
     expect(produce).toHaveBeenCalledWith(expect.anything(), "owner",
@@ -47,9 +48,9 @@ describe("chat export with private external references (Fases 02-03)", () => {
 
   it("exports exactly as before when the answer has no external reference", async () => {
     vi.mocked(readChatSegments).mockResolvedValueOnce({ kind: "PAGE", status: "COMPLETE", after: 1, hasMore: false, generationId: m.generation_id, segments: [{ segmentNo: 1, text: "resposta", sha256: "fixture", bytes: 8 }] });
-    vi.mocked(openExternalReferenceForExport).mockResolvedValueOnce(null);
     const query = claimQuery();
     await consumeChatExport(pool(query), "subject", options);
+    expect(openExternalReferenceForExport).not.toHaveBeenCalled();
     expect(produce).toHaveBeenCalledWith(expect.anything(), "owner",
       expect.objectContaining({ value: ["resposta"] }), null);
   });
@@ -57,7 +58,7 @@ describe("chat export with private external references (Fases 02-03)", () => {
   it("fails closed: no artifact is produced when the reference cannot be re-verified", async () => {
     vi.mocked(readChatSegments).mockResolvedValueOnce({ kind: "PAGE", status: "COMPLETE", after: 1, hasMore: false, generationId: m.generation_id, segments: [{ segmentNo: 1, text: "resposta", sha256: "fixture", bytes: 8 }] });
     vi.mocked(openExternalReferenceForExport).mockRejectedValueOnce(new Error("EXPORT_REFERENCE_UNAVAILABLE"));
-    const query = claimQuery();
+    const query = claimQuery(true);
     await consumeChatExport(pool(query), "subject", options);
     expect(produce).not.toHaveBeenCalled();
     expect(produceChatJsonExport).not.toHaveBeenCalled();

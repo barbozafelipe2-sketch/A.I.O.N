@@ -1,3 +1,4 @@
+import {publicPageEnabled} from "../queue/approved-external-read.js";
 import {projectsEnabled} from "../projects/capabilities.js";
 import {projectChatEnabled} from "./project-execution.js";
 import {publicChatTaskReason} from "./public-task-reason.js";
@@ -84,10 +85,10 @@ export async function chatHttp(req: Request, waitUntil?: (work:Promise<unknown>)
     if (!verifyCsrfToken(rt.config.sessionSecret,session.id,req.headers.get("x-csrf-token"))) {
       return fail(403,"CSRF_INVALID","invalid CSRF token",false,requestId);
     }
-    const fullExternalSession=!pilot&&externalChatReadsEnabled()&&!projectId&&!revision&&req.headers.get('origin')===rt.config.appOrigin&&hasRecentReauth(session,Date.now())&&session.reauthenticatedAt!==null?{id:session.id,expiresAt:session.reauthenticatedAt+REAUTH_WINDOW_MS}:undefined;
+    const fullExternalSession=!pilot&&externalChatReadsEnabled()&&!projectId&&!revision&&req.headers.get('origin')===rt.config.appOrigin&&hasRecentReauth(session,Date.now())&&session.reauthenticatedAt!==null?{id:session.id,expiresAt:session.reauthenticatedAt+REAUTH_WINDOW_MS,allowPublicPage:publicPageEnabled()}:undefined;
     const publicExternalSession=!projectId&&!revision&&req.headers.get("origin")===rt.config.appOrigin&&
-      process.env.AION_CHAT_PUBLIC_GITHUB_ENABLED!=="0"?
-      {id:session.id,expiresAt:Math.min(session.expiresAt,Date.now()+10*60_000),publicGitHubOnly:true}:undefined;
+      (process.env.AION_CHAT_PUBLIC_GITHUB_ENABLED!=="0"||publicPageEnabled())?
+      {id:session.id,expiresAt:Math.min(session.expiresAt,Date.now()+10*60_000),nativeSourcesOnly:true,allowPublicPage:publicPageEnabled()}:undefined;
     const externalReadSession=fullExternalSession??publicExternalSession;
     const checkNew=async(db:Pick<AuthPool,"query">,scope:string|null)=>{
       const {state}=await readAndReportAdmission(scope,db);
@@ -147,7 +148,7 @@ export async function chatHttp(req: Request, waitUntil?: (work:Promise<unknown>)
     const data = await response.json() as {code?:string};
     if (response.status!==200) return fail(response.status,data.code??"HISTORY_UNAVAILABLE","history unavailable",response.status>=500,requestId);
     const {state:admissionState,issue:admissionDiagnostic}=await readAndReportAdmission();
-    return ok({...data,admissionEnabled:admissionState==="READY",admissionState,...(admissionDiagnostic?{admissionDiagnostic}:{}),canActivateDispatch:!projectId&&admissionState==="DISPATCH_PAUSED"&&hasRecentReauth(session,Date.now()),storedTextEnabled:!pilot&&!projectId&&process.env.AION_STORED_TEXT_ENABLED==="1"&&Boolean(uploadService(rt))},requestId);
+    return ok({...data,admissionEnabled:admissionState==="READY",admissionState,...(admissionDiagnostic?{admissionDiagnostic}:{}),canActivateDispatch:!projectId&&admissionState==="DISPATCH_PAUSED"&&hasRecentReauth(session,Date.now()),publicPageEnabled:!projectId&&publicPageEnabled(),storedTextEnabled:!pilot&&!projectId&&process.env.AION_STORED_TEXT_ENABLED==="1"&&Boolean(uploadService(rt))},requestId);
   }
   if (path === "/api/v1/chat/events") {
     const after=numberParam(url.searchParams,"after",0,0,2147483647);
