@@ -95,15 +95,27 @@ async function recoverBlockingChat(services:NonNullable<Awaited<ReturnType<typeo
   `;
   const params=[ownerId,pilot,"^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$"];
   const {rows:[state]}=await (window?window.query<GateState>(pool,sql,params):pool.query<GateState>(sql,params));
-  if(!state?.dispatch_enabled){console.info("aion.chat.dispatch.gate","DISPATCH_PAUSED");return;}
-  if(state.gate==="UNLOCKED")return;
+  if(!state?.dispatch_enabled){console.info("aion.chat.dispatch.gate","DISPATCH_PAUSED");return "DISPATCH_PAUSED" as const;}
+  if(state.gate==="UNLOCKED")return "LOCK_FREE" as const;
   console.info("aion.chat.dispatch.gate",state.gate);
-  if(!state.recoverable_task_id)return;
+  if(!state.recoverable_task_id)return state.gate==="WORKER_LEASE_ACTIVE"?"WORKER_LEASE_ACTIVE" as const:
+    state.gate==="LOCK_NOT_INITIALIZED"?"LOCK_NOT_INITIALIZED" as const:"RECEIPT_REVIEW_REQUIRED" as const;
   if(window&&!window.hasTime())throw Error("WINDOW_ELAPSED");
   try{
     const result=await services.executor.recover(state.recoverable_task_id);
     console.info("aion.chat.dispatch.recovery",result);
-  }catch(error){console.warn("aion.chat.dispatch.recovery",queueFailure(error));}
+    return result==="RECONCILING"?"RECEIPT_REVIEW_REQUIRED" as const:"RECEIPT_PROCESSED" as const;
+  }catch(error){console.warn("aion.chat.dispatch.recovery",queueFailure(error));return "RECOVERY_ERROR" as const;}
+}
+
+/** Owner-triggered reconciliation of the current lock holder only. No wake is
+ * published here; accepted chat still uses the normal scheduler. */
+export async function recoverHeldChatReceipt(rt:Runtime,ownerId:string,env:Record<string,string|undefined>=process.env){
+  const pilot=ownerChatPilotEnabled(env)&&!paidExecutionEnabled(env);
+  if(!platformExecutorEnabled(env)&&!pilot)return "DISABLED" as const;
+  const s=await resolve(rt,env);
+  if(!s||s.ownerId!==ownerId)return "DISABLED" as const;
+  return recoverBlockingChat(s,s.pool,ownerId,pilot,recoveryWindow());
 }
 /** Called after committed admission or from an explicit maintenance wake.
  * No idle polling, no provider call; a lost publication remains in SQL. */

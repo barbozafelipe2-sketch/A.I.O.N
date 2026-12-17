@@ -4,6 +4,7 @@ import {PublicSearch} from "./PublicSearch.js";
 import { useCallback,useEffect,useLayoutEffect,useRef,useState,type FormEvent,type MouseEvent } from "react";
 import {PrivateUploads} from "./PrivateUploads.js";
 import {chatScrollAfterUpdate,isChatNearBottom} from "./chat-scroll-policy.js";
+import {heldReceiptNotice} from "./held-receipt-notice.js";
 import {acceptedQueueNotice, preserveHistorySnapshot} from "./accepted-queue-notice.js";
 import {buildGreeting,markGreetingShown,shouldShowGreeting} from "./greeting.js";
 import {createSpeechPlayer,isSpeechSynthesisSupported} from "../voice/speech-synthesis.js";
@@ -244,16 +245,24 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
   const outstanding=messages.some(m=>m.role==="USER"&&["QUEUED","RUNNING","RECONCILING","RETRY_SCHEDULED"].includes(m.taskStatus??""));
   const [checkingQueue,setCheckingQueue]=useState(false);
   const [queueCheckError,setQueueCheckError]=useState("");
-  async function checkAcceptedQueue(){
+  async function checkAcceptedQueue(recoverHeldReceipt=false){
     if(flight.current||refreshInFlight.current)return;
     refreshInFlight.current=true;
     setCheckingQueue(true);
     setQueueCheckError("");
     const options={preserveSnapshotOnTransientFailure:true};
-    try{await load(undefined,true,false,options);}
+    try{
+      if(recoverHeldReceipt){
+        const data=await api<{outcome:string}>("/api/v1/chat/queue/recover?scope=held-receipt",{
+          method:"POST",headers:{"x-csrf-token":csrfToken},
+        });
+        if(mounted.current)setQueueCheckError(heldReceiptNotice(data.outcome));
+      }
+      await load(undefined,true,false,options);
+    }
     catch(error){
-      if(mounted.current&&preserveHistorySnapshot(error,options))
-        setQueueCheckError("Não consegui consultar o andamento agora. O último estado conhecido continua acima.");
+      if(mounted.current&&(recoverHeldReceipt||preserveHistorySnapshot(error,options)))
+        setQueueCheckError(recoverHeldReceipt?"Não consegui conferir o recibo agora. Nenhuma mensagem foi reenviada.":"Não consegui consultar o andamento agora. O último estado conhecido continua acima.");
     }
     finally{refreshInFlight.current=false;if(mounted.current)setCheckingQueue(false);}
   }
@@ -602,6 +611,7 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
       <button type="button" className="underline" disabled={checkingQueue||busy} onClick={()=>void checkAcceptedQueue()}>
         {checkingQueue?"Consultando…":"Consultar andamento"}
       </button>
+      {!projectId&&enabled&&queueNotice.reconciling>0&&<button type="button" className="ml-3 underline" disabled={checkingQueue||busy} onClick={()=>void checkAcceptedQueue(true)}>Tentar recuperar resposta anterior</button>}
       {queueCheckError&&<p role="status">{queueCheckError}</p>}
     </section>}
     {mission&&<section className="running" aria-label="Acompanhamento de missão">

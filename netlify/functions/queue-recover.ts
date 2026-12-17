@@ -1,7 +1,7 @@
 import type {Config} from "@netlify/functions";
 import {safeHandler,requireSession,newRequestId,fail,ok} from "../../src/server/http/handler.js";
 import {verifyCsrfToken} from "../../src/server/auth/session.js";
-import {recoverHostedChat} from "../../src/server/queue/hosted-queue.js";
+import {recoverHeldChatReceipt,recoverHostedChat} from "../../src/server/queue/hosted-queue.js";
 import {platformExecutorEnabled,ownerChatPilotEnabled} from "../../src/server/queue/platform-executor.js";
 import {lookupOwner} from "../../src/server/auth/identity.js";
 export default safeHandler("/api/v1/chat/queue/recover",async(req:Request)=>{
@@ -13,7 +13,9 @@ export default safeHandler("/api/v1/chat/queue/recover",async(req:Request)=>{
   if(!rt.authPool||!rt.config.ownerGoogleSub||!await lookupOwner(rt.authPool,principal.userId,rt.config.ownerGoogleSub))
     return fail(403,"OWNER_REQUIRED","owner session required",false,requestId);
   if(!platformExecutorEnabled()&&!ownerChatPilotEnabled())return fail(503,"EXECUTOR_DISABLED","executor not enabled",false,requestId);
-  const outcome=await recoverHostedChat(rt);
+  const scope=new URL(req.url).search;
+  if(scope!==""&&scope!=="?scope=held-receipt")return fail(400,"INVALID_QUERY","invalid recovery scope",false,requestId);
+  const outcome=scope?await recoverHeldChatReceipt(rt,principal.userId):await recoverHostedChat(rt);
   return ok({outcome},requestId);
 });
 export const config:Config={path:"/api/v1/chat/queue/recover"};
