@@ -12,7 +12,7 @@ const sweepIntervalMs=15*60_000;
  * its task claims or sharing locks between lanes. Independent lanes still get a
  * turn when a previous lane reports a failure. */
 export async function runMaintenanceLanes(lanes:readonly MaintenanceLane[],startedAt:number,
-  clock:()=>number=()=>performance.now(),sweepStarted=clock()){
+  clock:()=>number=()=>performance.now(),sweepStarted=clock(),onDeferred?:(id:MaintenanceLane["id"])=>void){
   const deferred:MaintenanceLane["id"][]=[];
   if(lanes.length===0)return deferred;
   const offset=Math.floor(startedAt/sweepIntervalMs)%lanes.length;
@@ -22,7 +22,11 @@ export async function runMaintenanceLanes(lanes:readonly MaintenanceLane[],start
     const laneStarted=clock();
     const deadline=Math.min(sweepStarted+platformBudgetMs,laneStarted+laneBudgetMs);
     const canStart=(minimumMs=8_000)=>clock()+minimumMs<=deadline;
-    if(!canStart(minimumLaneMs)){deferred.push(lane.id);continue;}
+    if(!canStart(minimumLaneMs)){
+      deferred.push(lane.id);
+      onDeferred?.(lane.id);
+      continue;
+    }
     // Admission is cooperative. Never abort an already-claimed or unsettled effect.
     try{await lane.run({canStart});}
     catch{failed.push(lane.id);}

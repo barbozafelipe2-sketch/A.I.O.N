@@ -69,7 +69,10 @@ export function createOperationsBackupHttp({
         purgeEnabled: process.env.AION_BACKUP_RETENTION_PURGE_ENABLED === "1",
       });
     } catch {
-      return fail(503, "BACKUP_CAPTURE_UNAVAILABLE", "Backup capture failed; no manifest was stored.", false, requestId);
+      return fail(503, "BACKUP_CAPTURE_UNAVAILABLE", "Inventory operation did not complete; check the latest manifest.", false, requestId);
+    }
+    if (outcome.ran && (outcome.backup?.stored !== true || outcome.backup.problems.length > 0)) {
+      return fail(503, "BACKUP_CAPTURE_UNAVAILABLE", "Inventory capture did not produce a usable manifest.", false, requestId);
     }
     return ok(
       {

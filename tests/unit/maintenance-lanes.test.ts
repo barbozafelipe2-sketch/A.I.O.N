@@ -47,6 +47,17 @@ describe("maintenance lane rotation and isolation",()=>{
     await expect(runMaintenanceLanes(lanes,0,()=>now,0)).resolves.toEqual(["BRIEFING"]);
     expect(visited).toEqual(["ROUTINES"]);
   });
+  it("records deferrals before throwing a partial sweep failure",async()=>{
+    let now=0;
+    const deferred:MaintenanceLane["id"][]=[];
+    const lanes=[
+      lane("ROUTINES",async()=>{now=12_000;throw Error("fixture failure");}),
+      lane("BRIEFING",async()=>{throw Error("should not have started");}),
+    ];
+    await expect(runMaintenanceLanes(lanes,0,()=>now,0,id=>deferred.push(id)))
+      .rejects.toThrow("AION_MAINTENANCE_PARTIAL:ROUTINES");
+    expect(deferred).toEqual(["BRIEFING"]);
+  });
   it("does nothing without lanes",async()=>{
     await expect(runMaintenanceLanes([],Date.now())).resolves.toEqual([]);
   });

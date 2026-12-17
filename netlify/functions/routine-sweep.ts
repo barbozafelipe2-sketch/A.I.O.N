@@ -122,8 +122,10 @@ export default async function routineSweep(){
         throw Error("BACKUP_SNAPSHOT_PROBLEMS:"+outcome.backup.problems.map(p=>p.type).join(","));
     }
   });
-  const deferred=await runMaintenanceLanes(lanes,now,()=>performance.now(),sweepStarted);
-  for(const lane of deferred)logEvent({requestId:randomUUID(),event:"maintenance.admission",outcome:"deferred",
-    errorCode:"MAINTENANCE_DEFERRED_"+lane});
+  const sweepRequestId=randomUUID();
+  await runMaintenanceLanes(lanes,now,()=>performance.now(),sweepStarted,lane=>{
+    logEvent({requestId:sweepRequestId,event:"maintenance.admission",outcome:"deferred",
+      errorCode:"MAINTENANCE_DEFERRED_"+lane});
+  });
 }
 export const config:Config={schedule:"*/15 * * * *"};
