@@ -1,6 +1,7 @@
 import type {Config} from "@netlify/functions";
 import {lookupOwner} from "../../src/server/auth/identity.js";
 import {fail,newRequestId,ok,requireSession,safeHandler} from "../../src/server/http/handler.js";
+import {activeGitHubGrant,githubLinkConfig} from "../../src/server/integrations/github/linked-account.js";
 import {githubReadConfig} from "../../src/server/integrations/hosted-read.js";
 import {searchConfig} from "../../src/server/integrations/search/transport.js";
 import {oauthServices,settings,storedWorkspaceConsent} from "../../src/server/integrations/workspace/oauth.js";
@@ -33,10 +34,12 @@ export default safeHandler(path,async req=>{
   const env=process.env;
   const count=(...ids:string[])=>pending.rows.filter(row=>ids.includes(row.tool_id)).reduce((n,row)=>n+row.total,0);
   const gateway=set(()=>readPlatformExecutorConfig(config.modelBrainId,env));
+  const gitLink=githubLinkConfig(config.appOrigin,config.oauthEncryptionKeys,env);
+  const gitLinked=gitLink?Boolean(await activeGitHubGrant(pool,user,gitLink)):false;
   const localProviders=[
     {id:"gateway",configured:gateway},
     {id:"search",configured:set(()=>searchConfig(config.modelBrainId,env))},
-    {id:"github",configured:env.AION_INTEGRATION_READS_ENABLED==="1"&&set(()=>githubReadConfig(env))},
+    {id:"github",configured:gitLinked||(env.AION_INTEGRATION_READS_ENABLED==="1"&&set(()=>githubReadConfig(env)))},
     {id:"image",configured:env.AION_IMAGE_HOMOLOGATED==="1"&&Boolean(config.modelImageId&&env.NETLIFY_AI_GATEWAY_KEY&&
       env.OPENAI_BASE_URL&&env.OPENAI_BASE_URL===env.AION_HOMOLOGATED_GATEWAY_URL),pending:count("mission.image","capability.image")},
     {id:"runner",configured:false,blocked:"PROVIDER_COST_CAP",pending:count("mission.runner")},

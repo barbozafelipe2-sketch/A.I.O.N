@@ -35,7 +35,7 @@ describe("GitHub App link credential boundary",()=>{
   });
 });
 
-import {publicGitHubSnapshot} from "../../src/server/integrations/github/linked-account.js";
+import {activeGitHubGrant,permittedGitHubSnapshot,publicGitHubSnapshot} from "../../src/server/integrations/github/linked-account.js";
 import {afterEach,vi} from "vitest";
 afterEach(()=>vi.unstubAllGlobals());
 describe("public GitHub read receipts",()=>{
@@ -71,5 +71,45 @@ describe("public GitHub read receipts",()=>{
     vi.stubGlobal("fetch",request);
     await expect(publicGitHubSnapshot("example/private")).rejects.toThrow("GITHUB_NOT_AUTHORIZED");
     expect(request).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("repository access from the GitHub App, without a local list",()=>{
+  it("reads a private repo whenever GitHub grants access through the linked account",async()=>{
+    const pinned="c".repeat(40),root="d".repeat(40);
+    const fetchGitHub=vi.fn(async(url:URL,init:RequestInit)=>{
+      expect(url.origin).toBe("https://api.github.com");
+      expect(init.redirect).toBe("error");
+      expect(new Headers(init.headers).get("authorization")).toBe("Bearer authorized-fixture");
+      if(url.pathname.endsWith("/commits/main"))return Response.json({sha:pinned,commit:{tree:{sha:root}}});
+      if(url.pathname.endsWith(root))return Response.json({truncated:false,tree:[]});
+      return Response.json({default_branch:"main",private:true});
+    });
+    vi.stubGlobal("fetch",fetchGitHub);
+    await expect(permittedGitHubSnapshot("some-other-org/not-locally-listed",async()=>"authorized-fixture"))
+      .resolves.toMatchObject({repo:"some-other-org/not-locally-listed",commit:pinned,mode:"FIRST_PASS_ONLY"});
+    expect(fetchGitHub).toHaveBeenCalledTimes(3);
+  });
+
+  it("cannot read a private repo after GitHub denies it",async()=>{
+    const fetchGitHub=vi.fn(async(_url:URL,init:RequestInit)=>{
+      const linked=new Headers(init.headers).has("authorization");
+      return Response.json({message:"Not found"},{status:linked?403:404});
+    });
+    vi.stubGlobal("fetch",fetchGitHub);
+    await expect(permittedGitHubSnapshot("example/not-granted",async()=>"fixture")).rejects.toThrow("GITHUB_NOT_AUTHORIZED");
+    expect(fetchGitHub).toHaveBeenCalledTimes(2);
+  });
+
+  it("uses a stable owner-scoped grant marker for rechecking receipts",async()=>{
+    const env={AION_GITHUB_LINK_CLIENT_ID:"aion-client",AION_GITHUB_LINK_CLIENT_SECRET:"fixture",
+      AION_GITHUB_LINK_APP_SLUG:"aion-app",OAUTH_ACTIVE_VERSION:"fixture"};
+    const cfg=githubLinkConfig("https://fixture.invalid",JSON.stringify({fixture:Buffer.alloc(32,7).toString("base64")}),env)!;
+    const marker="b39b3c47-aad1-470c-b86b-ce7d5da825e5";
+    const query=vi.fn().mockResolvedValueOnce({rows:[{link_id:marker}]}).mockResolvedValueOnce({rows:[]});
+    const db={query} as unknown as Parameters<typeof activeGitHubGrant>[0];
+    await expect(activeGitHubGrant(db,"owner",cfg,true)).resolves.toBe(marker);
+    expect(query).toHaveBeenCalledWith(expect.stringContaining("revoked_at IS NULL FOR SHARE"),["owner","aion-client"]);
+    await expect(activeGitHubGrant(db,"different-owner",cfg)).resolves.toBeNull();
   });
 });

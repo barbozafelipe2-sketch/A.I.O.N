@@ -1,4 +1,4 @@
-import {createCipheriv,createDecipheriv,randomBytes} from "node:crypto";
+import {createCipheriv,createDecipheriv,randomBytes,randomUUID} from "node:crypto";
 import {z} from "zod";
 import type {AuthPool,AuthClient} from "../../auth/identity.js";
 import {PostgresAuthFlowStore} from "../../auth/postgres.js";
@@ -105,9 +105,9 @@ export function linkedGitHub(pool:AuthPool,user:string,session:string,secret:str
     const token=await exchange(c,{code,redirect_uri:c.redirect,code_verifier:flow.pkceVerifier});
     const {login}=z.object({login:z.string().regex(/^[A-Za-z0-9-]{1,39}$/)}).parse(await githubJson(token.access,"/user"));
     await pool.query(`INSERT INTO oauth_credentials(user_id,provider,service,subject,scope_set,ciphertext,key_version,expires_at)
-      VALUES($1,'github','repository-read',$2,'[]'::jsonb,$3,$4,to_timestamp($5::float8/1000))
-      ON CONFLICT(user_id,provider,service,subject) DO UPDATE SET ciphertext=excluded.ciphertext,key_version=excluded.key_version,
-      expires_at=excluded.expires_at,revoked_at=NULL,updated_at=now()`,[...params,sealGitHubLink(user,c,{...token,login}),c.version,token.expiresAt]);
+      VALUES($1,'github','repository-read',$2,$6::jsonb,$3,$4,to_timestamp($5::float8/1000))
+      ON CONFLICT(user_id,provider,service,subject) DO UPDATE SET ciphertext=excluded.ciphertext,key_version=excluded.key_version,scope_set=excluded.scope_set,
+      expires_at=excluded.expires_at,revoked_at=NULL,updated_at=now()`,[...params,sealGitHubLink(user,c,{...token,login}),c.version,token.expiresAt,JSON.stringify([randomUUID()])]);
   }
   async function status(){
     const {rows:[row]}=await pool.query<Row>(select,params);
@@ -181,8 +181,8 @@ export async function readLinkedRepo(access:string|null,input:RepoInput){
 
 // First pass, not a complete repository audit: pin the default branch to a
 // commit, show coverage, and pass only a few small source excerpts.
-export async function publicGitHubSnapshot(repo:string){
-  const tree=await readLinkedRepo(null,{action:"tree",repo});
+export async function githubRepositorySnapshot(repo:string,access:string|null){
+  const tree=await readLinkedRepo(access,{action:"tree",repo});
   if(!("files" in tree)||!tree.files||!tree.branch)return {status:"UNAVAILABLE"};
   const types=/\.(?:m?[jt]sx?|py|rs|go|java|rb|sql|swift|cs|php|md|toml|json)$/i;
   const safe=tree.files.filter(x=>x.path.length<=120&&x.size!==null&&x.size>0&&x.size<=8192&&
@@ -190,11 +190,31 @@ export async function publicGitHubSnapshot(repo:string){
   const ordered=[...safe].sort((a,b)=>score(a.path)-score(b.path)||a.path.localeCompare(b.path));
   function score(path:string){return /^README\.md$/i.test(path)?0:/^(package\.json|pyproject\.toml|go\.mod|Cargo\.toml)$/i.test(path)?1:
     /^(src|app|server|netlify)\//.test(path)?2:3;}
-  const sampled=await Promise.all(ordered.slice(0,3).map(file=>readLinkedRepo(null,{action:"file",repo,commit:tree.commit,path:file.path}).catch(()=>null)));
+  const sampled=await Promise.all(ordered.slice(0,3).map(file=>readLinkedRepo(access,{action:"file",repo,commit:tree.commit,path:file.path}).catch(()=>null)));
   const files=sampled.flatMap(file=>file&&"text" in file&&typeof file.text==="string"?[{
     path:file.path,excerpt:file.text.slice(0,420).split("\n").slice(0,28).map((line,i)=>(i+1)+": "+line).join("\n"),
     full:file.text.length<=420&&file.text.split("\n").length<=28,
   }]:[]);
   return {repo,branch:tree.branch,commit:tree.commit,filesInTree:tree.total,treeTruncated:tree.truncated,
     mode:"FIRST_PASS_ONLY",files,intent:"Review only these sources, cite paths and lines, explicitly say the audit is partial."};
+}
+
+
+export const publicGitHubSnapshot=(repo:string)=>githubRepositorySnapshot(repo,null);
+export async function activeGitHubGrant(db:Pick<AuthPool,"query">,user:string,c:LinkConfig,lock=false){
+  const {rows:[row]}=await db.query<{link_id:string|null}>(
+    "SELECT scope_set->>0 AS link_id FROM oauth_credentials WHERE "+current+(lock?" FOR SHARE":""),[user,c.clientId]);
+  return row?.link_id&&z.string().uuid().safeParse(row.link_id).success?row.link_id:null;
+}
+
+/** The GitHub App enforces its installation and user permissions, never a
+ * second repository list. Public fallback is deliberately anonymous. */
+export async function permittedGitHubSnapshot(repo:string,linkedAccess?:()=>Promise<string>){
+  if(linkedAccess){
+    try{return await githubRepositorySnapshot(repo,await linkedAccess());}
+    catch(e){
+      if(!(e instanceof Error)||!["GITHUB_RECONNECT","GITHUB_NOT_AUTHORIZED"].includes(e.message))throw e;
+    }
+  }
+  return publicGitHubSnapshot(repo);
 }

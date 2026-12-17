@@ -8,3 +8,7 @@ export function publicRepositoryFromMessage(text:string):string|null{
   if(!owner||!repository||repository==="."||repository==="..")return null;
   return owner+"/"+repository;
 }
+
+export function isChatGitHubSnapshot(action:string|undefined){
+  return action==="github.publicSnapshot"||action==="github.repositorySnapshot";
+}

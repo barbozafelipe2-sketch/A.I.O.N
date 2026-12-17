@@ -1,4 +1,4 @@
-import {publicRepositoryFromMessage} from "../../shared/contracts/github-audit.js";
+import {isChatGitHubSnapshot,publicRepositoryFromMessage} from "../../shared/contracts/github-audit.js";
 import {plainChatLaneVersion} from "../queue/plain-chat-lane.js";
 import {accountTextManifestSql, projectTextManifestSql} from "../storage/uploads.js";
 import { ChatReferenceError, pinChatReferences } from "./references.js";
@@ -150,10 +150,11 @@ async function accept(client: DbClient, userId: string, input: Awaited<ReturnTyp
     if(unavailable)throw new AdmissionError(503,unavailable);
     if((contentRef||input.files.length||input.replyToId)&&!deps.allowStoredText)throw new AdmissionError(422,"REFERENCES_NOT_SUPPORTED");
     if(input.externalRead&&(!externalSession||externalSession.expiresAt<=Date.now()||
-      (externalSession.publicGitHubOnly&&input.externalRead.input.action!=="github.publicSnapshot")))
+      (externalSession.publicGitHubOnly&&!isChatGitHubSnapshot(input.externalRead.input.action))))
       throw new AdmissionError(403,"EXTERNAL_READ_APPROVAL_REQUIRED");
-    if(input.externalRead?.input.action==="github.publicSnapshot"&&
-      publicRepositoryFromMessage(text??"")?.toLowerCase()!==input.externalRead.input.repo.toLowerCase())
+    const externalInput=input.externalRead?.input;
+    if(externalInput&&(externalInput.action==="github.publicSnapshot"||externalInput.action==="github.repositorySnapshot")&&
+      publicRepositoryFromMessage(text??"")?.toLowerCase()!==externalInput.repo.toLowerCase())
       throw new AdmissionError(400,"INVALID_MESSAGE");
     if (contentRef) {
       // The stored-text manifest must match the admission scope exactly:

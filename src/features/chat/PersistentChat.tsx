@@ -482,7 +482,7 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
     if(fromDraft){lastComposerKind.current="chat";saveOutbox([...pending.current,p]);}
     try{
       await api(scoped("/api/v1/chat/messages"),{method:"POST",headers:{"content-type":"application/json","x-csrf-token":csrfToken},body:JSON.stringify({...p,...(projectId?{projectId}:{}),...(!projectId&&publicRepositoryFromMessage(p.text)?{
-        externalRead:{input:{action:"github.publicSnapshot",repo:publicRepositoryFromMessage(p.text)},allowModelAccess:true,dispatchMode:"BEFORE_BRAIN"}
+        externalRead:{input:{action:"github.repositorySnapshot",repo:publicRepositoryFromMessage(p.text)},allowModelAccess:true,dispatchMode:"BEFORE_BRAIN"}
       }:{})})});
       if(!mounted.current)return;
       saveOutbox(pending.current.filter(row=>row.clientMessageId!==p.clientMessageId));

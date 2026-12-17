@@ -1,8 +1,9 @@
+import {isChatGitHubSnapshot} from "../../shared/contracts/github-audit.js";
 import {createHash} from "node:crypto";
 import {z} from "zod";
 import type {AuthPool,AuthClient} from "../auth/identity.js";
 import {integrationReadInput,executeGoogleRead,executeGitHubRead,githubReadConfig} from "../integrations/hosted-read.js";
-import {publicGitHubSnapshot} from "../integrations/github/linked-account.js";
+import {activeGitHubGrant,githubLinkConfig,linkedGitHub,permittedGitHubSnapshot,publicGitHubSnapshot} from "../integrations/github/linked-account.js";
 import {grant,oauthServices,settings} from "../integrations/workspace/oauth.js";
 
 export const externalReadConsent=z.object({input:integrationReadInput,allowModelAccess:z.literal(true),dispatchMode:z.enum(["BEFORE_BRAIN","ON_REQUEST"]).optional()}).strict();
@@ -28,7 +29,7 @@ export async function readExternalConsent(db:Pick<AuthPool,"query">,userId:strin
   return storedExternalConsent.parse(row.value);
 }
 function allowsExternalRead(c:Consent,o:Options){
-  if(c.input.action==="github.publicSnapshot")return o.env.AION_CHAT_PUBLIC_GITHUB_ENABLED!=="0";
+  if(isChatGitHubSnapshot(c.input.action))return o.env.AION_CHAT_PUBLIC_GITHUB_ENABLED!=="0";
   return !o.publicGitHubOnly&&externalChatReadsEnabled(o.env);
 }
 async function credential(db:Pick<AuthPool,"query">,userId:string,c:Consent,o:Options,lock=false){
@@ -36,6 +37,11 @@ async function credential(db:Pick<AuthPool,"query">,userId:string,c:Consent,o:Op
   const {rows:[session]}=await db.query("SELECT id FROM sessions WHERE id=$1 AND user_id=$2 AND revoked_at IS NULL AND expires_at>clock_timestamp()"+(lock?" FOR SHARE":""),[c.sessionId,userId]);
   if(!session)return null;
   if(c.input.action==="github.publicSnapshot")return hash("PUBLIC_GITHUB_NO_CREDENTIAL");
+  if(c.input.action==="github.repositorySnapshot"){
+    const cfg=githubLinkConfig(o.origin,o.keys,o.env);
+    const grantId=cfg?await activeGitHubGrant(db,userId,cfg,lock):null;
+    return grantId?hash(JSON.stringify(["GITHUB_LINKED",cfg!.clientId,grantId])):hash("PUBLIC_GITHUB_NO_CREDENTIAL");
+  }
   if(c.input.action.startsWith("github.")){
     const cfg=githubReadConfig(o.env);
     return cfg?hash(JSON.stringify([cfg.appId,cfg.installation,cfg.repos,cfg.pem])):null;
@@ -79,9 +85,14 @@ export function makeExternalChatRuntime(pool:AuthPool,o:Options){
       const {rows:[allowed]}=await pool.query("SELECT t.id FROM tasks t JOIN system_controls c ON c.user_id=t.user_id AND c.dispatch_enabled WHERE t.user_id=$1 AND t.id=$2 AND t.status='RUNNING' AND t.lease_owner=$3 AND t.fence=$4 AND t.lease_until>clock_timestamp() AND t.cancel_requested_at IS NULL AND t.pause_requested_at IS NULL",[lease.userId,lease.taskId,lease.worker,lease.taskFence]);
       if(!allowed)throw Error("EXTERNAL_READ_NOT_AUTHORIZED");
       let result:unknown;
-      if(c.input.action==="github.publicSnapshot"){
-        result=await publicGitHubSnapshot(c.input.repo).catch(()=>({
-          status:"UNAVAILABLE",message:"GitHub não retornou um repositório público acessível. Não afirme que leu o código."}));
+      if(c.input.action==="github.publicSnapshot"||c.input.action==="github.repositorySnapshot"){
+        const linkCfg=c.input.action==="github.repositorySnapshot"&&claim.credentialHash!==hash("PUBLIC_GITHUB_NO_CREDENTIAL")
+          ?githubLinkConfig(o.origin,o.keys,o.env):null;
+        const load=linkCfg?
+          permittedGitHubSnapshot(c.input.repo,()=>linkedGitHub(pool,lease.userId,c.sessionId,o.secret,linkCfg).access()):
+          publicGitHubSnapshot(c.input.repo);
+        result=await load.catch(()=>({status:"UNAVAILABLE",message:"GitHub não retornou um repositório autorizado e acessível. Não afirme que leu o código."}));
+
       }else if(c.input.action.startsWith("github.")){
         const cfg=githubReadConfig(o.env);if(!cfg)throw Error("DISABLED");
         result=await executeGitHubRead(c.input,cfg);

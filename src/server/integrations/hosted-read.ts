@@ -26,6 +26,7 @@ export const integrationReadInput=z.discriminatedUnion("action",[
   z.object({action:z.literal("docs.get"),fileId}).strict(),
   z.object({action:z.literal("sheets.get"),fileId,range:z.string().min(1).max(200)}).strict(),
   githubRepo.extend({action:z.literal("github.publicSnapshot")}).strict(),
+  githubRepo.extend({action:z.literal("github.repositorySnapshot")}).strict(),
   z.object({action:z.literal("github.repos"),...paging}).strict(),
   githubRepo.extend({action:z.literal("github.issues"),state:z.enum(["open","closed","all"]).default("open"),...paging}).strict(),
   githubRepo.extend({action:z.literal("github.pull"),number:z.number().int().positive().max(2147483647)}).strict(),

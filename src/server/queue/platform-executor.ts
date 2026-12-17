@@ -45,7 +45,7 @@ export async function composePlatformExecutor(rt:Runtime,ownerId:string,env:Reco
   const allowsMode=()=>pilot?ownerChatPilotEnabled(env)&&!paidExecutionEnabled(env):paidExecutionEnabled(env);
   const full=pilot?{}:env;
   const publicGitHub=env.AION_CHAT_PUBLIC_GITHUB_ENABLED!=="0";
-  const externalEnv=pilot?{AION_CHAT_PUBLIC_GITHUB_ENABLED:env.AION_CHAT_PUBLIC_GITHUB_ENABLED}:env;
+  const externalEnv=env; // The runtime isolates repo reads from all other integrations in owner pilot.
   const uploads=full.AION_STORED_TEXT_ENABLED==="1"?uploadService(rt,env):null;
   // ChatExecutor.homologated is its legacy admission bit; the gateway and
   // live permit below retain the exact captured execution mode.
@@ -61,7 +61,7 @@ export async function composePlatformExecutor(rt:Runtime,ownerId:string,env:Reco
     if(!legacyKey||!awlTransportOperational(env))return {executor,outbox,send:native,probe:undefined};
     const legacy=makeSdkWakeSender(new AsyncWorkloadsClient({baseUrl:rt.config.appOrigin,apiKey:legacyKey}));
     return {executor,outbox,probe:undefined,send:async(wake:Wake)=>{
-      const {rows:[row]}=await pool.query<{plain:boolean}>(`SELECT (${isPlainChatSql()} OR COALESCE(t.acceptance->'externalRead'->'input'->>'action'='github.publicSnapshot',FALSE)) AS plain
+      const {rows:[row]}=await pool.query<{plain:boolean}>(`SELECT (${isPlainChatSql()} OR COALESCE(t.acceptance->'externalRead'->'input'->>'action' IN ('github.publicSnapshot','github.repositorySnapshot'),FALSE)) AS plain
         FROM tasks t WHERE t.user_id=$1 AND t.id=$2 AND t.version=$3 AND t.kind='CHAT'`,[ownerId,wake.taskId,wake.expectedVersion]);
       if(!row)return {accepted:false};
       return row.plain?native(wake):legacy(wake);
