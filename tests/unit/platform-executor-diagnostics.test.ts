@@ -39,7 +39,8 @@ describe("private chat readiness diagnosis",()=>{
     const native={...base,AWL_API_KEY:undefined,AION_ROUTINE_SWEEP_ENABLED:"1",AION_HOSTED_CHAT_RECOVERY_ENABLED:"1",
       AION_NATIVE_CHAT_BACKGROUND_KEY:"d".repeat(64)};
     expect(readPlatformExecutorConfig(model,native)).toMatchObject({transport:{kind:"native"}});
-    expect(readPlatformExecutorConfig(model,{...native,AWL_API_KEY:base.AWL_API_KEY})).toMatchObject({transport:{kind:"awl"}});
+    expect(readPlatformExecutorConfig(model,{...native,AWL_API_KEY:base.AWL_API_KEY})).toMatchObject({transport:{kind:"native"}});
+    expect(readPlatformExecutorConfig(model,{...native,AWL_API_KEY:base.AWL_API_KEY,AION_NATIVE_CHAT_BACKGROUND_ENABLED:"0"})).toMatchObject({transport:{kind:"awl"}});
     expect(platformExecutorConfigIssue(model,{...native,AION_NATIVE_CHAT_BACKGROUND_ENABLED:"0"})).toBe("ASYNC_QUEUE");
     expect(platformExecutorConfigIssue(model,{...native,AION_NATIVE_CHAT_BACKGROUND_ENABLED:"true"})).toBe("CHAT_TRANSPORT_CONFIG");
   });
@@ -47,7 +48,8 @@ describe("private chat readiness diagnosis",()=>{
     const env={...base,AION_NATIVE_CHAT_BACKGROUND_ENABLED:"1",AION_ROUTINE_SWEEP_ENABLED:"1",
       AION_HOSTED_CHAT_RECOVERY_ENABLED:"1",AION_NATIVE_CHAT_BACKGROUND_KEY:"d".repeat(64)};
     expect(readPlatformExecutorConfig(model,env)).toMatchObject({transport:{kind:"native"}});
-    for(const change of [{AION_ROUTINE_SWEEP_ENABLED:"0"},{AION_HOSTED_CHAT_RECOVERY_ENABLED:"0"},
+    expect(readPlatformExecutorConfig(model,{...env,AION_ROUTINE_SWEEP_ENABLED:"0"})).toMatchObject({transport:{kind:"native"}});
+    for(const change of [{AION_HOSTED_CHAT_RECOVERY_ENABLED:"0"},
       {AION_NATIVE_CHAT_BACKGROUND_KEY:"invalid"}]){
       expect(platformExecutorConfigIssue(model,{...env,...change})).toBe("NATIVE_CHAT_RECOVERY");
       expect(readPlatformExecutorConfig(model,{...env,...change})).toBeNull();
@@ -57,3 +59,4 @@ describe("private chat readiness diagnosis",()=>{
     expect(platformExecutorConfigIssue("different-model",base)).toBe("MODEL_SELECTION");
   });
 });
+
