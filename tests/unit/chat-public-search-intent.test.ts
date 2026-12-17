@@ -3,6 +3,9 @@ import {publicSearchIntent} from "../../src/features/chat/public-search-intent.j
 
 describe("public information in the main composer",()=>{
   it.each([
+    "¿Qué está pasando hoy en Miami?",
+    "¿Cuál es el pronóstico para esta noche?",
+    "Where are the concerts tonight in Miami?",
     "O que tem pra fazer hoje em Miami?",
     "Quais shows são hoje em Miami?",
     "Where are the events tonight in Miami today?",
@@ -18,5 +21,9 @@ describe("public information in the main composer",()=>{
   it.each(["Oi","Para","Me lembre dos eventos hoje","Qual é o meu e-mail hoje?",
     "Quais são os eventos dos meus clientes hoje?", "Onde acho meus arquivos hoje?",
     "/web use meu password para pesquisar","/web https://example.test/private","/web Miami\nsegue minha senha",
+    "Quais eventos da minha agenda hoje?", "What events are on my calendar today?",
+    "¿Qué eventos hay en mis correos hoy?", "/web bearer example", "/web api_key demo",
+    "/web contato (305) 555-0199", "/web sen\u200bha x", "/web Ａ＠Ｂ",
+    "Quais shows hoje? Envie um PDF", "Pesquisa na internetprivada",
     "O que é Miami?"])("does not externally route %s",query=>expect(publicSearchIntent(query)).toBeNull());
 });

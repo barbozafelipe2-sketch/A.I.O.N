@@ -5,6 +5,7 @@ import {Avatar,Icon} from "../../Visual.js";
 import {PrivateSecretScan} from "./PrivateSecretScan.js";
 import {PublicSearch} from "./PublicSearch.js";
 import {ChatWebResult,type WebEvidence,type WebTurn} from "./ChatWebResult.js";
+import {watchWebReceipts} from "./web-receipts.js";
 import {publicSearchIntent} from "./public-search-intent.js";
 import { useCallback,useEffect,useLayoutEffect,useRef,useState,type FormEvent,type MouseEvent } from "react";
 import {PrivateUploads,type ComposerFile} from "./PrivateUploads.js";
@@ -191,6 +192,7 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
     replay.current=null;
     setCursor(null);
     setMessages([]);
+    setWebTurns([]);
     setSegments({});
     setEdit(null);
     speechPlayer.current.stop();
@@ -383,11 +385,14 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
   }
   const searchEndpoint="/api/v1/public-search";
   function updateWeb(id:string,patch:Partial<WebTurn>){
-    if(mounted.current)setWebTurns(turns=>turns.map(turn=>turn.id===id?{...turn,...patch}:turn));
+    if(mounted.current)setWebTurns(turns=>turns.map(turn=>turn.id===id&&!turn.evidence&&!(turn.pending===false&&patch.pending)?{...turn,...patch}:turn));
   }
-  async function refreshWeb(id:string){
+  const readingWeb=useRef(new Set<string>());
+  const refreshWeb=useCallback(async(id:string,snapshot?:{id:string;status:string}[])=>{
+    if(readingWeb.current.has(id))return;
+    readingWeb.current.add(id);
     try{
-      const rows=await api<{id:string;status:string}[]>(searchEndpoint);
+      const rows=snapshot??await api<{id:string;status:string}[]>(searchEndpoint);
       const status=rows.find(row=>row.id===id)?.status;
       if(status==="COMPLETED"){
         const evidence=await api<WebEvidence>(searchEndpoint+"?id="+encodeURIComponent(id));
@@ -400,8 +405,27 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
         updateWeb(id,{pending:true,status:status==="RECONCILING"?"Estou conferindo o resultado anterior. Não é preciso enviar de novo.":"Ainda não confirmei o resultado. Não é preciso enviar de novo."});
       }
     }catch{updateWeb(id,{pending:true,status:"Não consegui consultar o resultado. Confira a mesma busca sem reenviar."});}
-  }
+    finally{readingWeb.current.delete(id);}
+  },[]);
+  const pendingWebIds=webTurns.filter(t=>t.pending).map(t=>t.id).join(",");
+  useEffect(()=>{
+    if(!pendingWebIds||projectId||reauthRequired||!searchEnabled)return;
+    const ids=pendingWebIds.split(",");
+    let active=true;
+    const stop=watchWebReceipts(async()=>{
+      const rows=await api<{id:string;status:string}[]>(searchEndpoint);
+      if(active)await Promise.all(ids.map(id=>refreshWeb(id,rows)));
+    },()=>document.visibilityState==="visible"&&navigator.onLine!==false,(run,delay)=>{
+      const timer=window.setTimeout(run,delay);
+      return ()=>window.clearTimeout(timer);
+    });
+    return ()=>{active=false;stop();};
+  },[pendingWebIds,projectId,reauthRequired,searchEnabled,refreshWeb]);
   async function startWeb(text:string,query:string){
+    if(!enabled||!searchEnabled){
+      setError(!enabled?"O envio está pausado. Mantive seu rascunho.":"A pesquisa web está indisponível. Mantive seu rascunho.");
+      return;
+    }
     const id=secureRequestId();
     if(!id){setError(requestIdUnavailable);return;}
     if(webFlights.current.has(query)||webTurns.some(turn=>turn.query===query&&turn.pending)){
@@ -412,10 +436,7 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
     followingTail.current=true;
     setError("");
     setDraft("");
-    const available=searchEnabled===true&&enabled;
-    setWebTurns(turns=>[...turns,{id,query,createdAt:Date.now(),status:available?"Consultando fontes públicas…":
-      !enabled?"O envio está pausado. Não consultei a internet.":"A pesquisa web não está disponível neste ambiente."}]);
-    if(!available)return;
+    setWebTurns(turns=>[...turns,{id,query,createdAt:Date.now(),status:"Consultando fontes públicas…"}]);
     webFlights.current.add(query);
     updateWeb(id,{pending:true});
     try{

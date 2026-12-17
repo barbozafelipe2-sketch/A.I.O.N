@@ -44,6 +44,10 @@ describe("auto web search entry point",()=>{
     expect((await call("O que tem pra fazer hoje em Miami?")).status).toBe(status);
     expect(f.run).not.toHaveBeenCalled();
   });
+  it.each(["Quais eventos da minha agenda hoje?", "/web api_key demo", "What events are on my calendar today?"])("blocks private context before dispatch: %s", async query=>{
+    expect((await call(query)).status).toBe(400);
+    expect(f.run).not.toHaveBeenCalled();
+  });
   it("rejects a private or non-search turn even if sent straight to the route",async()=>{
     expect((await call("O que tem nos meus arquivos hoje?")).status).toBe(400);
     expect(f.run).not.toHaveBeenCalled();
