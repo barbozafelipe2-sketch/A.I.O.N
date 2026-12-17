@@ -1,3 +1,4 @@
+import {listSchema} from "../../shared/contracts/mission-catalog.js";
 import {MissionBudgetPanel} from "./MissionBudgetPanel.js";
 import {useEffect,useRef,useState,type FormEvent} from "react";
 import {z} from "zod";
@@ -7,13 +8,6 @@ const base="/api/v1/missions/cognitive";
 const control="rounded-lg border border-slate-600 bg-slate-950 px-3 py-2 text-sm text-white disabled:opacity-50";
 const field=control+" block w-full";
 const id=z.string().uuid(),digest=z.string().regex(/^[a-f0-9]{64}$/);
-const listSchema=z.object({canQueue:z.boolean(),recentReauth:z.boolean(),tools:z.object({artifact:z.boolean(),docs:z.boolean(),gmail:z.boolean().optional(),calendar:z.boolean().optional(),github:z.boolean().optional(),image:z.object({slot:z.string(),ceiling:z.number().int().positive()}).nullish()}),
-  runner:z.object({provider:z.literal("NETLIFY_AGENT_RUNNER"),agent:z.literal("CLAUDE_CODE"),state:z.literal("BLOCKED"),
-    reason:z.enum(["RUNTIME_CONTRACT_NOT_VERIFIED","AUTONOMOUS_DISPATCH_PROHIBITED"]),
-    operatorLaunch:z.literal("EXPLICIT_PER_TASK").optional(),automatedObservation:z.literal("READ_ONLY_KNOWN_AUTHORIZED_RUN").optional(),supportedOperatorSurfaces:z.tuple([z.literal("NETLIFY_DASHBOARD"),z.literal("NETLIFY_CLI")])}).optional(),
-  runnerInApp:z.object({repo:z.string(),allowedFiles:z.array(z.string()).min(1).max(48),maxCeiling:z.number().int().nonnegative().safe()}).nullish(),
-  runnerOperator:z.object({repo:z.string(),model:z.string()}).nullish(),
-  items:z.array(z.object({id,title:z.string(),status:z.string()})).max(20)});
 const common=z.object({required:z.boolean(),input:z.unknown(),paramsHash:digest,id:id.optional(),nonce:digest.optional(),
   version:z.literal(1).optional(),expiresAt:z.number().optional(),maxCostMicrousd:z.number().nonnegative().optional()});
 const detailSchema=z.object({id,title:z.string(),status:z.string(),reason_code:z.string().nullable(),
@@ -213,6 +207,8 @@ export function CognitiveMissionDesk({csrfToken}:{csrfToken:string}){
     <button className={control} type="button" disabled={busy} onClick={()=>{setNotice("");refresh(n=>n+1);}}>Atualizar missões por objetivo</button>
     {catalog&&!catalog.canQueue&&<p role="status" className="text-amber-300">Execução desativada neste ambiente. Apenas consulta e controles permitidos estão disponíveis.</p>}
     {catalog?.runner?.state==="BLOCKED"&&<div className="rounded-lg border border-blue-900 bg-slate-900 p-3 text-sm">
+      {catalog.runner.reason==="RUNNER_PROVIDER_CAP_UNAVAILABLE"&&<p role="status">O provedor não garante o teto de gasto por execução. Novos trabalhos automáticos estão bloqueados.</p>}
+      {catalog.runner.reason==="NETLIFY_AGENT_RUNNER_UNAVAILABLE"&&<p role="status">O Runner automático está indisponível neste ambiente.</p>}
       <p className="font-medium text-blue-100">Netlify Agent Runner · execução assistida</p>
       <p className="text-slate-300">Baixar um plano só prepara o trabalho. O operador autoriza separadamente cada execução paga na Netlify. A referência de créditos não limita o gasto no provedor. O AION não inicia um novo job automaticamente.</p>
       {!catalog.runnerOperator&&<p role="status" className="text-slate-300">Nenhum projeto isolado do Runner configurado neste ambiente.</p>}

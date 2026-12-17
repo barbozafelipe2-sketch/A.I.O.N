@@ -1,7 +1,9 @@
+import {documentOutputBytes,documentSections,previewKind} from "../../shared/contracts/document-preview.js";
+import {maxChatReferenceBytes} from "../../shared/contracts/chat-text-sources.js";
 import {useEffect,useRef,useState} from "react";
 import {pdfPreviewInputBytes} from "../../shared/contracts/pdf-preview.js";
 
-type Upload={uploadId:string;artifactId:string;status:string;expectedBytes:number;partBytes:number;partCount:number;reason?:string|null;
+type Upload={sha256?:string;uploadId:string;artifactId:string;status:string;expectedBytes:number;partBytes:number;partCount:number;reason?:string|null;
   purpose?:"CHAT_TEXT"|"ATTACHMENT";actualMime?:string|null;confirmed?:{partNo:number;bytes:number;sha256:string}[];expired?:boolean};
 async function call<T>(path:string,csrfToken:string,init?:RequestInit):Promise<T>{
   const controller=new AbortController();
@@ -34,7 +36,7 @@ function readComparisonReceipt(key:string):ComparisonReceipt|null{
   return null;
 }
 export type ComposerFile={id:string;name:string;bytes:number};
-export function PrivateUploads({userId,csrfToken,onSend,onUploadBusy,onComparisonAccepted,onAttach,onFileTransfer}:{userId:string;csrfToken:string;onSend?:(artifactId:string)=>Promise<void>;onUploadBusy?:(busy:boolean)=>void;onComparisonAccepted?:()=>Promise<void>;onAttach?:(file:ComposerFile)=>void;onFileTransfer?:(busy:boolean)=>void}){
+export function PrivateUploads({remainingBytes=maxChatReferenceBytes,userId,csrfToken,onSend,onUploadBusy,onComparisonAccepted,onAttach,onFileTransfer}:{remainingBytes?:number;userId:string;csrfToken:string;onSend?:(artifactId:string)=>Promise<void>;onUploadBusy?:(busy:boolean)=>void;onComparisonAccepted?:()=>Promise<void>;onAttach?:(file:ComposerFile)=>void;onFileTransfer?:(busy:boolean)=>void}){
   const key="aion.upload."+userId;
   const [id,setId]=useState(()=>{try{return sessionStorage.getItem(key)??"";}catch{return "";}});
   const [file,setFile]=useState<File|null>(null);
@@ -50,9 +52,45 @@ export function PrivateUploads({userId,csrfToken,onSend,onUploadBusy,onCompariso
   const [question,setQuestion]=useState("");
   const [textReady,setTextReady]=useState(false);
   const [pdfPreview,setPdfPreview]=useState<{artifactId:string;text:string}|null>(null);
+  const [review,setReview]=useState<{source:string;parts:string[];index:number;copies:Record<number,ComposerFile>}|null>(null);
+  async function reviewDocument(source:Upload){
+    if(running.current||!source.sha256)return;
+    running.current=true;setBusy(true);setStatus("");setReview(null);setPdfPreview(null);
+    try{
+      let text:string;
+      if(source.purpose==="CHAT_TEXT"){
+        if(!file||file.size>documentOutputBytes)throw Error("DOCUMENT_TEXT_LIMIT");
+        const data=await file.arrayBuffer();
+        if(await sha(data)!==source.sha256)throw Error("SOURCE_CHANGED");
+        text=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(data);
+      }else{
+        const result=await call<{text:string;sha256:string;kind:string}>("/api/v1/artifacts/"+encodeURIComponent(source.artifactId)+"/document-text-preview",csrfToken,{method:"POST"});
+        if(result.kind!==previewKind(source.actualMime)||result.sha256!==source.sha256)throw Error("SOURCE_CHANGED");
+        text=result.text;
+      }
+      setReview({source:source.artifactId,parts:documentSections(text),index:0,copies:{}});
+    }catch(e){
+      const code=e instanceof Error?e.message:"";
+      setStatus(code==="DOCUMENT_TEXT_LIMIT"?"O texto excede 512 KiB. Nenhuma parte foi anexada.":
+        code==="DOCUMENT_PREVIEW_DISABLED"||code==="DOCUMENT_PREVIEW_UNSUPPORTED"?"A leitura desse formato está desativada neste ambiente.":
+        code==="SOURCE_CHANGED"?"O arquivo não corresponde à versão verificada. Selecione novamente o original.":
+        "Não consegui extrair texto verificável. Arquivos digitalizados podem exigir OCR. Nada foi anexado.");
+    }finally{running.current=false;setBusy(false);}
+  }
+  function attachPart(){
+    if(!review||!onAttach||running.current||id.trim())return;
+    const existing=review.copies[review.index];
+    if(existing){onAttach(existing);return;}
+    const part=review.parts[review.index];
+    if(!part?.trim())return;
+    const copy=new File([part],"texto-"+review.source.slice(0,8)+"-"+(review.index+1)+"-de-"+review.parts.length+".txt",{type:"text/plain"});
+    if(copy.size>remainingBytes){setStatus("Remova os textos já anexados ou envie a pergunta atual antes de adicionar esta parte.");return;}
+    setFile(copy);setPurpose("CHAT_TEXT");
+    void upload(copy,"CHAT_TEXT","",true,true);
+  }
   async function previewPdf(artifactId:string){
     if(running.current)return;
-    running.current=true;setBusy(true);setStatus("");setPdfPreview(null);
+    running.current=true;setBusy(true);setStatus("");setPdfPreview(null);setReview(null);
     try{
       const result=await call<{text:string;sha256:string}>("/api/v1/artifacts/"+encodeURIComponent(artifactId)+"/pdf-text-preview",csrfToken,{method:"POST"});
       setPdfPreview({artifactId,text:result.text});
@@ -128,13 +166,14 @@ export function PrivateUploads({userId,csrfToken,onSend,onUploadBusy,onCompariso
       return;
     }
     setFile(choice);setPurpose(nextPurpose);
-    void upload(choice,nextPurpose,"",nextPurpose==="CHAT_TEXT"&&!!onAttach);
+    void upload(choice,nextPurpose,"",nextPurpose==="CHAT_TEXT"&&!!onAttach&&choice.size<=maxChatReferenceBytes);
   }
   function attachReady(artifact:Upload,selected:File|null){
     if(artifact.purpose==="CHAT_TEXT")onAttach?.({id:artifact.artifactId,name:selected?.name??"Texto privado",bytes:artifact.expectedBytes});
   }
-  async function upload(selectedFile:File|null=file,selectedPurpose=purpose,resumeId=id,attachToComposer=false){
+  async function upload(selectedFile:File|null=file,selectedPurpose=purpose,resumeId=id,attachToComposer=false,copyPart=false){
     if(!selectedFile||running.current)return;
+    if(!copyPart&&!resumeId)setReview(null);
     running.current=true;setBusy(true);setFileTransfer(true);setStatus("");setReady(null);setPdfPreview(null);
     try{
       let upload:Upload;
@@ -156,7 +195,11 @@ export function PrivateUploads({userId,csrfToken,onSend,onUploadBusy,onCompariso
         setProgress(n+"/"+upload.partCount+" partes confirmadas");
       }
       const result=await call<Upload>("/api/v1/uploads/"+upload.uploadId+"/complete",csrfToken,{method:"POST"});
-      if(result.status==="READY"){remember("");setReady(result);setTextReady(result.purpose==="CHAT_TEXT");setStatus("Arquivo verificado e armazenado.");if(attachToComposer)attachReady(result,selectedFile);}
+      if(result.status==="READY"){remember("");setReady(result);setTextReady(result.purpose==="CHAT_TEXT");setStatus("Arquivo verificado e armazenado.");if(copyPart&&review&&result.purpose==="CHAT_TEXT"){
+        const verified={id:result.artifactId,name:selectedFile.name,bytes:result.expectedBytes};
+        setReview({...review,copies:{...review.copies,[review.index]:verified}});
+      }
+      if(attachToComposer)attachReady(result,selectedFile);}
       else setStatus("Arquivo indisponível: "+(result.reason??result.status));
     }catch(e){setStatus(e instanceof Error&&e.message==="BROWSER_REQUEST_TIMEOUT"?"O navegador parou de esperar. Se há um ID de upload, selecione o arquivo original e retome.":e instanceof Error?e.message:"Upload indisponível. Preserve o ID para retomar.");}
     finally{running.current=false;setBusy(false);setFileTransfer(false);}
@@ -179,20 +222,36 @@ export function PrivateUploads({userId,csrfToken,onSend,onUploadBusy,onCompariso
       <label>ID para retomar<input className="w-full rounded border border-slate-600 bg-slate-900" value={id} disabled={busy} onChange={e=>remember(e.target.value)}/></label>
       <button type="button" disabled={busy||!file} onClick={()=>void upload()}>{busy?"Processando…":id?"Retomar upload":"Iniciar upload"}</button>
       <button type="button" disabled={busy||!id||Boolean(ready)} onClick={()=>void cancel()}>Cancelar upload incompleto</button>
-      <button type="button" disabled={busy||!!id} onClick={()=>{remember("");setReady(null);setFile(null);setProgress("");setStatus("");setPdfPreview(null);}}>Novo upload</button>
+      <button type="button" disabled={busy||!!id} onClick={()=>{remember("");setReady(null);setFile(null);setProgress("");setStatus("");setPdfPreview(null);setReview(null);}}>Novo upload</button>
       {progress&&<p aria-live="polite">{progress}</p>}{status&&<p role="status">{status}</p>}
       {file&&<p className="text-sm break-words">{file.name}</p>}
       {ready&&<a href={"/api/v1/artifacts/"+ready.artifactId+"/content"} className="text-sky-300">Baixar arquivo privado verificado</a>}
       {ready&&!textReady&&<p className="text-sm">Arquivo guardado. Nenhum conteúdo foi enviado ao chat.</p>}
       {ready?.actualMime==="application/pdf"&&ready.expectedBytes<=pdfPreviewInputBytes&&<button type="button" disabled={busy}
         onClick={()=>void previewPdf(ready.artifactId)}>Ver texto do PDF</button>}
+      {ready?.actualMime?.startsWith("image/")&&<p className="text-sm">A imagem está armazenada. Este anexo ainda não oferece análise visual nem OCR no chat.</p>}
+      {ready&&previewKind(ready.actualMime)&&ready.actualMime!=="application/pdf"&&ready.expectedBytes>pdfPreviewInputBytes&&<p>Prévia de documentos disponível até 2 MiB.</p>}
       {ready?.actualMime==="application/pdf"&&ready.expectedBytes>pdfPreviewInputBytes&&<p className="text-sm">Prévia de texto disponível apenas para PDFs de até 2 MiB.</p>}
       {ready&&pdfPreview?.artifactId===ready.artifactId&&<label>Texto extraído para revisão. Copie só o que você quiser enviar.
         <textarea readOnly rows={8} value={pdfPreview.text} className="w-full rounded border border-slate-600 bg-slate-900"/>
       </label>}
-      {ready&&onAttach&&textReady&&<button type="button" disabled={busy} onClick={()=>attachReady(ready,file)}>Anexar ao próximo pedido</button>}
-      {ready&&onSend&&textReady&&<button type="button" disabled={busy} onClick={()=>void onSend(ready.artifactId)}>Enviar texto como mensagem ao AION</button>}
-      {ready&&(onSend||comparisonPending)&&textReady&&<button type="button" disabled={busy||comparisonPending||selected.length>=4||selected.some(x=>x.id===ready.artifactId)}
+      {ready&&onAttach&&!review&&ready.sha256&&((previewKind(ready.actualMime)&&ready.expectedBytes<=pdfPreviewInputBytes)||
+        (textReady&&ready.expectedBytes>maxChatReferenceBytes&&ready.expectedBytes<=documentOutputBytes))&&
+        <button type="button" disabled={busy||!!id} onClick={()=>void reviewDocument(ready)}>Revisar texto e escolher partes para o chat</button>}
+      {ready&&textReady&&ready.expectedBytes>documentOutputBytes&&<p>Acima de 512 KiB a seleção de trechos não está disponível.</p>}
+      {review&&onAttach&&<section className="grid gap-2" aria-label="Trechos do documento">
+        <p>Parte {review.index+1} de {review.parts.length} · texto extraído, sem imagens. Cada parte anexada cria uma cópia privada que permanece mesmo se você apagar o original. Só as partes escolhidas acompanham sua pergunta.</p>
+        <textarea aria-label="Texto da parte selecionada" readOnly rows={8} key={review.index} value={review.parts[review.index]} className="w-full rounded border border-slate-600 bg-slate-900"/>
+        <div className="flex gap-3">
+          <button type="button" disabled={busy||review.index===0} onClick={()=>setReview({...review,index:review.index-1})}>Anterior</button>
+          <button type="button" disabled={busy||review.index+1>=review.parts.length} onClick={()=>setReview({...review,index:review.index+1})}>Próxima</button>
+        </div>
+        <button type="button" disabled={busy||!!id||!review.parts[review.index]?.trim()} onClick={attachPart}>Anexar parte {review.index+1} ao próximo pedido</button>
+        <button type="button" disabled={busy} onClick={()=>setReview(null)}>Fechar revisão</button>
+      </section>}
+      {ready&&onAttach&&textReady&&!review&&ready.expectedBytes<=maxChatReferenceBytes&&<button type="button" disabled={busy} onClick={()=>attachReady(ready,file)}>Anexar ao próximo pedido</button>}
+      {ready&&onSend&&!review&&textReady&&<button type="button" disabled={busy} onClick={()=>void onSend(ready.artifactId)}>Enviar texto como mensagem ao AION</button>}
+      {ready&&(onSend||comparisonPending)&&!review&&textReady&&ready.expectedBytes<=maxChatReferenceBytes&&<button type="button" disabled={busy||comparisonPending||selected.length>=4||selected.some(x=>x.id===ready.artifactId)}
         onClick={()=>setSelected(s=>[...s,{id:ready.artifactId,name:file?.name??"Texto privado"}])}>Adicionar à comparação</button>}
       {(selected.length>0||comparisonPending)&&<section className="grid gap-2" aria-label="Comparar textos privados">
         <p>Textos na ordem de envio. Para adicionar outro, use Novo upload. O limite combinado é de 12 KB e pode ser menor conforme o contexto do chat.</p>

@@ -827,7 +827,7 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
       <button type="button" disabled={busy} onClick={()=>setEdit(null)}>Cancelar edição</button>
     </div>}
     <div ref={uploads} className="extras">
-    {!projectId&&<PrivateUploads userId={userId} csrfToken={csrfToken} onUploadBusy={setUploadBusy} onFileTransfer={setFileTransferBusy} onAttach={composerFilesEnabled?attachComposerFile:undefined} onComparisonAccepted={()=>refreshAfterAcceptance("O pedido com os textos foi registrado.")} onSend={enabled&&storedEnabled&&!busy?sendStored:undefined}/>}
+    {!projectId&&<PrivateUploads remainingBytes={composerFiles.length>=maxChatReferenceFiles?0:maxChatReferenceBytes-composerFiles.reduce((total,item)=>total+item.bytes,0)} userId={userId} csrfToken={csrfToken} onUploadBusy={setUploadBusy} onFileTransfer={setFileTransferBusy} onAttach={composerFilesEnabled?attachComposerFile:undefined} onComparisonAccepted={()=>refreshAfterAcceptance("O pedido com os textos foi registrado.")} onSend={enabled&&storedEnabled&&!busy?sendStored:undefined}/>}
     {!projectId&&<details className="chat-privacy-tools"><summary>Ferramentas de privacidade</summary><PrivateSecretScan key={userId} csrfToken={csrfToken}/></details>}
     </div>
     {historyStatus==="loading"&&<p id="aion-draft-status" role="status" className="mx-2 shrink-0">Consultando o histórico privado…</p>}
