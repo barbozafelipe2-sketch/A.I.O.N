@@ -10,7 +10,7 @@ export function chatTransportOperational(env:Record<string,string|undefined>){
   const selection=env.AION_NATIVE_CHAT_BACKGROUND_ENABLED;
   if(selection!==undefined&&selection!=="0"&&selection!=="1")return false;
   if(nativeChatRequested(env))
-    return nativeChatTransportReady(env)&&env.AION_ROUTINE_SWEEP_ENABLED==="1";
+    return nativeChatTransportReady(env);
   return awlTransportOperational(env);
 }
 
@@ -52,7 +52,7 @@ function inspectPlatformExecutorConfig(modelId:string|undefined,env:Record<strin
   const selection=env.AION_NATIVE_CHAT_BACKGROUND_ENABLED;
   if(selection!==undefined&&selection!=="0"&&selection!=="1")return {issue:"CHAT_TRANSPORT_CONFIG" as const};
   const native=nativeChatRequested(env);
-  if(native&&(!nativeChatTransportReady(env)||env.AION_ROUTINE_SWEEP_ENABLED!=="1"))
+  if(native&&!nativeChatTransportReady(env))
     return {issue:"NATIVE_CHAT_RECOVERY" as const};
   const apiKey=env.AWL_API_KEY?.trim();
   const transport=native?{kind:"native" as const}:apiKey?{kind:"awl" as const,apiKey}:null;

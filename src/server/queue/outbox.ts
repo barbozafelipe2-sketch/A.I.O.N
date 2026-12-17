@@ -13,8 +13,8 @@ async function tx<T>(pool:AuthPool,fn:(db:AuthClient)=>Promise<T>):Promise<T>{
  * Publication acknowledgement means delivery accepted, not task completed.
  */
 export class ChatOutbox{
-  constructor(private readonly pool:AuthPool,private readonly environment:Wake["environment"],private readonly projectChat=false,private readonly cognitiveMissions=false){}
-  async claim(userId:string,selectedTaskId?:string):Promise<Claim|null>{
+  constructor(private readonly pool:AuthPool,private readonly environment:Wake["environment"],private readonly projectChat=false,private readonly cognitiveMissions=false,private readonly checkReady=false){}
+  async claim(userId:string,selectedTaskId?:string,accountOnly=false):Promise<Claim|null>{
     return tx(this.pool,async db=>{
       const {rows:[row]}=await db.query<{id:string;event_key:string;aggregate_id:string;version:number;claim_until:string;delivery_count:number}>(`
         WITH recent_chat_steps AS (
@@ -46,7 +46,8 @@ export class ChatOutbox{
     AND EXISTS(SELECT 1 FROM projects p WHERE p.user_id=t.user_id AND p.id=t.project_id AND p.status='ACTIVE'))))
             AND t.version=CASE WHEN o.event_type='CHAT_ACCEPTED' THEN 1 ELSE (o.payload->>'expectedVersion')::int END
             AND t.cancel_requested_at IS NULL AND t.pause_requested_at IS NULL
-            AND ${chatReadySql}
+            ${this.checkReady?`AND ${chatReadySql}`:""}
+            ${accountOnly?"AND t.root_task_id IS NULL AND t.project_id IS NULL":""}
             ${selectedTaskId===undefined?"":"AND t.id=$4"}
           ORDER BY CASE
              WHEN t.deadline_at<=clock_timestamp()+interval '5 seconds' THEN 0
@@ -73,8 +74,8 @@ export class ChatOutbox{
     `,[claim.id,claim.userId,claim.eventKey,claim.claimUntil]);
     return rows.length===1;
   }
-  async publishOne(userId:string,send:(wake:Wake)=>Promise<{accepted:boolean}>,selectedTaskId?:string,probe?:(wake:Wake)=>Promise<unknown>){
-    const claim=await this.claim(userId,selectedTaskId);if(!claim)return "EMPTY" as const;
+  async publishOne(userId:string,send:(wake:Wake)=>Promise<{accepted:boolean}>,selectedTaskId?:string,probe?:(wake:Wake)=>Promise<unknown>,accountOnly=false){
+    const claim=await this.claim(userId,selectedTaskId,accountOnly);if(!claim)return "EMPTY" as const;
     try{
       const result=await send(claim.wake);
       if(!result.accepted)throw Error("WAKE_NOT_ACCEPTED");

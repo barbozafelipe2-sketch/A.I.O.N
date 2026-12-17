@@ -10,8 +10,7 @@ export function nativeChatRequested(env: Env) {
   if (explicit !== undefined) return explicit === "1";
   // A ready native chat uses its own transport. Legacy in-flight events
   // still reach the same task/version fence; explicit 0 rolls back routing.
-  return env.AION_ROUTINE_SWEEP_ENABLED === "1" &&
-    env.AION_HOSTED_CHAT_RECOVERY_ENABLED === "1" && configuredKey(env) !== undefined;
+  return env.AION_HOSTED_CHAT_RECOVERY_ENABLED === "1" && configuredKey(env) !== undefined;
 }
 
 function configuredKey(env: Env) {

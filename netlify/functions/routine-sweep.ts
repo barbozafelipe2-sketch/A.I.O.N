@@ -1,3 +1,4 @@
+import {nativeChatTransportReady} from "../../src/server/queue/native-chat-transport.js";
 import {GOOGLE_ISSUER} from "../../src/server/auth/oidc.js";
 import {sharedCoreDispatchEnabled} from "../../src/server/queue/core-dispatch.js";
 import {runMaintenanceLanes,type MaintenanceLane} from "../../src/server/queue/maintenance-lanes.js";
@@ -11,7 +12,9 @@ import {runLocalTick} from "../../src/server/routines/tick.js";
 import {advanceChatAuditObjective} from "../../src/server/missions/chat-audit-executor.js";
 
 export default async function routineSweep(){
-  if(process.env.AION_ROUTINE_SWEEP_ENABLED!=="1") return;
+  const fullSweep=process.env.AION_ROUTINE_SWEEP_ENABLED==="1";
+  const chatOnly=!fullSweep&&nativeChatTransportReady(process.env);
+  if(!fullSweep&&!chatOnly)return;
   // An isolated pilot is never eligible for the ordinary scheduler, even
   // after disabling the pilot or losing the independent database binding.
   const pilotSite=process.env.SITE_NAME==="aion-f04-pilot" ||
@@ -22,6 +25,7 @@ export default async function routineSweep(){
   const rt=getRuntime();
   const {authPool,config}=rt;
   if(pilotSite){
+    if(chatOnly)return;
     if(!authPool || !config.ownerGoogleSub ||
       !await privateRoutinePilotReady(authPool,config.ownerGoogleSub)) return;
     // Do not run non-pilot mission types in this disposable project.
@@ -32,6 +36,14 @@ export default async function routineSweep(){
     return;
   }
   if(!authPool || !config.ownerGoogleSub) throw Error("ROUTINE_STORAGE_UNAVAILABLE");
+  // A provisioned native chat must recover without enabling unrelated
+  // scheduled missions, backup, alerts, integrations or provider work.
+  if(chatOnly){
+    const {recoverHostedChat}=await import("../../src/server/queue/hosted-queue.js");
+    const outcome=await recoverHostedChat(rt,process.env,true,true);
+    if(outcome==="RECOVERY_PARTIAL")throw Error("HOSTED_CHAT_RECOVERY_PARTIAL");
+    return;
+  }
   const ownerSub=config.ownerGoogleSub;
   const now=Date.now();
   const shared=sharedCoreDispatchEnabled(config.appEnv,process.env);

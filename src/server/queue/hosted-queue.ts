@@ -135,7 +135,7 @@ export async function recoverHeldChatReceipt(rt:Runtime,ownerId:string,env:Recor
 }
 /** Called after committed admission or from an explicit maintenance wake.
  * No idle polling, no provider call; a lost publication remains in SQL. */
-async function publishChatWake(rt:Runtime,ownerId:string,env:Record<string,string|undefined>,taskId?:string){
+async function publishChatWake(rt:Runtime,ownerId:string,env:Record<string,string|undefined>,taskId?:string,accountOnly=false){
   if(!hostedChatEnabled(env))return "DISABLED";
   const services=await composePlatformExecutor(rt,ownerId,env);
   if(!services||!rt.authPool)return "DISABLED";
@@ -157,15 +157,16 @@ async function publishChatWake(rt:Runtime,ownerId:string,env:Record<string,strin
       SELECT 1 FROM tasks t JOIN outbox o ON o.user_id=t.user_id AND o.aggregate_id=t.id
       JOIN system_controls c ON c.user_id=t.user_id AND c.dispatch_enabled
       WHERE t.user_id=$1 AND ($2::uuid IS NULL OR t.id=$2) AND t.kind='CHAT' AND t.status='QUEUED'
+        AND (NOT $3::boolean OR (t.root_task_id IS NULL AND t.project_id IS NULL))
         AND t.cancel_requested_at IS NULL AND t.pause_requested_at IS NULL AND t.available_at<=clock_timestamp()
         AND o.event_type IN ('CHAT_ACCEPTED','CHAT_WAKE') AND o.published_at IS NULL
         AND o.available_at<=clock_timestamp() AND t.version::text=CASE WHEN o.event_type='CHAT_ACCEPTED' THEN '1' ELSE o.payload->>'expectedVersion' END
-        AND ${chatReadySql} LIMIT 1`,[ownerId,taskId??null]);
-    if(ready)return services.outbox.publishOne(ownerId,services.send,taskId,services.probe);
+        AND ${chatReadySql} LIMIT 1`,[ownerId,taskId??null,accountOnly]);
+    if(ready)return services.outbox.publishOne(ownerId,services.send,taskId,services.probe,accountOnly);
     console.info("aion.chat.wake.deferred",gate);
     return "DEFERRED";
   }
-  return services.outbox.publishOne(ownerId,services.send,taskId,services.probe);
+  return services.outbox.publishOne(ownerId,services.send,taskId,services.probe,accountOnly);
 }
 async function publishToolWake(rt:Runtime,user:string,env:Record<string,string|undefined>,task:string){
   if(!missionToolsEnabled(env)||!paidExecutionEnabled(env)||!awlTransportOperational(env)||!rt.authPool||!env.AWL_API_KEY)return "DISABLED" as const;
@@ -247,7 +248,7 @@ export async function sweepHostedQueue(s:RecoveryServices,{resume,expire,redrive
 }
 /** Scheduled maintenance shares the same SQL outbox, claims, receipt recovery
  * and publisher as the SDK recovery event. It never calls the model itself. */
-export async function recoverHostedChat(rt:Runtime,env:Record<string,string|undefined>=process.env,publish=true){
+export async function recoverHostedChat(rt:Runtime,env:Record<string,string|undefined>=process.env,publish=true,accountOnly=false){
   const pilot=ownerChatPilotEnabled(env)&&!paidExecutionEnabled(env);
   if(!platformExecutorEnabled(env)&&!pilot)return "DISABLED";
   const s=await resolve(rt,env);
@@ -257,10 +258,10 @@ export async function recoverHostedChat(rt:Runtime,env:Record<string,string|unde
   // arrive. The bounded sweep alone may overlook a staged RUNNING task with
   // a cleared lease. Recovery never sends the model request again.
   if(env.AION_HOSTED_CHAT_RECOVERY_ENABLED==="1"){
-    await recoverBlockingChat(s,s.pool,s.ownerId,pilot,window)
+    await recoverBlockingChat(s,s.pool,s.ownerId,pilot||accountOnly,window)
       .catch(error=>console.warn("aion.chat.dispatch.gate_probe",queueFailure(error)));
   }
-  const recovered=await sweepHostedQueue(s,recoveryDefaults,pilot,window);
+  const recovered=await sweepHostedQueue(s,recoveryDefaults,pilot||accountOnly,window);
   const fail=(error?:unknown)=>{
     recovered.failed++;
     const key=error===undefined?"WINDOW_ELAPSED":queueFailure(error);
@@ -269,10 +270,10 @@ export async function recoverHostedChat(rt:Runtime,env:Record<string,string|unde
   // Handlers that are already admitted must settle/return. The window is
   // enforced between handlers and in this module's own SQL selectors.
   const canStart=()=>{if(window.hasTime())return true;fail();return false;};
-  if(pilot){
+  if(pilot||accountOnly){
     // Shared dispatch is reserved for the full runtime. Recover only private
     // account chat and use its normal outbox; never invoke the mission sweep.
-    const published=publish&&canStart()?await publishChatWake(rt,s.ownerId,env).catch(error=>{fail(error);return "EMPTY" as const;}):"EMPTY";
+    const published=publish&&canStart()?await publishChatWake(rt,s.ownerId,env,undefined,true).catch(error=>{fail(error);return "EMPTY" as const;}):"EMPTY";
     if(recovered.failed)console.warn("AION_QUEUE_RECOVERY_PARTIAL",recovered.failures);
     return recovered.failed?"RECOVERY_PARTIAL":published;
   }
@@ -357,8 +358,9 @@ export async function handleHostedEvent(name:string,data:unknown,env:Record<stri
   if(!hostedChatEnabled(env))return "DISABLED";
   const outcome=await s.executor.consume(wake.data);
   if(outcome==="COMPLETED"||outcome==="PARTIAL"||outcome==="BLOCKED"||outcome==="CONTINUE_QUEUED"||outcome==="WAITING_BUDGET"||outcome==="CANCELLED"){
-    const next=await publishHostedQueue(rt,s.ownerId,env);
-    if(next==="EMPTY"&&env.AION_COGNITIVE_MISSIONS_ENABLED==="1")await publishHostedQueue(rt,s.ownerId,env);
+    const accountOnly=host==="native"&&env.AION_ROUTINE_SWEEP_ENABLED!=="1";
+    const next=accountOnly?await publishChatWake(rt,s.ownerId,env,undefined,true):await publishHostedQueue(rt,s.ownerId,env);
+    if(!accountOnly&&next==="EMPTY"&&env.AION_COGNITIVE_MISSIONS_ENABLED==="1")await publishHostedQueue(rt,s.ownerId,env);
   }
   return outcome;
 }

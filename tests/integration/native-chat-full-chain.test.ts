@@ -77,7 +77,7 @@ describe.runIf(enabled)("isolated authenticated native chat chain",()=>{
         },
       } satisfies BrainAdapter));
       fixture.compose=(_rt,id)=>{if(id!==owner)throw Error("FIXTURE_OWNER_MISMATCH");return {executor,
-        outbox:new ChatOutbox(pool,"production"),probe:undefined,
+        outbox:new ChatOutbox(pool,"production",false,false,true),probe:undefined,
         send:makeNativeChatSender(flags.APP_ORIGIN,flags,async(url,options)=>{
           inbox.push(new Request(url,options));return new Response(null,{status:202});
         })};};
