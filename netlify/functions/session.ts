@@ -1,5 +1,5 @@
 import { searchConfig } from "../../src/server/integrations/search/transport.js";
-import { exportEnabled, libraryEnabled } from "../../src/server/artifacts/flags.js";
+import { exportEnabled, libraryReadEnabled } from "../../src/server/artifacts/flags.js";
 import type { Config } from "@netlify/functions";
 import { safeHandler } from "../../src/server/http/handler.js";
 import { lookupSessionUser } from "../../src/server/http/runtime.js";
@@ -29,7 +29,7 @@ export default safeHandler("/api/session", async (req: Request): Promise<Respons
       user: { id: session.userId, email: user?.email ?? null },
       ...(rt.authPool&&process.env.AION_MISSION_PROOF_STATUS_ENABLED==="1"?{missionProofEnabled:true}:{}),
       ...(rt.authPool&&exportEnabled()?{exportEnabled:true}:{}),
-      ...(rt.authPool&&libraryEnabled()?{libraryEnabled:true}:{}),
+      ...(rt.authPool&&libraryReadEnabled()?{libraryEnabled:true}:{}),
       ...(rt.authPool&&searchConfig(rt.config.modelBrainId)?{searchEnabled:true}:{}),
       reauth: { recent: hasRecentReauth(session, now) },
       csrfToken: issueCsrfToken(rt.config.sessionSecret ?? "", session.id),

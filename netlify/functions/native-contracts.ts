@@ -1,3 +1,4 @@
+import {nativeSkillRouteEnabled} from "../../src/server/skills/catalog-flags.js";
 import type { Config } from "@netlify/functions";
 import { z } from "zod";
 import { fail, newRequestId, ok, requireSession, safeHandler } from "../../src/server/http/handler.js";
@@ -23,7 +24,7 @@ export default safeHandler(path, async req => {
   const id = newRequestId(), url = new URL(req.url);
   const deny = (status: number, code: string) => fail(status, code, "Native skill unavailable", status >= 500, id);
   const privateScan = url.pathname === scanPath;
-  if ((url.pathname !== path && !privateScan) || process.env.AION_NATIVE_SKILLS_ENABLED !== "1") return deny(404, "NOT_FOUND");
+  if ((url.pathname !== path && !privateScan) || !nativeSkillRouteEnabled(req.method, privateScan)) return deny(404, "NOT_FOUND");
   const auth = await requireSession(req, id); if ("response" in auth) return auth.response;
   const { rt, principal, session } = auth.authed;
   if (!rt.authPool || !rt.config.sessionSecret) return deny(503, "SKILL_STORAGE_UNAVAILABLE");

@@ -76,3 +76,7 @@ futuro, fora deste lote; o registro do catálogo não mudou.
 ### Uso explícito do dono sem chamada ao modelo
 
 No mesmo endpoint e sob a mesma flag, `POST {action:"READ_STATUS",requestId,taskId,expectedVersion}` consulta exatamente uma missão existente do chat principal do dono, sem incluir projetos, mensagens, artefatos ou dados de terceiros. A skill precisa já estar aprovada para a própria conta no pin e versão atuais, com `tasks:read` e trilha de aprovação. A invocação não aprova skills nem se oferece ao modelo. O estado e a razão pública são atestados pelo digest de saída, versão efetiva da tarefa, pin, versão de aprovação e identificador do adaptador. O recibo persistido é um registro local da consulta, não uma prova de conclusão. O mesmo identificador só recupera o recibo com o mesmo alvo e autorização ainda válidos; revogar ou trocar a aprovação impede nova execução ou recuperação desta rota. Nada é ativado pelo catálogo e o custo incremental permanece zero.
+
+## Disponibilidade da interface
+
+O catálogo de skills nativas pode ser consultado por uma sessão autorizada mesmo sem a flag de execução. `AION_NATIVE_SKILLS_ENABLED=0` desativa o catálogo; `=1` continua obrigatório para aprovar, executar ou usar a rota privada de varredura, além da reautenticação e das permissões por skill.

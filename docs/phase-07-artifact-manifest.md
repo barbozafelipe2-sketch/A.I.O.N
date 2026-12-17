@@ -71,3 +71,7 @@ O agendador de rotinas consome no máximo uma exportação por ciclo de 15 minut
 ## Biblioteca na interface (frente 5/7)
 
 A API de biblioteca (`GET /api/v1/artifacts`, `/:id/preview`, `/:id/download`) ganhou o painel que faltava: a página Biblioteca do console (`src/features/library/LibraryPane.tsx`), visível quando a sessão confirma `libraryEnabled` (mesma flag-mestra da rota de artefatos). O painel lista por escopo — conta ou um projeto — com paginação por cursor, pré-visualiza texto com truncamento explícito ou apenas metadados para binários e baixa pelos mesmos caminhos autenticados. Nenhum link público é emitido.
+
+## Disponibilidade da interface
+
+A biblioteca de artefatos existentes (lista, prévia e downloads autorizados) fica visível por padrão em Node 24, fora do piloto isolado. `AION_F07_ARTIFACTS_ENABLED=0` continua desativando essa leitura. Upload, produção de novos arquivos, fila de exportação e jobs pagos preservam a ativação, os escopos e as aprovações existentes.

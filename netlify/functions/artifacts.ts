@@ -1,4 +1,4 @@
-import { exportEnabled } from "../../src/server/artifacts/flags.js";
+import { artifactLibraryReadRoute,exportEnabled,libraryReadEnabled } from "../../src/server/artifacts/flags.js";
 import { chatExport,exportKind } from "../../src/server/artifacts/chat-export.js";
 import type { Config } from "@netlify/functions";
 import { z } from "zod";
@@ -45,12 +45,13 @@ async function readJsonBounded(req:Request,max:number){
 export default safeHandler("/api/v1/artifacts",async req=>{
   const requestId=newRequestId();
   const deny=(status:number,code:string)=>fail(status,code,"Artifact unavailable",status>=500,requestId);
-  if(process.env.AION_F07_ARTIFACTS_ENABLED!=="1" || Number(process.versions.node.split(".")[0])<24)return deny(503,"CAPABILITY_UNAVAILABLE");
+  const path=new URL(req.url).pathname;
+  const full=process.env.AION_F07_ARTIFACTS_ENABLED==="1"&&Number(process.versions.node.split(".")[0])>=24;
+  if(!full&&!(artifactLibraryReadRoute(req.method,path)&&libraryReadEnabled()))return deny(503,"CAPABILITY_UNAVAILABLE");
   const auth=await requireSession(req,requestId);
   if("response" in auth)return auth.response;
   const {principal,rt,session}=auth.authed;
   if(!rt.authPool)return deny(503,"STORAGE_UNAVAILABLE");
-  const path=new URL(req.url).pathname;
   const headers={"cache-control":"private, no-store","x-content-type-options":"nosniff","content-security-policy":"default-src 'none'; sandbox"};
   const chat=/^\/api\/v1\/artifacts\/chat\/([^/]+)\/([^/]+)$/.exec(path);
   if(chat){

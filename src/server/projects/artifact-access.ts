@@ -1,6 +1,6 @@
 import {UploadError} from "../storage/uploads.js";
 import {readPrivate} from "../artifacts/delivery.js";
-import {libraryEnabled} from "../artifacts/flags.js";
+import {libraryReadEnabled} from "../artifacts/flags.js";
 import type { AuthPool } from "../auth/identity.js";
 import { UploadService } from "../storage/uploads.js";
 
@@ -108,7 +108,7 @@ export async function openProjectArtifactContent(
   const link=await readProjectArtifactLink(pool,userId,input);
   if(link.status!=="READY"||!link.currentVersion)throw new ArtifactAccessError(404,"ARTIFACT_NOT_FOUND");
   if(!link.uploadId){
-    if(!link.kind.startsWith("F07:")||!libraryEnabled())
+    if(!link.kind.startsWith("F07:")||!libraryReadEnabled())
       throw new ArtifactAccessError(409,"PROJECT_FILE_SOURCE_UNSUPPORTED");
     const file=await readPrivate(pool,userId,input.artifactId,input.projectId);
     if(!file||file.entry.sha256!==link.currentVersion.sha256)

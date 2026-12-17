@@ -2,9 +2,9 @@ import {beforeEach, describe, expect, it, vi} from "vitest";
 import type {AuthPool} from "../../src/server/auth/identity.js";
 import {openProjectArtifactContent} from "../../src/server/projects/artifact-access.js";
 
-const {readPrivate, libraryEnabled}=vi.hoisted(()=>({readPrivate:vi.fn(),libraryEnabled:vi.fn()}));
+const {readPrivate, libraryReadEnabled}=vi.hoisted(()=>({readPrivate:vi.fn(),libraryReadEnabled:vi.fn()}));
 vi.mock("../../src/server/artifacts/delivery.js",()=>({readPrivate}));
-vi.mock("../../src/server/artifacts/flags.js",()=>({libraryEnabled}));
+vi.mock("../../src/server/artifacts/flags.js",()=>({libraryReadEnabled}));
 
 const input={projectId:"project",artifactId:"artifact"};
 const sha256="a".repeat(64);
@@ -16,7 +16,7 @@ function pool(active=true){
 }
 beforeEach(()=>{
   vi.resetAllMocks();
-  libraryEnabled.mockReturnValue(true);
+  libraryReadEnabled.mockReturnValue(true);
   readPrivate.mockResolvedValue({entry:{kind:"json",mime:"application/json",sha256},bytes:Buffer.from('{"a":1}')});
 });
 
@@ -32,7 +32,7 @@ describe("generated artifact recovery through project context",()=>{
   });
   it("does not read bytes without active project access or capability",async()=>{
     await expect(openProjectArtifactContent(pool(false),()=>null,"owner",input)).rejects.toMatchObject({status:404});
-    libraryEnabled.mockReturnValue(false);
+    libraryReadEnabled.mockReturnValue(false);
     await expect(openProjectArtifactContent(pool(),()=>null,"owner",input)).rejects.toMatchObject({status:409});
     expect(readPrivate).not.toHaveBeenCalled();
   });
