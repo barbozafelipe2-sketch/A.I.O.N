@@ -245,8 +245,12 @@ export async function advanceCognitiveMission(pool:AuthPool,ownerSub:string,task
     if(h.project_id&&!h.pause_requested_at){
       const {rows:[project]}=await db.query("SELECT id FROM projects WHERE user_id=$1 AND id=$2 AND status='ACTIVE' FOR SHARE",[h.user_id,h.project_id]);
       if(!project){
-        await db.query("UPDATE tasks SET status='BLOCKED',reason_code='MISSION_PROJECT_UNAVAILABLE',version=version+1,updated_at=clock_timestamp() WHERE user_id=$1 AND id=$2",[h.user_id,h.id]);
-        await event(db,h.user_id,h.id,h.status,"BLOCKED","MISSION_PROJECT_UNAVAILABLE",null);return true;
+        const {rows:[updated]}=await db.query<{version:number}>("UPDATE tasks SET status='BLOCKED',reason_code='MISSION_PROJECT_UNAVAILABLE',version=version+1,updated_at=clock_timestamp() WHERE user_id=$1 AND id=$2 RETURNING version",[h.user_id,h.id]);
+        if(!updated)throw Error("MISSION_UPDATE_MISSING");
+        await event(db,h.user_id,h.id,h.status,"BLOCKED","MISSION_PROJECT_UNAVAILABLE",null);
+        if(missionSettings.parse(h.acceptance).chatOrigin)await appendConversationEvent(db,{userId:h.user_id,
+          conversationId:h.conversation_id,eventType:"TASK_MISSION_UPDATED",entityId:h.id,entityVersion:updated.version});
+        return true;
       }
     }
     const settings=missionSettings.parse(h.acceptance),version=h.active_plan_version;

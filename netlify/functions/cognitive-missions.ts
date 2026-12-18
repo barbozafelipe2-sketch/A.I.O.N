@@ -11,6 +11,7 @@ import {fail,newRequestId,ok,requireSession,safeHandler} from "../../src/server/
 import {hasRecentReauth,verifyCsrfToken,REAUTH_WINDOW_MS} from "../../src/server/auth/session.js";
 import {readProjectJson} from "../../src/server/projects/project-json.js";
 import {cognitiveMissionEnabled,cognitiveMissionScope,cognitiveMissionView,createCognitiveMission,freeMissionRequest} from "../../src/server/missions/cognitive-mission.js";
+import {appendConversationEvent,lockConversation} from "../../src/server/chat/events.js";
 import {paidExecutionEnabled} from "../../src/server/queue/platform-executor.js";
 import {publishHostedQueue} from "../../src/server/queue/hosted-queue.js";
 import {sharedCoreDispatchEnabled} from "../../src/server/queue/core-dispatch.js";
@@ -120,6 +121,10 @@ export default safeHandler(base,async req=>{
       await db.query("BEGIN");
       const {rows:[control]}=await db.query<{dispatch_enabled:boolean}>("SELECT dispatch_enabled FROM system_controls WHERE user_id=$1 FOR UPDATE",[user]);
       if(!control||(!pause&&!control.dispatch_enabled)){await db.query("ROLLBACK");return deny(409,"MISSION_NOT_RESUMABLE");}
+      const {rows:[linked]}=await db.query<{conversation_id:string}>(`SELECT conversation_id FROM tasks
+        WHERE user_id=$1 AND id=$2 AND kind='MISSION' AND authorized_scope=$3::jsonb
+          AND jsonb_typeof(acceptance->'chatOrigin')='object'`,[user,target.data,JSON.stringify(cognitiveMissionScope)]);
+      const eventConversation=linked&&await lockConversation(db,user,linked.conversation_id)?linked.conversation_id:null;
       const {rows:[task]}=await db.query<{status:string;reason_code:string|null;in_flight:boolean;pause_requested_at:Date|null;expired:boolean}>(`
         SELECT t.status,t.reason_code,t.pause_requested_at,COALESCE(t.deadline_at<=clock_timestamp(),false) AS expired,
           (t.lease_owner IS NOT NULL OR EXISTS(SELECT 1 FROM tasks child WHERE child.user_id=t.user_id AND child.root_task_id=t.id AND child.status IN ('RUNNING','RECONCILING'))
@@ -138,9 +143,13 @@ export default safeHandler(base,async req=>{
       }
       state=drain?task.status:transition!.status;
       const reason=drain?"OWNER_PAUSE_REQUESTED":transition!.reason;
-      if(drain)await db.query("UPDATE tasks SET reason_code=$3,pause_requested_at=clock_timestamp(),updated_at=clock_timestamp(),version=version+1 WHERE user_id=$1 AND id=$2",[user,target.data,reason]);
-      else await db.query("UPDATE tasks SET status=$3,reason_code=$4,pause_requested_at=CASE WHEN $5 THEN clock_timestamp() ELSE NULL END,available_at=clock_timestamp(),updated_at=clock_timestamp(),fence=fence+1,version=version+1 WHERE user_id=$1 AND id=$2",[user,target.data,state,reason,pause]);
+      const {rows:[changed]}=drain
+        ?await db.query<{version:number}>("UPDATE tasks SET reason_code=$3,pause_requested_at=clock_timestamp(),updated_at=clock_timestamp(),version=version+1 WHERE user_id=$1 AND id=$2 RETURNING version",[user,target.data,reason])
+        :await db.query<{version:number}>("UPDATE tasks SET status=$3,reason_code=$4,pause_requested_at=CASE WHEN $5 THEN clock_timestamp() ELSE NULL END,available_at=clock_timestamp(),updated_at=clock_timestamp(),fence=fence+1,version=version+1 WHERE user_id=$1 AND id=$2 RETURNING version",[user,target.data,state,reason,pause]);
+      if(!changed)throw Error("MISSION_UPDATE_MISSING");
       await db.query("INSERT INTO task_events(user_id,task_id,event_seq,event_type,from_status,to_status,actor_type,reason_code) SELECT $1,$2,COALESCE(MAX(event_seq),0)+1,'MISSION_TRANSITION',$3,$4,'USER',$5 FROM task_events WHERE user_id=$1 AND task_id=$2",[user,target.data,task.status,state,reason]);
+      if(eventConversation)await appendConversationEvent(db,{userId:user,conversationId:eventConversation,
+        eventType:"TASK_MISSION_UPDATED",entityId:target.data,entityVersion:changed.version});
       await db.query("COMMIT");
     }catch(e){await db.query("ROLLBACK").catch(()=>undefined);throw e;}finally{db.release();}
     if(!pause&&state==="QUEUED")await publishHostedQueue(rt,user).catch(()=>undefined);
@@ -151,6 +160,10 @@ export default safeHandler(base,async req=>{
     try{
       await db.query("BEGIN");
       await db.query("SELECT user_id FROM system_controls WHERE user_id=$1 FOR UPDATE",[user]);
+      const {rows:[linked]}=await db.query<{conversation_id:string}>(`SELECT conversation_id FROM tasks
+        WHERE user_id=$1 AND id=$2 AND kind='MISSION' AND authorized_scope=$3::jsonb
+          AND jsonb_typeof(acceptance->'chatOrigin')='object'`,[user,target.data,JSON.stringify(cognitiveMissionScope)]);
+      const eventConversation=linked&&await lockConversation(db,user,linked.conversation_id)?linked.conversation_id:null;
       const {rows:[before]}=await db.query<{status:string}>(`SELECT t.status FROM tasks t WHERE t.user_id=$1 AND t.id=$2 AND t.kind='MISSION' AND t.authorized_scope=$3::jsonb
         AND t.cancel_requested_at IS NULL AND t.status=ANY($4::varchar[])
         AND (t.status NOT IN ('BLOCKED','PARTIAL') OR NOT EXISTS(SELECT 1 FROM operations o JOIN tasks owned
@@ -158,10 +171,12 @@ export default safeHandler(base,async req=>{
           AND (owned.id=t.id OR owned.root_task_id=t.id) AND (o.status IN ('DISPATCHING','UNCERTAIN')
             OR EXISTS(SELECT 1 FROM budget_reservations r WHERE r.user_id=o.user_id AND r.operation_id=o.id AND r.status IN ('HELD','UNCERTAIN')))))
         FOR UPDATE OF t`,[user,target.data,JSON.stringify(cognitiveMissionScope),cognitiveCancelStates]);
-      const {rows:[parent]}=before?await db.query<{id:string;status:string}>("UPDATE tasks SET cancel_requested_at=clock_timestamp(),status=CASE WHEN status IN ('RUNNING','RECONCILING','WAITING_EXTERNAL') THEN status ELSE 'CANCELLED' END,reason_code='OWNER_CANCELLED',version=version+1 WHERE user_id=$1 AND id=$2 RETURNING id,status",[user,target.data]):{rows:[]};
+      const {rows:[parent]}=before?await db.query<{id:string;status:string;version:number}>("UPDATE tasks SET cancel_requested_at=clock_timestamp(),status=CASE WHEN status IN ('RUNNING','RECONCILING','WAITING_EXTERNAL') THEN status ELSE 'CANCELLED' END,reason_code='OWNER_CANCELLED',version=version+1,updated_at=clock_timestamp() WHERE user_id=$1 AND id=$2 RETURNING id,status,version",[user,target.data]):{rows:[]};
       if(!parent){await db.query("ROLLBACK");return deny(409,"MISSION_NOT_ACTIVE");}
       await db.query("UPDATE tasks SET cancel_requested_at=clock_timestamp(),status='CANCELLED',version=version+1 WHERE user_id=$1 AND root_task_id=$2 AND status IN ('QUEUED','WAITING_BUDGET','BLOCKED')",[user,parent.id]);
       await db.query("INSERT INTO task_events(user_id,task_id,event_seq,event_type,from_status,to_status,actor_type,reason_code) SELECT $1,$2,COALESCE(MAX(event_seq),0)+1,'MISSION_TRANSITION',$3,$4,'USER','OWNER_CANCELLED' FROM task_events WHERE user_id=$1 AND task_id=$2",[user,parent.id,before?.status??"QUEUED",parent.status]);
+      if(eventConversation)await appendConversationEvent(db,{userId:user,conversationId:eventConversation,
+        eventType:"TASK_MISSION_UPDATED",entityId:target.data,entityVersion:parent.version});
       await db.query("COMMIT");return ok({id:parent.id,status:parent.status,cancellationRequested:true},rid);
     }catch(e){await db.query("ROLLBACK").catch(()=>undefined);throw e;}finally{db.release();}
   }
