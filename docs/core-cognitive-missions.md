@@ -18,7 +18,7 @@ For an ordinary main-chat turn, externalRead may include dispatchMode:"ON_REQUES
 
 ## Verification and boundaries
 
-No flags, credentials, infrastructure or deployed release changed. Test and build execution remain deferred. Before activation validate the full flow with real PostgreSQL, budget limits, scheduler, provider and crash/recovery cases, including cancellation before/after dispatch, stale fences, replan lineage, invalid plans, context limits, provider consent revocation, idempotency and all existing main/project-chat regressions.
+This contract does not change flags, credentials, infrastructure, or the deployed release. Before activation validate the full flow with real PostgreSQL, budget limits, scheduler, provider and crash/recovery cases, including cancellation before/after dispatch, stale fences, replan lineage, invalid plans, context limits, provider consent revocation, idempotency and all existing main/project-chat regressions.
 
 ## Chat-origin missions
 
@@ -27,3 +27,10 @@ For eligible, recently reauthenticated chat turns, the normal worker can propose
 When both the contextual routing and artifact capabilities are enabled for a newly accepted chat turn with a live mission session, the legacy text-to-PDF classifier no longer intercepts that turn. Otherwise the existing PDF compatibility route retains its original gates. Saved legacy tasks and receipts are unchanged and still use their original recovery path.
 
 A mission can re-open a settled public search snapshot only while the source proof is still retained and valid. If it becomes invalid, the mission blocks; it does not repeat the search with the old consent. No automatic onward lookup, cross-project access, external write or hosted website publication is implied. Frontend consent and management belong to the interface front.
+
+## Interface handoff: public search in the existing composer
+
+- For a normal chat message, use the same durable chat submission and eventual response. Do not branch from `publicSearchIntent(draft)` into `startWeb` before the regular admission checks. Preserve the explicit standalone web flow until the unified route is available and verified; do not send both requests for one action.
+- An inline Main Chat message with a selected text file or quote can send a **separate** user-edited and visibly confirmed outbound query as `publicSearch: { query, confirmPublic: true }` alongside the existing message, IDs, and CSRF token. The server checks the active owner session and exact query and pins references independently. Do not derive or fill the outbound query from the attachment, quote, or private chat history. No confirmation means no grant; the private message and references can still be sent.
+- Keep the same confirmed query and `clientMessageId` for retry. A query change or removing approval changes the payload and is not a retry. Do not silently fall back to legacy search when the combined request is rejected. This contract does not allow combined search for projects, revisions or primary stored text.
+- Interface acceptance: normal and confirmed mixed turns each use one receipt; file-only and declined confirmation send nothing to a search provider; reload/retry uses the same receipt; review confirms that only the exact approved public query leaves the private context. The interface change is not part of this backend commit.

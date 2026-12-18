@@ -39,7 +39,7 @@ vi.mock("../../src/server/queue/platform-executor.js",async load=>{
 });
 
 describe.runIf(enabled)("isolated authenticated native chat chain",()=>{
-  it.each(["plain","pdf","repo-selected","repo-declined","page-selected","page-declined","file-verified","file-revoked","old-awl","native-only-rollback"] as const)("accepts and terminally completes %s through native chat",async mode=>{
+  it.each(["plain","pdf","repo-selected","repo-declined","page-selected","page-declined","file-verified","file-revoked","file-public-search","old-awl","native-only-rollback"] as const)("accepts and terminally completes %s through native chat",async mode=>{
     const file=mode.startsWith("file"),page=mode.startsWith("page"),linked=page||mode.startsWith("repo"),select=mode==="repo-selected"||mode==="page-selected";
     const pageUrl="https://docs.openai.com/reference";
     fixture.readPage.mockReset().mockImplementation(async url=>{
@@ -55,7 +55,17 @@ describe.runIf(enabled)("isolated authenticated native chat chain",()=>{
       AION_HOSTED_CHAT_RECOVERY_ENABLED:"1",AION_NATIVE_CHAT_BACKGROUND_ENABLED:"1",
       AION_NATIVE_CHAT_BACKGROUND_KEY:"d".repeat(64),AION_SHARED_CORE_DISPATCH_ENABLED:"0"};
     if(linked)Object.assign(flags,{AION_OWNER_CHAT_PILOT_ENABLED:"1",AION_PAID_DISPATCH_HOMOLOGATED:"0",AION_CHAT_PUBLIC_GITHUB_ENABLED:"1",AION_CHAT_PUBLIC_PAGE_ENABLED:page?"1":"0"});
-    if(file)Object.assign(flags,{AION_OWNER_CHAT_PILOT_ENABLED:"1",AION_PAID_DISPATCH_HOMOLOGATED:"0",AION_CHAT_FILE_SOURCES_ENABLED:"1"});
+    if(file&&mode!=="file-public-search")Object.assign(flags,{AION_OWNER_CHAT_PILOT_ENABLED:"1",AION_PAID_DISPATCH_HOMOLOGATED:"0",AION_CHAT_FILE_SOURCES_ENABLED:"1"});
+    const publicQuery="Miami public library hours";
+    if(mode==="file-public-search")Object.assign(flags,{AION_CHAT_FILE_SOURCES_ENABLED:"1",
+      AION_NATIVE_PUBLIC_SEARCH_ENABLED:"1",AION_SEARCH_ENABLED:"1",AION_SEARCH_HOMOLOGATED:"1",
+      SITE_NAME:"aion-agent",OPENAI_BASE_URL:"https://gateway.fixture.invalid/v1",
+      AION_HOMOLOGATED_GATEWAY_URL:"https://gateway.fixture.invalid/v1",NETLIFY_AI_GATEWAY_KEY:"fixture",
+      AION_PRICE_VERSION:"synthetic-search-price",AION_SEARCH_TARIFF:JSON.stringify({
+        modelId:flags.MODEL_BRAIN_ID,slotVersion:"terra:synthetic-search-price",pricingVersion:"synthetic-search-price",
+        maxInitialInputTokens:5000,maxInputTokensPerToolCall:2000,maxOutputTokens:100,maxToolCalls:1,
+        inputMicrousdPerMillion:1000,outputMicrousdPerMillion:10000,toolFeeMicrousdPerCall:50,
+      })});
     for(const [key,value] of Object.entries(flags))vi.stubEnv(key,value);
     let reads=0;
     const commit="a".repeat(40),tree="b".repeat(40);
@@ -154,6 +164,44 @@ describe.runIf(enabled)("isolated authenticated native chat chain",()=>{
         const initial=request(path,"POST"),wire=await initial.json() as {attachmentIds:string[]};
         wire.attachmentIds=[randomUUID()];
         expect((await http(new Request(initial.url,{method:"POST",headers:initial.headers,body:JSON.stringify(wire)}))).status).toBe(404);
+      }
+      if(mode==="file-public-search"){
+        const requestBody=(id:string,consent?:{query:string;confirmPublic:boolean})=>new Request(flags.APP_ORIGIN+path,{
+          method:"POST",headers:request(path,"POST").headers,body:JSON.stringify({clientMessageId:id,
+            text:"Compare os números no anexo",attachmentIds:[artifactId],...(consent?{publicSearch:consent}:{})}),
+        });
+        const privateId=randomUUID(),mixedId=randomUUID();
+        const privateOnly=await http(requestBody(privateId));
+        expect(privateOnly.status).toBe(202);
+        const privateTask=(await privateOnly.json() as {data:{taskId:string}}).data.taskId;
+        const unconfirmed=await http(requestBody(mixedId,{query:publicQuery,confirmPublic:false}));
+        expect(unconfirmed.status).toBe(400);
+        const consent={query:publicQuery,confirmPublic:true};
+        expect((await http(requestBody(mixedId,{...consent,query:"Compare os números no anexo"}))).status).toBe(400);
+        const mixed=await http(requestBody(mixedId,consent));
+        expect(mixed.status).toBe(202);
+        const mixedReceipt=(await mixed.json() as {data:{taskId:string;messageId:string}}).data;
+        const retry=await http(requestBody(mixedId,consent));
+        expect(retry.status).toBe(202);
+        expect(await retry.json()).toMatchObject({data:mixedReceipt});
+        expect((await http(requestBody(mixedId,{...consent,query:"Orlando public library hours"}))).status).toBe(409);
+        expect((await http(requestBody(mixedId))).status).toBe(409);
+        await Promise.all(waits);
+        expect(inbox).toHaveLength(1); // Private turn ahead; retry is not a new wake.
+        const persisted=await pool.query(`SELECT id,acceptance->'externalRead' AS grant,
+          acceptance->'chatReferences'->'files' AS files
+          FROM tasks WHERE user_id=$1 AND kind='CHAT' ORDER BY CASE WHEN id=$2 THEN 0 ELSE 1 END`,[owner,privateTask]);
+        const filePin=expect.arrayContaining([expect.objectContaining({id:artifactId,sha256,bytes:bytes.length})]);
+        expect(persisted.rows).toEqual([
+          {id:privateTask,grant:null,files:filePin},
+          {id:mixedReceipt.taskId,grant:expect.objectContaining({
+            input:{action:"web.publicSearch",query:publicQuery},
+            sessionId:login.session.id,explicitPublicQuery:true,dispatchMode:"ON_REQUEST",
+          }),files:filePin},
+        ]);
+        expect(calls).toBe(0);
+        expect(reads).toBe(0);
+        return;
       }
       const accepted=await http(request(path,"POST"));
       expect(accepted.status).toBe(202);
