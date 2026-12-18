@@ -181,7 +181,7 @@ function Workspace({session}:{session:Extract<SessionState,{kind:"authenticated"
   <div ref={chatArea} tabIndex={-1} inert={menuOpen} hidden={!inChat} className="chatArea">
    <PersistentChat mission={running?{name:running.title??data.rows?.find(r=>r.id===running.routineId)?.name??"Missão "+running.id.slice(0,6),status:missionLabels[running.status]??running.status,done:running.done,total:running.total,running:running.running,waiting:running.waiting,open:()=>go("missions")}:undefined} userId={userId} csrfToken={csrfToken} preferredName={name} locale={locale} searchEnabled={searchEnabled} exportEnabled={exportEnabled} onUpdateBlockedChange={trackUpdateBlock}/>
   </div>
-  {activityVisible&&<div className="activity-slot" id="aion-activity"><Overview data={data} go={go}/></div>}
+  {activityVisible&&<div className="activity-slot" id="aion-activity"><Overview data={data} go={go} libraryAccount={libraryEnabled?userId:undefined}/></div>}
   {!inChat&&<div ref={desk} tabIndex={-1} inert={menuOpen} className="desk" key={focus}>
    <button onClick={()=>go("chat")}>← Chat</button><h1>{pages[focus]}</h1>
    <DeskBoundary key={focus} returnToChat={()=>go("chat")}><Suspense fallback={<p role="status">Carregando área…</p>}>

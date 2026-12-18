@@ -9,15 +9,29 @@ const root=resolve("dist");
 const seen=[];
 let signedIn=true;
 let taskStatus="QUEUED";
+let forbiddenArtifactScope=false;
+const fixtureId="deaa7799-4a7e-4075-a38a-35c97d0dd18b";
 const envelope=(res,data,status=200)=>res.writeHead(status,{"Content-Type":"application/json","Cache-Control":"no-store"}).end(JSON.stringify({data}));
 const server=createServer(async (req,res)=>{
   const u=new URL(req.url,"http://127.0.0.1");
   if(u.pathname.startsWith("/api/")) {
     seen.push([req.method,u.pathname]);
-    if(u.pathname==="/api/session")return signedIn?envelope(res,{user:{id:"fixture-user"},csrfToken:"fixture-csrf"}):envelope(res,null,401);
+    if(u.pathname==="/api/session")return signedIn?envelope(res,{user:{id:"fixture-user"},csrfToken:"fixture-csrf",libraryEnabled:true}):envelope(res,null,401);
     if(u.pathname==="/api/v1/chat/messages")return envelope(res,{conversationId:null,messages:[{id:"f28a7799-4a7e-4075-a38a-35c97d0dd18b",seq:1,role:"USER",status:"COMPLETE",taskId:"ab9d113d-787e-48a6-90e4-a033b9f73bf5",taskStatus,contentText:"Conversa de teste",version:1}],nextCursor:null,admissionEnabled:true,admissionState:"READY"});
     if(u.pathname==="/api/v1/notifications")return envelope(res,{unread:0});
-    if(u.pathname==="/api/v1/projects"||u.pathname==="/api/v1/projects/shared-with-me"||u.pathname==="/api/v1/missions"||u.pathname==="/api/v1/missions/cognitive")return envelope(res,{items:[],nextCursor:null});
+    if(u.pathname==="/api/v1/artifacts"){
+      assert.equal(u.searchParams.get("limit"),"12");
+      assert.equal(u.searchParams.has("projectId"),false);
+      return envelope(res,{nextCursor:null,entries:[
+        {id:fixtureId,name:"Entrega verificada.pdf",kind:"pdf",projectId:forbiddenArtifactScope?fixtureId:null,source:"produced"},
+        {id:"a2aa7799-4a7e-4075-a38a-35c97d0dd18b",name:"Anexo não é entrega.png",kind:"png",projectId:null,source:"upload"},
+      ]});
+    }
+    if(u.pathname==="/api/v1/missions")return envelope(res,null,503);
+    if(u.pathname==="/api/v1/missions/cognitive")return envelope(res,{items:[
+      {id:fixtureId,title:"Missão aguarda autorização",status:"WAITING_APPROVAL",total:2,done:0,running:0,waiting:1},
+    ]});
+    if(u.pathname==="/api/v1/projects"||u.pathname==="/api/v1/projects/shared-with-me")return envelope(res,{items:[],nextCursor:null});
     return envelope(res,null,404);
   }
   const target=resolve(root,"."+u.pathname);
@@ -59,12 +73,22 @@ try{
    assert.equal(await more.evaluate(el=>document.activeElement===el),true);
   }
   if(width>=1200){
+   const panel=page.locator("#aion-activity");
+   await panel.getByText("Entrega verificada.pdf",{exact:true}).waitFor();
+   await panel.getByText("Missão aguarda autorização",{exact:true}).waitFor();
+   await panel.getByText("Visão parcial: uma fonte de missões está indisponível.").waitFor();
+   assert.equal(await panel.getByText("Anexo não é entrega.png",{exact:true}).count(),0);
+   assert.equal(await panel.getByText("Nenhuma missão ativa.").count(),0);
    await page.getByRole("button",{name:"Recolher atividade"}).click();
    await page.locator("#aion-activity").waitFor({state:"detached"});
+   forbiddenArtifactScope=true;
    await page.getByRole("button",{name:"Mostrar atividade"}).click();
-   await page.locator("#aion-activity").waitFor();
+   await panel.getByText("Entregas indisponíveis.").waitFor();
+   assert.equal(await panel.getByText("Entrega verificada.pdf",{exact:true}).count(),0);
+   forbiddenArtifactScope=false;
   }
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true);
+  assert.equal(seen.filter(([,path])=>path==="/api/v1/artifacts").length,width>=1200?2:0);
   await page.goto(origin+"/settings");
   await page.getByRole("heading",{name:"Configurações",exact:true}).first().waitFor();
   await page.reload();

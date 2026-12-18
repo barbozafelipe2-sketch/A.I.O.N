@@ -26,3 +26,7 @@ A biblioteca abre em lista (nomes e ações legíveis no iPhone), com grade opci
 As áreas secundárias carregam sob demanda; a conversa permanece montada mesmo se um módulo secundário não carregar. O teste de shell aborta deliberadamente o módulo de Projetos em loopback e verifica recuperação do mesmo rascunho. A meta de 300 kB permanece aberta; não confundir tamanho bruto do arquivo inicial com Lighthouse ou tempo no Safari.
 
 Para a regressão isolada da biblioteca também use `AION_TEST_LIBRARY_BROWSER=1 node --test tests/integration/library-pane-browser.test.mjs`, com caminho do Playwright em `AION_TEST_PLAYWRIGHT_PACKAGE` e Chromium em `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` se necessário.
+
+## Painel de atividade
+
+No painel aberto, as entregas pessoais consultam uma única página da biblioteca (até 12 registros) e mostram até três arquivos produzidos, não anexos enviados. Não há consulta de arquivos com o painel fechado nem outro timer. Não há mistura de projetos ou link de prévia novo: a ação abre a biblioteca autorizada. Quando uma fonte de missões falha, o painel sinaliza visão parcial e continua mostrando as aprovações confirmadas na fonte que respondeu.
