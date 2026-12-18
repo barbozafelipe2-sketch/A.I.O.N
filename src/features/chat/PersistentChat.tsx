@@ -124,7 +124,7 @@ async function api<T>(path:string,init?:RequestInit,classifyFetchNetworkFailure=
   }catch(error){if(controller.signal.aborted)throw Error("BROWSER_REQUEST_TIMEOUT");throw error;}
   finally{window.clearTimeout(timer);upstream?.removeEventListener("abort",abort);}
 }
-export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnabled,exportEnabled,mission,projectId,onUpdateBlockedChange}:{onUpdateBlockedChange?:(blocked:boolean)=>void;projectId?:string;mission?:{name:string;status:string;progress?:number;done?:number;total?:number;running?:number;waiting?:number;open:()=>void};searchEnabled?:boolean;exportEnabled?:boolean;userId:string;csrfToken:string;preferredName?:string;locale?:string}){
+export function PersistentChat({home=0,navigate,userId,csrfToken,preferredName,locale,searchEnabled,exportEnabled,mission,projectId,onUpdateBlockedChange}:{home?:number;navigate?:(page:"missions"|"projects"|"routines"|"library"|"memory")=>void;onUpdateBlockedChange?:(blocked:boolean)=>void;projectId?:string;mission?:{name:string;status:string;progress?:number;done?:number;total?:number;running?:number;waiting?:number;open:()=>void};searchEnabled?:boolean;exportEnabled?:boolean;userId:string;csrfToken:string;preferredName?:string;locale?:string}){
   const chatFormId=useId();
   const messageFieldId=chatFormId+"-message",draftStatusId=chatFormId+"-status",editFieldId=chatFormId+"-edit";
   const storageKey="aion.pending."+userId+(projectId?"."+projectId:"");
@@ -797,6 +797,15 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
           setError("Não dá para guardar este rascunho durante o login. Copie o texto e limpe a caixa antes de confirmar o login.");
         }
   }
+  const [dismissed,dismiss]=useState(0);
+  const [more,setMore]=useState(false);
+  const landing=!!navigate&&!projectId&&!reauthRequired&&historyStatus==="ready"&&!latestCancellable&&!busy&&!outbox.length&&
+    ((!messages.length&&!webTurns.length)||home>dismissed);
+  const hour=new Date().getHours();
+  function suggest(text:string){
+    setDraft(current=>current.trim()?current+" "+text:text);
+    document.getElementById(messageFieldId)?.focus();
+  }
   const greeting=buildGreeting(preferredName);
   const webByAnchor=new Map<string,WebTurn[]>();
   for(const turn of webTurns){
@@ -812,7 +821,30 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
   const orbLabel=historyStatus==="loading"?"Verificando chat":reauthRequired?"Confirme seu login":
     !enabled&&historyStatus==="ready"?"Envio indisponível":busy&&!hasRunningTurn?"Enviando":undefined;
 
-  return <section ref={viewport} aria-label="Conversa AION" className="conversation">
+  return <section ref={viewport} aria-label="Conversa AION" className={landing?"conversation landing":"conversation"}>
+    {landing&&<section className="launch" aria-label="Início">
+      <div className="aurora" aria-hidden="true">
+        <svg viewBox="0 0 600 108" fill="none"><defs>
+          <linearGradient id="crest"><stop stopColor="#2444ff" stopOpacity="0"/><stop offset=".23" stopColor="#5056ff"/><stop offset=".52" stopColor="#17baff"/><stop offset=".8" stopColor="#5558ff"/><stop offset="1" stopColor="#4034ff" stopOpacity="0"/></linearGradient>
+        </defs>
+        <path stroke="url(#crest)" strokeWidth="1.5" d="M0 69C90 71 105 4 215 54S322 96 390 56 505 84 600 48"/>
+        <path stroke="url(#crest)" opacity=".42" d="M0 64Q115 46 158 40T280 83 398 57 600 65"/></svg>
+        <i className="halo"/>
+      </div>
+      <h1>{hour<6||hour>=18?"Boa noite":hour<12?"Bom dia":"Boa tarde"}, <span>{preferredName||"Barboza"}.</span></h1>
+      <p>Em que posso te ajudar agora?</p>
+      <div className="launch-actions">
+        <button onClick={()=>navigate?.("missions")}><Icon name="bolt"/>Executar<br/>uma missão</button>
+        <button onClick={()=>suggest("Me ajude a planejar minha semana.")}><Icon name="routines"/>Planejar<br/>minha semana</button>
+        <button onClick={()=>navigate?.("projects")}><Icon name="projects"/>Avançar em<br/>um projeto</button>
+        <button disabled={uploadBusy} onClick={()=>chooseAttachment("files")}><Icon name="chart"/>Analisar<br/>um documento</button>
+        <button onClick={()=>suggest("Quero desenvolver uma ideia sobre ")}><Icon name="idea"/>Trazer<br/>uma ideia</button>
+        <button aria-expanded={more} onClick={()=>setMore(!more)}><Icon name="more"/>Outras<br/>ações</button>
+      </div>
+      {more&&<div className="launch-more"><button onClick={()=>navigate?.("memory")}>Memória</button><button onClick={()=>navigate?.("routines")}>Rotinas</button>
+        <button onClick={()=>{const tools=uploads.current?.querySelector<HTMLDetailsElement>(".chat-privacy-tools");if(tools){tools.open=true;tools.querySelector("summary")?.focus();}}}>Privacidade</button></div>}
+      {(messages.length>0||webTurns.length>0)&&<button className="resume-chat" onClick={()=>{dismiss(home);requestAnimationFrame(jumpToLatest);}}>Voltar à conversa</button>}
+    </section>}
     <div className="chat-toolbar flex gap-4"><div className="chat-state"><AionOrb state={orbState} size="compact" locale={locale} label={orbLabel}/></div><button type="button" onClick={()=>void load().catch(()=>setError("Histórico indisponível."))}>Atualizar</button>
     {cursor&&<button type="button" onClick={()=>void load(cursor).catch(()=>setError("Página indisponível."))}>Mensagens anteriores</button>}</div>
     {newBelow&&<button type="button" className="self-start underline" onClick={jumpToLatest}>Ir para mensagens recentes</button>}
@@ -919,10 +951,10 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
       <button type="button" className="min-h-11 self-start underline" onClick={()=>setChoosingStop(false)}>Voltar sem interromper</button>
     </section>}
     {stopNotice&&!reauthRequired&&<p role="status" className="text-sm text-amber-200">{stopNotice}</p>}
-    <form onSubmit={e=>void submit(e)} className="grid gap-2">
+    <form onSubmit={e=>{dismiss(home);void submit(e);}} className="grid gap-2">
       <div className="attachment-trigger" onKeyDown={e=>{if(e.key==="Escape"&&clipOpen){setClipOpen(false);clipTrigger.current?.focus();}}}>
         <button ref={clipTrigger} type="button" disabled={reauthRequired||!!projectId||uploadBusy} aria-label="Anexar arquivo" aria-expanded={clipOpen}
-          onClick={()=>setClipOpen(open=>!open)}><Icon name="clip"/></button>
+          onClick={()=>setClipOpen(open=>!open)}><Icon name="plus"/></button>
         {clipOpen&&<div role="group" aria-label="Escolher origem do anexo" className="attachment-popover">
           <button type="button" onClick={()=>chooseAttachment("camera")}>Câmera</button>
           <button type="button" onClick={()=>chooseAttachment("photos")}>Fotos</button>
@@ -936,8 +968,10 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
         </li>)}
       </ul>}
       <label className="sr-only" htmlFor={messageFieldId}>Mensagem</label>
-      <textarea data-testid="aion-message" id={messageFieldId} aria-describedby={!enabled?draftStatusId:undefined} placeholder={enabled?(latestCancellable?"Digite ou use “para”":"Digite sua mensagem ou fale..."):"Escreva um rascunho…"} rows={1} value={draft} disabled={busy} onChange={e=>setDraft(e.target.value)} className="aion-message-input rounded-lg border border-slate-600 bg-slate-900 p-3"/>
+      <textarea data-testid="aion-message" id={messageFieldId} aria-describedby={!enabled?draftStatusId:undefined} placeholder={enabled?(latestCancellable?"Digite ou use “para”":"Mensagem para o A.I.O.N.…"):"Escreva um rascunho…"} rows={1} value={draft} disabled={busy} onChange={e=>setDraft(e.target.value)} className="aion-message-input rounded-lg border border-slate-600 bg-slate-900 p-3"/>
       <div className="flex gap-2">
+      {!projectId&&<><button className="direct-photo" type="button" disabled={reauthRequired||uploadBusy} aria-label="Escolher foto" onClick={()=>chooseAttachment("photos")}><Icon name="photo"/></button>
+      <button className="direct-file" type="button" disabled={reauthRequired||uploadBusy} aria-label="Escolher arquivo" onClick={()=>chooseAttachment("files")}><Icon name="clip"/></button></>}
       <button type="button" disabled={!enabled||busy||!sttSupported} aria-pressed={listening} onClick={toggleMic} title={sttSupported?"O navegador ou sistema pode processar o áudio fora deste dispositivo. O AION recebe só o texto quando você enviar.":"Voz indisponível neste navegador — digite a mensagem"} className="rounded-lg border border-slate-600 p-2 disabled:opacity-50" aria-label={listening?"Parar gravação":"Falar"}><Icon name="mic"/></button>
       <button type="submit" disabled={busy||!draft.trim()||reauthRequired||(stopDraft?stoppingChat!==null:!enabled||fileTransferBusy||outbox.length>=outboxLimit)} className="flex-1 rounded-lg bg-sky-500 p-2 disabled:opacity-50" aria-label={busy?"Enviando…":stopDraft?"Enviar comando de parada":"Enviar"}>{busy?"…":<Icon name="send"/>}</button>
       </div>

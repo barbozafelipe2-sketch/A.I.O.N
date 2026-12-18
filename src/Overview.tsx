@@ -35,7 +35,7 @@ export function useOverview(active:boolean){
     Promise.allSettled([
      read("missions",s).then(async data=>{
       const items:Job[]=missions.parse(data).items.filter(m=>Object.hasOwn(missionLabels,m.status));
-      await Promise.all(items.slice(0,2).map(async job=>{
+      await Promise.all(items.slice(0,3).map(async job=>{
        try{
         const list=steps.parse(await read("missions/"+job.id+"/history-status",s)).steps;
         if(list.length){job.done=list.filter(step=>step.status==="COMPLETED").length;job.total=list.length;}
@@ -76,8 +76,8 @@ function RecentDeliveries({openLibrary}:{openLibrary:()=>void}){
   return ()=>controller.abort();
  },[]);
  const deliveries=latest?.entries.filter(entry=>entry.source==="produced").slice(0,3);
- return <section><h2><Icon name="library"/>Entregas pessoais<button type="button" onClick={openLibrary}>Abrir biblioteca →</button></h2>
-  {deliveries?.map(file=><article key={file.id}><strong>{file.name}</strong><small>{file.kind.toUpperCase()}</small></article>)}
+ return <section><h2><Icon name="done"/>Últimas entregas<button type="button" onClick={openLibrary}>Ver todas</button></h2>
+  {deliveries?.map(file=><article className="delivery-row" key={file.id}><a href={"/api/v1/artifacts/"+file.id+"/download"} download aria-label={"Baixar "+file.name}><Icon name="download"/></a><strong>{file.name}</strong><small>{file.kind.toUpperCase()}</small></article>)}
   {!deliveries?.length&&<p>{latest===null?"Entregas indisponíveis.":!latest?"Consultando…":
    latest.nextCursor?"Nenhuma entrega entre os arquivos recentes.":"Nenhuma entrega pessoal."}</p>}
  </section>;
@@ -90,20 +90,20 @@ export function Overview({data,go,libraryAccount}:{data:ReturnType<typeof useOve
  const next=rows?.filter(r=>r.enabled&&r.nextDueAt&&!r.expired&&r.approvalStatus==="APPROVED")
   .sort((a,b)=>Date.parse(a.nextDueAt!)-Date.parse(b.nextDueAt!)).slice(0,2);
  return <aside className="overview" aria-label="Atividade do A.I.O.N.">
-  <section><h2><Icon name="missions"/>Missões Ativas<button onClick={()=>go("missions")}>Ver todas →</button></h2>
-   {active?.slice(0,2).map(m=><article key={m.id}><strong>{m.title??rows?.find(r=>r.id===m.routineId)?.name??"Missão "+m.id.slice(0,6)}</strong>
-    <small>{missionLabels[m.status]??m.status}{m.total&&m.done!==undefined?" · "+m.done+"/"+m.total+" etapas concluídas no plano atual":""}</small></article>)}
+  <section><h2><Icon name="missions"/>Missões em andamento<button onClick={()=>go("missions")}>Ver todas</button></h2>
+   {active?.slice(0,3).map(m=><article key={m.id}><strong>{m.title??rows?.find(r=>r.id===m.routineId)?.name??"Missão "+m.id.slice(0,6)}</strong>
+    {m.total&&m.total>0&&m.done!==undefined&&m.done<=m.total?<div title={missionLabels[m.status]??m.status}><progress aria-label={"Etapas concluídas: "+m.done+" de "+m.total} max={m.total} value={m.done}/>{Math.round(m.done*100/m.total)}%</div>:<small>{missionLabels[m.status]??m.status}{m.total&&m.done!==undefined?" · "+m.done+"/"+m.total+" etapas concluídas no plano atual":""}</small>}</article>)}
    {partial&&<p>Visão parcial: uma fonte de missões está indisponível.</p>}
    {!active?.length&&!partial&&<p>{jobs===null?"Missões indisponíveis":jobs?"Nenhuma missão ativa.":"Consultando…"}</p>}
   </section>
-  <section><h2><Icon name="routines"/>Rotinas Programadas<button onClick={()=>go("routines")}>Ver todas →</button></h2>
-   {next?.map(r=><article key={r.id}><strong>{r.name}</strong><small>{new Date(r.nextDueAt!).toLocaleString("pt-BR",{dateStyle:"short",timeStyle:"short"})}</small></article>)}
+  <section><h2><Icon name="routines"/>Próximas rotinas<button onClick={()=>go("routines")}>Ver todas</button></h2>
+   {next?.map(r=><article className="routine-row" key={r.id}><button aria-label={"Gerenciar rotina "+r.name} onClick={()=>go("routines")}><Icon name="routines"/></button><strong>{r.name}</strong><small>{new Date(r.nextDueAt!).toLocaleString("pt-BR",{dateStyle:"short",timeStyle:"short"})}</small></article>)}
    {!next?.length&&<p>{rows===null?"Rotinas indisponíveis":rows?"Nenhuma rotina agendada.":"Consultando…"}</p>}
   </section>
   {!!awaiting?.length&&<section><h2><Icon name="missions"/>Aguardando aprovação<button type="button" onClick={()=>go("missions")}>Abrir missões →</button></h2>
    {awaiting.slice(0,2).map(job=><article key={job.id}><strong>{job.title??rows?.find(r=>r.id===job.routineId)?.name??"Missão "+job.id.slice(0,6)}</strong></article>)}
   </section>}
   {libraryAccount&&<RecentDeliveries key={libraryAccount} openLibrary={()=>go("library")}/>}
-  <section><h2><Icon name="memory"/>Memória do A.I.O.N.<button onClick={()=>go("memory")}>Ver detalhes →</button></h2><p>Escolha um projeto para consultar as memórias confirmadas.</p></section>
+  {!libraryAccount&&<section><h2><Icon name="memory"/>Memória do A.I.O.N.<button onClick={()=>go("memory")}>Ver detalhes →</button></h2><p>Escolha um projeto para consultar as memórias confirmadas.</p></section>}
  </aside>
 }

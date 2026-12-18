@@ -1,6 +1,7 @@
-import {Icon,Avatar,Mark} from "./Visual.js";
+import {Icon,Avatar} from "./Visual.js";
 import {Overview,useOverview,missionLabels,hasMissionWorkInFlight} from "./Overview.js";
 import "./console.css";
+import "./orbital.css";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { PersistentChat } from "./features/chat/PersistentChat.js";
 import { loadSettings, type UserSettings } from "./features/settings/settings-client.js";
@@ -41,6 +42,9 @@ function Workspace({session}:{session:Extract<SessionState,{kind:"authenticated"
  const {userId,csrfToken,missionProofEnabled,searchEnabled,exportEnabled,libraryEnabled}=session;
  const [focus,setFocus]=useState<Page>(()=>workspacePage(window.location)),[open,toggle]=useState(false);
  const [projectId,setProjectId]=useState(()=>workspaceProjectId(window.location.pathname));
+ const finder=useRef<HTMLDialogElement>(null);
+ const [filter,setFilter]=useState("");
+ const [home,setHome]=useState(0);
  const [showActivity,setShowActivity]=useState(true);
  useEffect(()=>{
    const restore=()=>{setFocus(workspacePage(window.location));setProjectId(workspaceProjectId(window.location.pathname));toggle(false);};
@@ -169,11 +173,13 @@ function Workspace({session}:{session:Extract<SessionState,{kind:"authenticated"
    }
    setProjectId(id);
  }
- function link(p:Page){return <button key={p} onClick={()=>go(p)} aria-pressed={focus===p}><Icon name={p}/>{pages[p]}{p==="missions"&&!!data.jobs?.length&&<b>{data.jobs.length}</b>}</button>}
+ function link(p:Page){return <button key={p} onClick={()=>go(p)} aria-pressed={focus===p}><Icon name={p}/>{pages[p]}{p==="alerts"&&!!unread&&<b>{unread}</b>}{p==="missions"&&!!data.jobs?.length&&<b>{data.jobs.length}</b>}</button>}
  return <main className={"console premium-shell"+(applyUpdate?" has-update":"")+(activityVisible?" has-activity":"")}>
   <header inert={menuOpen}>
    <button aria-label="Menu" className="hamb" aria-controls="aion-navigation" aria-expanded={menuOpen} onClick={e=>{menuOpener.current=e.currentTarget;toggle(true);}}><Icon name="menu"/></button>
-   <button className="brand" onClick={()=>go("chat")}><Mark/><span>A.I.O.N.<small>Seu Agente Inteligente, Sempre ao Seu Lado</small></span></button>
+   <button className="brand" onClick={()=>{go("chat");setHome(n=>n+1);}}><i className="halo"/><span>A.I.O.N.<small>Seu Assistente Pessoal</small></span></button>
+   <button className="project-jump" onClick={()=>go("projects")}><Icon name="projects"/>Projetos<Icon name="down"/></button>
+   <button className="finder" aria-label="Buscar áreas" onClick={()=>{setFilter("");finder.current?.showModal();}}><Icon name="search"/></button>
    <span className="presence"><i className={online?"live":"offline"}/>{online?"Navegador online":"Sem conexão"}</span>
    <button className="profile" onClick={()=>go("settings")} aria-label="Perfil"><Avatar name={name}/><span>{name} ﹀</span></button>
    <button aria-label={unread===null?"Notificações":`Notificações, ${unread} não lidas`} className={unread?"notify":""} onClick={()=>go("alerts")}><Icon name="alerts"/></button>
@@ -181,16 +187,21 @@ function Workspace({session}:{session:Extract<SessionState,{kind:"authenticated"
      aria-label={activityVisible?"Recolher atividade":"Mostrar atividade"} onClick={()=>setShowActivity(v=>!v)}><Icon name="missions"/></button>}
    <button aria-label="Configurações" onClick={()=>go("settings")}><Icon name="settings"/></button>
   </header>
+  <dialog className="area-search" ref={finder} aria-label="Buscar áreas">
+    <form method="dialog"><input type="search" placeholder="Buscar áreas do A.I.O.N." aria-label="Buscar áreas do A.I.O.N." value={filter} onChange={e=>setFilter(e.target.value)}/><button>Fechar</button></form>
+    {(Object.keys(pages) as Page[]).filter(p=>(p!=="library"||libraryEnabled)&&pages[p].toLowerCase().includes(filter.trim().toLowerCase())).map(p=>
+      <button key={p} onClick={()=>{finder.current?.close();go(p);}}><Icon name={p}/>{pages[p]}</button>)}
+  </dialog>
   {applyUpdate&&<div role="status" inert={menuOpen} className="updateBanner"><span>{updateNotice||(updateBlocked?"Nova versão disponível. Termine o envio, a gravação ou o rascunho antes de atualizar.":"Nova versão do A.I.O.N. disponível.")}</span><button type="button" disabled={updateBlocked||updateChecking} onClick={()=>void applySafeUpdate()}>{updateChecking?"Verificando…":"Atualizar agora"}</button></div>}
   {menuOpen&&<button type="button" tabIndex={-1} aria-hidden="true" className="shade" onClick={()=>toggle(false)}/>}
   <nav ref={menu} id="aion-navigation" role={menuOpen?"dialog":undefined} aria-modal={menuOpen||undefined} aria-label="Área do A.I.O.N." className={menuOpen?"opened":""}>
    {menuOpen&&<button type="button" onClick={()=>toggle(false)}>Fechar menu</button>}
-   {link("chat")}{link("missions")}{link("routines")}{link("memory")}{link("projects")}{libraryEnabled&&link("library")}
-   <div className="horizon"/>{link("settings")}{link("help")}
-   <div className="connection"><i className={online?"live":"offline"}/>{online?"Online":"Offline"}<small>Sessão privada</small></div>
+   {link("chat")}{link("projects")}{link("missions")}{link("routines")}{link("memory")}{libraryEnabled&&link("library")}
+   <div className="horizon"/>{link("alerts")}{link("settings")}{link("help")}
+   <button className="account-card" onClick={()=>go("settings")}><Avatar name={name}/><span>{name}<small><i className={online?"live":"offline"}/>{online?"Online":"Offline"}</small></span></button>
   </nav>
   <div ref={chatArea} tabIndex={-1} inert={menuOpen} hidden={!inChat} className="chatArea">
-   <PersistentChat mission={running?{name:running.title??data.rows?.find(r=>r.id===running.routineId)?.name??"Missão "+running.id.slice(0,6),status:missionLabels[running.status]??running.status,done:running.done,total:running.total,running:running.running,waiting:running.waiting,open:()=>go("missions")}:undefined} userId={userId} csrfToken={csrfToken} preferredName={name} locale={locale} searchEnabled={searchEnabled} exportEnabled={exportEnabled} onUpdateBlockedChange={trackUpdateBlock}/>
+   <PersistentChat home={home} navigate={go} mission={running?{name:running.title??data.rows?.find(r=>r.id===running.routineId)?.name??"Missão "+running.id.slice(0,6),status:missionLabels[running.status]??running.status,done:running.done,total:running.total,running:running.running,waiting:running.waiting,open:()=>go("missions")}:undefined} userId={userId} csrfToken={csrfToken} preferredName={name} locale={locale} searchEnabled={searchEnabled} exportEnabled={exportEnabled} onUpdateBlockedChange={trackUpdateBlock}/>
   </div>
   {activityVisible&&<div className="activity-slot" id="aion-activity"><Overview data={data} go={go} libraryAccount={libraryEnabled?userId:undefined}/></div>}
   {!inChat&&<div ref={desk} tabIndex={-1} inert={menuOpen} className="desk" key={focus}>
