@@ -1,3 +1,4 @@
+import {timeChatPhase} from "./chat-timing.js";
 import {verifyProjectRecall} from "../memory/project-recall.js";
 import {isChatGitHubSnapshot} from "../../shared/contracts/github-audit.js";
 import {chatReadySql,isPlainChatSql} from "./plain-chat-lane.js";
@@ -206,7 +207,7 @@ export class ChatExecutor{
   async consume(raw:unknown){
     const parsed=wakeSchema.safeParse(raw);
     if(!parsed.success||!this.cfg.homologated||this.cfg.allowDispatch?.()===false||parsed.data.environment!==this.cfg.environment)return "DISABLED_OR_INVALID" as const;
-    const c=await this.claim(parsed.data);if(!c)return "STALE" as const;
+    const c=await timeChatPhase(parsed.data.eventId,"claim",()=>this.claim(parsed.data));if(!c)return "STALE" as const;
     let ref:Ref|undefined,authorized=false,quoteAmount:number|undefined;
     try{
       const projectId=c.projectId;
@@ -348,7 +349,7 @@ export class ChatExecutor{
       ref={userId:c.userId,operationId:c.operationId,attemptNo:1,reservationId:hold.id};
       await this.journal.appendIntent({operationId:c.operationId,attemptNo:1,maxCostMicrousd:hold.amount,recordedAt:Date.now(),
         metadata:{reservationId:hold.id,pricingVersion:this.cfg.price.version}});
-      const result=BrainStepResult.parse(await brain.generateStep(input));
+      const result=await timeChatPhase(parsed.data.eventId,"model_step",async()=>BrainStepResult.parse(await brain.generateStep(input)));
       if(!authorized)throw Error("DISPATCH_NOT_AUTHORIZED");
       const actual=cost(result,this.cfg.price);
       if(result.operationId!==c.operationId||actual===null){
@@ -368,8 +369,11 @@ export class ChatExecutor{
           reason&&/^CHAT_PROVIDER_(?:FINISH_MISSING|FILTERED|OUTPUT_INVALID|FINISH_UNRECOGNIZED|LIMIT_NO_TEXT|NO_TEXT|TOOL_INVALID)$/.test(reason)
             ?reason:result.finishReason==="LENGTH"?"CHAT_PROVIDER_LENGTH":"CHAT_PROVIDER_PARTIAL_UNCLASSIFIED");
       }
-      await this.stage(c,ref,result,actual);
-      return await this.recover(c.taskId);
+      const dispatchedRef=ref;
+      return await timeChatPhase(parsed.data.eventId,"settle_and_project",async()=>{
+        await this.stage(c,dispatchedRef,result,actual);
+        return this.recover(c.taskId);
+      });
     }catch(error){
       if(!ref&&!authorized&&quoteAmount!==undefined&&error instanceof Error&&error.message==="INSUFFICIENT_BUDGET"){
         const waiting=await parkBudget(this.pool,c,quoteAmount);
