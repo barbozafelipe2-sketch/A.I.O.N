@@ -5,6 +5,10 @@ export const workspacePaths = {
 
 export type WorkspacePage = keyof typeof workspacePaths;
 
+export function workspaceProjectId(pathname:string):string|null {
+  return /^\/projects\/([a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12})\/?$/i.exec(pathname)?.[1]?.toLowerCase()??null;
+}
+
 export function workspacePage(location: {pathname:string;search:string}): WorkspacePage {
   if (["connected", "cancelled", "error", "settings"].includes(new URLSearchParams(location.search).get("github") ?? "")) {
     return "settings";
@@ -13,7 +17,8 @@ export function workspacePage(location: {pathname:string;search:string}): Worksp
   for (const page of Object.keys(workspacePaths) as WorkspacePage[]) {
     if (workspacePaths[page] === path) return page;
   }
-  // Do not interpret unsupported IDs as authorized project/conversation routes.
+  if(workspaceProjectId(path))return "projects";
+  // A recognized route only identifies a destination, never grants access.
   return "chat";
 }
 

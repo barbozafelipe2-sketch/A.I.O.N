@@ -11,6 +11,12 @@ let signedIn=true;
 let taskStatus="QUEUED";
 let forbiddenArtifactScope=false;
 const fixtureId="deaa7799-4a7e-4075-a38a-35c97d0dd18b";
+const anotherProject="a2aa7799-4a7e-4075-a38a-35c97d0dd18b";
+const mismatchedProject="f28a7799-4a7e-4075-a38a-35c97d0dd18b";
+const deniedProject="ab9d113d-787e-48a6-90e4-a033b9f73bf5";
+const testProject=(id,name)=>({id,name,description:null,status:"ACTIVE",mode:"CODE",version:1});
+const alpha=testProject(fixtureId,"Projeto Alfa"),beta=testProject(anotherProject,"Projeto Beta");
+let delayAlpha;
 const envelope=(res,data,status=200)=>res.writeHead(status,{"Content-Type":"application/json","Cache-Control":"no-store"}).end(JSON.stringify({data}));
 const server=createServer(async (req,res)=>{
   const u=new URL(req.url,"http://127.0.0.1");
@@ -31,7 +37,12 @@ const server=createServer(async (req,res)=>{
     if(u.pathname==="/api/v1/missions/cognitive")return envelope(res,{items:[
       {id:fixtureId,title:"Missão aguarda autorização",status:"WAITING_APPROVAL",total:2,done:0,running:0,waiting:1},
     ]});
-    if(u.pathname==="/api/v1/projects"||u.pathname==="/api/v1/projects/shared-with-me")return envelope(res,{items:[],nextCursor:null});
+    if(u.pathname==="/api/v1/projects")return envelope(res,{items:[alpha,beta],nextCursor:null});
+    if(u.pathname==="/api/v1/projects/shared-with-me")return envelope(res,{items:[]});
+    if(u.pathname==="/api/v1/projects/"+fixtureId){if(delayAlpha)await delayAlpha;return envelope(res,alpha);}
+    if(u.pathname==="/api/v1/projects/"+anotherProject)return envelope(res,beta);
+    if(u.pathname==="/api/v1/projects/"+mismatchedProject)return envelope(res,alpha);
+    if(u.pathname==="/api/v1/projects/"+deniedProject)return envelope(res,null,404);
     return envelope(res,null,404);
   }
   const target=resolve(root,"."+u.pathname);
@@ -98,6 +109,42 @@ try{
   await context.close();
  }
  assert.equal(seen.filter(([method])=>method==="POST").length,0);
+ const projects=await browser.newContext({viewport:{width:390,height:844},serviceWorkers:"block"});
+ await projects.route("**/*",r=>r.request().url().startsWith(origin+"/")?r.continue():r.abort());
+ const pp=await projects.newPage();
+ await pp.goto(origin+"/projects/"+fixtureId);
+ const desk=pp.getByRole("region",{name:"Workspace do projeto"});
+ await desk.getByRole("heading",{name:"Projeto Alfa",exact:true}).waitFor();
+ await pp.reload();
+ await desk.getByRole("heading",{name:"Projeto Alfa",exact:true}).waitFor();
+ await pp.getByRole("button",{name:"Projeto Beta · Code",exact:true}).click();
+ await desk.getByRole("heading",{name:"Projeto Beta",exact:true}).waitFor();
+ assert.equal(await desk.getByRole("heading",{name:"Projeto Alfa",exact:true}).count(),0);
+ await pp.goBack();
+ await desk.getByRole("heading",{name:"Projeto Alfa",exact:true}).waitFor();
+ let releaseAlpha;
+ delayAlpha=new Promise(resolve=>{releaseAlpha=resolve;});
+ await pp.getByRole("button",{name:"Projeto Beta · Code",exact:true}).click();
+ await desk.getByRole("heading",{name:"Projeto Beta",exact:true}).waitFor();
+ const pendingAlpha=pp.waitForRequest(req=>req.url()===origin+"/api/v1/projects/"+fixtureId);
+ await pp.getByRole("button",{name:"Projeto Alfa · Code",exact:true}).click();
+ await pendingAlpha;
+ await desk.getByText("Abrindo projeto…").waitFor();
+ await pp.getByRole("button",{name:"Projeto Beta · Code",exact:true}).click();
+ await desk.getByRole("heading",{name:"Projeto Beta",exact:true}).waitFor();
+ releaseAlpha();
+ delayAlpha=undefined;
+ assert.equal(await desk.getByRole("heading",{name:"Projeto Alfa",exact:true}).count(),0);
+ const deniedStart=seen.length;
+ await pp.goto(origin+"/projects/"+deniedProject);
+ await desk.getByText("Projeto indisponível nesta sessão.").waitFor();
+ assert.equal(seen.slice(deniedStart).filter(([,path])=>path.startsWith("/api/v1/projects/"+deniedProject+"/")).length,0);
+ const mismatchStart=seen.length;
+ await pp.goto(origin+"/projects/"+mismatchedProject);
+ await desk.getByText("Não consegui confirmar o acesso ao projeto.").waitFor();
+ assert.equal(await desk.getByRole("heading",{name:"Projeto Alfa",exact:true}).count(),0);
+ assert.equal(seen.slice(mismatchStart).filter(([,path])=>path.startsWith("/api/v1/projects/"+mismatchedProject+"/")).length,0);
+ await projects.close();
  const isolated=await browser.newContext({viewport:{width:390,height:844},serviceWorkers:"block"});
  const isolatedPage=await isolated.newPage();
  const downloaded=[];

@@ -30,3 +30,7 @@ Para a regressão isolada da biblioteca também use `AION_TEST_LIBRARY_BROWSER=1
 ## Painel de atividade
 
 No painel aberto, as entregas pessoais consultam uma única página da biblioteca (até 12 registros) e mostram até três arquivos produzidos, não anexos enviados. Não há consulta de arquivos com o painel fechado nem outro timer. Não há mistura de projetos ou link de prévia novo: a ação abre a biblioteca autorizada. Quando uma fonte de missões falha, o painel sinaliza visão parcial e continua mostrando as aprovações confirmadas na fonte que respondeu.
+
+## Workspace de projeto por URL
+
+A rota `/projects/:id` busca o projeto pela API autenticada existente, sem depender da página atual da lista. A resposta deve identificar o mesmo projeto ativo antes de montar chat, histórico, memória e compartilhamento. Voltar, recarregar e alternar projetos não reaproveitam resultados atrasados de outro workspace. Login por Google mantém a lista de projetos como destino permitido. Não foram acrescentadas rotinas ou missões de projeto sem contrato. O chat de projeto visível participa da proteção contra atualização da PWA.

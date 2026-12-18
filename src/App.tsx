@@ -8,7 +8,7 @@ import { onServiceWorkerUpdate } from "./features/pwa/register-service-worker.js
 
 import { readSession, type SessionState } from "./features/session-state.js";
 import { DeskBoundary } from "./features/navigation/DeskBoundary.js";
-import { workspaceLoginHref, workspacePage, workspacePaths, type WorkspacePage } from "./features/navigation/workspace-route.js";
+import { workspaceLoginHref, workspacePage, workspacePaths, workspaceProjectId, type WorkspacePage } from "./features/navigation/workspace-route.js";
 
 // Keep secondary desks out of the chat entry bundle. The chat itself stays mounted.
 const RoutineDesk=lazy(()=>import("./features/routines/RoutineDesk.js").then(m=>({default:m.RoutineDesk})));
@@ -40,9 +40,10 @@ const mobilePages = ["chat","projects","missions","memory"] as const;
 function Workspace({session}:{session:Extract<SessionState,{kind:"authenticated"}>}){
  const {userId,csrfToken,missionProofEnabled,searchEnabled,exportEnabled,libraryEnabled}=session;
  const [focus,setFocus]=useState<Page>(()=>workspacePage(window.location)),[open,toggle]=useState(false);
+ const [projectId,setProjectId]=useState(()=>workspaceProjectId(window.location.pathname));
  const [showActivity,setShowActivity]=useState(true);
  useEffect(()=>{
-   const restore=()=>{setFocus(workspacePage(window.location));toggle(false);};
+   const restore=()=>{setFocus(workspacePage(window.location));setProjectId(workspaceProjectId(window.location.pathname));toggle(false);};
    window.addEventListener("popstate",restore);
    return ()=>window.removeEventListener("popstate",restore);
  },[]);
@@ -80,9 +81,11 @@ function Workspace({session}:{session:Extract<SessionState,{kind:"authenticated"
  const menu=useRef<HTMLElement>(null),menuOpener=useRef<HTMLButtonElement|null>(null);
  const chatArea=useRef<HTMLDivElement>(null),desk=useRef<HTMLDivElement>(null);
  const wasMenuOpen=useRef(false),focusPage=useRef(false);
- const updateBlock=useRef(true),updateCheck=useRef<AbortController|null>(null);
+ const updateBlock=useRef(true),personalUpdateBlock=useRef(true),projectUpdateBlock=useRef(false),updateCheck=useRef<AbortController|null>(null);
  const [updateBlocked,setUpdateBlocked]=useState(true),[updateChecking,setUpdateChecking]=useState(false),[updateNotice,setUpdateNotice]=useState("");
- const trackUpdateBlock=useCallback((blocked:boolean)=>{updateBlock.current=blocked;setUpdateBlocked(blocked);},[]);
+ const syncUpdateBlock=useCallback(()=>{const blocked=personalUpdateBlock.current||projectUpdateBlock.current;updateBlock.current=blocked;setUpdateBlocked(blocked);},[]);
+ const trackUpdateBlock=useCallback((blocked:boolean)=>{personalUpdateBlock.current=blocked;syncUpdateBlock();},[syncUpdateBlock]);
+ const trackProjectUpdateBlock=useCallback((blocked:boolean)=>{projectUpdateBlock.current=blocked;syncUpdateBlock();},[syncUpdateBlock]);
  useEffect(()=>()=>updateCheck.current?.abort(),[]);
  useEffect(()=>{
   if(wide&&open)toggle(false);
@@ -155,8 +158,16 @@ function Workspace({session}:{session:Extract<SessionState,{kind:"authenticated"
  },[]);
  function go(p:Page){
    if(menuOpen)focusPage.current=true;
-   if(p!==focus)window.history.pushState(null,"",workspacePaths[p]);
-   setFocus(p);toggle(false);
+   if(p!==focus||projectId)window.history.pushState(null,"",workspacePaths[p]);
+   setProjectId(null);setFocus(p);toggle(false);
+ }
+ function openProject(id:string|null,replace=false){
+   const path=id?"/projects/"+id:workspacePaths.projects;
+   if(window.location.pathname!==path){
+     if(replace)window.history.replaceState(null,"",path);
+     else window.history.pushState(null,"",path);
+   }
+   setProjectId(id);
  }
  function link(p:Page){return <button key={p} onClick={()=>go(p)} aria-pressed={focus===p}><Icon name={p}/>{pages[p]}{p==="missions"&&!!data.jobs?.length&&<b>{data.jobs.length}</b>}</button>}
  return <main className={"console premium-shell"+(applyUpdate?" has-update":"")+(activityVisible?" has-activity":"")}>
@@ -187,7 +198,7 @@ function Workspace({session}:{session:Extract<SessionState,{kind:"authenticated"
    <DeskBoundary key={focus} returnToChat={()=>go("chat")}><Suspense fallback={<p role="status">Carregando área…</p>}>
    {focus==="routines"&&<RoutineDesk csrfToken={csrfToken}/>}
    {focus==="memory"&&<MemoryDesk csrfToken={csrfToken}/>}
-   {focus==="projects"&&<ProjectsPane csrfToken={csrfToken} userId={userId} preferredName={name} locale={locale}/>}
+   {focus==="projects"&&<ProjectsPane projectId={projectId} openProject={openProject} onUpdateBlockedChange={trackProjectUpdateBlock} csrfToken={csrfToken} userId={userId} preferredName={name} locale={locale}/>}
    {focus==="library"&&(libraryEnabled?<LibraryPane/>:<p>Biblioteca indisponível nesta sessão.</p>)}
    {focus==="missions"&&<><MissionDesk csrfToken={csrfToken}/>{missionProofEnabled&&<MissionProofPane/>}</>}
    {focus==="alerts"&&<><p>{alerts?alerts.length+" missões pausadas ou bloqueadas.":data.jobs===null?"Missões indisponíveis.":"Consultando…"}</p><Overview data={data} go={go}/><NotificationsPane csrfToken={csrfToken} onUnread={setUnread}/></>}

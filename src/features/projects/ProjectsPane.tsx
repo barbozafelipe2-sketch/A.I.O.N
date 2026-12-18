@@ -432,58 +432,94 @@ function SharedWithMe(){
   </section>;
 }
 
-export function ProjectsPane({csrfToken,userId,preferredName,locale}:{csrfToken:string;userId?:string;preferredName?:string;locale?:string}){
+export function ProjectsPane({csrfToken,userId,preferredName,locale,projectId,openProject,onUpdateBlockedChange}:{
+  csrfToken:string;userId?:string;preferredName?:string;locale?:string;projectId:string|null;
+  openProject:(id:string|null,replace?:boolean)=>void;onUpdateBlockedChange?:(blocked:boolean)=>void
+}){
   const [modeFilter,setModeFilter]=useState<ProjectMode|"">("");
   const {state,load}=usePage("/api/v1/projects?status=ACTIVE&limit=30"+(modeFilter?"&mode="+modeFilter:""),parseProjects);
-  const [selected,setSelected]=useState<Project|null>(null);
   const [creating,setCreating]=useState(false);
-  const [created,setCreated]=useState<Project|null>(null);
-  const [editing,setEditing]=useState(false);
-  const [archiving,setArchiving]=useState(false);
-  const [archivedId,setArchivedId]=useState<string|null>(null);
   const [archiveNotice,setArchiveNotice]=useState("");
-  const [observed,setObserved]=useState<Record<string,Project>>({});
-  const record=(p:RenameProject)=>{
-    setSelected(p);setObserved(old=>({...old,[p.id]:p}));
-    if(created?.id===p.id)setCreated(p);
-  };
-  const display=created&&(state.status==="ready"||state.status==="loading")&&!state.items.some(p=>p.id===created.id)?[created,...state.items]:state.items;
-  const latestDisplay=display.filter(p=>p.id!==archivedId).map(p=>{const update=observed[p.id];return update&&(update.version??0)>=(p.version??0)?update:p;});
   return <section aria-labelledby="projects-heading" className="w-full rounded-lg border border-slate-600 p-4 text-left">
     <h2 id="projects-heading" className="text-lg font-semibold">Projetos</h2>
     {state.status==="loading"&&<p role="status">Carregando projetos…</p>}
     {state.status==="disabled"&&<p role="status">Projetos ainda não estão disponíveis.</p>}
-    {state.status==="unavailable"&&<><p role="status">Não consegui consultar seus projetos.</p><button type="button" className={secondary} onClick={()=>{setSelected(null);load(null);}}>Tentar projetos de novo</button></>}
-    {state.status==="ready"&&!latestDisplay.length&&<p role="status">Nenhum projeto ativo.</p>}
-    {state.status==="ready"&&!creating&&!editing&&!archiving&&<button type="button" className={secondary} onClick={()=>setCreating(true)}>Novo projeto</button>}
-    {creating&&(state.status==="ready"||state.status==="loading")&&<ProjectCreate csrfToken={csrfToken}
+    {state.status==="unavailable"&&<><p role="status">Não consegui consultar seus projetos.</p><button type="button" className={secondary} onClick={()=>load(null)}>Tentar projetos de novo</button></>}
+    {state.status==="ready"&&!state.items.length&&<p role="status">Nenhum projeto ativo nesta lista.</p>}
+    {archiveNotice&&<p role="status">{archiveNotice}</p>}
+    {state.status==="ready"&&!creating&&!projectId&&<button type="button" className={secondary} onClick={()=>setCreating(true)}>Novo projeto</button>}
+    {creating&&!projectId&&(state.status==="ready"||state.status==="loading")&&<ProjectCreate csrfToken={csrfToken}
       onClose={()=>{setCreating(false);load(null);}}
-      onCreated={project=>{setCreating(false);setCreated(project);setSelected(project);load(null);}}/>}
-    <label className="mt-3 block">Filtrar por modo<select aria-label="Filtrar projetos por modo" className="ml-2 rounded border border-slate-500 bg-slate-900 px-2 py-1 text-white" value={modeFilter} onChange={e=>{setModeFilter(e.target.value as ProjectMode|"");setSelected(null);}}>
+      onCreated={project=>{setCreating(false);openProject(project.id);load(null);}}/>}
+    <label className="mt-3 block">Filtrar por modo<select aria-label="Filtrar projetos por modo" className="ml-2 rounded border border-slate-500 bg-slate-900 px-2 py-1 text-white" value={modeFilter} onChange={e=>setModeFilter(e.target.value as ProjectMode|"")}>
       <option value="">Todos</option>
       {projectModes.map(m=><option key={m} value={m}>{modeLabels[m]}</option>)}
     </select></label>
-    {!!latestDisplay.length&&<ul className="mt-3 flex flex-wrap gap-2">{latestDisplay.map(p=>
-      <li key={p.id}><button type="button" aria-pressed={selected?.id===p.id} className={secondary} onClick={()=>{if(selected?.id!==p.id){setEditing(false);setArchiving(false);}setArchiveNotice("");setSelected(p);}}>{p.name}{p.mode?` · ${modeLabels[p.mode]}`:""}</button></li>)}</ul>}
+    {!!state.items.length&&<ul className="mt-3 flex flex-wrap gap-2">{state.items.map(p=>
+      <li key={p.id}><button type="button" aria-pressed={projectId===p.id} className={secondary} onClick={()=>{setCreating(false);setArchiveNotice("");openProject(p.id);}}>{p.name}{p.mode?` · ${modeLabels[p.mode]}`:""}</button></li>)}</ul>}
     {state.nextCursor&&<button type="button" className={secondary} onClick={()=>load(state.nextCursor)}>Carregar mais projetos</button>}
-    {selected?.version!==undefined&&selected.version<2147483647&&state.status==="ready"&&!creating&&!editing&&!archiving&&
-      <button type="button" className={secondary} onClick={()=>setEditing(true)}>Renomear projeto selecionado</button>}
-    {archiveNotice&&<p role="status">{archiveNotice}</p>}
-    {selected?.version!==undefined&&selected.version<2147483647&&state.status==="ready"&&!creating&&!editing&&!archiving&&
-      <button type="button" className={secondary} onClick={()=>setArchiving(true)}>Arquivar projeto selecionado</button>}
-    {archiving&&selected?.version!==undefined&&(state.status==="ready"||state.status==="loading")&&
-      <ProjectArchive key={"archive:"+selected.id} project={{...selected,version:selected.version}} csrfToken={csrfToken}
-        onClose={()=>setArchiving(false)}
-        onArchived={()=>{setArchivedId(selected.id);setArchiveNotice("Projeto arquivado.");setArchiving(false);setSelected(null);load(null);}}
-        onRefresh={()=>{setArchiving(false);setSelected(null);load(null);}}/>}
-    {editing&&selected?.version!==undefined&&(state.status==="ready"||state.status==="loading")&&
-      <ProjectRename key={"rename:"+selected.id} project={{...selected,version:selected.version}} csrfToken={csrfToken}
-        onClose={()=>setEditing(false)} onObserved={record} onSaved={p=>{record(p);setEditing(false);}}/>}
-    {selected&&(state.status==="ready"||state.status==="loading")&&<ProjectHistory key={"history:"+selected.id} project={selected}/>}
-    {userId&&selected&&state.status==="ready"&&<details key={"project-chat:"+selected.id} className="mt-5 border-t border-slate-600 pt-4"><summary>Chat de {selected.name}</summary><PersistentChat key={selected.id} userId={userId} projectId={selected.id} csrfToken={csrfToken} preferredName={preferredName} locale={locale}/></details>}
-    {selected&&(state.status==="ready"||state.status==="loading")&&<ProjectMemories key={"memory:"+selected.id} projectId={selected.id} csrfToken={csrfToken}/>}
-    {selected&&(state.status==="ready"||state.status==="loading")&&<ProjectShare key={"share:"+selected.id} project={selected} csrfToken={csrfToken}/>}
+    {projectId&&<ProjectWorkspace key={projectId} id={projectId} csrfToken={csrfToken} userId={userId} preferredName={preferredName} locale={locale}
+      onUpdateBlockedChange={onUpdateBlockedChange} onClose={()=>openProject(null)}
+      onChanged={()=>load(null)} onArchived={()=>{setArchiveNotice("Projeto arquivado.");openProject(null,true);load(null);}}/>}
     <SharedWithMe/>
+  </section>;
+}
+
+const projectDetailSchema=z.object({data:projectSchema.extend({status:z.enum(["ACTIVE","ARCHIVED"])})});
+function ProjectWorkspace({id,csrfToken,userId,preferredName,locale,onUpdateBlockedChange,onClose,onChanged,onArchived}:{
+  id:string;csrfToken:string;userId?:string;preferredName?:string;locale?:string;
+  onUpdateBlockedChange?:(blocked:boolean)=>void;onClose:()=>void;onChanged:()=>void;onArchived:()=>void
+}){
+  const [state,setState]=useState<{kind:"loading"|"denied"|"error"}|{kind:"ready";project:Project}>({kind:"loading"});
+  const [revision,setRevision]=useState(0);
+  const [action,setAction]=useState<"rename"|"archive"|null>(null);
+  const retry=()=>{setAction(null);setState({kind:"loading"});setRevision(n=>n+1);};
+  useEffect(()=>{
+    const controller=new AbortController();
+    void (async()=>{
+      try{
+        const res=await fetch("/api/v1/projects/"+id,{credentials:"same-origin",cache:"no-store",signal:controller.signal});
+        if(controller.signal.aborted)return;
+        if(res.status===401||res.status===403||res.status===404){setState({kind:"denied"});return;}
+        if(!res.ok)throw Error("PROJECT_UNAVAILABLE");
+        const {data}=projectDetailSchema.parse(await res.json());
+        if(data.id!==id)throw Error("PROJECT_SCOPE_MISMATCH");
+        if(controller.signal.aborted)return;
+        if(data.status!=="ACTIVE"){setState({kind:"denied"});return;}
+        setState({kind:"ready",project:{...data,status:"ACTIVE"}});
+      }catch{
+        if(!controller.signal.aborted)setState({kind:"error"});
+      }
+    })();
+    return ()=>controller.abort();
+  },[id,revision]);
+  return <section aria-label="Workspace do projeto" className="mt-5 border-t border-slate-600 pt-4">
+    <button type="button" className={secondary} onClick={onClose}>Voltar à lista de projetos</button>
+    {state.kind==="loading"&&<p role="status">Abrindo projeto…</p>}
+    {state.kind==="denied"&&<p role="status">Projeto indisponível nesta sessão.</p>}
+    {state.kind==="error"&&<><p role="status">Não consegui confirmar o acesso ao projeto.</p><button type="button" className={secondary} onClick={retry}>Tentar abrir de novo</button></>}
+    {state.kind==="ready"&&(()=>{
+      const project=state.project;
+      const canEdit=project.version!==undefined&&project.version<2147483647;
+      return <>
+        <h3 className="mt-3 break-words text-lg font-semibold">{project.name}</h3>
+        {project.description&&<p className="break-words">{project.description}</p>}
+        {canEdit&&!action&&<>
+          <button type="button" className={secondary} onClick={()=>setAction("rename")}>Renomear projeto selecionado</button>
+          <button type="button" className={secondary} onClick={()=>setAction("archive")}>Arquivar projeto selecionado</button>
+        </>}
+        {action==="rename"&&project.version!==undefined&&<ProjectRename project={{...project,version:project.version}} csrfToken={csrfToken}
+          onClose={()=>setAction(null)} onObserved={p=>{if(p.id===id)setState({kind:"ready",project:p});}}
+          onSaved={p=>{if(p.id===id)setState({kind:"ready",project:p});setAction(null);onChanged();}}/>}
+        {action==="archive"&&project.version!==undefined&&<ProjectArchive project={{...project,version:project.version}} csrfToken={csrfToken}
+          onClose={()=>setAction(null)} onRefresh={retry} onArchived={onArchived}/>}
+        <ProjectHistory project={project}/>
+        {userId&&<details className="mt-5 border-t border-slate-600 pt-4"><summary>Chat de {project.name}</summary>
+          <PersistentChat userId={userId} projectId={id} csrfToken={csrfToken} preferredName={preferredName} locale={locale} onUpdateBlockedChange={onUpdateBlockedChange}/></details>}
+        <ProjectMemories projectId={id} csrfToken={csrfToken}/>
+        <ProjectShare project={project} csrfToken={csrfToken}/>
+      </>;
+    })()}
   </section>;
 }
 
