@@ -7,7 +7,7 @@ import {accountTextManifestSql, projectTextManifestSql} from "../storage/uploads
 import { ChatReferenceError, pinChatReferences } from "./references.js";
 import { appendConversationEvent } from "./events.js";
 import { createHash } from "node:crypto";
-import {chatReadIsNativeSource,externalReadConsent,nativeSearchGrant,storedExternalConsent} from "../queue/approved-external-read.js";
+import {chatReadIsNativeSource,externalReadConsent,isNativeSearchFollowup,nativeSearchGrant,readNativeSearchAnchor,storedExternalConsent} from "../queue/approved-external-read.js";
 
 interface DbClient {
   query<T>(sql: string, params?: unknown[]): Promise<{ rows: T[] }>;
@@ -188,8 +188,11 @@ async function accept(client: DbClient, userId: string, input: Awaited<ReturnTyp
     `, [userId, conversation.id, clientMessageId, text, contentRef, projectId,input.replyToId]);
     if (!message) throw new Error("Missing message");
     const documentMission=!projectId&&!references&&!input.externalRead&&text&&documentMissionEnabled()&&requestsDocument(text);
-    const webGrant=deps.nativeSearchSession&&text&&!projectId&&!contentRef&&!references&&!input.externalRead&&!documentMission
-      ?nativeSearchGrant(text,deps.nativeSearchSession):null;
+    const searchSession=deps.nativeSearchSession;
+    const webGrant=searchSession&&text&&!projectId&&!contentRef&&!references&&!input.externalRead&&!documentMission
+      ?nativeSearchGrant(text,searchSession,isNativeSearchFollowup(text)?await readNativeSearchAnchor(client,{
+        userId,conversationId:conversation.id,beforeSeq:message.seq,sessionId:searchSession.id,
+      }):null):null;
     const snapshot = { schemaVersion: 1, ...(documentMission?{documentMissionV1:"pdf"}:{}), conversationId: conversation.id, throughSeq: message.seq,
       ...(deps.nativeAccountChat&&!projectId?{chatWakeTransport:accountChatTransportVersion}:{}),
       ...(deps.plainChatLane&&!projectId&&!contentRef&&(!references||(deps.allowFileSources&&!references.reply&&references.files.length>0))&&(!input.externalRead||chatReadIsNativeSource(externalInput?.action))?{chatLaneVersion:plainChatLaneVersion}:{}),

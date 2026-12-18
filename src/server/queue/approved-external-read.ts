@@ -24,18 +24,61 @@ const searchRead=z.object({action:z.literal("web.publicSearch"),query:z.string()
   .refine(query=>{const checked=assertPublicSearchQuery(query);return checked.ok&&checked.query===query;})}).strict();
 const sessionBinding={sessionId:z.string().uuid(),expiresAt:z.number().int().positive()};
 const storedApprovedRead=externalReadConsent.extend(sessionBinding).strict();
-const storedSearchRead=z.object({input:searchRead,allowModelAccess:z.literal(true),dispatchMode:z.literal("ON_REQUEST"),...sessionBinding}).strict();
+const storedSearchRead=z.object({input:searchRead,allowModelAccess:z.literal(true),dispatchMode:z.literal("ON_REQUEST"),
+  anchorTaskId:z.string().uuid().optional(),...sessionBinding}).strict();
 // The public HTTP message schema still uses externalReadConsent above.
 // A client cannot post a forged web.publicSearch grant or query.
 export const storedExternalConsent=z.union([storedApprovedRead,storedSearchRead]);
 export function nativeChatSearchConfig(modelId:string|undefined,env:Record<string,string|undefined>=process.env){
   return env.AION_NATIVE_PUBLIC_SEARCH_ENABLED==="1"?searchConfig(modelId,env):null;
 }
-export function nativeSearchGrant(text:string,session:{id:string;expiresAt:number}){
+export function isNativeSearchFollowup(text:string){
+  const hint=text.trim().normalize("NFKD").replace(/\p{M}/gu,"").toLowerCase();
+  // Context hint only, never the search trigger. The model still decides
+  // whether the current turn is a continuation that needs a fresh search.
+  return hint.length<=90&&/^(?:e|and|y|amanha|tomorrow|manana|hoje|today|hoy)(?:\s|[?!.]|$)/u.test(hint);
+}
+export function nativeSearchGrant(text:string,session:{id:string;expiresAt:number},
+  previous?:{taskId:string;query:string}|null){
   const checked=assertPublicSearchQuery(text.replace(/^\/(?:web|buscar|pesquisar|search)\s+/iu,""));
   if(!checked.ok||session.expiresAt<=Date.now())return null;
-  return storedSearchRead.parse({input:{action:"web.publicSearch",query:checked.query},allowModelAccess:true,
-    dispatchMode:"ON_REQUEST",sessionId:session.id,expiresAt:session.expiresAt});
+  const joined=previous&&assertPublicSearchQuery(previous.query+"; consulta atual: "+checked.query);
+  return storedSearchRead.parse({input:{action:"web.publicSearch",query:joined?.ok?joined.query:checked.query},allowModelAccess:true,
+    dispatchMode:"ON_REQUEST",sessionId:session.id,expiresAt:session.expiresAt,
+    ...(previous&&joined?.ok?{anchorTaskId:previous.taskId}:{})});
+}
+
+export async function readNativeSearchAnchor(db:Pick<AuthPool,"query">,scope:{
+  userId:string;conversationId:string;beforeSeq:number;sessionId:string;anchorTaskId?:string;
+}){
+  const {rows:[prior]}=await db.query<{task_id:string;value:unknown;payload_hash:string;response_ref:string}>(
+    `SELECT t.id AS task_id,t.acceptance->'externalRead' AS value,p.payload_hash,p.response_ref
+     FROM messages m
+     JOIN tasks t ON t.user_id=m.user_id AND t.conversation_id=m.conversation_id AND t.source_message_id=m.id
+       AND t.project_id IS NULL AND t.root_task_id IS NULL AND t.kind='CHAT' AND t.status='COMPLETED'
+     JOIN api_idempotency p ON p.user_id=t.user_id AND p.route_key=$5 AND p.request_id=t.id
+       AND p.status='CONFIRMED' AND p.expires_at>clock_timestamp()
+     WHERE m.user_id=$1 AND m.conversation_id=$2 AND m.role='USER' AND m.project_id IS NULL AND m.content_ref IS NULL
+       AND m.seq=(SELECT max(n.seq) FROM messages n WHERE n.user_id=$1 AND n.conversation_id=$2
+         AND n.role='USER' AND n.project_id IS NULL AND n.seq<$3)
+       AND NOT EXISTS (SELECT 1 FROM messages r WHERE r.user_id=$1 AND r.conversation_id=$2
+         AND r.project_id IS NULL AND r.revision_of_id=m.id)
+       AND ($4::uuid IS NULL OR t.id=$4)
+     ORDER BY t.created_at DESC,t.id DESC LIMIT 1`,
+    [scope.userId,scope.conversationId,scope.beforeSeq,scope.anchorTaskId??null,route]);
+  if(!prior)return null;
+  const checked=storedSearchRead.safeParse(prior.value);
+  if(!checked.success||checked.data.sessionId!==scope.sessionId||checked.data.expiresAt<=Date.now()||
+    hash(JSON.stringify(checked.data))!==prior.payload_hash)return null;
+  // Do not use or send result text, titles, snippets, or other history; only
+  // the previous exact user query, already sent under this same permission.
+  try{
+    const proof=z.object({text:z.string().max(6000),hash:z.string().length(64)}).parse(JSON.parse(prior.response_ref));
+    if(hash(proof.text)!==proof.hash)return null;
+    const view=z.object({action:z.literal("web.publicSearch"),trust:z.literal("UNTRUSTED_EXTERNAL_DATA"),
+      result:z.object({status:z.literal("SOURCES_AVAILABLE"),sources:z.array(z.unknown()).min(1)})}).safeParse(JSON.parse(proof.text));
+    return view.success?{taskId:prior.task_id,query:checked.data.input.query}:null;
+  }catch{return null;}
 }
 type Consent=z.infer<typeof storedExternalConsent>;
 type Lease={userId:string;taskId:string;worker:string;taskFence:number;projectId:string|null};
@@ -88,10 +131,18 @@ async function credential(db:Pick<AuthPool,"query">,userId:string,c:Consent,o:Op
   return row?hash(row.ciphertext):null;
 }
 export function makeExternalChatRuntime(pool:AuthPool,o:Options){
+  async function anchorStillValid(db:Pick<AuthPool,"query">,lease:Lease,c:Consent){
+    if(!("anchorTaskId" in c)||!c.anchorTaskId)return true;
+    const {rows:[current]}=await db.query<{conversation_id:string;seq:number}>(`SELECT t.conversation_id,m.seq
+      FROM tasks t JOIN messages m ON m.user_id=t.user_id AND m.id=t.source_message_id AND m.conversation_id=t.conversation_id
+      WHERE t.user_id=$1 AND t.id=$2 AND t.project_id IS NULL AND m.project_id IS NULL`,[lease.userId,lease.taskId]);
+    return !!current&&!!await readNativeSearchAnchor(db,{userId:lease.userId,conversationId:current.conversation_id,
+      beforeSeq:current.seq,sessionId:c.sessionId,anchorTaskId:c.anchorTaskId});
+  }
   async function authorize(db:Pick<AuthPool,"query">,lease:Lease,receipt:Receipt){
     const live=await readExternalConsent(db,lease.userId,lease.taskId);
     return !!live&&hash(JSON.stringify(live))===hash(JSON.stringify(receipt.consent))&&
-      await credential(db,lease.userId,live,o,true)===receipt.credentialHash;
+      await anchorStillValid(db,lease,live)&&await credential(db,lease.userId,live,o,true)===receipt.credentialHash;
   }
   async function execute(lease:Lease,c:Consent):Promise<Receipt>{
     if(lease.projectId!==null||!allowsExternalRead(c,o))throw Error("EXTERNAL_READ_NOT_AUTHORIZED");
@@ -102,7 +153,7 @@ export function makeExternalChatRuntime(pool:AuthPool,o:Options){
       const {rows:[task]}=await db.query<{value:unknown}>("SELECT acceptance->'externalRead' AS value FROM tasks WHERE user_id=$1 AND id=$2 AND kind='CHAT' AND project_id IS NULL AND status='RUNNING' AND lease_owner=$3 AND fence=$4 AND lease_until>clock_timestamp() AND cancel_requested_at IS NULL AND pause_requested_at IS NULL FOR UPDATE",[lease.userId,lease.taskId,lease.worker,lease.taskFence]);
       if(!task||hash(JSON.stringify(storedExternalConsent.parse(task.value)))!==paramsHash)throw Error("EXTERNAL_READ_NOT_AUTHORIZED");
       const credentialHash=await credential(db,lease.userId,c,o,true);
-      if(!credentialHash)throw Error("EXTERNAL_READ_NOT_AUTHORIZED");
+      if(!credentialHash||!await anchorStillValid(db,lease,c))throw Error("EXTERNAL_READ_NOT_AUTHORIZED");
       const {rows:[prior]}=await db.query<{payload_hash:string;status:string;response_ref:string|null}>("SELECT payload_hash,status,response_ref FROM api_idempotency WHERE user_id=$1 AND route_key=$2 AND request_id=$3",[lease.userId,route,lease.taskId]);
       if(prior){
         if(prior.payload_hash!==paramsHash)throw Error("EXTERNAL_READ_REVIEW_REQUIRED");
@@ -122,7 +173,7 @@ export function makeExternalChatRuntime(pool:AuthPool,o:Options){
     });
     if(claim.kind==="REPLAY")return claim.receipt;
     try{
-      if(await credential(pool,lease.userId,c,o)!==claim.credentialHash)throw Error("EXTERNAL_READ_NOT_AUTHORIZED");
+      if(await credential(pool,lease.userId,c,o)!==claim.credentialHash||!await anchorStillValid(pool,lease,c))throw Error("EXTERNAL_READ_NOT_AUTHORIZED");
       const {rows:[allowed]}=await pool.query("SELECT t.id FROM tasks t JOIN system_controls c ON c.user_id=t.user_id AND c.dispatch_enabled WHERE t.user_id=$1 AND t.id=$2 AND t.status='RUNNING' AND t.lease_owner=$3 AND t.fence=$4 AND t.lease_until>clock_timestamp() AND t.cancel_requested_at IS NULL AND t.pause_requested_at IS NULL",[lease.userId,lease.taskId,lease.worker,lease.taskFence]);
       if(!allowed)throw Error("EXTERNAL_READ_NOT_AUTHORIZED");
       let result:unknown;
