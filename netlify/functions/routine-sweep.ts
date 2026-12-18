@@ -9,13 +9,14 @@ import {randomUUID} from "node:crypto";
 import {logEvent} from "../../src/server/observability/log.js";
 import {getRuntime} from "../../src/server/http/runtime.js";
 import {runLocalTick} from "../../src/server/routines/tick.js";
+import {documentMissionEnabled} from "../../src/server/chat/document-mission.js";
 import {productionQueueEnabled} from "../../src/server/artifacts/flags.js";
 import {advanceChatAuditObjective} from "../../src/server/missions/chat-audit-executor.js";
 
 export default async function routineSweep(){
   const fullSweep=process.env.AION_ROUTINE_SWEEP_ENABLED==="1";
   const nativeChat=!fullSweep&&nativeChatTransportReady(process.env);
-  const artifactProduction=productionQueueEnabled();
+  const artifactProduction=productionQueueEnabled()||documentMissionEnabled();
   if(!fullSweep&&!nativeChat&&!artifactProduction)return;
   // An isolated pilot is never eligible for the ordinary scheduler, even
   // after disabling the pilot or losing the independent database binding.

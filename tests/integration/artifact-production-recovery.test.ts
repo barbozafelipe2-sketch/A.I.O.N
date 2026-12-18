@@ -136,6 +136,10 @@ describe.runIf(enabled)("AION-043 real artifact production consumer",()=>{
       expect(initial.rows).toEqual([{aggregate_id:id,event_type:"ARTIFACT_PRODUCE",payload:{chatDocumentV1:{kind:"pdf",source:{
         conversationId:f.conversation,messageId:f.messageId,taskId:f.taskRef,generationId:expect.any(String),version:1,
       }}}}]);
+      vi.stubEnv("AION_NATIVE_CHAT_BACKGROUND_ENABLED","1");
+      vi.stubEnv("AION_HOSTED_CHAT_RECOVERY_ENABLED","1");
+      vi.stubEnv("AION_NATIVE_CHAT_BACKGROUND_KEY","b".repeat(64));
+      vi.stubEnv("AION_F07_PRODUCTION_QUEUE_ENABLED",undefined);
       expect(await f.advance()).toMatchObject({delivery_count:1,checkpoints:8,versions:0});
       let writes=0;
       driver.beforeSet=async()=>{if(++writes===2)throw Error("fixture interruption");};
@@ -167,6 +171,10 @@ describe.runIf(enabled)("AION-043 real artifact production consumer",()=>{
       const receipt=await chatExport(f.db,f.user,f.messageId,"pdf",true);
       if(!receipt||!("id" in receipt)||!receipt.id)throw Error("MISSING_RECEIPT");
       f.useReceipt(receipt.id);
+      vi.stubEnv("AION_NATIVE_CHAT_BACKGROUND_ENABLED","1");
+      vi.stubEnv("AION_HOSTED_CHAT_RECOVERY_ENABLED","1");
+      vi.stubEnv("AION_NATIVE_CHAT_BACKGROUND_KEY","b".repeat(64));
+      vi.stubEnv("AION_F07_PRODUCTION_QUEUE_ENABLED",undefined);
       expect(await f.advance()).toMatchObject({delivery_count:1,checkpoints:8,versions:0});
       await f.db.query("INSERT INTO tasks(user_id,kind,title,objective,acceptance,status,conversation_id,source_message_id) VALUES($1,'CHAT','Regenerate','Fixture',$2,'QUEUED',$3,$4)",[f.user,JSON.stringify({revisionOfResponseId:f.messageId}),f.conversation,f.prompt]);
       expect(await f.advance()).toMatchObject({delivery_count:2,checkpoints:8,versions:0,published:false});

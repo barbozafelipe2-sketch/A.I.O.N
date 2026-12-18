@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { AuthPool } from "../auth/identity.js";
 import { GOOGLE_ISSUER } from "../auth/oidc.js";
+import { documentMissionEnabled } from "../chat/document-mission.js";
 import { productionQueueEnabled } from "./flags.js";
 import { advanceProduction, submission } from "./delivery.js";
 import { assertCurrentChatProductionSource } from "./chat-production-source.js";
@@ -75,19 +76,21 @@ type Claim = {
 // A production still PENDING after its last claim stays STAGING with the
 // reason recorded — never published, never marked ready.
 export async function consumeProduction(pool: AuthPool, ownerSub: string) {
-  if (!productionQueueEnabled() || !ownerSub.trim()) return;
+  const general=productionQueueEnabled();
+  if ((!general&&!documentMissionEnabled()) || !ownerSub.trim()) return;
   const { rows: [claim] } = await pool.query<Claim>(`WITH candidate AS (
     SELECT o.id, retries.charged FROM outbox o JOIN users u ON u.id=o.user_id AND u.status='ACTIVE'
     CROSS JOIN LATERAL (SELECT ${productionAttemptsChargedSql} AS charged) AS retries
     JOIN system_controls c ON c.user_id=u.id AND c.dispatch_enabled
     WHERE u.google_issuer=$1 AND u.google_sub=$2 AND o.event_type='ARTIFACT_PRODUCE'
+      AND ($3::boolean OR (o.payload->'chatDocumentV1'->>'kind'='pdf' AND NOT (o.payload ? 'submission')))
       AND o.published_at IS NULL AND o.available_at<=now() AND retries.charged<${MAX_FAILED_CLAIMS} AND o.delivery_count<${MAX_TOTAL_CLAIMS}
       AND (o.claimed_until IS NULL OR o.claimed_until<=now())
     ORDER BY o.available_at,o.id LIMIT 1 FOR UPDATE OF o SKIP LOCKED)
     UPDATE outbox o SET delivery_count=delivery_count+1,claimed_until=now()+interval '3 minutes',
       payload=o.payload||jsonb_build_object('productionAttemptsCharged', candidate.charged+1)
     FROM candidate WHERE o.id=candidate.id RETURNING o.id,o.user_id,o.aggregate_id,o.delivery_count,o.payload`,
-    [GOOGLE_ISSUER, ownerSub]);
+    [GOOGLE_ISSUER, ownerSub,general]);
   if (!claim) return;
   const { user_id: user, delivery_count: attempt } = claim;
   try {

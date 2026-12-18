@@ -1,3 +1,4 @@
+import { documentMissionEnabled } from "../chat/document-mission.js";
 import { exportEnabled, productionQueueEnabled } from "./flags.js";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
@@ -94,7 +95,7 @@ export async function chatExport(pool:Pick<AuthPool,"query">,user:string,message
   if(enqueue){
     // The canonical F07 key spans both variants. A retry never reselects
     // the consumer for the receipt already stored under this key.
-    const fromChat=projectId===null&&m.is_main&&!m.has_source_grants&&(kind==="pdf"||kind==="docx")&&productionQueueEnabled();
+    const fromChat=projectId===null&&m.is_main&&!m.has_source_grants&&((kind==="pdf"&&documentMissionEnabled())||((kind==="pdf"||kind==="docx")&&productionQueueEnabled()));
     const payload=fromChat?{chatDocumentV1:{kind,source:{
       conversationId:m.conversation_id,messageId:message,taskId:m.task_id,generationId:m.generation_id,version:m.version,
     }}}:{message,kind,version:m.version,generation:m.generation_id,...(projectId?{projectId}:{})};

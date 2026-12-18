@@ -1,4 +1,5 @@
-import { productionQueueEnabled,artifactLibraryReadRoute,exportEnabled,libraryReadEnabled,localStructuredArtifact,manualArtifactRoute } from "../../src/server/artifacts/flags.js";
+import {documentMissionEnabled} from "../../src/server/chat/document-mission.js";
+import { artifactLibraryReadRoute,exportEnabled,libraryReadEnabled,localStructuredArtifact,manualArtifactRoute } from "../../src/server/artifacts/flags.js";
 import { chatExport,exportKind } from "../../src/server/artifacts/chat-export.js";
 import type { Config } from "@netlify/functions";
 import { z } from "zod";
@@ -46,7 +47,8 @@ export default safeHandler("/api/v1/artifacts",async req=>{
   const deny=(status:number,code:string)=>fail(status,code,"Artifact unavailable",status>=500,requestId);
   const path=new URL(req.url).pathname;
   const full=process.env.AION_F07_ARTIFACTS_ENABLED==="1"&&Number(process.versions.node.split(".")[0])>=24;
-  if(!full&&!(libraryReadEnabled()&&(artifactLibraryReadRoute(req.method,path)||manualArtifactRoute(req.method,path))))return deny(503,"CAPABILITY_UNAVAILABLE");
+  const receiptRead=req.method==="GET"&&/^\/api\/v1\/artifacts\/chat\/[a-f0-9-]{36}\/pdf$/i.test(path)&&documentMissionEnabled();
+  if(!full&&!receiptRead&&!(libraryReadEnabled()&&(artifactLibraryReadRoute(req.method,path)||manualArtifactRoute(req.method,path))))return deny(503,"CAPABILITY_UNAVAILABLE");
   const auth=await requireSession(req,requestId);
   if("response" in auth)return auth.response;
   const {principal,rt,session}=auth.authed;
@@ -54,7 +56,7 @@ export default safeHandler("/api/v1/artifacts",async req=>{
   const headers={"cache-control":"private, no-store","x-content-type-options":"nosniff","content-security-policy":"default-src 'none'; sandbox"};
   const chat=/^\/api\/v1\/artifacts\/chat\/([^/]+)\/([^/]+)$/.exec(path);
   if(chat){
-    if(!exportEnabled()&&!(req.method==="GET"&&chat[2]==="pdf"&&process.env.AION_F07_CHAT_EXPORT_ENABLED==="1"&&productionQueueEnabled()))return deny(503,"EXPORT_DISABLED");
+    if(!exportEnabled()&&!receiptRead)return deny(503,"EXPORT_DISABLED");
     if(req.method!=="POST"&&req.method!=="GET")return deny(405,"METHOD_NOT_ALLOWED");
     const message=z.string().uuid().toLowerCase().safeParse(chat[1]);
     const format=exportKind.safeParse(chat[2]);
@@ -63,6 +65,7 @@ export default safeHandler("/api/v1/artifacts",async req=>{
       !verifyCsrfToken(rt.config.sessionSecret,session.id,req.headers.get("x-csrf-token"))))
       return deny(403,"CSRF_INVALID");
     const scope=new URL(req.url).searchParams.getAll("projectId");
+    if(receiptRead&&!exportEnabled()&&scope.length)return deny(503,"EXPORT_DISABLED");
     const project=z.string().uuid().toLowerCase().safeParse(scope[0]);
     if(scope.length>1||(scope.length===1&&!project.success))return deny(400,"INVALID_PROJECT");
     const state=await chatExport(rt.authPool,principal.userId,message.data,format.data,req.method==="POST",project.data??null);

@@ -26,10 +26,12 @@ describe("native chat can recover without activating other scheduled work",()=>{
     vi.stubEnv("AION_ROUTINE_WORKER_ENABLED","1");
     vi.stubEnv("AION_BACKUP_SNAPSHOT_ENABLED","1");
   }
-  it("invokes only the account-chat sweep, even with other feature flags present",async()=>{
+  it("recovers chat and native PDFs without enabling general automation",async()=>{
     flags();
     await routineSweep();
     expect(f.recover).toHaveBeenCalledExactlyOnceWith(f.runtime,process.env,true,true);
+    expect(f.production).toHaveBeenCalledOnce();
+    expect(f.legacyExport).not.toHaveBeenCalled();
     expect(f.local).not.toHaveBeenCalled();
   });
   it("does not run without native transport readiness",async()=>{

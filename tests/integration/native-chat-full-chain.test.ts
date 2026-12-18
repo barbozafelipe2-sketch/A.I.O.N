@@ -54,7 +54,6 @@ describe.runIf(enabled)("isolated authenticated native chat chain",()=>{
       AION_AWL_DEPENDENCIES_REVIEWED:"0",AION_ROUTINE_SWEEP_ENABLED:"1",AION_PAID_DISPATCH_HOMOLOGATED:"1",AION_CHAT_ADMISSION_ENABLED:"1",
       AION_HOSTED_CHAT_RECOVERY_ENABLED:"1",AION_NATIVE_CHAT_BACKGROUND_ENABLED:"1",
       AION_NATIVE_CHAT_BACKGROUND_KEY:"d".repeat(64),AION_SHARED_CORE_DISPATCH_ENABLED:"0"};
-    if(mode==="pdf")Object.assign(flags,{AION_F07_ARTIFACTS_ENABLED:"1",AION_F07_CHAT_EXPORT_ENABLED:"1",AION_F07_PRODUCTION_QUEUE_ENABLED:"1"});
     if(linked)Object.assign(flags,{AION_OWNER_CHAT_PILOT_ENABLED:"1",AION_PAID_DISPATCH_HOMOLOGATED:"0",AION_CHAT_PUBLIC_GITHUB_ENABLED:"1",AION_CHAT_PUBLIC_PAGE_ENABLED:page?"1":"0"});
     if(file)Object.assign(flags,{AION_OWNER_CHAT_PILOT_ENABLED:"1",AION_PAID_DISPATCH_HOMOLOGATED:"0",AION_CHAT_FILE_SOURCES_ENABLED:"1"});
     for(const [key,value] of Object.entries(flags))vi.stubEnv(key,value);
@@ -244,7 +243,7 @@ describe.runIf(enabled)("isolated authenticated native chat chain",()=>{
       if(mode==="pdf"){
         expect(inputs[0]?.some(text=>text.includes("automatic PDF rendering"))).toBe(true);
         const jobs=await restart.query("SELECT payload->'chatDocumentV1' AS doc FROM outbox WHERE user_id=$1 AND event_type='ARTIFACT_PRODUCE'",[owner]);
-        expect(jobs.rows).toEqual([{doc:{kind:"pdf",source:expect.objectContaining({taskId,messageId:checked.rows[0].result_ref})}}]);
+        expect(jobs.rows).toEqual([{doc:{kind:"pdf",source:expect.objectContaining({taskId,messageId:checked.rows[0]?.result_ref})}}]);
       }
       expect(checked.rows).toEqual([{result_ref:expect.any(String),status:"COMPLETED",declined:linked&&!select?true:null,charges:select?2:1}]);
     }finally{await pool.query("UPDATE execution_locks SET owner=NULL WHERE lock_name='brain' AND owner=$1",[legacyHolder]);fixture.compose=null;fixture.uploads=null;await restart?.end();vi.unstubAllGlobals();vi.unstubAllEnvs();await (pool as typeof pool&{end():Promise<void>}).end();}
