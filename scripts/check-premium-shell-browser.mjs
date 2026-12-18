@@ -106,6 +106,41 @@ let browser;
 try{
  browser=await chromium.launch({executablePath:process.env.CHROMIUM,args:["--no-sandbox"]});
  const results=[];
+ // A confirmed send must release the composer even if the read side is slow.
+ const sendContext=await browser.newContext({serviceWorkers:"block"});
+ await sendContext.route("**/*",r=>r.request().url().startsWith(origin+"/")?r.continue():r.abort());
+ const requests=[];
+ let releaseHistory;
+ const historyHeld=new Promise(resolve=>{releaseHistory=resolve;});
+ let historyStarted;
+ const historyWaiting=new Promise(resolve=>{historyStarted=resolve;});
+ await sendContext.route("**/api/v1/chat/messages",async route=>{
+   if(route.request().method()==="POST"){
+     requests.push(route.request().postDataJSON());
+     return route.fulfill({status:202,json:{data:{accepted:true}}});
+   }
+   if(requests.length){historyStarted();await historyHeld;}
+   return route.fulfill({status:200,json:{data:{conversationId:null,messages:[],nextCursor:null,admissionEnabled:true,admissionState:"READY"}}});
+ });
+ try{
+   const sendPage=await sendContext.newPage();
+   await sendPage.goto(origin+"/chat");
+   const sendBox=sendPage.getByRole("textbox",{name:"Mensagem",exact:true});
+   const send=sendPage.getByRole("button",{name:"Enviar",exact:true});
+   await sendBox.fill("Primeira pergunta");
+   await send.click();
+   let historyTimeout;
+   try{await Promise.race([historyWaiting,new Promise((_,reject)=>{
+     historyTimeout=setTimeout(()=>reject(Error("Não iniciou a leitura de histórico")),5000);
+   })]);}finally{clearTimeout(historyTimeout);}
+   await sendBox.fill("Segunda pergunta");
+   await Promise.all([sendPage.waitForResponse(response=>response.request().method()==="POST"&&
+     response.request().postDataJSON()?.text==="Segunda pergunta",{timeout:3000}),send.click({timeout:3000})]);
+   assert.deepEqual(requests.map(r=>r.text),["Primeira pergunta","Segunda pergunta"]);
+   assert.equal(new Set(requests.map(r=>r.clientMessageId)).size,2);
+   results.push("Compositor libera após recibo, mesmo com histórico pendente PASS");
+ }finally{releaseHistory();await sendContext.close();seen.length=0;}
+
  for(const [width,height] of [[320,568],[390,844],[844,390],[1440,900]]){
   const context=await browser.newContext({viewport:{width,height},isMobile:width<600,hasTouch:width<600,serviceWorkers:"block"});
   await context.route("**/*",r=>r.request().url().startsWith(origin+"/")?r.continue():r.abort());

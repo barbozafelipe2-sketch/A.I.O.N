@@ -324,7 +324,12 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
     finally{refreshInFlight.current=false;if(mounted.current)setCheckingQueue(false);}
   }
   useEffect(()=>{
-    const baseline=()=>outstanding?(Date.now()-lastInteractiveAcceptance<12000?2000:15000):45000;
+    const baseline=()=>{
+      const sinceAcceptance=Date.now()-lastInteractiveAcceptance;
+      // Keep recent replies responsive without keeping the fast cadence
+      // indefinitely for held tasks or old restored conversations.
+      return outstanding?(sinceAcceptance<30000?2000:sinceAcceptance<60000?5000:15000):45000;
+    };
     let active=true,delay=baseline(),timer:number|undefined;
     function arm(){
       if(timer!==undefined)window.clearTimeout(timer);
@@ -365,7 +370,7 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
     if(interactive)setLastInteractiveAcceptance(Date.now());
     // The mutation has already succeeded. A failed history read does not
     // invalidate its receipt or make a fresh mutation a safe retry.
-    await load().catch(()=>{if(mounted.current)setError(notice+" Atualize o histórico; não envie de novo.");});
+    await load(undefined,interactive,false,{preserveSnapshotOnTransientFailure:interactive}).catch(()=>{if(mounted.current)setError(notice+" Atualize o histórico; não envie de novo.");});
   }
   async function activateDispatch(){
     if(projectId||!admission.canActivate||flight.current)return;
@@ -538,7 +543,9 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
       saveOutbox(pending.current.filter(row=>row.clientMessageId!==p.clientMessageId));
       setDraft(current=>current===p.text?"":current);
       if(p.attachmentIds?.length)setComposerFiles(files=>files.filter(file=>!p.attachmentIds!.includes(file.id)));
-      await refreshAfterAcceptance("A mensagem foi registrada.");
+      // Receipt confirmed: history is a read, not part of submission. The
+      // generation fence in load keeps earlier refreshes from winning.
+      void refreshAfterAcceptance("A mensagem foi registrada.");
     }catch(error){
       if(!mounted.current)return;
       const code=error instanceof Error?error.message:"";
