@@ -174,3 +174,131 @@
 .premium-shell .conversation .welcome>div{padding:5px 2px;background:transparent;border:0;box-shadow:none}
 .premium-shell .conversation .welcome strong{font-size:1.14em}
 .premium-shell .conversation .chat-message-row{margin-bottom:13px}
+
+/* Shared workspace surfaces */
+.console.premium-shell, .premium-login {
+  --line: #263042;
+  --panel: #111824;
+  --accent: #95bcff;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  background: radial-gradient(ellipse at 54% 24%, #101d36, transparent 55%), #080d16;
+  color: #f2f5fc;
+}
+.console.premium-shell > header {
+  background: #0b111cee;
+  border-bottom: 1px solid var(--line);
+}
+.console .brand .halo { width: 30px; box-shadow: 0 0 12px #458aff45 }
+.console.premium-shell > nav { background: #0b111c; border-right: 1px solid var(--line) }
+.console.premium-shell nav button[aria-pressed=true] {
+  background: #192a46;
+  color: #e1edff;
+  border-color: #274369;
+  box-shadow: none;
+  font-weight: 600;
+}
+.console nav .horizon:before { display: none }
+.console nav .horizon { background: none; height: 12px; min-height: 12px }
+.console .overview section, .premium-shell .desk > section, .console .area-search {
+  border: 1px solid var(--line);
+  background: var(--panel);
+  border-radius: 18px;
+  box-shadow: 0 6px 24px #0002;
+}
+.premium-shell .desk { padding-inline: max(4vw, (100% - 1000px) / 2) }
+.premium-shell .desk > h1 { letter-spacing: -.03em; font-weight: 600 }
+.premium-login .premium-login-action {
+  background: #245dd1;
+  border: 1px solid #568bf8;
+  border-radius: 16px;
+  box-shadow: 0 8px 28px #124cbe33;
+}
+.premium-shell .conversation { max-width: 840px; margin-inline: auto; container-type: inline-size }
+.premium-shell .launch {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 20px 4px;
+}
+.premium-shell .launch > * { flex: none }
+.launch .aurora { width: min(88%, 430px); margin: auto auto 26px }
+.launch .aurora svg { opacity: .55; filter: drop-shadow(0 0 4px #578bff) }
+.console .aurora .halo, .premium-login .premium-login-orb {
+  width: clamp(68px, 12dvh, 122px);
+  box-shadow: 0 0 12px #65ccff66, 0 0 56px #2863e85c;
+}
+.console .aurora .halo:before, .premium-login .halo:before {
+  background: radial-gradient(ellipse at 36% 19%, #87eaff, transparent 37%),
+              radial-gradient(ellipse at 73% 86%, #8a76ff, transparent 46%),
+              linear-gradient(155deg,#285ada,#07122e 58%,#266de0);
+  box-shadow: inset 0 0 9px #82cdff;
+}
+.launch h1 { font-size: clamp(26px, 5cqi, 42px); letter-spacing: -.045em; max-width: 100% }
+.launch h1 span { color: #a9caff }
+.launch p { font-size: clamp(15px, 2.4cqi, 18px); color: #a6b4cb }
+.launch-actions {
+  width: min(100%, 760px);
+  margin-top: clamp(22px, 5dvh, 50px);
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+.launch > :last-child { margin-bottom: auto }
+.console .launch-actions button {
+  background: linear-gradient(150deg, #182337, #101724);
+  border: 1px solid #29364c;
+  border-radius: 16px;
+  min-height: 100px;
+  font-size: 13px;
+  line-height: 1.35;
+  box-shadow: inset 0 1px #ffffff06;
+}
+.launch-actions svg { width: 22px; height: 22px; color: var(--accent) }
+.launch-actions button:nth-child(2) svg { color: #b3a0ff }
+.launch-actions button:nth-child(3) svg { color: #69dacc }
+.launch-actions button:nth-child(4) svg { color: #82d6ff }
+.launch-actions button:nth-child(5) svg { color: #ffd18a }
+.premium-shell .conversation li > .chat-prompt { background: #1a2a42; border-color: #293e5c }
+.premium-shell .chat-message-text { line-height: 1.65 }
+.premium-shell .conversation > form {
+  background: #141e2d;
+  border: 1px solid #344560;
+  box-shadow: 0 6px 22px #0003;
+  border-radius: 22px;
+  padding: 9px;
+  gap: 8px;
+}
+.premium-shell .conversation > form:focus-within { border-color: var(--accent) }
+.premium-shell .conversation button[type=submit] {
+  background: #2864db;
+  border-radius: 50%;
+  box-shadow: none;
+  width: 44px;
+  height: 44px;
+}
+.premium-shell .conversation button[type=submit]:disabled { background: #30415b; color: #b4c4dc }
+@container (max-width: 670px) {
+  .launch-actions { grid-template-columns: repeat(3,minmax(0,1fr)); max-width: 440px }
+  .console .launch-actions button { min-height: 84px; gap: 6px; padding: 7px 2px }
+  .premium-shell .conversation > form { padding: 5px; gap: 4px }
+}
+@media (min-width: 1024px) {
+  .console.premium-shell > nav { padding-top: 20px }
+  .console nav button { min-height: 44px; gap: 14px; font-size: 15px }
+  .console header .brand { font-size: 21px; gap: 12px }
+  .premium-shell .chatArea { padding-bottom: 3vh }
+}
+@media (max-width: 599px) {
+  .premium-shell .premium-mobile-tabs { background: #0b111c; border-top: 1px solid var(--line) }
+  .premium-mobile-tabs button[aria-current=page] { color: #a7caff; background: #18263d }
+  .premium-shell .chatArea { padding-inline: 10px }
+}
+@media (max-height: 640px) {
+  .premium-shell .launch .aurora { display: none }
+  .premium-shell .launch { padding-block: 8px }
+}
+@media (hover: hover) {
+  .console nav button:enabled:hover, .console .launch-actions button:enabled:hover {
+    background: #1d2d48;
+    color: white;
+    border-color: #5275ac;
+  }
+}
