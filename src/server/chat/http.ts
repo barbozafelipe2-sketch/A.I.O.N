@@ -107,11 +107,11 @@ export async function chatHttp(req: Request, waitUntil?: (work:Promise<unknown>)
     const response=revision?await makeChatRevision(deps)(req,revision[1]!,revision[2]==="revisions"?"EDIT":"REGENERATE"):await makeChatAdmission(deps)(req);
     const data = await response.json() as {code?:string};
     if(response.status===202&&response.headers.get("x-aion-internal-replay")!=="1"){
-      const publish=publishHostedQueue(rt,userId).then(outcome=>{
-        logEvent({requestId,event:"chat.wake.publication",outcome});
-      },()=>{
-        logEvent({requestId,event:"chat.wake.publication",outcome:"FAILED"});
-      });
+      const acceptedAt=performance.now();
+      const reportWake=(outcome:string)=>logEvent({requestId,event:"chat.wake.publication",outcome,
+        durationMs:Math.round(performance.now()-acceptedAt)});
+      const publish=publishHostedQueue(rt,userId,process.env,!revision&&!projectId)
+        .then(reportWake,()=>reportWake("FAILED"));
       if(waitUntil)waitUntil(publish);else await publish;
     }
     return response.status===202 ? jsonResponse(202,successBody(data,requestId)) :

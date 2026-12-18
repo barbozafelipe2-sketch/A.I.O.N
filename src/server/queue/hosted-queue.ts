@@ -1,3 +1,4 @@
+import {nativeChatTransportReady} from "./native-chat-transport.js";
 import {acceptsLegacyChatWake} from "./chat-wake-routing.js";
 import {chatReadySql,brainLockSql} from "./plain-chat-lane.js";
 import {netlifyIndependentJournal} from "../journal/blob-journal.js";
@@ -178,9 +179,16 @@ async function publishToolWake(rt:Runtime,user:string,env:Record<string,string|u
   const sent=await client.send("aion.mission.tool.v1",{data});
   return sent.sendStatus==="succeeded"?"PUBLISHED" as const:"REDELIVERY_POSSIBLE" as const;
 }
-export async function publishHostedQueue(rt:Runtime,ownerId:string,env:Record<string,string|undefined>=process.env){
+export async function publishHostedQueue(rt:Runtime,ownerId:string,env:Record<string,string|undefined>=process.env,freshPersonal=false){
   const pilot=ownerChatPilotEnabled(env)&&!paidExecutionEnabled(env);
-  if(pilot||!sharedCoreDispatchEnabled(rt.config.appEnv,env)){
+  const shared=sharedCoreDispatchEnabled(rt.config.appEnv,env);
+  if(pilot||!shared){
+    // Try the ordinary ordered publisher first, not the just-created task.
+    // Never send again here if the first publication might have reached Netlify.
+    if(freshPersonal&&!shared&&nativeChatTransportReady(env)){
+      const first=await publishChatWake(rt,ownerId,env);
+      if(first==="PUBLISHED"||first==="REDELIVERY_POSSIBLE"||first==="DISABLED")return first;
+    }
     if(env.AION_HOSTED_CHAT_RECOVERY_ENABLED==="1"&&hostedChatEnabled(env)){
       const owner=await resolve(rt,env);
       if(owner?.ownerId===ownerId)await recoverBlockingChat(owner,owner.pool,ownerId,pilot)
