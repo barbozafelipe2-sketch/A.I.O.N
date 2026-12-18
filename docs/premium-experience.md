@@ -18,3 +18,11 @@ A homologação do release continua separada de ensaio local. Exige navegação 
 ## Regressão local
 
 Execute `npm run check`. Para o ensaio opt-in da interface construída, defina `PLAYWRIGHT_PACKAGE` (caminho do Playwright instalado) e `CHROMIUM` (executável Chromium) e execute `node scripts/check-premium-shell-browser.mjs` na raiz. O ensaio instala um servidor HTTP apenas na interface de loopback, fornece sessão e recibos sintéticos, bloqueia tráfego externo e verifica navegação, rascunho, foco, painel, percursos responsivos e zero POSTs. Não usa credenciais, não testa OAuth real e não acessa o worker de produção.
+
+## Biblioteca e carregamento sob demanda
+
+A biblioteca abre em lista (nomes e ações legíveis no iPhone), com grade opcional, filtros restritos aos arquivos carregados e consulta de prévia só a pedido. O escopo e a versão são conferidos no retorno; download continua autenticado. O seletor indica quando o conjunto de projetos é parcial. A paginação preserva resultados em falhas transitórias.
+
+As áreas secundárias carregam sob demanda; a conversa permanece montada mesmo se um módulo secundário não carregar. O teste de shell aborta deliberadamente o módulo de Projetos em loopback e verifica recuperação do mesmo rascunho. A meta de 300 kB permanece aberta; não confundir tamanho bruto do arquivo inicial com Lighthouse ou tempo no Safari.
+
+Para a regressão isolada da biblioteca também use `AION_TEST_LIBRARY_BROWSER=1 node --test tests/integration/library-pane-browser.test.mjs`, com caminho do Playwright em `AION_TEST_PLAYWRIGHT_PACKAGE` e Chromium em `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` se necessário.

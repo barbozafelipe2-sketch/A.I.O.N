@@ -1,21 +1,25 @@
 import {Icon,Avatar,Mark} from "./Visual.js";
 import {Overview,useOverview,missionLabels,hasMissionWorkInFlight} from "./Overview.js";
 import "./console.css";
-import { useCallback, useEffect, useRef, useState } from "react";
-import { RoutineDesk } from "./features/routines/RoutineDesk.js";
-import { MissionDesk } from "./features/missions/MissionDesk.js";
-import { MissionProofPane } from "./features/missions/MissionProofPane.js";
-import { ProjectsPane,MemoryDesk } from "./features/projects/ProjectsPane.js";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { PersistentChat } from "./features/chat/PersistentChat.js";
-import { DiagnosticsPane } from "./features/chat/DiagnosticsPane.js";
-import { NotificationsPane } from "./features/notifications/NotificationsPane.js";
-import { LibraryPane } from "./features/library/LibraryPane.js";
-import { SettingsPane } from "./features/settings/SettingsPane.js";
 import { loadSettings, type UserSettings } from "./features/settings/settings-client.js";
 import { onServiceWorkerUpdate } from "./features/pwa/register-service-worker.js";
 
 import { readSession, type SessionState } from "./features/session-state.js";
+import { DeskBoundary } from "./features/navigation/DeskBoundary.js";
 import { workspaceLoginHref, workspacePage, workspacePaths, type WorkspacePage } from "./features/navigation/workspace-route.js";
+
+// Keep secondary desks out of the chat entry bundle. The chat itself stays mounted.
+const RoutineDesk=lazy(()=>import("./features/routines/RoutineDesk.js").then(m=>({default:m.RoutineDesk})));
+const MissionDesk=lazy(()=>import("./features/missions/MissionDesk.js").then(m=>({default:m.MissionDesk})));
+const MissionProofPane=lazy(()=>import("./features/missions/MissionProofPane.js").then(m=>({default:m.MissionProofPane})));
+const ProjectsPane=lazy(()=>import("./features/projects/ProjectsPane.js").then(m=>({default:m.ProjectsPane})));
+const MemoryDesk=lazy(()=>import("./features/projects/ProjectsPane.js").then(m=>({default:m.MemoryDesk})));
+const DiagnosticsPane=lazy(()=>import("./features/chat/DiagnosticsPane.js").then(m=>({default:m.DiagnosticsPane})));
+const NotificationsPane=lazy(()=>import("./features/notifications/NotificationsPane.js").then(m=>({default:m.NotificationsPane})));
+const LibraryPane=lazy(()=>import("./features/library/LibraryPane.js").then(m=>({default:m.LibraryPane})));
+const SettingsPane=lazy(()=>import("./features/settings/SettingsPane.js").then(m=>({default:m.SettingsPane})));
 
 function useMedia(query:string):boolean{
   const [wide,setWide]=useState<boolean>(()=>typeof window!=="undefined"&&typeof window.matchMedia==="function"&&window.matchMedia(query).matches);
@@ -180,6 +184,7 @@ function Workspace({session}:{session:Extract<SessionState,{kind:"authenticated"
   {activityVisible&&<div className="activity-slot" id="aion-activity"><Overview data={data} go={go}/></div>}
   {!inChat&&<div ref={desk} tabIndex={-1} inert={menuOpen} className="desk" key={focus}>
    <button onClick={()=>go("chat")}>← Chat</button><h1>{pages[focus]}</h1>
+   <DeskBoundary key={focus} returnToChat={()=>go("chat")}><Suspense fallback={<p role="status">Carregando área…</p>}>
    {focus==="routines"&&<RoutineDesk csrfToken={csrfToken}/>}
    {focus==="memory"&&<MemoryDesk csrfToken={csrfToken}/>}
    {focus==="projects"&&<ProjectsPane csrfToken={csrfToken} userId={userId} preferredName={name} locale={locale}/>}
@@ -188,6 +193,7 @@ function Workspace({session}:{session:Extract<SessionState,{kind:"authenticated"
    {focus==="alerts"&&<><p>{alerts?alerts.length+" missões pausadas ou bloqueadas.":data.jobs===null?"Missões indisponíveis.":"Consultando…"}</p><Overview data={data} go={go}/><NotificationsPane csrfToken={csrfToken} onUnread={setUnread}/></>}
    {focus==="settings"&&<SettingsPane csrfToken={csrfToken} onSettings={applyPreferences}/>}
    {focus==="help"&&<><section>Use o clipe para abrir seus arquivos privados. O microfone usa o reconhecimento do navegador ou sistema, que pode processar o áudio fora deste aparelho. O AION não recebe esse áudio: só recebe o texto se você enviar o rascunho. Em Missões, acompanhe as etapas e pause ou retome uma execução. Para revisar autorizações, abra Rotinas.</section><DiagnosticsPane online={online} goMissions={()=>go("missions")}/></>}
+   </Suspense></DeskBoundary>
   </div>}
   <div className="premium-mobile-tabs" role="navigation" aria-label="Navegação principal" inert={menuOpen}>
    {mobilePages.map(p=><button type="button" key={p} onClick={()=>go(p)} aria-current={focus===p?"page":undefined}><Icon name={p}/><span>{pages[p]}</span></button>)}

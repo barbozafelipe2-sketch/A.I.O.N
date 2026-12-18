@@ -74,9 +74,32 @@ try{
   await context.close();
  }
  assert.equal(seen.filter(([method])=>method==="POST").length,0);
+ const isolated=await browser.newContext({viewport:{width:390,height:844},serviceWorkers:"block"});
+ const isolatedPage=await isolated.newPage();
+ const downloaded=[];
+ await isolated.route("**/*",route=>{
+  const url=route.request().url();
+  if(!url.startsWith(origin+"/"))return route.abort();
+  downloaded.push(url);
+  return /\/assets\/ProjectsPane-[^/]+\.js$/.test(url)?route.abort():route.continue();
+ });
+ await isolatedPage.goto(origin+"/chat");
+ const kept=isolatedPage.getByRole("textbox",{name:"Mensagem",exact:true});
+ await kept.waitFor();
+ assert.ok(!downloaded.some(url=>/\/assets\/(?:ProjectsPane|LibraryPane|SettingsPane|MissionDesk|RoutineDesk)-/.test(url)),
+  "secondary desks should not load on the chat entry");
+ await kept.fill("Meu rascunho durante falha de código");
+ await kept.blur();
+ await isolatedPage.getByRole("navigation",{name:"Navegação principal"}).getByRole("button",{name:"Projetos"}).click();
+ await isolatedPage.getByRole("alert").filter({hasText:"Não consegui carregar esta área."}).waitFor();
+ await isolatedPage.getByRole("button",{name:"Voltar para a conversa"}).click();
+ await kept.waitFor();
+ assert.equal(await kept.inputValue(),"Meu rascunho durante falha de código");
+ await isolated.close();
+ assert.equal(seen.filter(([method])=>method==="POST").length,0);
  signedIn=false;
  const page=await browser.newPage({serviceWorkers:"block"});
  await page.goto(origin+"/missions");
  assert.equal(await page.getByRole("link",{name:"Entrar com Google"}).getAttribute("href"),"/api/auth/google/start?return=%2Fmissions");
- console.log(results.join("\n")+"\n401 preserva destino OAuth local; navegação e rascunho: zero POST de API.");
+ console.log(results.join("\n")+"\n401 preserva destino OAuth local; área secundária indisponível não perde rascunho; zero POST de API.");
 }finally{await browser?.close();await new Promise(r=>server.close(r));}
