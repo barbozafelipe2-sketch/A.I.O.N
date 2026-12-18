@@ -9,6 +9,7 @@ import {planSearch,recordSearchCost,reserveSearch} from "./accounting.js";
 import {requestSources,type SearchConfig} from "./transport.js";
 import {projectPublicSearch} from "./public-evidence.js";
 import {buildCitedSynthesis} from "./synthesis.js";
+import {publicSearchFailureCode,type PublicSearchFailureCode} from "../../../shared/contracts/public-search-tool.js";
 import {validLateReceipt} from "../../journal/journal.js";
 
 type Context={pool:AuthPool;user:string;session:string;secret:string;gateway:SearchConfig;limits:BudgetLimits};
@@ -50,10 +51,18 @@ export async function execute(ctx:Context,query:string,consent:Approval){
   const p=proposal(ctx,query,id,expires);
   if(expires<=Date.now()||!timingSafeEqual(Buffer.from(p.signature),Buffer.from(signature)))throw Error("CONSENT_INVALID");
   const worker="search-"+randomUUID(),lease={worker,taskFence:1,stepFence:1};
+  // Both receipt creation and the final durable permit bind to the live session.
+  // A logout or expired approval cannot reserve and dispatch a new external call.
+  const authorizeSession=async (db:AuthClient)=>{
+    const {rows}=await db.query(`SELECT id FROM sessions
+      WHERE id=$1 AND user_id=$2 AND revoked_at IS NULL AND expires_at>clock_timestamp()
+        AND clock_timestamp()<to_timestamp($3::float8/1000) FOR SHARE`,[ctx.session,user,expires]);
+    return rows.length===1;
+  };
   const epoch=await transaction(pool,async db=>{
     const {rows:[control]}=await db.query<{control_epoch:number}>(`SELECT control_epoch FROM system_controls
       WHERE user_id=$1 AND dispatch_enabled AND clock_timestamp()<to_timestamp($2::float8/1000) FOR UPDATE`,[user,expires]);
-    if(!control)throw Error("CONSENT_INVALID");
+    if(!control||!await authorizeSession(db))throw Error("CONSENT_INVALID");
     const inserted=await db.query(`INSERT INTO tasks(id,user_id,kind,title,objective,acceptance,status,lease_owner,lease_until,fence)
       VALUES($1,$2,'PUBLIC_SEARCH','Pesquisa pública','Fontes públicas',$3::jsonb,'RUNNING',$4,LEAST(now()+interval '90 seconds',to_timestamp($5::float8/1000)),1)
       ON CONFLICT(id) DO NOTHING RETURNING id`,[id,user,JSON.stringify({paramsHash:p.paramsHash,expires}),worker,expires]);
@@ -82,17 +91,27 @@ export async function execute(ctx:Context,query:string,consent:Approval){
   let permit:Awaited<ReturnType<typeof reserveSearch>>;
   try{
     permit=await reserveSearch(pool,journal,new PostgresControls(pool,limits),
-      {userId:user,operationId:id,expectedEpoch:epoch,lease},p.query,gateway.tariff,gateway.tariff);
+      {userId:user,operationId:id,expectedEpoch:epoch,lease,authorizeSession},p.query,gateway.tariff,gateway.tariff);
   }catch(error){
-    await finish(pool,user,id,"BLOCKED",null);
+    const code=publicSearchFailureCode.safeParse(error instanceof Error?error.message:null);
+    await finish(pool,user,id,"BLOCKED",null,code.success?code.data:"SEARCH_NOT_AUTHORIZED");
     throw error;
   }
-  const result=await requestSources(gateway,permit).catch(()=>null);
+  let uncertainty:PublicSearchFailureCode="SEARCH_OUTCOME_UNCERTAIN";
+  const result=await requestSources(gateway,permit).catch((error:unknown)=>{
+    if(error instanceof Error&&(error.name==="TimeoutError"||error.name==="AbortError"))uncertainty="SEARCH_TIMEOUT";
+    return null;
+  });
   if(!result||result.cost===null){
     await recordSearchCost(pool,journal,permit.ref,null);
+    // Preserve reconciliation and the existing hold; a timeout is NOT a retry permit.
+    await pool.query(`UPDATE tasks SET reason_code=$3,version=version+1,updated_at=clock_timestamp()
+      WHERE user_id=$1 AND id=$2 AND kind='PUBLIC_SEARCH' AND status='RECONCILING'`,[user,id,uncertainty]);
     return id;
   }
   let ref:string|null=null;
+  const failure:PublicSearchFailureCode=result.evidence.status==="NO_USABLE_SOURCES"?"NO_RESULTS":
+    result.evidence.status==="TIMEOUT"?"SEARCH_TIMEOUT":"SEARCH_RESULT_UNAVAILABLE";
   try{
     if(result.evidence.status==="SOURCES_AVAILABLE"){
       const candidate=Buffer.from(JSON.stringify({...result.evidence,synthesis:result.synthesis}));
@@ -104,19 +123,19 @@ export async function execute(ctx:Context,query:string,consent:Approval){
     }
   }finally{
     const settled=await recordSearchCost(pool,journal,permit.ref,result.cost,undefined,"ESTIMATED");
-    if(settled.status==="SETTLED")await finish(pool,user,id,ref?"COMPLETED":"FAILED",ref);
+    if(settled.status==="SETTLED")await finish(pool,user,id,ref?"COMPLETED":"FAILED",ref,ref?null:failure);
   }
   return id;
 }
-async function finish(pool:AuthPool,user:string,id:string,status:string,ref:string|null){
+async function finish(pool:AuthPool,user:string,id:string,status:string,ref:string|null,reason:PublicSearchFailureCode|null=null){
   await transaction(pool,async db=>{
     const op=await db.query(`SELECT id FROM operations WHERE user_id=$1 AND id=$2 AND status=ANY($3::text[]) FOR UPDATE`,
       [user,id,status==="BLOCKED"?["PREPARED","NOT_EXECUTED"]:["CONFIRMED"]]);
     if(!op.rows.length)return;
     await db.query(`UPDATE steps SET status=$3,lease_owner=NULL,lease_until=NULL,version=version+1
       WHERE user_id=$1 AND id=$2 AND status IN ('RUNNING','RECONCILING')`,[user,id,status]);
-    await db.query(`UPDATE tasks SET status=$3,result_ref=$4,lease_owner=NULL,lease_until=NULL,version=version+1,updated_at=now()
-      WHERE user_id=$1 AND id=$2 AND status IN ('RUNNING','RECONCILING')`,[user,id,status,ref]);
+    await db.query(`UPDATE tasks SET status=$3,result_ref=$4,reason_code=$5,lease_owner=NULL,lease_until=NULL,version=version+1,updated_at=now()
+      WHERE user_id=$1 AND id=$2 AND status IN ('RUNNING','RECONCILING')`,[user,id,status,ref,reason]);
   });
 }
 // Retry settlement only after the independent journal confirms the amount.
@@ -150,16 +169,19 @@ export async function recoverSearch(pool:AuthPool,user:string,id:string){
       usable=projectPublicSearch({status:"COMPLETED",searchedAt:data.searchedAt,sources:data.sources}).status==="SOURCES_AVAILABLE";
     }catch{usable=false;}
   }
-  await finish(pool,user,id,usable?"COMPLETED":"FAILED",usable?row.result_ref:null);
+  await finish(pool,user,id,usable?"COMPLETED":"FAILED",usable?row.result_ref:null,usable?null:"SEARCH_RESULT_UNAVAILABLE");
   return true;
 }
 export async function recent(pool:AuthPool,user:string,receipt?:string){
-  const {rows}=await pool.query<{id:string;status:string;created:Date;amount:string|null}>(`
+  const {rows}=await pool.query<{id:string;status:string;created:Date;amount:string|null;reason:string|null}>(`
     SELECT t.id,CASE WHEN t.status='RUNNING' AND t.lease_until<now() THEN 'RECONCILING' ELSE t.status END AS status,
-      t.created_at AS created,l.amount_microusd::text AS amount FROM tasks t
+      t.created_at AS created,l.amount_microusd::text AS amount,t.reason_code AS reason FROM tasks t
       LEFT JOIN cost_ledger l ON l.user_id=t.user_id AND l.event_key='settle:'||t.id::text||':1'
     WHERE t.user_id=$1 AND t.kind='PUBLIC_SEARCH' AND t.project_id IS NULL AND ($2::uuid IS NULL OR t.id=$2) ORDER BY t.created_at DESC,t.id LIMIT 20`,[user,receipt??null]);
-  return rows;
+  return rows.map(({reason,...row})=>{
+    const checked=publicSearchFailureCode.safeParse(reason);
+    return {...row,...(checked.success?{failureCode:checked.data}:{})};
+  });
 }
 export async function sources(pool:AuthPool,user:string,id:string){
   const {rows:[task]}=await pool.query<{result_ref:string}>(`SELECT result_ref FROM tasks WHERE user_id=$1 AND id=$2

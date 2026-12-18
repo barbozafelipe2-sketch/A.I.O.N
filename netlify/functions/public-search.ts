@@ -6,6 +6,7 @@ import {searchConfig} from "../../src/server/integrations/search/transport.js";
 import {execute,executeFromChat,quote,recent,sources,recoverSearch} from "../../src/server/integrations/search/service.js";
 
 import {lookupOwner} from "../../src/server/auth/identity.js";
+import {assertPublicSearchQuery} from "../../src/shared/contracts/public-search-tool.js";
 import {publicSearchIntent} from "../../src/features/chat/public-search-intent.js";
 
 const query=z.string().min(1).max(4096);
@@ -60,8 +61,9 @@ export default safeHandler("/api/v1/public-search",async req=>{
         return deny(403,"OWNER_REQUIRED");
       // Reject other content, even if a client calls the route outside the composer.
       const target=publicSearchIntent(input.query);
-      if(!target)return deny(400,"NOT_PUBLIC_QUERY");
-      return ok({id:await executeFromChat(ctx,target,input.id)},rid,headers);
+      const checked=assertPublicSearchQuery(target,500);
+      if(!checked.ok)return deny(400,checked.reasonCode);
+      return ok({id:await executeFromChat(ctx,checked.query,input.id)},rid,headers);
     }
     if(input.action==="quote")return ok(quote(ctx,input.query),rid,headers);
     if(!hasRecentReauth(session,Date.now()))return deny(403,"REAUTH_REQUIRED");

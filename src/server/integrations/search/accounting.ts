@@ -1,5 +1,5 @@
 import {createHash} from "node:crypto";
-import type {AuthPool} from "../../auth/identity.js";
+import type {AuthClient,AuthPool} from "../../auth/identity.js";
 import {PostgresControls} from "../../budget/postgres-controls.js";
 import {DurableDispatch} from "../../budget/durable-dispatch.js";
 import type {BlobJournal} from "../../journal/blob-journal.js";
@@ -19,7 +19,7 @@ export function planSearch(...args:Inputs){
 }
 
 export async function reserveSearch(pool:AuthPool,journal:BlobJournal,controls:PostgresControls,
-  input:{userId:string;operationId:string;expectedEpoch:number;lease:Lease},...args:Inputs){
+  input:{userId:string;operationId:string;expectedEpoch:number;lease:Lease;authorizeSession?:(db:AuthClient)=>Promise<boolean>},...args:Inputs){
   const plan=planSearch(...args);
   if(plan.status!=="PREPARED")throw Error(plan.reason);
   const {paramsHash,quote:{maxCostMicrousd,pricingVersion}}=plan;
@@ -34,7 +34,7 @@ export async function reserveSearch(pool:AuthPool,journal:BlobJournal,controls:P
   try{
     await journal.appendIntent({operationId,attemptNo:1,maxCostMicrousd,recordedAt:Date.now(),
       metadata:{reservationId:hold.id,pricingVersion,paramsHash}});
-    if(!await dispatch.authorize(ref,input.lease,maxCostMicrousd,pricingVersion))throw Error("SEARCH_NOT_AUTHORIZED");
+    if(!await dispatch.authorize(ref,input.lease,maxCostMicrousd,pricingVersion,input.authorizeSession))throw Error("SEARCH_NOT_AUTHORIZED");
   }catch(error){
     // The SQL release refuses to release a dispatched attempt.
     await controls.releaseBeforeDispatch(userId,hold.id);
