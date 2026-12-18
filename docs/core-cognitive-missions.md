@@ -20,4 +20,10 @@ For an ordinary main-chat turn, externalRead may include dispatchMode:"ON_REQUES
 
 No flags, credentials, infrastructure or deployed release changed. Test and build execution remain deferred. Before activation validate the full flow with real PostgreSQL, budget limits, scheduler, provider and crash/recovery cases, including cancellation before/after dispatch, stale fences, replan lineage, invalid plans, context limits, provider consent revocation, idempotency and all existing main/project-chat regressions.
 
-This closes a substantial runtime path; it does not grant universal access to every integration or unrestricted autonomous external effects. Free missions currently generate text/analysis only. Model-driven external writes, arbitrary cross-project scope, artifact/code execution through the same dispatcher, and an end-user authorization UI remain separate integration work. The owner-facing mission endpoints are implemented; frontend management belongs to the interface front.
+## Chat-origin missions
+
+For eligible, recently reauthenticated chat turns, the normal worker can propose a durable mission after considering the request in context. Mentioning an extension alone does not select a route. The tool contract offers supported private downloadable artifacts (PDF, DOCX, PPTX, XLSX, ZIP, CSV, JSON and static HTML) only when mission tools and the artifact library are enabled. Unsupported effects (including publication/hosting and arbitrary repository edits) are not granted by a proposal. Progress and completion are linked to the originating conversation.
+
+When both the contextual routing and artifact capabilities are enabled for a newly accepted chat turn with a live mission session, the legacy text-to-PDF classifier no longer intercepts that turn. Otherwise the existing PDF compatibility route retains its original gates. Saved legacy tasks and receipts are unchanged and still use their original recovery path.
+
+A mission can re-open a settled public search snapshot only while the source proof is still retained and valid. If it becomes invalid, the mission blocks; it does not repeat the search with the old consent. No automatic onward lookup, cross-project access, external write or hosted website publication is implied. Frontend consent and management belong to the interface front.

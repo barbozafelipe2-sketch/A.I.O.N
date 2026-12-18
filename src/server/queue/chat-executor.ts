@@ -1,8 +1,7 @@
 import {timeChatPhase} from "./chat-timing.js";
 import {chatMissionTool,missionFormats,missionRoutingInstructions,readMissionProposal} from "../chat/mission-intent.js";
 import {chatMissionFilePin,type ChatMissionFileSource,chatMissionOriginLive,chatMissionSearchEvidence,chatMissionSessionLive,createChatCognitiveMission} from "../missions/cognitive-mission.js";
-import {missionToolsEnabled} from "../missions/mission-tool-runtime.js";
-import {libraryEnabled} from "../artifacts/flags.js";
+import {chatMissionArtifactsEnabled,chatMissionRoutingEnabled} from "../chat/mission-capabilities.js";
 import {verifyProjectRecall} from "../memory/project-recall.js";
 import {isChatGitHubSnapshot} from "../../shared/contracts/github-audit.js";
 import {chatReadySql,isPlainChatSql} from "./plain-chat-lane.js";
@@ -47,10 +46,7 @@ type Claim={plainChat:boolean;rootTaskId:string|null;userId:string;conversationI
 type Ref={userId:string;operationId:string;attemptNo:number;reservationId:string};
 const sha=(s:string)=>createHash("sha256").update(s,"utf8").digest("hex");
 const missionOffer=z.object({formats:z.array(missionFormats).max(missionFormats.options.length),sourceHash:z.string().regex(/^[a-f0-9]{64}$/),file:chatMissionFilePin.optional(),publicSearchHash:z.string().regex(/^[a-f0-9]{64}$/).optional()}).strict();
-const chatMissionEnabled=()=>process.env.AION_CHAT_COGNITIVE_MISSIONS_ENABLED==="1"&&
-  process.env.AION_SHARED_CORE_DISPATCH_ENABLED==="1"&&
-  process.env.AION_ROUTINE_SWEEP_ENABLED==="1"&&process.env.AION_HOSTED_CHAT_RECOVERY_ENABLED==="1";
-const currentlySupportedMissionFormats=()=>missionToolsEnabled()&&libraryEnabled()?[...missionFormats.options]:[];
+const currentlySupportedMissionFormats=()=>chatMissionArtifactsEnabled()?[...missionFormats.options]:[];
 const stagedSchema=z.object({version:z.literal(1),operationId:z.string().uuid(),reservationId:z.string().uuid(),
   result:BrainStepResult,actualMicrousd:z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),pricingVersion:z.string().min(1)}).strict();
 async function tx<T>(pool:AuthPool,fn:(db:AuthClient)=>Promise<T>):Promise<T>{
@@ -276,14 +272,14 @@ export class ChatExecutor{
       // Use the normal brain invocation for routing. This private proposal has
       // no provider side effect and is never a grant for external actions.
       const publicSearchHash=external&&externalConsent?.input.action==="web.publicSearch"&&requestReceipt&&
-        chatMissionEnabled()&&(await openMissionSearchEvidence(this.pool,c.userId,c.taskId,external.hash))?external.hash:undefined;
+        chatMissionRoutingEnabled()&&(await openMissionSearchEvidence(this.pool,c.userId,c.taskId,external.hash))?external.hash:undefined;
       const contextNode=context.kind==="READY"?readInternalNode(JSON.stringify(context.inputRef)):null;
       // Only the final answer step can route a segmented request. The
       // durable objective uses the original verified bytes, not the digest.
       const segmentAnswer=contextNode?.kind==="ANSWER"&&!externalConsent&&!receipts.length;
       const routeEligible=c.planVersion===1?(!externalConsent||externalConsent.input.action==="web.publicSearch"&&requestedRead):
         !!publicSearchHash||segmentAnswer;
-      const usableRoute=chatMissionEnabled()&&this.cfg.cognitiveMissions===true&&!c.rootTaskId&&!c.resultRef&&
+      const usableRoute=chatMissionRoutingEnabled()&&this.cfg.cognitiveMissions===true&&!c.rootTaskId&&!c.resultRef&&
         !c.documentMission&&routeEligible&&context.kind==="READY"&&(!contextNode||segmentAnswer);
       // Do not expose a primary file on an external search route. The pin must
       // agree with the exact bytes that produced the current context or digest.
@@ -489,7 +485,7 @@ export class ChatExecutor{
     const offer=row.input_ref?z.object({missionOffer:missionOffer.optional()}).passthrough().safeParse(JSON.parse(row.input_ref)):null;
     const provenOffer=offer?.success?offer.data.missionOffer:undefined;
     const fileSource=provenOffer?.file&&!provenOffer.publicSearchHash&&this.cfg.cognitiveMissions===true&&
-      this.cfg.allowDispatch?.()!==false&&chatMissionEnabled()&&readMissionProposal(staged.result,provenOffer.formats)?
+      this.cfg.allowDispatch?.()!==false&&chatMissionRoutingEnabled()&&readMissionProposal(staged.result,provenOffer.formats)?
       await this.openMissionFile(userId,taskId,provenOffer.file):undefined;
     return tx(this.pool,async db=>{
       const {rows:[scope]}=await db.query<{conversation_id:string;project_id:string|null;root_task_id:string|null}>("SELECT conversation_id,project_id,root_task_id FROM tasks WHERE user_id=$1 AND id=$2 AND kind='CHAT'",[userId,taskId]);
@@ -608,7 +604,7 @@ export class ChatExecutor{
         !task.revision_of_response_id&&!task.document_mission?
         readMissionProposal(staged.result,provenOffer.formats):null;
       let missionId:string|null=null;
-      if(proposed&&provenOffer&&projectActive&&this.cfg.cognitiveMissions===true&&this.cfg.allowDispatch?.()!==false&&chatMissionEnabled()&&
+      if(proposed&&provenOffer&&projectActive&&this.cfg.cognitiveMissions===true&&this.cfg.allowDispatch?.()!==false&&chatMissionRoutingEnabled()&&
         (!provenOffer.file||fileSource)&&proposed.deliverables.every(d=>currentlySupportedMissionFormats().includes(d.format))){
         missionId=await createChatCognitiveMission(db,{userId,conversationId:scope.conversation_id,projectId:scope.project_id,
           taskId,messageId:task.source_message_id,sourceHash:provenOffer.sourceHash,publicSearchHash:provenOffer.publicSearchHash},proposed,fileSource);

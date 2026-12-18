@@ -1,4 +1,5 @@
 import {documentMissionEnabled,requestsDocument} from "./document-mission.js";
+import {contextualDocumentAdmissionEnabled} from "./mission-capabilities.js";
 import {accountChatTransportVersion} from "../queue/chat-wake-routing.js";
 import {publicPageFromMessage} from "../../shared/contracts/public-page.js";
 import {chatRepositoryRead} from "../../shared/contracts/github-audit.js";
@@ -206,7 +207,8 @@ async function accept(client: DbClient, userId: string, input: Awaited<ReturnTyp
       RETURNING id,seq,created_at
     `, [userId, conversation.id, clientMessageId, text, contentRef, projectId,input.replyToId]);
     if (!message) throw new Error("Missing message");
-    const documentMission=!projectId&&!references&&!input.externalRead&&text&&documentMissionEnabled()&&requestsDocument(text);
+    const documentMission=!contextualDocumentAdmissionEnabled(deps.chatMissionSession)&&
+      !projectId&&!references&&!input.externalRead&&text&&documentMissionEnabled()&&requestsDocument(text);
     const webGrant=explicitGrant??(searchSession&&text&&!projectId&&!contentRef&&!references&&!input.externalRead&&!documentMission
       ?nativeSearchGrant(text,searchSession,isNativeSearchFollowup(text)?await readNativeSearchAnchor(client,{
         userId,conversationId:conversation.id,beforeSeq:message.seq,sessionId:searchSession.id,
