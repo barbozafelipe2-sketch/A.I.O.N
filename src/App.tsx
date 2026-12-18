@@ -246,43 +246,44 @@ export default function App() {
 
   if(session.kind==="authenticated")return <Workspace key={session.userId} session={session}/>;
   return (
-    <main className="premium-login mx-auto flex w-full flex-col items-center justify-center gap-6 px-6 text-center">
-      <Mark/>
-      <h1 className="text-3xl font-semibold tracking-wide">A.I.O.N.</h1>
-      <p className="text-sm text-slate-300">Seu Agente Inteligente, Sempre ao Seu Lado</p>
+    <main className="premium-login mx-auto w-full text-center">
+      <div className="premium-login-content">
+        <h1 className="sr-only">A.I.O.N.</h1>
+        <img className="premium-login-orb" src="/brand/aion-login-orb.webp" width={480} height={480} alt="" />
 
-      {session.kind === "loading" && <p className="text-slate-400">Verificando sessão…</p>}
+        {session.kind === "loading" && <p className="text-slate-400">Verificando sessão…</p>}
 
-      {session.kind === "anonymous" && (
-        <a
-          href={workspaceLoginHref(window.location)}
-          className="premium-login-action"
-        >
-          Entrar com Google
-        </a>
-      )}
+        {session.kind === "anonymous" && (
+          <a
+            href={workspaceLoginHref(window.location)}
+            className="premium-login-action"
+          >
+            Entrar com Google
+          </a>
+        )}
 
-      {(offline||offlineDraft)&&session.kind!=="anonymous"&&<section aria-label="Rascunho offline" className="w-full rounded-xl border border-slate-600 p-3">
-        <p>Rascunho desta tela. Sem sessão confirmada, o histórico privado não fica disponível e nada será enviado.</p>
-        <label className="block text-left" htmlFor="offline-draft">Rascunho offline</label>
-        <textarea id="offline-draft" className="w-full rounded border border-slate-600 bg-slate-900 p-3"
-          rows={4} value={offlineDraft} maxLength={12000} onChange={e=>setOfflineDraft(e.target.value)}/>
-        {offlineDraft&&<p>Copie o texto antes de tentar entrar novamente. Ele não é salvo fora desta tela.</p>}
-      </section>}
+        {(offline||offlineDraft)&&session.kind!=="anonymous"&&<section aria-label="Rascunho offline" className="w-full rounded-xl border border-slate-600 p-3">
+          <p>Rascunho desta tela. Sem sessão confirmada, o histórico privado não fica disponível e nada será enviado.</p>
+          <label className="block text-left" htmlFor="offline-draft">Rascunho offline</label>
+          <textarea id="offline-draft" className="w-full rounded border border-slate-600 bg-slate-900 p-3"
+            rows={4} value={offlineDraft} maxLength={12000} onChange={e=>setOfflineDraft(e.target.value)}/>
+          {offlineDraft&&<p>Copie o texto antes de tentar entrar novamente. Ele não é salvo fora desta tela.</p>}
+        </section>}
 
-      {session.kind === "unavailable" && (
-        <section aria-label="Estado da sessão">
-          <p role="status" className="text-amber-300">Não consegui verificar sua sessão. Tente de novo.</p>
-          <button
-            type="button"
-            className="mt-3 rounded-lg border border-slate-500 px-4 py-2 text-white"
-            onClick={() => {
-              setSession({ kind: "loading" });
-              setAttempt(previous => previous + 1);
-            }}
-          >Tentar de novo</button>
-        </section>
-      )}
+        {session.kind === "unavailable" && (
+          <section aria-label="Estado da sessão">
+            <p role="status" className="text-amber-300">Não consegui verificar sua sessão. Tente de novo.</p>
+            <button
+              type="button"
+              className="mt-3 rounded-lg border border-slate-500 px-4 py-2 text-white"
+              onClick={() => {
+                setSession({ kind: "loading" });
+                setAttempt(previous => previous + 1);
+              }}
+            >Tentar de novo</button>
+          </section>
+        )}
+      </div>
     </main>
   );
 }

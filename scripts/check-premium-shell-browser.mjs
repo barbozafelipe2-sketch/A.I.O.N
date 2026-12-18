@@ -95,7 +95,7 @@ const server=createServer(async (req,res)=>{
   }
   const target=resolve(root,"."+u.pathname);
   const file=target.startsWith(root+sep)&&await stat(target).then(s=>s.isFile()).catch(()=>false)?target:resolve(root,"index.html");
-  try{const types={".js":"text/javascript",".html":"text/html",".css":"text/css",".svg":"image/svg+xml",".json":"application/json"};
+  try{const types={".js":"text/javascript",".html":"text/html",".css":"text/css",".svg":"image/svg+xml",".webp":"image/webp",".json":"application/json"};
     const contents=await readFile(file);
     res.writeHead(200,{"Content-Type":types[extname(file)]??"application/octet-stream"}).end(contents);
   }catch{res.writeHead(404).end();}
@@ -343,8 +343,18 @@ try{
  checkOperationalDesks=false;
  results.push("320×568: filtros e histórico de rotinas; notificações preservadas em 503 e descartadas em 401.");
  signedIn=false;
- const page=await browser.newPage({serviceWorkers:"block"});
- await page.goto(origin+"/missions");
- assert.equal(await page.getByRole("link",{name:"Entrar com Google"}).getAttribute("href"),"/api/auth/google/start?return=%2Fmissions");
+ for(const viewport of [{width:320,height:568},{width:390,height:844},{width:844,height:390},{width:1440,height:900}]){
+   const page=await browser.newPage({serviceWorkers:"block",viewport});
+   await page.goto(origin+"/missions");
+   const login=page.getByRole("link",{name:"Entrar com Google"});
+   await login.waitFor();
+   assert.equal(await login.getAttribute("href"),"/api/auth/google/start?return=%2Fmissions");
+   await page.waitForFunction(()=>document.querySelector(".premium-login-orb")?.naturalWidth===480);
+   const box=await login.boundingBox();
+   assert.ok(box&&box.height>=44&&box.y+box.height<=viewport.height);
+   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true);
+   assert.equal(await page.locator('input[type="password"]').count(),0);
+   await page.close();
+ }
  console.log(results.join("\n")+"\n401 preserva destino OAuth local; área secundária indisponível não perde rascunho; zero POST não solicitado.");
 }finally{await browser?.close();await new Promise(r=>server.close(r));}

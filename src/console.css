@@ -141,14 +141,25 @@
 .premium-shell .activity-slot .overview{overflow:visible}
 .premium-mobile-tabs{display:none}
 .premium-login{
-  min-height:100vh;min-height:100dvh;color:var(--aion-text,#edf5ff);
-  padding-top:max(24px,env(safe-area-inset-top));padding-bottom:max(24px,env(safe-area-inset-bottom));
-  background:radial-gradient(ellipse at 50% 42%,#152c52,transparent 48%),var(--aion-background,#080e1d);
+  display:grid;place-items:center;min-height:100vh;min-height:100dvh;
+  padding:max(24px,env(safe-area-inset-top)) max(24px,env(safe-area-inset-right)) max(32px,env(safe-area-inset-bottom)) max(24px,env(safe-area-inset-left));
+  color:var(--aion-text,#edf5ff);isolation:isolate;
+  background:radial-gradient(ellipse 90% 44% at 60% 90%,#11174a 0%,transparent 76%),
+    radial-gradient(ellipse 70% 36% at 50% 40%,#0a2851 0%,transparent 86%),#050a1b;
 }
-.premium-login .mark{width:clamp(64px,18vw,96px)}
-.premium-login-action{min-height:44px;display:inline-flex;align-items:center;justify-content:center;padding:0 1.25rem;border:1px solid #6d9cff;border-radius:12px;background:#2356b0;color:#fff;font-weight:650}
-.premium-login-action:hover{background:#295fbf}
+.premium-login-content{display:flex;align-items:center;flex-direction:column;gap:clamp(14px,2.7vh,24px);width:min(100%,24rem)}
+.premium-login-orb{display:block;width:min(76vw,clamp(190px,39vh,270px));height:auto;mix-blend-mode:screen}
+.premium-login-action{
+  width:100%;min-height:48px;display:inline-flex;align-items:center;justify-content:center;padding:.7rem 1.25rem;
+  border:1px solid #4e80ed;border-radius:14px;background:linear-gradient(175deg,#1749a8,#142e79);
+  box-shadow:0 12px 44px #1445b035,inset 0 1px 0 #78b7ff45;color:#fff;font-weight:650;text-decoration:none;
+}
+.premium-login-action:hover{background:linear-gradient(175deg,#1b55bd,#173989)}
 .premium-login :focus-visible{outline:2px solid #72d5ff;outline-offset:4px}
+@media(max-height:460px){
+  .premium-login-content{gap:12px}
+  .premium-login-orb{width:min(52vw,38vh)}
+}
 @media(max-width:1023px){
  .console.premium-shell{grid-template-columns:minmax(0,1fr)}
  .premium-shell>nav.opened{top:var(--header-height);padding-bottom:max(14px,env(safe-area-inset-bottom))}
