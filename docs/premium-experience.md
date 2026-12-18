@@ -38,3 +38,9 @@ A rota `/projects/:id` busca o projeto pela API autenticada existente, sem depen
 ## Missões: grupos e progresso real
 
 Os filtros de Missões por objetivo e Auditorias de rotinas só classificam as listas já retornadas, sem criar nova consulta nem ampliar escopo. Estados desconhecidos continuam visíveis em Todas. Uma missão que aguarda ferramenta, custo ou aprovação não é contada como execução ativa. O detalhe mostra etapas registradas do plano vigente; se não há etapas, não há percentual nem 0/0. Não muda regras de aprovação, controle, trabalho em segundo plano ou recuperação. A prova em Chromium usa dados sintéticos, sem gravar ou disparar missões.
+
+## Rotinas e notificações
+
+Rotinas distingue autorização pendente, vencida ou revogada de um agendamento ativo ou pausado, sem inferir atividade do worker. O filtro de agenda é só para rotinas de calendário; condições continuam disponíveis em Todas e, quando aplicável, em Aprovações. A aprovação, ativação, pausa, execução manual e a leitura sob demanda do histórico ainda passam pelos contratos existentes.
+
+Notificações mantém a última lista confirmada durante atualizações transitórias, identifica dados desatualizados em falhas e descarta o retrato anterior se o acesso for negado. A lista não substitui o contador do servidor, e marcar como lida continua sendo confirmado pela releitura.

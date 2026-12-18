@@ -10,6 +10,17 @@ const seen=[];
 const narrationFixture=process.env.NARRATION_FIXTURE_MP3?await readFile(process.env.NARRATION_FIXTURE_MP3):null;
 const narrationMessage="1749e5cb-4ef4-4ce9-8115-c452bfd52473";
 let narrationRequests=0;
+let checkOperationalDesks=false;
+let notificationResponse=200, notificationHold=null;
+let notificationRequests=0;
+const fixtureNotification={id:"8eab5801-95dc-4aff-9d67-fc2cb393e556",kind:"ALERT",dedupeKey:"test",title:"Aviso sintético",body:null,critical:false,readAt:null,createdAt:"2030-01-01T08:00:00.000Z"};
+function routineFixture(id,name,fields){
+  return {id,name,version:1,scheduleVersion:1,revisionId:id,specHash:"fixture",enabled:false,
+    nextDueAt:"2030-01-01T09:00:00.000Z",approvalStatus:null,expiresAt:null,expired:false,hasGrants:false,
+    spec:{operation:"COUNT_PRIOR_OCCURRENCES",objective:"Count prior scheduled occurrences of this routine",
+      acceptanceCriteria:["Return one nonnegative integer"],scope:{read:true},latePolicy:"SKIP",maxLatenessSeconds:300,
+      schedule:{kind:"ONCE",timezone:"UTC",startAt:"2030-01-01T09:00:00.000Z"}},...fields};
+}
 let signedIn=true;
 let taskStatus="QUEUED";
 let verifyMissionDesk=false;
@@ -37,7 +48,19 @@ const server=createServer(async (req,res)=>{
       return res.writeHead(200,{"Content-Type":"audio/mpeg","Cache-Control":"private, no-store"}).end(narrationFixture);
     }
     if(u.pathname==="/api/v1/chat/messages")return envelope(res,{conversationId:null,messages:[{id:"f28a7799-4a7e-4075-a38a-35c97d0dd18b",seq:1,role:"USER",status:"COMPLETE",taskId:"ab9d113d-787e-48a6-90e4-a033b9f73bf5",taskStatus,contentText:"Conversa de teste",version:1},...(narrationFixture?[{id:narrationMessage,seq:2,role:"ASSISTANT",status:"COMPLETE",contentText:"Narração de teste",version:1}]:[])],nextCursor:null,admissionEnabled:true,admissionState:"READY"});
-    if(u.pathname==="/api/v1/notifications")return envelope(res,{unread:0});
+    if(u.pathname==="/api/v1/notifications"){
+      if(!checkOperationalDesks||u.searchParams.has("count"))return envelope(res,{unread:0});
+      notificationRequests++;
+      if(notificationHold)await notificationHold;
+      return envelope(res,{unread:7,items:[fixtureNotification]},notificationResponse);
+    }
+    if(checkOperationalDesks&&u.pathname==="/api/v1/routines")return envelope(res,{workerEnabled:false,items:[
+      routineFixture(fixtureId,"Agenda Horizonte",{enabled:true,approvalStatus:"APPROVED"}),
+      routineFixture(anotherProject,"Rotina Aurora",{}),
+      routineFixture(mismatchedProject,"Agenda encerrada",{nextDueAt:null}),
+      routineFixture(deniedProject,"Rotina revogada",{approvalStatus:"REVOKED",nextDueAt:null}),
+    ]});
+    if(checkOperationalDesks&&u.pathname==="/api/v1/routines/"+fixtureId+"/occurrences")return envelope(res,{items:[],next:null});
     if(u.pathname==="/api/v1/artifacts"){
       assert.equal(u.searchParams.get("limit"),"12");
       assert.equal(u.searchParams.has("projectId"),false);
@@ -236,6 +259,54 @@ try{
  assert.equal(await kept.inputValue(),"Meu rascunho durante falha de código");
  await isolated.close();
  assert.equal(seen.filter(([method,path])=>method==="POST"&&!(narrationFixture&&path==="/api/v1/chat/narration")).length,0);
+ checkOperationalDesks=true;
+ const ops=await browser.newContext({viewport:{width:320,height:568},serviceWorkers:"block"});
+ await ops.route("**/*",route=>route.request().url().startsWith(origin+"/")?route.continue():route.abort());
+ const opsPage=await ops.newPage();
+ const opsStart=seen.length;
+ await opsPage.goto(origin+"/routines");
+ const routines=opsPage.getByRole("region",{name:"Rotinas e aprovações"});
+ await routines.getByText("Agenda Horizonte · v1").waitFor();
+ await routines.getByText("Rotina revogada · v1").waitFor();
+ assert.equal(seen.slice(opsStart).filter(([,path])=>path==="/api/v1/routines").length,1);
+ assert.equal(seen.slice(opsStart).filter(([,path])=>path.endsWith("/occurrences")).length,0);
+ await routines.getByRole("button",{name:"Aprovações (1)"}).click();
+ await routines.getByText("Rotina Aurora · v1").waitFor();
+ assert.equal(await routines.getByText("Agenda Horizonte · v1").count(),0);
+ await routines.getByRole("button",{name:"Agendamentos ativos (1)"}).click();
+ await routines.getByText("Agenda Horizonte · v1").waitFor();
+ assert.equal(await routines.getByText("Rotina Aurora · v1").count(),0);
+ await routines.getByRole("button",{name:"Histórico",exact:true}).click();
+ await routines.getByText("Nenhuma ocorrência registrada.").waitFor();
+ assert.equal(seen.slice(opsStart).filter(([,path])=>path.endsWith("/occurrences")).length,1);
+ await opsPage.goto(origin+"/notifications");
+ const notices=opsPage.getByRole("region",{name:/Notificações/});
+ const visibleNotice=notices.getByText(/Aviso sintético/);
+ await visibleNotice.waitFor();
+ await notices.getByRole("heading",{name:"Notificações (7 não lidas)"}).waitFor();
+ // Preserve the visible snapshot while refreshing; the panel intentionally
+ // suppresses focus triggers arriving within 1.5s of its last automatic GET.
+ await new Promise(resolve=>setTimeout(resolve,1550));
+ let releaseNotice;
+ notificationHold=new Promise(resolve=>{releaseNotice=resolve;});
+ notificationResponse=503;
+ const refreshStarted=opsPage.waitForRequest(r=>r.url()===origin+"/api/v1/notifications");
+ await opsPage.evaluate(()=>window.dispatchEvent(new window.Event("focus")));
+ await refreshStarted;
+ assert.equal(await visibleNotice.isVisible(),true);
+ assert.equal(await notices.getByRole("button",{name:"Marcar como lida"}).isEnabled(),false);
+ releaseNotice();notificationHold=null;
+ await notices.getByText("Não consegui atualizar. Mostrando a última consulta.").waitFor();
+ assert.equal(await visibleNotice.isVisible(),true);
+ notificationResponse=401;
+ await notices.getByRole("button",{name:"Tentar de novo"}).click();
+ await notices.getByText("Não consegui consultar suas notificações.").waitFor();
+ assert.equal(await visibleNotice.count(),0);
+ assert.equal(notificationRequests,3);
+ assert.equal(seen.slice(opsStart).filter(([method])=>method==="POST").length,0);
+ await ops.close();
+ checkOperationalDesks=false;
+ results.push("320×568: filtros e histórico de rotinas; notificações preservadas em 503 e descartadas em 401.");
  signedIn=false;
  const page=await browser.newPage({serviceWorkers:"block"});
  await page.goto(origin+"/missions");

@@ -26,8 +26,9 @@ type NotificationItem = z.infer<typeof notificationSchema>;
 const secondary = "rounded-lg border border-slate-500 px-3 py-2 text-white hover:border-sky-300 focus-visible:outline-sky-300";
 
 export function NotificationsPane({csrfToken,onUnread}:{csrfToken:string;onUnread?:(count:number)=>void}) {
-  const [items, setItems] = useState<NotificationItem[]>([]);
-  const [unread, setUnread] = useState(0);
+  const [snapshot, setSnapshot] = useState<z.infer<typeof listSchema>["data"]>();
+  const items = snapshot?.items ?? [];
+  const unread = snapshot?.unread ?? 0;
   const [status, setStatus] = useState<"loading" | "ready" | "unavailable">("loading");
   const flight = useRef<AbortController | null>(null);
   const marking=useRef(new Set<string>());
@@ -45,11 +46,16 @@ export function NotificationsPane({csrfToken,onUnread}:{csrfToken:string;onUnrea
         cache: "no-store",
         signal: AbortSignal.any([controller.signal,AbortSignal.timeout(12000)]),
       });
-      if (!res.ok) throw Error("NOTIFICATIONS_UNAVAILABLE");
+      if (!res.ok) {
+        if (!controller.signal.aborted && (res.status === 401 || res.status === 403)) {
+          setSnapshot(undefined);
+          onUnread?.(0);
+        }
+        throw Error("NOTIFICATIONS_UNAVAILABLE");
+      }
       const parsed = listSchema.parse(await res.json());
       if (controller.signal.aborted) return;
-      setItems(parsed.data.items);
-      setUnread(parsed.data.unread);
+      setSnapshot(parsed.data);
       onUnread?.(parsed.data.unread);
       setStatus("ready");
     } catch {
@@ -106,15 +112,15 @@ export function NotificationsPane({csrfToken,onUnread}:{csrfToken:string;onUnrea
         Notificações{unread > 0 ? ` (${unread} não lidas)` : ""}
       </h2>
       <WebPushConsent csrfToken={csrfToken}/>
-      {status === "loading" && <p role="status">Carregando notificações…</p>}
+      {status === "loading" && !snapshot && <p role="status">Carregando notificações…</p>}
       {status === "unavailable" && (
         <>
-          <p role="status">Não consegui consultar suas notificações.</p>
+          <p role="status">{snapshot?"Não consegui atualizar. Mostrando a última consulta.":"Não consegui consultar suas notificações."}</p>
           <button type="button" className={secondary} onClick={() => void load()}>Tentar de novo</button>
         </>
       )}
       {status === "ready" && items.length === 0 && <p role="status">Nenhuma notificação.</p>}
-      {status === "ready" && items.length > 0 && (
+      {items.length > 0 && (
         <ul className="mt-3 space-y-3">
           {items.map((item) => (
             <li key={item.id} className="rounded bg-slate-800 p-3">
@@ -124,7 +130,7 @@ export function NotificationsPane({csrfToken,onUnread}:{csrfToken:string;onUnrea
               </p>
               {item.body && <p className="whitespace-pre-wrap break-words text-sm text-slate-300">{item.body}</p>}
               {item.readAt === null && (
-                <button type="button" className={secondary} disabled={pendingIds.has(item.id)} onClick={() => void markRead(item)}>Marcar como lida</button>
+                <button type="button" className={secondary} disabled={status !== "ready" || pendingIds.has(item.id)} onClick={() => void markRead(item)}>Marcar como lida</button>
               )}
             </li>
           ))}

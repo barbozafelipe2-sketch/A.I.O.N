@@ -3,6 +3,7 @@ import {useEffect,useState} from "react";
 import {buildDraft,days,instant,kinds,localValue,supported,type Routine} from "./editor.js";
 import {OccurrenceConditions} from "./OccurrenceConditions.js";
 import {readRoutineDesk} from "./condition-editor.js";
+import {matchesRoutine,routineDisplayStatus,routineLabels,type RoutineFilter} from "./display-status.js";
 
 const field="block w-full min-w-0 rounded-lg border border-slate-600 bg-slate-900 px-2 py-2 text-white";
 const button="rounded-lg border border-slate-500 px-3 py-2 disabled:opacity-50";
@@ -63,7 +64,7 @@ function Editor({existing,onSave,onClose,busy,coalescing}:{existing?:Routine;coa
 
 export function RoutineDesk({csrfToken}:{csrfToken:string}){
   const [data,setData]=useState<ReturnType<typeof readRoutineDesk>>(),[revision,reload]=useState(0);
-  const [editing,edit]=useState<Routine|"new"|null>(null),[pending,filter]=useState(false);
+  const [editing,edit]=useState<Routine|"new"|null>(null),[view,filter]=useState<RoutineFilter>("all");
   const [busy,lock]=useState(false),[notice,note]=useState(""),[request,renew]=useState(()=>crypto.randomUUID());
   useEffect(()=>{
     const c=new AbortController();
@@ -88,12 +89,12 @@ export function RoutineDesk({csrfToken}:{csrfToken:string}){
         note(code==="REAUTH_REQUIRED"?"Entre novamente para aprovar ou ativar.":res.status===400?"Confira o calendário, o fuso e o prazo de validade.":"Não foi possível confirmar a alteração.");
         lock(false);return false;
       }
-      edit(null);filter(false);note(message);renew(crypto.randomUUID());reload(n=>n+1);return true;
+      edit(null);filter("all");note(message);renew(crypto.randomUUID());reload(n=>n+1);return true;
     }catch{lock(false);note("Conexão interrompida. Atualize para conferir antes de repetir.");return false;}
   }
   const existing=editing==="new"?undefined:editing??undefined;
-  const review=(r:Routine)=>!r.approvalStatus&&!!r.nextDueAt&&supported(r);
-  const items=data?.items.filter(r=>!pending||review(r))??[];
+  const pending=view==="review";
+  const items=data?.items.filter(r=>matchesRoutine(r,view))??[];
   const conditionPending=data?.conditions.filter(r=>!r.approvalStatus).length??0;
   return <section className="space-y-4 rounded-2xl border border-slate-700 p-4 text-left text-sm" aria-label="Rotinas e aprovações">
     <div className="flex flex-wrap items-center gap-2"><h2 className="mr-auto text-lg font-semibold">Rotinas</h2>
@@ -105,21 +106,23 @@ export function RoutineDesk({csrfToken}:{csrfToken:string}){
       try{void save(existing?"/"+existing.id:"",buildDraft(form,request,existing,data?.coalescingAuthoringAvailable===true?{allowCoalescing:true}:{}),"Rotina salva. Revise antes de aprovar.",existing?"PATCH":"POST");}
       catch(e){note((e as Error).message);}
     }}/>:data&&<>
-      <div className="flex flex-wrap gap-2"><button className={button} aria-pressed={!pending} onClick={()=>filter(false)}>Todas</button>
-        <button className={button} aria-pressed={pending} onClick={()=>filter(true)}>Aprovações ({data.items.filter(review).length+conditionPending})</button></div>
-      {!items.length&&(!pending||!conditionPending)&&<p>{pending?"Nenhuma aprovação pendente.":"Crie uma rotina para começar."}</p>}
+      <div className="flex flex-wrap gap-2"><button className={button} aria-pressed={view==="all"} onClick={()=>filter("all")}>Todas</button>
+        <button className={button} aria-pressed={view==="active"} onClick={()=>filter("active")}>Agendamentos ativos ({data.items.filter(r=>matchesRoutine(r,"active")).length})</button>
+        <button className={button} aria-pressed={pending} onClick={()=>filter("review")}>Aprovações ({data.items.filter(r=>matchesRoutine(r,"review")).length+conditionPending})</button></div>
+      {!items.length&&(!pending||!conditionPending)&&<p>{pending?"Nenhuma aprovação pendente.":view==="active"?"Nenhum agendamento ativo.":"Crie uma rotina para começar."}</p>}
       {items.map(r=>{
-        const s=r.spec.schedule,valid=r.approvalStatus==="APPROVED"&&!r.expired;
+        const state=routineDisplayStatus(r),s=r.spec.schedule,valid=r.approvalStatus==="APPROVED"&&!r.expired;
         const coalescing=r.spec.latePolicy==="COALESCE";
         const canEnable=!coalescing||data.coalescingActivationAvailable===true;
         const control=(action:string,message:string)=>void save("/"+r.id+"/"+action,{expectedVersion:r.version},message);
         return <article key={r.id+r.version} className="space-y-2 break-words rounded-xl border border-slate-700 p-3">
           <h3 className="font-semibold text-sky-300">{r.name} · v{r.scheduleVersion}</h3>
-          <p>{!r.nextDueAt?"Encerrada":r.expired?"Aprovação vencida":r.approvalStatus==="REVOKED"?"Revogada":r.enabled?"Ativa":valid?"Aprovada e pausada":"Pausada"} · {summary(r)}</p>
-          {r.nextDueAt&&<p>Próximo horário · {date(r.nextDueAt)}</p>}
+          <p>{routineLabels[state]} · {summary(r)}</p>
+          {r.nextDueAt&&(state==="ACTIVE"?<p>Próximo horário previsto · {date(r.nextDueAt)}</p>:
+            (state==="REVIEW"||state==="APPROVED_PAUSED")&&<p>Horário proposto · {date(r.nextDueAt)}</p>)}
           {valid&&r.expiresAt&&<p>Autorizada até {date(r.expiresAt)}</p>}
           {coalescing&&<p>Agrupa ocorrências ainda dentro da tolerância em uma execução. Não repete as vencidas.</p>}
-          {review(r)&&<details><summary className="cursor-pointer font-semibold">Revisar autorização</summary>
+          {state==="REVIEW"&&<details><summary className="cursor-pointer font-semibold">Revisar autorização</summary>
             <p>Contar ocorrências anteriores, inclusive as ignoradas. Somente leitura desta rotina, sem gastos.</p>
             <p>Início · {date(s.startAt)}{s.endAt?" · Término "+date(s.endAt):" · Sem término"}</p>
             <p>Tolerância de {r.spec.maxLatenessSeconds} s{r.spec.maxCatchUp?" · Recuperar até "+r.spec.maxCatchUp:""}</p>
@@ -148,7 +151,7 @@ export function RoutineDesk({csrfToken}:{csrfToken:string}){
             canRun={r.enabled&&valid&&supported(r)&&!!r.nextDueAt&&!coalescing}/>
         </article>;
       })}
-      {data.conditionAuthoringAvailable===true&&<OccurrenceConditions
+      {view!=="active"&&data.conditionAuthoringAvailable===true&&<OccurrenceConditions
         conditions={data.conditions} sources={data.items.filter(r=>supported(r)&&r.hasGrants
           &&r.approvalStatus==="APPROVED"&&!r.expired)}
         pendingOnly={pending} busy={busy} activationAvailable={data.conditionActivationAvailable===true} submit={save} onNotice={note}/>}
