@@ -19,15 +19,20 @@ const graph = [
 const image: MissionTool = { kind: "image", nameStem: "draft", prompt: "Illustrate the draft", slot: "image", ceiling: 1 };
 const artifact: MissionTool = { kind: "artifact", format: "json", name: "draft", instruction: "Save draft" };
 
-async function run(tool: MissionTool, valid: boolean) {
+async function run(tool: MissionTool, valid: boolean, updateMissing = false) {
+  let taskVersion = 1;
   const query = vi.fn(async (sql: string, _args?: unknown[]) => {
     if (sql.startsWith("SELECT u.id")) return { rows: [{ id }] };
     if (sql.startsWith("SELECT conversation_id")) return { rows: [{ conversation_id: id }] };
     if (sql.startsWith("SELECT id,user_id,conversation_id")) return { rows: [{
       id, user_id: id, conversation_id: id, project_id: null, objective: "Deliver draft",
       acceptance: { criteria: ["Produce draft"], revision: 0 }, active_plan_version: 1,
-      version: 1, fence: 1, priority: 3, status: "QUEUED",
+      version: taskVersion, fence: 1, priority: 3, status: "QUEUED",
     }] };
+    if (sql.startsWith("UPDATE tasks SET status=$3,reason_code=$4,result_ref=COALESCE") && sql.endsWith("RETURNING version")) {
+      expect(_args?.slice(0, 2)).toEqual([id, id]);
+      return { rows: updateMissing ? [] : [{ version: ++taskVersion }] };
+    }
     if (sql.startsWith("SELECT id,planned_steps")) return { rows: [{ id, planned_steps: graph }] };
     if (sql.startsWith("SELECT id,step_key")) return { rows: [
       { id, step_key: "v1_draft", kind: "COGNITIVE", status: "DONE", output_ref: id,
@@ -42,13 +47,26 @@ async function run(tool: MissionTool, valid: boolean) {
     return { rows: [] };
   });
   const pool = { query, connect: async () => ({ query, release: () => undefined }) } as unknown as AuthPool;
-  await expect(advanceCognitiveMission(pool, "owner", id)).resolves.toBe(true);
+  const result = advanceCognitiveMission(pool, "owner", id);
+  if (updateMissing) {
+    await expect(result).rejects.toThrow("MISSION_UPDATE_MISSING");
+    const statements = query.mock.calls.map(([sql]) => sql);
+    expect(statements).toContain("ROLLBACK");
+    expect(statements).not.toContain("COMMIT");
+    expect(statements.some(sql => sql.includes("INSERT INTO task_events"))).toBe(false);
+  } else {
+    await expect(result).resolves.toBe(true);
+  }
   const prep = query.mock.calls.find(([sql]) => sql.startsWith("UPDATE steps SET status='WAITING'"));
   const final = query.mock.calls.find(([sql]) => sql.startsWith("UPDATE tasks SET status=$3"));
   return { prep, final };
 }
 
 describe("large dependencies at mission tool preparation", () => {
+  it("rolls back the advance instead of recording a transition when the owned task update finds no row", async () => {
+    await run(image, true, true);
+  });
+
   it("prepares the typed spec for approval without copying dependency text", async () => {
     const { prep, final } = await run(image, true);
     expect(final?.[1]?.slice(2, 4)).toEqual(["WAITING_APPROVAL", "MISSION_TOOL_APPROVAL_REQUIRED"]);

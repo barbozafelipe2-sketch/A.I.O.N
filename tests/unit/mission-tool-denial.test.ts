@@ -22,7 +22,7 @@ vi.mock("../../src/server/artifacts/delivery.js", async (original) => ({
   produce: effects.produce,
 }));
 
-it("checks the persisted mission-tool approval before journaling, reserving or running the effect", async () => {
+it.each([false, true])("checks persisted approval before any effect (chat origin: %s)", async (chatOrigin) => {
   const user = "00000000-0000-4000-8000-000000000001";
   const wake = {
     schemaVersion: 1 as const,
@@ -40,9 +40,28 @@ it("checks the persisted mission-tool approval before journaling, reserving or r
     expiresAt: Date.now() + 60_000,
     paramsHash: missionApprovalHash(prepared),
   };
+  const conversationId = "00000000-0000-4000-8000-000000000007";
+  let version = 9;
   const query = vi.fn(async (sql: string, params?: unknown[]) => {
     if (["BEGIN", "COMMIT", "ROLLBACK"].includes(sql)) return { rows: [] };
     if (sql.includes("SELECT c.control_epoch")) return { rows: [{ control_epoch: 1 }] };
+    if (sql.includes("SELECT conversation_id FROM tasks") && sql.includes("acceptance ? 'chatOrigin'")) {
+      expect(params?.slice(0, 2)).toEqual([user, wake.taskId]);
+      return { rows: chatOrigin ? [{ conversation_id: conversationId }] : [] };
+    }
+    if (sql.includes("SELECT id FROM conversations") && sql.includes("FOR UPDATE")) {
+      expect(params).toEqual([user, conversationId]);
+      return { rows: [{ id: conversationId }] };
+    }
+    if (sql.includes("SELECT version FROM tasks") && sql.includes("acceptance ? 'chatOrigin'")) {
+      expect(params?.slice(0, 3)).toEqual([user, wake.taskId, conversationId]);
+      expect(version).toBe(10);
+      return { rows: [{ version }] };
+    }
+    if (sql.includes("INSERT INTO conversation_events")) {
+      expect(params).toEqual([user, conversationId, "TASK_MISSION_UPDATED", wake.taskId, version]);
+      return { rows: [] };
+    }
     if (sql.includes("SELECT t.id,t.project_id,t.deadline_at,s.id AS step_id")) return { rows: [{
       id: wake.taskId, project_id: null, step_id: wake.stepId,
       input_ref: JSON.stringify({ instruction: "Save fixture", tool: spec, prepared: { ...prepared, approval } }),
@@ -51,7 +70,11 @@ it("checks the persisted mission-tool approval before journaling, reserving or r
       expect(params?.slice(0, 4)).toEqual([approval.approvalId, user, wake.taskId, wake.operationId]);
       return { rows: [] }; // SQL found no currently valid approval.
     }
-    if (sql.includes("status='WAITING_APPROVAL'")) return { rows: [] };
+    if (sql.includes("UPDATE tasks SET status='WAITING_APPROVAL'") && sql.includes("version=version+1")) {
+      expect(params).toEqual([user, wake.taskId]);
+      version++;
+      return { rows: [] };
+    }
     throw new Error("Unexpected SQL path");
   });
   const release = vi.fn();
@@ -66,6 +89,17 @@ it("checks the persisted mission-tool approval before journaling, reserving or r
   })).resolves.toBe(false);
   expect(query.mock.calls.some(([sql]) => sql.includes("SELECT a.id FROM approvals"))).toBe(true);
   expect(query.mock.calls.some(([sql]) => sql.includes("status='WAITING_APPROVAL'"))).toBe(true);
+  const statements = query.mock.calls.map(([sql]) => sql);
+  const eventAt = statements.findIndex((sql) => sql.includes("INSERT INTO conversation_events"));
+  expect(statements.filter((sql) => sql.includes("INSERT INTO conversation_events"))).toHaveLength(chatOrigin ? 1 : 0);
+  if (chatOrigin) {
+    const lockAt = statements.findIndex((sql) => sql.includes("SELECT id FROM conversations"));
+    const stateAt = statements.findIndex((sql) => sql.includes("UPDATE tasks SET status='WAITING_APPROVAL'"));
+    expect(lockAt).toBeGreaterThan(statements.findIndex((sql) => sql.includes("SELECT c.control_epoch")));
+    expect(stateAt).toBeGreaterThan(lockAt);
+    expect(eventAt).toBeGreaterThan(stateAt);
+    expect(eventAt).toBeLessThan(statements.indexOf("COMMIT"));
+  }
   expect(release).toHaveBeenCalledOnce();
   expect(effects.reserve).not.toHaveBeenCalled();
   expect(effects.journal).not.toHaveBeenCalled();

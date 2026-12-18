@@ -44,6 +44,7 @@ function harness(produceDone: { receipt: unknown; manifestReceipt?: unknown } | 
     { id: "00000000-0000-4000-8000-0000000000a2", step_key: "v1_deliver", kind: "TOOL", status: "READY", output_ref: null,
       input_ref: JSON.stringify({ instruction: "Entregar no Drive", tool: delivery }) },
   ];
+  let taskVersion = 1;
   const query = vi.fn(async (sql: string, args?: unknown[]) => {
     // The fake applies the step-state writes, like the real database would,
     // so a resumed advance sees the step as WAITING instead of READY.
@@ -57,8 +58,12 @@ function harness(produceDone: { receipt: unknown; manifestReceipt?: unknown } | 
     if (sql.startsWith("SELECT id,user_id,conversation_id")) return { rows: [{
       id, user_id: id, conversation_id: id, project_id: null, objective: "Pesquisar e entregar",
       acceptance: { criteria: ["Entregar a pesquisa"], revision: 0 }, active_plan_version: 1,
-      version: 1, fence: 1, priority: 3, status: "QUEUED",
+      version: taskVersion, fence: 1, priority: 3, status: "QUEUED",
     }] };
+    if (sql.startsWith("UPDATE tasks SET status=$3,reason_code=$4,result_ref=COALESCE") && sql.endsWith("RETURNING version")) {
+      expect(args?.slice(0, 2)).toEqual([id, id]);
+      return { rows: [{ version: ++taskVersion }] };
+    }
     if (sql.startsWith("SELECT id,planned_steps")) return { rows: [{ id, planned_steps: graph }] };
     if (sql.startsWith("SELECT id,step_key")) return { rows: steps };
     if (sql.startsWith("SELECT m.id")) return { rows: [{ id }] };

@@ -107,6 +107,10 @@ function fakeDb() {
   };
   const query = async (sql: string, params: unknown[] = []): Promise<{ rows: unknown[] }> => {
     if (["BEGIN", "COMMIT", "ROLLBACK"].includes(sql)) return { rows: [] };
+    if (sql.includes("SELECT conversation_id FROM tasks") && sql.includes("acceptance ? 'chatOrigin'")) {
+      expect(params.slice(0, 2)).toEqual([user, taskId]);
+      return { rows: [] }; // This fixture runs a manually created mission.
+    }
     // capability gate (durable, audit_events)
     if (sql.includes("INSERT INTO audit_events") && sql.includes("ON CONFLICT")) {
       const [id, userId, , metadata] = params as [string, string, string, Record<string, unknown>];
