@@ -276,11 +276,15 @@ export class ChatExecutor{
       // no provider side effect and is never a grant for external actions.
       const publicSearchHash=external&&externalConsent?.input.action==="web.publicSearch"&&requestReceipt&&
         chatMissionEnabled()&&(await openMissionSearchEvidence(this.pool,c.userId,c.taskId,external.hash))?external.hash:undefined;
+      const contextNode=context.kind==="READY"?readInternalNode(JSON.stringify(context.inputRef)):null;
+      // Only the final answer step can route a segmented request. The
+      // durable objective is the original inline message, not its digest.
+      const segmentAnswer=contextNode?.kind==="ANSWER"&&!externalConsent&&!receipts.length;
       const routeEligible=c.planVersion===1?(!externalConsent||externalConsent.input.action==="web.publicSearch"&&requestedRead):
-        !!publicSearchHash;
+        !!publicSearchHash||segmentAnswer;
       const mission=chatMissionEnabled()&&this.cfg.cognitiveMissions===true&&!c.rootTaskId&&!c.resultRef&&
         !c.documentMission&&routeEligible&&c.text?.trim()&&!c.contentRef&&
-        context.kind==="READY"&&!readInternalNode(JSON.stringify(context.inputRef))&&await chatMissionSessionLive(this.pool,c.userId,c.taskId)?
+        context.kind==="READY"&&(!contextNode||segmentAnswer)&&await chatMissionSessionLive(this.pool,c.userId,c.taskId)?
         {formats:currentlySupportedMissionFormats(),sourceHash:sha(c.text),...(publicSearchHash?{publicSearchHash}:{})}:null;
       if(mission)tools.push(chatMissionTool(mission.formats));
       const additions:BrainStepInput["inputMessages"]=[
@@ -561,8 +565,10 @@ export class ChatExecutor{
       }
       const offer=row.input_ref?z.object({missionOffer:missionOffer.optional()}).passthrough().safeParse(JSON.parse(row.input_ref)):null;
       const provenOffer=offer?.success?offer.data.missionOffer:undefined;
-      const proposed=provenOffer&&(row.plan_version===1||!!provenOffer.publicSearchHash)&&!scope.root_task_id&&!task.result_ref&&
-        !task.revision_of_response_id&&!task.document_mission&&!node?
+      const offerMatchesPhase=node?node.kind==="ANSWER"&&!provenOffer?.publicSearchHash:
+        row.plan_version===1||!!provenOffer?.publicSearchHash;
+      const proposed=provenOffer&&offerMatchesPhase&&!scope.root_task_id&&!task.result_ref&&
+        !task.revision_of_response_id&&!task.document_mission?
         readMissionProposal(staged.result,provenOffer.formats):null;
       let missionId:string|null=null;
       if(proposed&&provenOffer&&projectActive&&this.cfg.cognitiveMissions===true&&this.cfg.allowDispatch?.()!==false&&chatMissionEnabled()&&

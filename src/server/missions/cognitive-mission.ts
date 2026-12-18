@@ -30,7 +30,7 @@ export const freeMissionRequest=z.object({clientRequestId:uuid,projectId:uuid.op
   maxRevisions:z.number().int().nonnegative().safe().optional(),deadlineAt:z.string().datetime().optional(),priority:z.number().int().min(1).max(5).default(3),tools:missionTools.optional(),nativeSkills:missionNativeSkills.optional(),requiredToolIndexes:requiredToolIndexes.optional(),requiredText:requiredText.optional()}).strict()
   .refine(data=>!data.requiredToolIndexes||data.requiredToolIndexes.every(index=>index<(data.tools?.length??0)));
 const chatOrigin=z.object({taskId:uuid,messageId:uuid,version:z.number().int().positive(),
-  references:chatReferences.optional(),publicSearchHash:z.string().regex(/^[a-f0-9]{64}$/).optional()}).strict();
+  sourceHash:z.string().regex(/^[a-f0-9]{64}$/).optional(),references:chatReferences.optional(),publicSearchHash:z.string().regex(/^[a-f0-9]{64}$/).optional()}).strict();
 type ChatOrigin=z.infer<typeof chatOrigin>;
 const missionSettings=z.object({chatOrigin:chatOrigin.optional(),criteria:z.array(z.string()).min(1).max(16),maxRevisions:z.number().int().nonnegative().safe().optional(),metCriteria:z.array(z.number().int().nonnegative()).optional(),inspectedPlanPages:z.array(z.number().int().positive()).optional(),dynamicTools:z.literal(true).optional(),revision:z.number().int().nonnegative(),tools:missionTools.optional(),nativeSkills:missionNativeSkills.optional(),requiredToolIndexes:requiredToolIndexes.optional(),requiredText:requiredText.optional()}).strict();
 const verification=z.object({pass:z.boolean(),criteria:z.array(z.object({index:z.number().int().nonnegative(),met:z.boolean(),evidence:z.string().trim().min(1).max(500)}).strict()).min(1).max(16),
@@ -107,15 +107,17 @@ export async function chatMissionOriginLive(db:Pick<AuthPool,"query">,userId:str
     FROM tasks WHERE user_id=$1 AND id=$2 AND kind='MISSION' AND authorized_scope=$3::jsonb`,[userId,missionId,scope]);
   if(!mission)return false;
   if(mission.origin==null)return true; // Explicit/manual missions use their original grant path.
-  const {messageId,version,publicSearchHash,taskId}=chatOrigin.parse(mission.origin);
+  const {messageId,version,sourceHash,publicSearchHash,taskId}=chatOrigin.parse(mission.origin);
   if(publicSearchHash&&!await openMissionSearchEvidence(db,userId,taskId,publicSearchHash,true))return false;
-  const {rows}=await db.query(`SELECT m.id FROM messages m WHERE m.user_id=$1 AND m.id=$2
+  const {rows:[source]}=await db.query<{content_text:string}>(`SELECT m.content_text FROM messages m WHERE m.user_id=$1 AND m.id=$2
     AND m.conversation_id=$3 AND m.project_id IS NOT DISTINCT FROM $4::uuid AND m.version=$5
-    AND m.role='USER' AND m.status='RECEIVED' AND m.content_ref IS NULL
-    AND m.content_text=$6 AND NOT EXISTS(SELECT 1 FROM messages n WHERE n.user_id=m.user_id
+    AND m.role='USER' AND m.status='RECEIVED' AND m.content_ref IS NULL AND m.content_text IS NOT NULL
+    AND NOT EXISTS(SELECT 1 FROM messages n WHERE n.user_id=m.user_id
       AND n.conversation_id=m.conversation_id AND n.revision_of_id=m.id AND n.role='USER') FOR SHARE OF m`,
-    [userId,messageId,mission.conversation_id,mission.project_id,version,mission.objective]);
-  return rows.length===1;
+    [userId,messageId,mission.conversation_id,mission.project_id,version]);
+  if(!source)return false;
+  return sourceHash?hash(source.content_text)===sourceHash&&source.content_text.trim()===mission.objective:
+    source.content_text===mission.objective;
 }
 /** Mount only the no-network source of precisely this enrolled mission.
  * undefined means no opted-in source; null means its proof is no longer usable. */
@@ -159,7 +161,7 @@ export async function createChatCognitiveMission(db:AuthClient,scopeInput:{
     objective:from.content_text,criteria:proposal.criteria,approve:true,priority:3,...(projectId?{projectId}:{}),
     ...(tools.length?{tools,requiredToolIndexes:tools.map((_,i)=>i)}:{})});
   if(!data.success)return null;
-  const origin=chatOrigin.parse({taskId,messageId,version:from.version,...(references?{references}:{}),...(publicSearchHash?{publicSearchHash}:{})});
+  const origin=chatOrigin.parse({taskId,messageId,version:from.version,sourceHash,...(references?{references}:{}),...(publicSearchHash?{publicSearchHash}:{})});
   const id=await insertCognitiveMission(db,userId,conversationId,data.data,origin);
   await event(db,userId,id,null,"QUEUED","CHAT_INTENT_ACCEPTED",null);
   return id;
