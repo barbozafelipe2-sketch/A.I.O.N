@@ -1,6 +1,6 @@
 import {timeChatPhase} from "./chat-timing.js";
 import {chatMissionTool,missionFormats,missionRoutingInstructions,readMissionProposal} from "../chat/mission-intent.js";
-import {chatMissionOriginLive,chatMissionSearchEvidence,chatMissionSessionLive,createChatCognitiveMission} from "../missions/cognitive-mission.js";
+import {chatMissionFilePin,type ChatMissionFileSource,chatMissionOriginLive,chatMissionSearchEvidence,chatMissionSessionLive,createChatCognitiveMission} from "../missions/cognitive-mission.js";
 import {missionToolsEnabled} from "../missions/mission-tool-runtime.js";
 import {libraryEnabled} from "../artifacts/flags.js";
 import {verifyProjectRecall} from "../memory/project-recall.js";
@@ -8,7 +8,7 @@ import {isChatGitHubSnapshot} from "../../shared/contracts/github-audit.js";
 import {chatReadySql,isPlainChatSql} from "./plain-chat-lane.js";
 import {chatLeaseSeconds,MAX_CHAT_TIMEOUT_MS} from "./chat-execution-window.js";
 import {verifyAutomaticMessageSources} from "../memory/automatic-message-policy.js";
-import {chatReferences,confirmChatReferences,loadChatReferenceMessages,ChatReferenceError} from "../chat/references.js";
+import {chatReferences,confirmChatReferences,readChatSourcePin,loadChatReferenceMessages,ChatReferenceError} from "../chat/references.js";
 import {dispatchRegisteredTool,toolSchemaVersion} from "./tool-registry.js";
 import {openMissionSearchEvidence,readExternalConsent,type ExternalChatRuntime} from "./approved-external-read.js";
 import {createHash,randomUUID} from "node:crypto";
@@ -25,6 +25,7 @@ import {writeBrainUsageEvidence} from "../models/brain-usage-evidence.js";
 import {parkBudget} from "./pre-effect-recovery.js";
 import type {OpenText} from "../chat/context.js";
 import {prepareExecutionContext,readInternalNode,validChunkSummary,type OpenRange} from "../chat/chunk-context.js";
+import {OBJECTIVE_MAX_BYTES} from "../missions/objective-text.js";
 import {commitInlineSegment} from "../chat/segments.js";
 import {selectChatReadTool,chatReadCatalogVersion,chatReadTools,chatSkillTools,nativeSkillCatalogVersion,executeChatReadTool,readChatToolContexts,approvedExternalTool,externalReadCatalogVersion,externalReadTool,externalRequestReceipt,approvedScopedChatSkills,isScopedChatSkill,scopedSkillOffer,scopedSkillGrant,scopedSkillCatalogVersion} from "../chat/read-tools.js";
 
@@ -45,7 +46,7 @@ type Claim={plainChat:boolean;rootTaskId:string|null;userId:string;conversationI
   operationId:string;taskFence:number;stepFence:number;worker:string;eventKey:string;text:string|null;contentRef:string|null;sourceSeq:number;historyBeforeSeq:number;planVersion:number;resultRef:string|null;documentMission?:boolean;hasToolReceipt:boolean;references:unknown;epoch:number};
 type Ref={userId:string;operationId:string;attemptNo:number;reservationId:string};
 const sha=(s:string)=>createHash("sha256").update(s,"utf8").digest("hex");
-const missionOffer=z.object({formats:z.array(missionFormats).max(7),sourceHash:z.string().regex(/^[a-f0-9]{64}$/),publicSearchHash:z.string().regex(/^[a-f0-9]{64}$/).optional()}).strict();
+const missionOffer=z.object({formats:z.array(missionFormats).max(7),sourceHash:z.string().regex(/^[a-f0-9]{64}$/),file:chatMissionFilePin.optional(),publicSearchHash:z.string().regex(/^[a-f0-9]{64}$/).optional()}).strict();
 const chatMissionEnabled=()=>process.env.AION_CHAT_COGNITIVE_MISSIONS_ENABLED==="1"&&
   process.env.AION_SHARED_CORE_DISPATCH_ENABLED==="1"&&
   process.env.AION_ROUTINE_SWEEP_ENABLED==="1"&&process.env.AION_HOSTED_CHAT_RECOVERY_ENABLED==="1";
@@ -278,14 +279,21 @@ export class ChatExecutor{
         chatMissionEnabled()&&(await openMissionSearchEvidence(this.pool,c.userId,c.taskId,external.hash))?external.hash:undefined;
       const contextNode=context.kind==="READY"?readInternalNode(JSON.stringify(context.inputRef)):null;
       // Only the final answer step can route a segmented request. The
-      // durable objective is the original inline message, not its digest.
+      // durable objective uses the original verified bytes, not the digest.
       const segmentAnswer=contextNode?.kind==="ANSWER"&&!externalConsent&&!receipts.length;
       const routeEligible=c.planVersion===1?(!externalConsent||externalConsent.input.action==="web.publicSearch"&&requestedRead):
         !!publicSearchHash||segmentAnswer;
-      const mission=chatMissionEnabled()&&this.cfg.cognitiveMissions===true&&!c.rootTaskId&&!c.resultRef&&
-        !c.documentMission&&routeEligible&&c.text?.trim()&&!c.contentRef&&
-        context.kind==="READY"&&(!contextNode||segmentAnswer)&&await chatMissionSessionLive(this.pool,c.userId,c.taskId)?
-        {formats:currentlySupportedMissionFormats(),sourceHash:sha(c.text),...(publicSearchHash?{publicSearchHash}:{})}:null;
+      const usableRoute=chatMissionEnabled()&&this.cfg.cognitiveMissions===true&&!c.rootTaskId&&!c.resultRef&&
+        !c.documentMission&&routeEligible&&context.kind==="READY"&&(!contextNode||segmentAnswer);
+      // Do not expose a primary file on an external search route. The pin must
+      // agree with the exact bytes that produced the current context or digest.
+      const file=usableRoute&&c.contentRef&&c.text===null&&openRange&&!externalConsent&&!receipts.length?
+        await readChatSourcePin(this.pool,referenceScope,c.contentRef,OBJECTIVE_MAX_BYTES):null;
+      const readyInput=context.inputRef as {sourceHash?:unknown;sha256?:unknown};
+      const sourceHash=c.text?.trim()&&!c.contentRef?sha(c.text):
+        file&&file.sha256===(segmentAnswer?readyInput.sourceHash:readyInput.sha256)?file.sha256:null;
+      const mission=usableRoute&&sourceHash&&await chatMissionSessionLive(this.pool,c.userId,c.taskId)?
+        {formats:currentlySupportedMissionFormats(),sourceHash,...(file?{file}:{}),...(publicSearchHash?{publicSearchHash}:{})}:null;
       if(mission)tools.push(chatMissionTool(mission.formats));
       const additions:BrainStepInput["inputMessages"]=[
         ...(mission?[{role:"SYSTEM" as const,text:missionRoutingInstructions}]:[]),
@@ -427,6 +435,29 @@ export class ChatExecutor{
       return authorized?"RECONCILING" as const:"BLOCKED" as const;
     }
   }
+  /** Load the original only for a settled, offered file proposal. Metadata is
+   * locked and checked again inside mission admission, with no blob I/O there. */
+  private async openMissionFile(userId:string,taskId:string,pin:NonNullable<z.infer<typeof missionOffer>["file"]>):Promise<ChatMissionFileSource|undefined>{
+    const {rows:[scope]}=await this.pool.query<{conversation_id:string;project_id:string|null}>(`
+      SELECT t.conversation_id,t.project_id FROM tasks t JOIN messages m ON m.user_id=t.user_id
+        AND m.id=t.source_message_id AND m.conversation_id=t.conversation_id AND m.project_id IS NOT DISTINCT FROM t.project_id
+      WHERE t.user_id=$1 AND t.id=$2 AND t.kind='CHAT' AND t.root_task_id IS NULL AND t.result_ref IS NULL
+        AND t.cancel_requested_at IS NULL AND t.pause_requested_at IS NULL
+        AND m.role='USER' AND m.status='RECEIVED' AND m.content_ref=$3 AND m.content_text IS NULL`,[userId,taskId,pin.id]);
+    if(!scope)return undefined;
+    const current=await readChatSourcePin(this.pool,{userId,conversationId:scope.conversation_id,projectId:scope.project_id},pin.id,OBJECTIVE_MAX_BYTES);
+    if(!current||current.versionId!==pin.versionId||current.version!==pin.version||current.bytes!==pin.bytes||current.sha256!==pin.sha256)return undefined;
+    const projectId=scope.project_id;
+    const read:OpenRange|undefined=projectId?this.cfg.openProjectRange&&((owner,id,offset,length,hash)=>this.cfg.openProjectRange!(owner,projectId,id,offset,length,hash)):this.cfg.openRange;
+    if(!read)return undefined;
+    try{
+      const data=await read(userId,pin.id,0,pin.bytes,pin.sha256);
+      if(data.byteLength!==pin.bytes||createHash("sha256").update(data).digest("hex")!==pin.sha256)return undefined;
+      const text=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(data);
+      if(!text.trim()||text.includes("\0"))return undefined;
+      return {pin,text};
+    }catch{return undefined;}
+  }
   /** Recovery never calls a model. Resume from a staged response + independent
    * receipt, settle idempotently and commit at most one logical reply. */
   async recover(taskId:string){
@@ -453,6 +484,11 @@ export class ChatExecutor{
     if(receipt?.metadata.resultHash!==metadata.resultHash)throw Error("RESULT_RECEIPT_MISMATCH");
     await this.dispatch.settle(ref);
     const usageRef=writeBrainUsageEvidence(staged.result.usage,metadata.resultHash);
+    const offer=row.input_ref?z.object({missionOffer:missionOffer.optional()}).passthrough().safeParse(JSON.parse(row.input_ref)):null;
+    const provenOffer=offer?.success?offer.data.missionOffer:undefined;
+    const fileSource=provenOffer?.file&&!provenOffer.publicSearchHash&&this.cfg.cognitiveMissions===true&&
+      this.cfg.allowDispatch?.()!==false&&chatMissionEnabled()&&readMissionProposal(staged.result,provenOffer.formats)?
+      await this.openMissionFile(userId,taskId,provenOffer.file):undefined;
     return tx(this.pool,async db=>{
       const {rows:[scope]}=await db.query<{conversation_id:string;project_id:string|null;root_task_id:string|null}>("SELECT conversation_id,project_id,root_task_id FROM tasks WHERE user_id=$1 AND id=$2 AND kind='CHAT'",[userId,taskId]);
       if(!scope?.conversation_id||!await lockConversation(db,userId,scope.conversation_id))throw Error("CONVERSATION_MISSING");
@@ -563,8 +599,7 @@ export class ChatExecutor{
         await appendConversationEvent(db,{userId,conversationId:scope.conversation_id,eventType:"TASK_QUEUED",entityId:taskId,entityVersion:next.version});
         return "CONTINUE_QUEUED" as const;
       }
-      const offer=row.input_ref?z.object({missionOffer:missionOffer.optional()}).passthrough().safeParse(JSON.parse(row.input_ref)):null;
-      const provenOffer=offer?.success?offer.data.missionOffer:undefined;
+
       const offerMatchesPhase=node?node.kind==="ANSWER"&&!provenOffer?.publicSearchHash:
         row.plan_version===1||!!provenOffer?.publicSearchHash;
       const proposed=provenOffer&&offerMatchesPhase&&!scope.root_task_id&&!task.result_ref&&
@@ -572,9 +607,9 @@ export class ChatExecutor{
         readMissionProposal(staged.result,provenOffer.formats):null;
       let missionId:string|null=null;
       if(proposed&&provenOffer&&projectActive&&this.cfg.cognitiveMissions===true&&this.cfg.allowDispatch?.()!==false&&chatMissionEnabled()&&
-        proposed.deliverables.every(d=>currentlySupportedMissionFormats().includes(d.format))){
+        (!provenOffer.file||fileSource)&&proposed.deliverables.every(d=>currentlySupportedMissionFormats().includes(d.format))){
         missionId=await createChatCognitiveMission(db,{userId,conversationId:scope.conversation_id,projectId:scope.project_id,
-          taskId,messageId:task.source_message_id,sourceHash:provenOffer.sourceHash,publicSearchHash:provenOffer.publicSearchHash},proposed);
+          taskId,messageId:task.source_message_id,sourceHash:provenOffer.sourceHash,publicSearchHash:provenOffer.publicSearchHash},proposed,fileSource);
       }
       const missionResponse=missionId?
         "O trabalho foi para **Missões**. Você pode acompanhar por lá; o resultado volta para esta conversa.":

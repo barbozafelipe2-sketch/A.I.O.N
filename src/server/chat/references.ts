@@ -16,7 +16,7 @@ type Scope={userId:string;projectId:string|null;conversationId:string};
 export class ChatReferenceError extends Error{
   constructor(readonly code:"CHAT_REFERENCE_NOT_FOUND"|"CHAT_REFERENCE_TOO_LARGE"|"CHAT_REFERENCE_CHANGED"){super(code);}
 }
-async function filePins(db:Db,scope:Scope,ids:readonly string[],lock:boolean){
+async function filePinRows(db:Db,scope:Scope,ids:readonly string[],lock:boolean){
   if(!ids.length)return [];
   const {rows}=await db.query<{id:string;versionId:string;version:number;sha256:string;bytes:string}>(`
     SELECT a.id,v.id AS "versionId",v.version_no AS version,v.sha256,v.byte_size::text AS bytes
@@ -28,6 +28,10 @@ async function filePins(db:Db,scope:Scope,ids:readonly string[],lock:boolean){
       AND (a.project_id IS NULL OR EXISTS(SELECT 1 FROM projects p WHERE p.user_id=a.user_id AND p.id=a.project_id AND p.status='ACTIVE'))
     ${lock?"FOR SHARE OF a,v,u":""}
   `,[scope.userId,ids,scope.projectId]);
+  return rows;
+}
+async function filePins(db:Db,scope:Scope,ids:readonly string[],lock:boolean){
+  const rows=await filePinRows(db,scope,ids,lock);
   if(rows.length!==ids.length)throw new ChatReferenceError("CHAT_REFERENCE_NOT_FOUND");
   return ids.map(id=>{
     const row=rows.find(x=>x.id===id);
@@ -35,6 +39,13 @@ async function filePins(db:Db,scope:Scope,ids:readonly string[],lock:boolean){
     if(Number(row.bytes)>maxChatReferenceBytes)throw new ChatReferenceError("CHAT_REFERENCE_TOO_LARGE");
     return file.parse({...row,bytes:Number(row.bytes)});
   });
+}
+/** Primary CHAT_TEXT message sources have a distinct byte budget from attachments. */
+export async function readChatSourcePin(db:Db,scope:Scope,id:string,maxBytes:number,lock=false){
+  const [row]=await filePinRows(db,scope,[id],lock);
+  const size=Number(row?.bytes);
+  if(!row||!Number.isSafeInteger(size)||size<1||size>maxBytes)return null;
+  return {...row,bytes:size};
 }
 async function replyText(db:Db,scope:Scope,id:string,lock:boolean){
   const {rows:[m]}=await db.query<{version:number;content_text:string|null;generation_id:string|null}>(`

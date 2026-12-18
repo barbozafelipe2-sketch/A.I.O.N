@@ -2,7 +2,7 @@ import {missionDraftHash,assembleMissionArtifactDrafts,verifiedMissionChildText 
 import {plannerOutput,planningCatalog,resolvePlanningPage,planCatalogPage,planSubplanSynthesis} from "./planner-tools.js";
 import {missionTools,missionStepInput,artifactDraft,artifactChapterDraft,needsApproval,type MissionTool,type PreparedTool,type ContextFragment} from "./mission-tool-contract.js";
 import {STEP_CONTEXT_BUDGET_BYTES,digestPayloadBudget,utf8Bytes,sliceUtf8,planContextSegments,fragmentLabel,digestInstruction,compactKeyList} from "./context-segments.js";
-import {OBJECTIVE_FRAGMENT_KEY,objectiveText,objectivePromptText,isSegmentedObjective,planObjectiveSegments,missionPromptPrefix} from "./objective-text.js";
+import {OBJECTIVE_FRAGMENT_KEY,OBJECTIVE_MAX_BYTES,objectiveText,objectivePromptText,isSegmentedObjective,planObjectiveSegments,missionPromptPrefix} from "./objective-text.js";
 import {parseChapterOutline,isChapterOutlineShape,assembleArtifactChapters,planArtifactVolumes,ARTIFACT_ASSEMBLY_MAX_BYTES} from "./artifact-chapters.js";
 import {missionApprovalHash,verifiedMissionToolText} from "./mission-tool-runtime.js";
 import {createHash,randomUUID} from "node:crypto";
@@ -11,7 +11,7 @@ import type {AuthPool,AuthClient} from "../auth/identity.js";
 import {GOOGLE_ISSUER} from "../auth/oidc.js";
 import {REAUTH_WINDOW_MS} from "../auth/session.js";
 import {appendConversationEvent,lockConversation} from "../chat/events.js";
-import {chatReferences,ChatReferenceError,confirmChatReferences} from "../chat/references.js";
+import {chatReferences,ChatReferenceError,confirmChatReferences,readChatSourcePin} from "../chat/references.js";
 import {openMissionSearchEvidence} from "../queue/approved-external-read.js";
 import type {ChatMissionProposal} from "../chat/mission-intent.js";
 import {commitInlineSegment} from "../chat/segments.js";
@@ -29,8 +29,14 @@ export const freeMissionRequest=z.object({clientRequestId:uuid,projectId:uuid.op
   criteria:z.array(z.string().trim().min(1).max(500)).min(1).max(16),approve:z.literal(true),
   maxRevisions:z.number().int().nonnegative().safe().optional(),deadlineAt:z.string().datetime().optional(),priority:z.number().int().min(1).max(5).default(3),tools:missionTools.optional(),nativeSkills:missionNativeSkills.optional(),requiredToolIndexes:requiredToolIndexes.optional(),requiredText:requiredText.optional()}).strict()
   .refine(data=>!data.requiredToolIndexes||data.requiredToolIndexes.every(index=>index<(data.tools?.length??0)));
+export const chatMissionFilePin=z.object({id:uuid,versionId:uuid,version:z.number().int().positive(),sha256:z.string().regex(/^[a-f0-9]{64}$/),
+  bytes:z.number().int().min(1).max(OBJECTIVE_MAX_BYTES)}).strict();
+export type ChatMissionFilePin=z.infer<typeof chatMissionFilePin>;
+export type ChatMissionFileSource={pin:ChatMissionFilePin;text:string};
+const samePin=(a:ChatMissionFilePin|null,b:ChatMissionFilePin)=>!!a&&a.id===b.id&&a.versionId===b.versionId&&a.version===b.version&&a.sha256===b.sha256&&a.bytes===b.bytes;
 const chatOrigin=z.object({taskId:uuid,messageId:uuid,version:z.number().int().positive(),
-  sourceHash:z.string().regex(/^[a-f0-9]{64}$/).optional(),references:chatReferences.optional(),publicSearchHash:z.string().regex(/^[a-f0-9]{64}$/).optional()}).strict();
+  sourceHash:z.string().regex(/^[a-f0-9]{64}$/).optional(),file:chatMissionFilePin.optional(),
+  objectiveHash:z.string().regex(/^[a-f0-9]{64}$/).optional(),references:chatReferences.optional(),publicSearchHash:z.string().regex(/^[a-f0-9]{64}$/).optional()}).strict();
 type ChatOrigin=z.infer<typeof chatOrigin>;
 const missionSettings=z.object({chatOrigin:chatOrigin.optional(),criteria:z.array(z.string()).min(1).max(16),maxRevisions:z.number().int().nonnegative().safe().optional(),metCriteria:z.array(z.number().int().nonnegative()).optional(),inspectedPlanPages:z.array(z.number().int().positive()).optional(),dynamicTools:z.literal(true).optional(),revision:z.number().int().nonnegative(),tools:missionTools.optional(),nativeSkills:missionNativeSkills.optional(),requiredToolIndexes:requiredToolIndexes.optional(),requiredText:requiredText.optional()}).strict();
 const verification=z.object({pass:z.boolean(),criteria:z.array(z.object({index:z.number().int().nonnegative(),met:z.boolean(),evidence:z.string().trim().min(1).max(500)}).strict()).min(1).max(16),
@@ -107,15 +113,19 @@ export async function chatMissionOriginLive(db:Pick<AuthPool,"query">,userId:str
     FROM tasks WHERE user_id=$1 AND id=$2 AND kind='MISSION' AND authorized_scope=$3::jsonb`,[userId,missionId,scope]);
   if(!mission)return false;
   if(mission.origin==null)return true; // Explicit/manual missions use their original grant path.
-  const {messageId,version,sourceHash,publicSearchHash,taskId}=chatOrigin.parse(mission.origin);
+  const {messageId,version,sourceHash,publicSearchHash,taskId,file,objectiveHash}=chatOrigin.parse(mission.origin);
   if(publicSearchHash&&!await openMissionSearchEvidence(db,userId,taskId,publicSearchHash,true))return false;
-  const {rows:[source]}=await db.query<{content_text:string}>(`SELECT m.content_text FROM messages m WHERE m.user_id=$1 AND m.id=$2
+  const {rows:[source]}=await db.query<{content_text:string|null;content_ref:string|null}>(`SELECT m.content_text,m.content_ref FROM messages m WHERE m.user_id=$1 AND m.id=$2
     AND m.conversation_id=$3 AND m.project_id IS NOT DISTINCT FROM $4::uuid AND m.version=$5
-    AND m.role='USER' AND m.status='RECEIVED' AND m.content_ref IS NULL AND m.content_text IS NOT NULL
+    AND m.role='USER' AND m.status='RECEIVED'
     AND NOT EXISTS(SELECT 1 FROM messages n WHERE n.user_id=m.user_id
       AND n.conversation_id=m.conversation_id AND n.revision_of_id=m.id AND n.role='USER') FOR SHARE OF m`,
     [userId,messageId,mission.conversation_id,mission.project_id,version]);
   if(!source)return false;
+  if(file)return !publicSearchHash&&source.content_ref===file.id&&source.content_text===null&&
+    file.sha256===sourceHash&&hash(mission.objective)===objectiveHash&&
+    samePin(await readChatSourcePin(db,{userId,conversationId:mission.conversation_id,projectId:mission.project_id},file.id,OBJECTIVE_MAX_BYTES,true),file);
+  if(source.content_ref!==null||source.content_text===null)return false;
   return sourceHash?hash(source.content_text)===sourceHash&&source.content_text.trim()===mission.objective:
     source.content_text===mission.objective;
 }
@@ -133,11 +143,11 @@ export async function chatMissionSearchEvidence(db:Pick<AuthPool,"query">,userId
  * conversation lock; the mission and response commit together. */
 export async function createChatCognitiveMission(db:AuthClient,scopeInput:{
   userId:string;conversationId:string;projectId:string|null;taskId:string;messageId:string;sourceHash:string;publicSearchHash?:string;
-},proposal:ChatMissionProposal){
+},proposal:ChatMissionProposal,fileSource?:ChatMissionFileSource){
   const {userId,conversationId,projectId,taskId,messageId,sourceHash,publicSearchHash}=scopeInput;
   if(!await chatMissionSessionLive(db,userId,taskId,true))return null;
-  const {rows:[from]}=await db.query<{content_text:string;version:number;references:unknown}>(`
-    SELECT m.content_text,m.version,t.acceptance->'chatReferences' AS "references" FROM tasks t
+  const {rows:[from]}=await db.query<{content_text:string|null;content_ref:string|null;version:number;references:unknown}>(`
+    SELECT m.content_text,m.content_ref,m.version,t.acceptance->'chatReferences' AS "references" FROM tasks t
     JOIN messages m ON m.id=t.source_message_id AND m.user_id=t.user_id AND m.conversation_id=t.conversation_id
       AND m.project_id IS NOT DISTINCT FROM t.project_id
     JOIN users u ON u.id=t.user_id AND u.status='ACTIVE'
@@ -149,19 +159,27 @@ export async function createChatCognitiveMission(db:AuthClient,scopeInput:{
       AND m.id=$5 AND m.role='USER' AND m.status='RECEIVED'
       AND NOT EXISTS(SELECT 1 FROM messages n WHERE n.user_id=m.user_id AND n.conversation_id=m.conversation_id
         AND n.revision_of_id=m.id AND n.role='USER')
-      AND m.content_ref IS NULL AND m.content_text IS NOT NULL FOR SHARE OF m,u`,
+      FOR SHARE OF m,u`,
     [userId,taskId,conversationId,projectId,messageId]);
-  if(!from||hash(from.content_text)!==sourceHash)return null;
+  if(!from)return null;
+  let original=from.content_text;
+  if(fileSource){
+    if(publicSearchHash||from.content_ref!==fileSource.pin.id||original!==null||fileSource.pin.sha256!==sourceHash||
+      utf8Bytes(fileSource.text)!==fileSource.pin.bytes||hash(fileSource.text)!==sourceHash||
+      !samePin(await readChatSourcePin(db,{userId,conversationId,projectId},fileSource.pin.id,OBJECTIVE_MAX_BYTES,true),fileSource.pin))return null;
+    original=fileSource.text;
+  }else if(from.content_ref!==null)return null;
+  if(original===null||hash(original)!==sourceHash)return null;
   if(publicSearchHash&&(projectId||!await openMissionSearchEvidence(db,userId,taskId,publicSearchHash,true)))return null;
   const references=from.references==null?undefined:chatReferences.parse(from.references);
   if(references)try{await confirmChatReferences(db,{userId,conversationId,projectId},references,true);}
   catch(error){if(error instanceof ChatReferenceError)return null;throw error;}
   const tools=proposal.deliverables.map(d=>({kind:"artifact" as const,...d}));
   const data=freeMissionRequest.safeParse({clientRequestId:taskId,title:proposal.title,
-    objective:from.content_text,criteria:proposal.criteria,approve:true,priority:3,...(projectId?{projectId}:{}),
+    objective:original,criteria:proposal.criteria,approve:true,priority:3,...(projectId?{projectId}:{}),
     ...(tools.length?{tools,requiredToolIndexes:tools.map((_,i)=>i)}:{})});
   if(!data.success)return null;
-  const origin=chatOrigin.parse({taskId,messageId,version:from.version,sourceHash,...(references?{references}:{}),...(publicSearchHash?{publicSearchHash}:{})});
+  const origin=chatOrigin.parse({taskId,messageId,version:from.version,sourceHash,...(fileSource?{file:fileSource.pin,objectiveHash:hash(data.data.objective)}:{}),...(references?{references}:{}),...(publicSearchHash?{publicSearchHash}:{})});
   const id=await insertCognitiveMission(db,userId,conversationId,data.data,origin);
   await event(db,userId,id,null,"QUEUED","CHAT_INTENT_ACCEPTED",null);
   return id;
