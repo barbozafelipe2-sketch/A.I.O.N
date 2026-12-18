@@ -1,0 +1,138 @@
+/* A.I.O.N. Premium Experience: namespaced tokens, no reset of existing screens. */
+:root {
+  --aion-background: #080e1d;
+  --aion-surface: #111b2e;
+  --aion-surface-raised: #19263d;
+  --aion-primary: #3277ef;
+  --aion-on-primary: #02060d;
+  --aion-accent: #72d5ff;
+  --aion-neural: #8064ff;
+  --aion-text: #edf5ff;
+  --aion-muted: #94a6c2;
+  --aion-border: #293a55;
+  --aion-control-border: #657d9b;
+  --aion-success: #34d399;
+  --aion-warning: #fbbf24;
+  --aion-danger: #f87171;
+  --aion-radius-sm: 8px;
+  --aion-radius-md: 12px;
+  --aion-radius-lg: 18px;
+  --aion-radius-xl: 24px;
+  --aion-touch-target: 44px;
+  --aion-sidebar-width: 248px;
+  --aion-context-width: 320px;
+  --aion-fast: 150ms;
+  --aion-panel: 220ms;
+  --aion-font: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+.aion-visually-hidden {
+  position: absolute;
+  width: 1px; height: 1px;
+  padding: 0; margin: -1px;
+  overflow: hidden; clip-path: inset(50%);
+  white-space: nowrap; border: 0;
+}
+
+.aion-button {
+  display: inline-flex;
+  align-items: center; justify-content: center; gap: .5rem;
+  min-block-size: var(--aion-touch-target);
+  min-inline-size: var(--aion-touch-target);
+  max-inline-size: 100%;
+  border: 1px solid var(--aion-control-border);
+  border-radius: var(--aion-radius-md);
+  padding: .5rem .875rem;
+  background: var(--aion-surface-raised);
+  color: var(--aion-text);
+  font: 600 .9375rem/1.25 var(--aion-font);
+  text-align: center;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  transition: background-color var(--aion-fast), border-color var(--aion-fast);
+}
+.aion-button[data-variant="primary"] {background: var(--aion-primary); color: var(--aion-on-primary); border-color: var(--aion-primary);}
+.aion-button[data-variant="quiet"] {background: transparent; border-color: transparent;}
+.aion-button[data-variant="danger"] {background: var(--aion-surface); color: var(--aion-danger); border-color: currentColor;}
+@media (hover: hover) {
+  .aion-button:hover:not(:disabled) {border-color: var(--aion-accent);}
+  .aion-button[data-variant="quiet"]:hover:not(:disabled) {background: var(--aion-surface-raised);}
+}
+.aion-button:focus-visible {
+  outline: 2px solid var(--aion-accent);
+  outline-offset: 3px;
+}
+.aion-button:disabled {cursor: not-allowed; opacity: .58;}
+.aion-icon-button {padding: .375rem; flex-shrink: 0;}
+.aion-icon-button > span {display: inline-grid; place-items: center;}
+
+.aion-card {
+  min-inline-size: 0;
+  padding: 1rem;
+  background: var(--aion-surface);
+  border: 1px solid var(--aion-border);
+  border-radius: var(--aion-radius-lg);
+  color: var(--aion-text);
+}
+.aion-content-state {display: grid; justify-items: start; gap: .625rem;}
+.aion-content-state__title {font-weight: 650; margin: 0;}
+.aion-content-state__details {color: var(--aion-muted);}
+.aion-content-state[data-tone="error"] {border-inline-start: 3px solid var(--aion-danger);}
+.aion-skeleton {
+  display: block; min-block-size: 1rem;
+  background: var(--aion-surface-raised);
+  border-radius: var(--aion-radius-sm);
+}
+.aion-status-badge {
+  display: inline-flex; align-items: center; gap: .4rem;
+  max-inline-size: 100%; padding: .25rem .625rem;
+  border: 1px solid var(--aion-control-border); border-radius: 999px;
+  font: 600 .8125rem/1.25 var(--aion-font); color: var(--aion-muted);
+  overflow-wrap: anywhere;
+}
+.aion-status-badge::before {
+  content: ""; flex: none; inline-size: .42rem; block-size: .42rem;
+  border-radius: 50%; background: currentColor;
+}
+.aion-status-badge[data-tone="info"] {color: var(--aion-accent);}
+.aion-status-badge[data-tone="success"] {color: var(--aion-success);}
+.aion-status-badge[data-tone="warning"] {color: var(--aion-warning);}
+.aion-status-badge[data-tone="error"] {color: var(--aion-danger);}
+
+.aion-orb {
+  --aion-orb-tone: var(--aion-accent);
+  --aion-orb-size: 3.5rem;
+  display: inline-flex; flex-direction: column; align-items: center; gap: .375rem;
+  max-inline-size: 100%;
+  font-family: var(--aion-font);
+}
+.aion-orb[data-size="compact"] {--aion-orb-size: 1.75rem; gap: .25rem;}
+.aion-orb[data-size="hero"] {--aion-orb-size: clamp(4rem, 17vw, 8rem);}
+.aion-orb[data-state="listening"], .aion-orb[data-state="completed"] {--aion-orb-tone: var(--aion-success);}
+.aion-orb[data-state="thinking"], .aion-orb[data-state="speaking"] {--aion-orb-tone: var(--aion-neural);}
+.aion-orb[data-state="executing"] {--aion-orb-tone: var(--aion-primary);}
+.aion-orb[data-state="waiting"] {--aion-orb-tone: var(--aion-warning);}
+.aion-orb[data-state="offline"] {--aion-orb-tone: var(--aion-muted);}
+.aion-orb[data-state="error"] {--aion-orb-tone: var(--aion-danger);}
+.aion-orb__ring {
+  display: grid; place-items: center;
+  inline-size: var(--aion-orb-size); block-size: var(--aion-orb-size);
+  color: var(--aion-orb-tone);
+  border-radius: 50%;
+  background: radial-gradient(circle, var(--aion-surface) 48%, transparent 73%);
+}
+.aion-orb__ring svg {inline-size: 100%; block-size: 100%; overflow: visible;}
+.aion-orb__track {stroke: currentColor; stroke-width: 2.2; opacity: .72;}
+.aion-orb__core {stroke: currentColor; stroke-width: .85; opacity: .3;}
+.aion-orb__highlight {
+  stroke: currentColor; stroke-width: 3.8; stroke-linecap: round;
+  stroke-dasharray: 34 66; transform-origin: center; transform: rotate(-150deg);
+  filter: drop-shadow(0 0 4px currentColor);
+}
+.aion-orb__ring[data-motion="active"] .aion-orb__highlight {animation: aion-orb-turn 2.8s linear infinite;}
+.aion-orb__label {color: var(--aion-text); font-size: .8125rem; font-weight: 600; text-align: center;}
+@keyframes aion-orb-turn {to {transform: rotate(210deg);}}
+@media (prefers-reduced-motion: reduce) {
+  .aion-orb__ring[data-motion="active"] .aion-orb__highlight {animation: none;}
+  .aion-button {transition: none;}
+}

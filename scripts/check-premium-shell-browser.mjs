@@ -1,0 +1,82 @@
+/* global document, window */
+import {createRequire} from "node:module";
+import {createServer} from "node:http";
+import {readFile,stat} from "node:fs/promises";
+import {resolve,extname,sep} from "node:path";
+import assert from "node:assert/strict";
+const {chromium}=createRequire(import.meta.url)(process.env.PLAYWRIGHT_PACKAGE);
+const root=resolve("dist");
+const seen=[];
+let signedIn=true;
+let taskStatus="QUEUED";
+const envelope=(res,data,status=200)=>res.writeHead(status,{"Content-Type":"application/json","Cache-Control":"no-store"}).end(JSON.stringify({data}));
+const server=createServer(async (req,res)=>{
+  const u=new URL(req.url,"http://127.0.0.1");
+  if(u.pathname.startsWith("/api/")) {
+    seen.push([req.method,u.pathname]);
+    if(u.pathname==="/api/session")return signedIn?envelope(res,{user:{id:"fixture-user"},csrfToken:"fixture-csrf"}):envelope(res,null,401);
+    if(u.pathname==="/api/v1/chat/messages")return envelope(res,{conversationId:null,messages:[{id:"f28a7799-4a7e-4075-a38a-35c97d0dd18b",seq:1,role:"USER",status:"COMPLETE",taskId:"ab9d113d-787e-48a6-90e4-a033b9f73bf5",taskStatus,contentText:"Conversa de teste",version:1}],nextCursor:null,admissionEnabled:true,admissionState:"READY"});
+    if(u.pathname==="/api/v1/notifications")return envelope(res,{unread:0});
+    if(u.pathname==="/api/v1/projects"||u.pathname==="/api/v1/projects/shared-with-me"||u.pathname==="/api/v1/missions"||u.pathname==="/api/v1/missions/cognitive")return envelope(res,{items:[],nextCursor:null});
+    return envelope(res,null,404);
+  }
+  const target=resolve(root,"."+u.pathname);
+  const file=target.startsWith(root+sep)&&await stat(target).then(s=>s.isFile()).catch(()=>false)?target:resolve(root,"index.html");
+  try{const types={".js":"text/javascript",".html":"text/html",".css":"text/css",".svg":"image/svg+xml",".json":"application/json"};
+    res.writeHead(200,{"Content-Type":types[extname(file)]??"application/octet-stream"}).end(await readFile(file));
+  }catch{res.writeHead(404).end();}
+});
+await new Promise(r=>server.listen(0,"127.0.0.1",r));
+const origin="http://127.0.0.1:"+server.address().port;
+let browser;
+try{
+ browser=await chromium.launch({executablePath:process.env.CHROMIUM,args:["--no-sandbox"]});
+ const results=[];
+ for(const [width,height] of [[320,568],[390,844],[844,390],[1440,900]]){
+  const context=await browser.newContext({viewport:{width,height},isMobile:width<600,hasTouch:width<600,serviceWorkers:"block"});
+  await context.route("**/*",r=>r.request().url().startsWith(origin+"/")?r.continue():r.abort());
+  const page=await context.newPage();const errors=[];page.on("pageerror",e=>errors.push(e.stack??e.message));
+  await page.goto(origin+"/chat");
+  const box=page.getByRole("textbox",{name:"Mensagem",exact:true});
+  await box.waitFor();
+  await page.locator(".aion-orb[data-state=waiting]").waitFor();
+  assert.equal(await page.locator(".aion-orb[data-state=executing]").count(),0);
+  await box.fill("Continuar sem perder rascunho");
+  if(width<600){
+   await page.locator(".premium-mobile-tabs").waitFor({state:"hidden"});
+   await box.blur();
+   await page.getByRole("navigation",{name:"Navegação principal"}).getByRole("button",{name:"Projetos"}).click();
+   assert.match(page.url(),/\/projects$/);
+   await page.goBack();
+   await box.waitFor();
+   assert.equal(await box.inputValue(),"Continuar sem perder rascunho");
+   await box.blur();
+   const more=page.getByRole("button",{name:"Mais",exact:true});
+   await more.click();
+   await page.getByRole("dialog",{name:"Área do A.I.O.N."}).waitFor();
+   await page.keyboard.press("Escape");
+   await page.getByRole("dialog",{name:"Área do A.I.O.N."}).waitFor({state:"hidden"});
+   assert.equal(await more.evaluate(el=>document.activeElement===el),true);
+  }
+  if(width>=1200){
+   await page.getByRole("button",{name:"Recolher atividade"}).click();
+   await page.locator("#aion-activity").waitFor({state:"detached"});
+   await page.getByRole("button",{name:"Mostrar atividade"}).click();
+   await page.locator("#aion-activity").waitFor();
+  }
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true);
+  await page.goto(origin+"/settings");
+  await page.getByRole("heading",{name:"Configurações",exact:true}).first().waitFor();
+  await page.reload();
+  await page.getByRole("heading",{name:"Configurações",exact:true}).first().waitFor();
+  assert.equal(errors.length,0,errors.join("\n"));
+  results.push(width+"×"+height+" PASS");
+  await context.close();
+ }
+ assert.equal(seen.filter(([method])=>method==="POST").length,0);
+ signedIn=false;
+ const page=await browser.newPage({serviceWorkers:"block"});
+ await page.goto(origin+"/missions");
+ assert.equal(await page.getByRole("link",{name:"Entrar com Google"}).getAttribute("href"),"/api/auth/google/start?return=%2Fmissions");
+ console.log(results.join("\n")+"\n401 preserva destino OAuth local; navegação e rascunho: zero POST de API.");
+}finally{await browser?.close();await new Promise(r=>server.close(r));}

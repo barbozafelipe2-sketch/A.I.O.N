@@ -15,28 +15,33 @@ import { loadSettings, type UserSettings } from "./features/settings/settings-cl
 import { onServiceWorkerUpdate } from "./features/pwa/register-service-worker.js";
 
 import { readSession, type SessionState } from "./features/session-state.js";
+import { workspaceLoginHref, workspacePage, workspacePaths, type WorkspacePage } from "./features/navigation/workspace-route.js";
 
-/** Verdadeiro só em telas largas (lg+, 1024px) — usado para montar o painel
- *  lateral do chat apenas onde ele é visível (no celular os painéis nem
- *  montam no modo chat; seguem atrás da navegação, como hoje). */
-function useWideViewport():boolean{
-  const [wide,setWide]=useState<boolean>(()=>typeof window!=="undefined"&&typeof window.matchMedia==="function"&&window.matchMedia("(min-width: 1024px)").matches);
+function useMedia(query:string):boolean{
+  const [wide,setWide]=useState<boolean>(()=>typeof window!=="undefined"&&typeof window.matchMedia==="function"&&window.matchMedia(query).matches);
   useEffect(()=>{
     if(typeof window==="undefined"||typeof window.matchMedia!=="function")return;
-    const mq=window.matchMedia("(min-width: 1024px)");
+    const mq=window.matchMedia(query);
     const onChange=(event:MediaQueryListEvent)=>setWide(event.matches);
     setWide(mq.matches);
     mq.addEventListener("change",onChange);
     return ()=>mq.removeEventListener("change",onChange);
-  },[]);
+  },[query]);
   return wide;
 }
 
 const pages={chat:"Chat",missions:"Missões",routines:"Rotinas",memory:"Memória",projects:"Projetos",library:"Biblioteca",settings:"Configurações",help:"Ajuda",alerts:"Notificações"};
-type Page=keyof typeof pages;
+type Page=WorkspacePage;
+const mobilePages = ["chat","projects","missions","memory"] as const;
 function Workspace({session}:{session:Extract<SessionState,{kind:"authenticated"}>}){
  const {userId,csrfToken,missionProofEnabled,searchEnabled,exportEnabled,libraryEnabled}=session;
- const [focus,setFocus]=useState<Page>(()=>typeof window!=="undefined"&&["connected","cancelled","error","settings"].includes(new URLSearchParams(window.location.search).get("github")??"")?"settings":"chat"),[open,toggle]=useState(false);
+ const [focus,setFocus]=useState<Page>(()=>workspacePage(window.location)),[open,toggle]=useState(false);
+ const [showActivity,setShowActivity]=useState(true);
+ useEffect(()=>{
+   const restore=()=>{setFocus(workspacePage(window.location));toggle(false);};
+   window.addEventListener("popstate",restore);
+   return ()=>window.removeEventListener("popstate",restore);
+ },[]);
  const [preferences,setPreferences]=useState<UserSettings|null>(null);
  const applyPreferences=useCallback((next:UserSettings)=>{
   setPreferences(current=>!current||next.version>=current.version?next:current);
@@ -66,8 +71,9 @@ function Workspace({session}:{session:Extract<SessionState,{kind:"authenticated"
  const [online,setOnline]=useState(navigator.onLine);
  const [applyUpdate,setApplyUpdate]=useState<(()=>void)|null>(null);
  useEffect(()=>onServiceWorkerUpdate(apply=>setApplyUpdate(()=>apply)),[]);
- const wide=useWideViewport(),inChat=focus==="chat",menuOpen=open&&!wide;
- const menu=useRef<HTMLElement>(null),hamburger=useRef<HTMLButtonElement>(null);
+ const wide=useMedia("(min-width: 1024px)"),panelFits=useMedia("(min-width: 1200px)");
+ const inChat=focus==="chat",menuOpen=open&&!wide,activityVisible=inChat&&panelFits&&showActivity;
+ const menu=useRef<HTMLElement>(null),menuOpener=useRef<HTMLButtonElement|null>(null);
  const chatArea=useRef<HTMLDivElement>(null),desk=useRef<HTMLDivElement>(null);
  const wasMenuOpen=useRef(false),focusPage=useRef(false);
  const updateBlock=useRef(true),updateCheck=useRef<AbortController|null>(null);
@@ -78,7 +84,7 @@ function Workspace({session}:{session:Extract<SessionState,{kind:"authenticated"
   if(wide&&open)toggle(false);
   if(!menuOpen){
    if(wasMenuOpen.current){
-    const target=focusPage.current?(inChat?chatArea.current:desk.current):!wide?hamburger.current:null;
+    const target=focusPage.current?(inChat?chatArea.current:desk.current):!wide?menuOpener.current:null;
     focusPage.current=false;
     target?.focus();
    }
@@ -114,7 +120,7 @@ function Workspace({session}:{session:Extract<SessionState,{kind:"authenticated"
   }finally{clearTimeout(timer);updateCheck.current=null;setUpdateChecking(false);}
  }
  const data=useOverview(inChat||focus==="alerts");
- const running=data.jobs?.find(m=>m.status==="RUNNING"||m.status==="RECONCILING")??data.jobs?.[0];
+ const running=data.jobs?.find(m=>m.status==="RUNNING"||m.status==="RECONCILING");
  const alerts=data.jobs?.filter(m=>m.status==="BLOCKED"||m.status==="PAUSED");
  const [unread,setUnread]=useState<number|null>(null);
  useEffect(()=>{
@@ -143,15 +149,21 @@ function Workspace({session}:{session:Extract<SessionState,{kind:"authenticated"
   window.addEventListener("online",sync);window.addEventListener("offline",sync);
   return ()=>{window.removeEventListener("online",sync);window.removeEventListener("offline",sync)}
  },[]);
- function go(p:Page){if(menuOpen)focusPage.current=true;setFocus(p);toggle(false)}
+ function go(p:Page){
+   if(menuOpen)focusPage.current=true;
+   if(p!==focus)window.history.pushState(null,"",workspacePaths[p]);
+   setFocus(p);toggle(false);
+ }
  function link(p:Page){return <button key={p} onClick={()=>go(p)} aria-pressed={focus===p}><Icon name={p}/>{pages[p]}{p==="missions"&&!!data.jobs?.length&&<b>{data.jobs.length}</b>}</button>}
- return <main className={"console"+(applyUpdate?" has-update":"")}>
+ return <main className={"console premium-shell"+(applyUpdate?" has-update":"")+(activityVisible?" has-activity":"")}>
   <header inert={menuOpen}>
-   <button aria-label="Menu" className="hamb" ref={hamburger} aria-controls="aion-navigation" aria-expanded={menuOpen} onClick={()=>toggle(true)}><Icon name="menu"/></button>
+   <button aria-label="Menu" className="hamb" aria-controls="aion-navigation" aria-expanded={menuOpen} onClick={e=>{menuOpener.current=e.currentTarget;toggle(true);}}><Icon name="menu"/></button>
    <button className="brand" onClick={()=>go("chat")}><Mark/><span>A.I.O.N.<small>Seu Agente Inteligente, Sempre ao Seu Lado</small></span></button>
    <span className="presence"><i className={online?"live":"offline"}/>{online?"Navegador online":"Sem conexão"}</span>
    <button className="profile" onClick={()=>go("settings")} aria-label="Perfil"><Avatar name={name}/><span>{name} ﹀</span></button>
    <button aria-label={unread===null?"Notificações":`Notificações, ${unread} não lidas`} className={unread?"notify":""} onClick={()=>go("alerts")}><Icon name="alerts"/></button>
+   {inChat&&panelFits&&<button aria-controls={activityVisible?"aion-activity":undefined} aria-expanded={activityVisible}
+     aria-label={activityVisible?"Recolher atividade":"Mostrar atividade"} onClick={()=>setShowActivity(v=>!v)}><Icon name="missions"/></button>}
    <button aria-label="Configurações" onClick={()=>go("settings")}><Icon name="settings"/></button>
   </header>
   {applyUpdate&&<div role="status" inert={menuOpen} className="updateBanner"><span>{updateNotice||(updateBlocked?"Nova versão disponível. Termine o envio, a gravação ou o rascunho antes de atualizar.":"Nova versão do A.I.O.N. disponível.")}</span><button type="button" disabled={updateBlocked||updateChecking} onClick={()=>void applySafeUpdate()}>{updateChecking?"Verificando…":"Atualizar agora"}</button></div>}
@@ -165,18 +177,24 @@ function Workspace({session}:{session:Extract<SessionState,{kind:"authenticated"
   <div ref={chatArea} tabIndex={-1} inert={menuOpen} hidden={!inChat} className="chatArea">
    <PersistentChat mission={running?{name:running.title??data.rows?.find(r=>r.id===running.routineId)?.name??"Missão "+running.id.slice(0,6),status:missionLabels[running.status]??running.status,done:running.done,total:running.total,running:running.running,waiting:running.waiting,open:()=>go("missions")}:undefined} userId={userId} csrfToken={csrfToken} preferredName={name} locale={locale} searchEnabled={searchEnabled} exportEnabled={exportEnabled} onUpdateBlockedChange={trackUpdateBlock}/>
   </div>
-  {inChat&&wide&&<Overview data={data} go={go}/>}
+  {activityVisible&&<div className="activity-slot" id="aion-activity"><Overview data={data} go={go}/></div>}
   {!inChat&&<div ref={desk} tabIndex={-1} inert={menuOpen} className="desk" key={focus}>
    <button onClick={()=>go("chat")}>← Chat</button><h1>{pages[focus]}</h1>
    {focus==="routines"&&<RoutineDesk csrfToken={csrfToken}/>}
    {focus==="memory"&&<MemoryDesk csrfToken={csrfToken}/>}
    {focus==="projects"&&<ProjectsPane csrfToken={csrfToken} userId={userId} preferredName={name} locale={locale}/>}
-   {focus==="library"&&libraryEnabled&&<LibraryPane/>}
+   {focus==="library"&&(libraryEnabled?<LibraryPane/>:<p>Biblioteca indisponível nesta sessão.</p>)}
    {focus==="missions"&&<><MissionDesk csrfToken={csrfToken}/>{missionProofEnabled&&<MissionProofPane/>}</>}
    {focus==="alerts"&&<><p>{alerts?alerts.length+" missões pausadas ou bloqueadas.":data.jobs===null?"Missões indisponíveis.":"Consultando…"}</p><Overview data={data} go={go}/><NotificationsPane csrfToken={csrfToken} onUnread={setUnread}/></>}
    {focus==="settings"&&<SettingsPane csrfToken={csrfToken} onSettings={applyPreferences}/>}
    {focus==="help"&&<><section>Use o clipe para abrir seus arquivos privados. O microfone usa o reconhecimento do navegador ou sistema, que pode processar o áudio fora deste aparelho. O AION não recebe esse áudio: só recebe o texto se você enviar o rascunho. Em Missões, acompanhe as etapas e pause ou retome uma execução. Para revisar autorizações, abra Rotinas.</section><DiagnosticsPane online={online} goMissions={()=>go("missions")}/></>}
   </div>}
+  <div className="premium-mobile-tabs" role="navigation" aria-label="Navegação principal" inert={menuOpen}>
+   {mobilePages.map(p=><button type="button" key={p} onClick={()=>go(p)} aria-current={focus===p?"page":undefined}><Icon name={p}/><span>{pages[p]}</span></button>)}
+   <button type="button" aria-controls="aion-navigation" aria-expanded={menuOpen}
+     aria-current={mobilePages.some(page=>page===focus)?undefined:"page"}
+     onClick={e=>{menuOpener.current=e.currentTarget;toggle(true);}}><Icon name="menu"/><span>Mais</span></button>
+  </div>
  </main>
 }
 export default function App() {
@@ -211,7 +229,7 @@ export default function App() {
 
   if(session.kind==="authenticated")return <Workspace key={session.userId} session={session}/>;
   return (
-    <main className="mx-auto flex min-h-screen w-full max-w-2xl flex-col items-center justify-center gap-6 px-6 text-center lg:max-w-6xl">
+    <main className="premium-login mx-auto flex w-full flex-col items-center justify-center gap-6 px-6 text-center">
       <Mark/>
       <h1 className="text-3xl font-semibold tracking-wide">A.I.O.N.</h1>
       <p className="text-sm text-slate-300">Seu Agente Inteligente, Sempre ao Seu Lado</p>
@@ -220,8 +238,8 @@ export default function App() {
 
       {session.kind === "anonymous" && (
         <a
-          href="/api/auth/google/start"
-          className="rounded-lg bg-sky-500 px-5 py-2.5 font-medium text-white shadow-[0_0_16px_rgba(14,165,233,0.45)] transition hover:bg-sky-400"
+          href={workspaceLoginHref(window.location)}
+          className="premium-login-action"
         >
           Entrar com Google
         </a>

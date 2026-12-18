@@ -2,12 +2,13 @@ import {canonicalChatAttachmentIds,maxChatReferenceBytes,maxChatReferenceFiles} 
 import {publicPageFromMessage} from "../../shared/contracts/public-page.js";
 import {chatRepositoryRead} from "../../shared/contracts/github-audit.js";
 import {Avatar,Icon} from "../../Visual.js";
+import {AionOrb,type AionVisualState} from "../design-system/AionOrb.js";
 import {PrivateSecretScan} from "./PrivateSecretScan.js";
 import {PublicSearch} from "./PublicSearch.js";
 import {ChatWebResult,type WebEvidence,type WebTurn} from "./ChatWebResult.js";
 import {watchWebReceipts} from "./web-receipts.js";
 import {publicSearchIntent} from "./public-search-intent.js";
-import { useCallback,useEffect,useLayoutEffect,useRef,useState,type FormEvent,type MouseEvent } from "react";
+import { useCallback,useEffect,useId,useLayoutEffect,useRef,useState,type FormEvent,type MouseEvent } from "react";
 import {PrivateUploads,type ComposerFile} from "./PrivateUploads.js";
 import {chatScrollAfterUpdate,isChatNearBottom} from "./chat-scroll-policy.js";
 import {chatStopCommand,latestChatRequest,mobileChatStatus,specificChatStopSeq} from "./message-presentation.js";
@@ -123,6 +124,8 @@ async function api<T>(path:string,init?:RequestInit,classifyFetchNetworkFailure=
   finally{window.clearTimeout(timer);upstream?.removeEventListener("abort",abort);}
 }
 export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnabled,exportEnabled,mission,projectId,onUpdateBlockedChange}:{onUpdateBlockedChange?:(blocked:boolean)=>void;projectId?:string;mission?:{name:string;status:string;progress?:number;done?:number;total?:number;running?:number;waiting?:number;open:()=>void};searchEnabled?:boolean;exportEnabled?:boolean;userId:string;csrfToken:string;preferredName?:string;locale?:string}){
+  const chatFormId=useId();
+  const messageFieldId=chatFormId+"-message",draftStatusId=chatFormId+"-status",editFieldId=chatFormId+"-edit";
   const storageKey="aion.pending."+userId+(projectId?"."+projectId:"");
   const scoped=useCallback((path:string)=>projectId?path+(path.includes("?")?"&":"?")+"projectId="+encodeURIComponent(projectId):path,[projectId]);
   const [outbox,setOutbox]=useState<Pending[]>(()=>readPending(storageKey));
@@ -788,8 +791,14 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
   const renderSearches=(anchor:string)=>(webByAnchor.get(anchor)??[]).map(turn=>
     <ChatWebResult key={turn.id} turn={turn} onRefresh={()=>void refreshWeb(turn.id)}/>);
 
+  const hasRunningTurn=messages.some(m=>m.role==="USER"&&m.taskStatus==="RUNNING");
+  const orbState:AionVisualState=historyStatus==="unavailable"?"error":listening?"listening":speakingId?"speaking":
+    reauthRequired?"waiting":hasRunningTurn?"executing":outstanding||busy||!enabled?"waiting":"idle";
+  const orbLabel=historyStatus==="loading"?"Verificando chat":reauthRequired?"Confirme seu login":
+    !enabled&&historyStatus==="ready"?"Envio indisponível":busy&&!hasRunningTurn?"Enviando":undefined;
+
   return <section ref={viewport} aria-label="Conversa AION" className="conversation">
-    <div className="flex gap-4"><button type="button" onClick={()=>void load().catch(()=>setError("Histórico indisponível."))}>Atualizar</button>
+    <div className="chat-toolbar flex gap-4"><div className="chat-state"><AionOrb state={orbState} size="compact" locale={locale} label={orbLabel}/></div><button type="button" onClick={()=>void load().catch(()=>setError("Histórico indisponível."))}>Atualizar</button>
     {cursor&&<button type="button" onClick={()=>void load(cursor).catch(()=>setError("Página indisponível."))}>Mensagens anteriores</button>}</div>
     {newBelow&&<button type="button" className="self-start underline" onClick={jumpToLatest}>Ir para mensagens recentes</button>}
     <ol ref={log} tabIndex={-1} onScroll={event=>onHistoryScroll(event.currentTarget)} style={{overflowAnchor:"none"}}
@@ -835,8 +844,8 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
       </small>}
     </section>}
     {edit&&<div className="grid gap-2 rounded-lg border border-slate-600 p-3">
-      <label htmlFor="aion-edit">Revisar mensagem — original preservado</label>
-      <textarea id="aion-edit" rows={4} value={edit.text} disabled={busy} onChange={e=>setEdit({...edit,text:e.target.value})} className="rounded-lg bg-slate-900 p-3"/>
+      <label htmlFor={editFieldId}>Revisar mensagem — original preservado</label>
+      <textarea id={editFieldId} rows={4} value={edit.text} disabled={busy} onChange={e=>setEdit({...edit,text:e.target.value})} className="rounded-lg bg-slate-900 p-3"/>
       <button type="button" disabled={busy||!edit.text.trim()} onClick={()=>void revise(edit,"revisions",edit.text)}>Salvar revisão e gerar resposta</button>
       <button type="button" disabled={busy} onClick={()=>setEdit(null)}>Cancelar edição</button>
     </div>}
@@ -844,9 +853,9 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
     {!reauthRequired&&!projectId&&<PrivateUploads remainingBytes={composerFiles.length>=maxChatReferenceFiles?0:maxChatReferenceBytes-composerFiles.reduce((total,item)=>total+item.bytes,0)} userId={userId} csrfToken={csrfToken} onUploadBusy={setUploadBusy} onFileTransfer={setFileTransferBusy} onAttach={composerFilesEnabled?attachComposerFile:undefined} onComparisonAccepted={()=>refreshAfterAcceptance("O pedido com os textos foi registrado.")} onSend={enabled&&storedEnabled&&!busy?sendStored:undefined}/>}
     {!projectId&&<details className="chat-privacy-tools"><summary>Ferramentas de privacidade</summary><PrivateSecretScan key={userId} csrfToken={csrfToken}/></details>}
     </div>
-    {historyStatus==="loading"&&<p id="aion-draft-status" role="status" className="mx-2 shrink-0">Consultando o histórico privado…</p>}
-    {historyStatus==="unavailable"&&<p id="aion-draft-status" role="status" className="mx-2 shrink-0 text-amber-200">Não foi possível confirmar o acesso ao histórico agora. O envio está pausado. <button type="button" className="underline" onClick={()=>void load().catch(()=>{})}>Tentar novamente</button></p>}
-    {historyStatus==="ready"&&!enabled&&<div className="mx-2 shrink-0 rounded-xl border border-amber-400/40 px-3 py-2 text-amber-200"><p id="aion-draft-status" role="status">{
+    {historyStatus==="loading"&&<p id={draftStatusId} role="status" className="mx-2 shrink-0">Consultando o histórico privado…</p>}
+    {historyStatus==="unavailable"&&<p id={draftStatusId} role="status" className="mx-2 shrink-0 text-amber-200">Não foi possível confirmar o acesso ao histórico agora. O envio está pausado. <button type="button" className="underline" onClick={()=>void load().catch(()=>{})}>Tentar novamente</button></p>}
+    {historyStatus==="ready"&&!enabled&&<div className="mx-2 shrink-0 rounded-xl border border-amber-400/40 px-3 py-2 text-amber-200"><p id={draftStatusId} role="status">{
       admission.state==="DISPATCH_PAUSED"?"A execução está pausada pelo controle da sua conta.":
       admission.state==="CHAT_RUNTIME_PENDING"?(runtimeIssueText.get(admission.diagnostic??"")??"O modelo ou a fila ainda não está configurado para receber mensagens."):
       admission.state==="CHAT_NOT_HOMOLOGATED"?"O servidor ainda não liberou o envio neste ambiente.":
@@ -897,8 +906,8 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
           <span>{file.name}</span>{" "}<button type="button" disabled={busy} onClick={()=>setComposerFiles(files=>files.filter(item=>item.id!==file.id))}>Remover<span className="sr-only"> {file.name}</span></button>
         </li>)}
       </ul>}
-      <label className="sr-only" htmlFor="aion-message">Mensagem</label>
-      <textarea id="aion-message" aria-describedby={!enabled?"aion-draft-status":undefined} placeholder={enabled?(latestCancellable?"Digite ou use “para”":"Digite sua mensagem ou fale..."):"Escreva um rascunho…"} rows={1} value={draft} disabled={busy} onChange={e=>setDraft(e.target.value)} className="rounded-lg border border-slate-600 bg-slate-900 p-3"/>
+      <label className="sr-only" htmlFor={messageFieldId}>Mensagem</label>
+      <textarea data-testid="aion-message" id={messageFieldId} aria-describedby={!enabled?draftStatusId:undefined} placeholder={enabled?(latestCancellable?"Digite ou use “para”":"Digite sua mensagem ou fale..."):"Escreva um rascunho…"} rows={1} value={draft} disabled={busy} onChange={e=>setDraft(e.target.value)} className="aion-message-input rounded-lg border border-slate-600 bg-slate-900 p-3"/>
       <div className="flex gap-2">
       <button type="button" disabled={!enabled||busy||!sttSupported} aria-pressed={listening} onClick={toggleMic} title={sttSupported?"O navegador ou sistema pode processar o áudio fora deste dispositivo. O AION recebe só o texto quando você enviar.":"Voz indisponível neste navegador — digite a mensagem"} className="rounded-lg border border-slate-600 p-2 disabled:opacity-50" aria-label={listening?"Parar gravação":"Falar"}><Icon name="mic"/></button>
       <button type="submit" disabled={busy||!draft.trim()||reauthRequired||(stopDraft?stoppingChat!==null:!enabled||fileTransferBusy||outbox.length>=outboxLimit)} className="flex-1 rounded-lg bg-sky-500 p-2 disabled:opacity-50" aria-label={busy?"Enviando…":stopDraft?"Enviar comando de parada":"Enviar"}>{busy?"…":<Icon name="send"/>}</button>

@@ -1,0 +1,20 @@
+# Premium Experience 2.0
+
+A evolução visual usa a edição operacional do [Blueprint A.I.O.N. Core](https://docs.google.com/document/d/10cX74komZwznyKc2EQlDMCnwbUymMzvAv-N8TSDjpfY/edit), especialmente capítulos 5, 7, 9, 12 e 20. O conceito visual complementa o Blueprint, não o substitui.
+
+## Primeira entrega
+
+- Fases 1–2: tokens, primitivas acessíveis e indicador cognitivo local. Logo A luminosa preservada. O indicador distingue fila, processamento real e entrada/saída de voz; não deduz atividade do modelo de um recibo de admissão.
+- Fases 3–5, parte: navegação principal com URLs de área, voltar/avançar, guia inferior no telefone, painel opcional em monitor largo, safe areas, apresentação de login Google e melhoria no compositor. A conversa pessoal continua montada durante a navegação, mantendo rascunhos e recibos existentes. Sem banner de saudação, atalhos de ferramenta no rodapé ou botão fixo de parada; o comando digitado e a confirmação específica existentes continuam intactos.
+- Fase 6, parte: painel de atividade recolhível usa o carregamento existente. Um item apenas aguardando ou já terminado não vira uma missão em execução.
+- Nenhum endpoint, worker, fila, provedor, orçamento, autorização, callback, consentimento ou flag é alterado.
+
+## O que ainda não se considera concluído
+
+Onboarding, destinos parametrizados, rascunhos de todos os workspaces, visualizações operacionais completas de projetos/missões/rotinas, memória/lista de artefatos, configurações e notificações, e acessibilidade/performance do produto inteiro. Só oferecer links diretos quando houver busca autenticada pelo ID e ações quando suportadas pelo contrato. Um percentual de progresso só pode vir das etapas do plano vigente. Nunca inventar notificações, integrações válidas, rotas ou botões de efeito.
+
+A homologação do release continua separada de ensaio local. Exige navegação e teclado no Safari físico, PWA, VoiceOver, validação autenticada no SHA hospedado, e prova de resposta persistida com o navegador fechado sem duplicar entrega ou débito, além do checklist operacional.
+
+## Regressão local
+
+Execute `npm run check`. Para o ensaio opt-in da interface construída, defina `PLAYWRIGHT_PACKAGE` (caminho do Playwright instalado) e `CHROMIUM` (executável Chromium) e execute `node scripts/check-premium-shell-browser.mjs` na raiz. O ensaio instala um servidor HTTP apenas na interface de loopback, fornece sessão e recibos sintéticos, bloqueia tráfego externo e verifica navegação, rascunho, foco, painel, percursos responsivos e zero POSTs. Não usa credenciais, não testa OAuth real e não acessa o worker de produção.
