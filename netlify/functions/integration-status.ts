@@ -1,3 +1,9 @@
+import {readRunnerOperatorTarget} from "../../src/server/coding/operator-plan.js";
+import {runnerDispatchAvailability} from "../../src/server/coding/netlify-runner.js";
+import {createNetlifyWorkerTransport} from "../../src/server/coding/netlify-worker-transport.js";
+import {missionToolsEnabled} from "../../src/server/missions/mission-tool-runtime.js";
+import {paidExecutionEnabled} from "../../src/server/queue/platform-executor.js";
+import {sharedCoreDispatchEnabled} from "../../src/server/queue/core-dispatch.js";
 import type {Config} from "@netlify/functions";
 import {lookupOwner} from "../../src/server/auth/identity.js";
 import {fail,newRequestId,ok,requireSession,safeHandler} from "../../src/server/http/handler.js";
@@ -36,13 +42,17 @@ export default safeHandler(path,async req=>{
   const gateway=set(()=>readPlatformExecutorConfig(config.modelBrainId,env));
   const gitLink=githubLinkConfig(config.appOrigin,config.oauthEncryptionKeys,env);
   const gitLinked=gitLink?Boolean(await activeGitHubGrant(pool,user,gitLink)):false;
+  const canQueue=paidExecutionEnabled()&&sharedCoreDispatchEnabled(config.appEnv,env)&&
+    env.AION_HOSTED_CHAT_RECOVERY_ENABLED==="1"&&env.AION_ROUTINE_SWEEP_ENABLED==="1"&&missionToolsEnabled();
+  const transport=canQueue&&env.AION_RUNNER_HOMOLOGATED==="1"?createNetlifyWorkerTransport()??undefined:undefined;
+  const dispatch=runnerDispatchAvailability(rt,env,transport);
   const localProviders=[
     {id:"gateway",configured:gateway},
     {id:"search",configured:set(()=>searchConfig(config.modelBrainId,env))},
     {id:"github",configured:gitLinked||(env.AION_INTEGRATION_READS_ENABLED==="1"&&set(()=>githubReadConfig(env)))},
     {id:"image",configured:env.AION_IMAGE_HOMOLOGATED==="1"&&Boolean(config.modelImageId&&env.NETLIFY_AI_GATEWAY_KEY&&
       env.OPENAI_BASE_URL&&env.OPENAI_BASE_URL===env.AION_HOMOLOGATED_GATEWAY_URL),pending:count("mission.image","capability.image")},
-    {id:"runner",configured:false,blocked:"PROVIDER_COST_CAP",pending:count("mission.runner")},
+    {id:"runner",configured:!!dispatch.runner,assisted:!!readRunnerOperatorTarget(),blocked:dispatch.reason==="RUNNER_PROVIDER_CAP_UNAVAILABLE"?"PROVIDER_COST_CAP":dispatch.reason,pending:count("mission.runner")},
     {id:"push",configured:set(()=>configuredWebPush(env))},
   ];
   const google=oauthServices.options.map(service=>{

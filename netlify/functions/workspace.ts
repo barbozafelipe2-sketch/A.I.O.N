@@ -1,3 +1,4 @@
+import {verifyWorkspaceRead} from "../../src/server/integrations/workspace/verify.js";
 import type {Config} from "@netlify/functions";
 import {z} from "zod";
 import {newRequestId,requireSession,safeHandler,ok,fail} from "../../src/server/http/handler.js";
@@ -6,6 +7,7 @@ import {grant,services,oauthServices,settings,path,storedWorkspaceConsent,hasSep
 import {exportSources,privateFolder} from "../../src/server/integrations/workspace/export.js";
 
 const command=z.union([
+  z.object({service:oauthServices,action:z.literal("verify")}).strict(),
   z.object({service:oauthServices,action:z.literal("connect"),mode:z.enum(["read","write"]).default("read")}).strict(),
   z.object({service:oauthServices,action:z.literal("revoke")}).strict(),
   z.object({service:services,action:z.literal("folder")}).strict(),
@@ -59,6 +61,7 @@ export default safeHandler(path,async req=>{
   if(!c)return deny(503,"DISABLED");
   const oauth=grant(pool,user,ownerGoogleSub,session.id,sessionSecret,c);
   try{
+    if(input.action==="verify")return ok(await verifyWorkspaceRead(input.service,await oauth.access("read")),rid,headers);
     if(input.action==="connect"){
       if(input.mode==="write"&&!hasSeparateWriteConsent(c.service))return deny(400,"INVALID_INPUT");
       return ok({url:await oauth.begin(input.mode)},rid,headers);
@@ -69,6 +72,6 @@ export default safeHandler(path,async req=>{
     const folder=await privateFolder(pool,user,target);
     if(input.action!=="export"||!folder||input.folder!==folder)return deny(409,"FOLDER_CHANGED");
     return ok(await exportSources(pool,user,input.id,target,await oauth.access(),folder),rid,headers);
-  }catch(e){return deny(409,e instanceof Error&&e.message==="RECONNECT"?"RECONNECT":"CHECK_EXPORT");}
+  }catch(e){return deny(409,e instanceof Error&&e.message==="RECONNECT"?"RECONNECT":input.action==="verify"?"READ_UNCONFIRMED":"CHECK_EXPORT");}
 });
 export const config:Config={path:"/api/v1/workspace"};

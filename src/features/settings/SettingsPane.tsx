@@ -25,6 +25,7 @@ const TIMEZONES = ["America/New_York", "America/Sao_Paulo", "America/Chicago", "
 const LOCALES = ["pt-BR", "en-US", "es-ES"];
 
 export function SettingsPane({ csrfToken, onSettings }: { csrfToken: string; onSettings?: (settings: UserSettings) => void }) {
+  const [conflict,setConflict]=useState<UserSettings|null>(null);
   const [settings, setSettings] = useState<UserSettings | null>(null);
   const [status, setStatus] = useState<"loading" | "ready" | "unavailable" | "saving">("loading");
   const [notice, setNotice] = useState("");
@@ -35,6 +36,7 @@ export function SettingsPane({ csrfToken, onSettings }: { csrfToken: string; onS
   const flight = useRef<AbortController | null>(null);
 
   function apply(next: UserSettings) {
+    setConflict(null);
     setSettings(next);
     onSettings?.(next);
     setName(next.preferredName);
@@ -62,7 +64,7 @@ export function SettingsPane({ csrfToken, onSettings }: { csrfToken: string; onS
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!settings || status === "saving") return;
+    if (!settings || conflict || status === "saving") return;
     const cleanName = name.trim();
     if (!cleanName || cleanName.length > 80) { setNotice("Use um nome preferido de 1 a 80 caracteres."); return; }
     setStatus("saving");
@@ -71,7 +73,7 @@ export function SettingsPane({ csrfToken, onSettings }: { csrfToken: string; onS
       preferredName: cleanName,
       timezone,
       locale,
-      notificationPreferences: prefs,
+      notificationPreferences: {push:prefs.push??false,email:prefs.email??false},
     });
     if (result.ok) {
       apply(result.settings);
@@ -80,8 +82,10 @@ export function SettingsPane({ csrfToken, onSettings }: { csrfToken: string; onS
       return;
     }
     if (result.code === "VERSION_CHANGED") {
-      setNotice("As configurações mudaram em outra sessão. Recarregando a versão atual…");
-      await load();
+      const current=await loadSettings();
+      setConflict(current);
+      setStatus("ready");
+      setNotice(current?"Outra sessão alterou suas preferências. Seu rascunho foi preservado.":"Não consegui consultar a versão atual. Seu rascunho foi preservado.");
       return;
     }
     setStatus("ready");
@@ -92,6 +96,7 @@ export function SettingsPane({ csrfToken, onSettings }: { csrfToken: string; onS
     <label className="flex items-center gap-2">
       <input
         type="checkbox"
+        disabled={status==="saving"}
         checked={prefs[key] === true}
         onChange={(e) => setPrefs((old) => ({ ...old, [key]: e.target.checked }))}
       />
@@ -131,7 +136,12 @@ export function SettingsPane({ csrfToken, onSettings }: { csrfToken: string; onS
             <p className="text-sm text-slate-300">Para receber avisos também é preciso autorizar este aparelho no painel de Notificações. Desmarcar e salvar suspende novos envios em todos os aparelhos, sem afetar os avisos internos.</p>
           </fieldset>
           {notice && <p role="status" className="text-amber-300">{notice}</p>}
-          <button type="submit" className={secondary} disabled={status === "saving"}>
+          {conflict&&<div className="space-y-2">
+            <p>Versão salva · {conflict.preferredName} · {conflict.timezone} · {conflict.locale} · push {conflict.notificationPreferences.push?"sim":"não"} · e-mail {conflict.notificationPreferences.email?"sim":"não"}</p>
+            <button type="button" className={secondary} onClick={()=>{apply(conflict);setNotice("");}}>Usar versão salva</button>
+            <button type="button" className={secondary} onClick={()=>{setSettings(conflict);setConflict(null);setNotice("Revise seu rascunho e salve para substituir os campos exibidos.");}}>Manter rascunho</button>
+          </div>}
+          <button type="submit" className={secondary} disabled={status === "saving"||!!conflict}>
             {status === "saving" ? "Salvando…" : "Salvar configurações"}
           </button>
         </form>

@@ -13,7 +13,7 @@ const consent:Record<string,string>={
 type Snapshot={
   snapshotAt:string;dispatchEnabled:boolean|null;workspacePending:number;
   google:{service:string;configured:boolean;consent:string}[];
-  providers:{id:string;configured:boolean;pending?:number;blocked?:string}[];
+  providers:{id:string;configured:boolean;pending?:number;assisted?:boolean;blocked?:string|null}[];
 };
 
 export function IntegrationStatus(){
@@ -38,7 +38,7 @@ export function IntegrationStatus(){
       <p>Consulta local: {new Date(snapshot.snapshotAt).toLocaleString()}. Novos disparos: {snapshot.dispatchEnabled===null?"estado não registrado":snapshot.dispatchEnabled?"habilitados pelo controle geral":"bloqueados pelo controle geral"}.</p>
       <ul className="list-disc pl-5">
         {snapshot.google.map(row=><li key={row.service}><strong>{labels[row.service]??row.service}</strong>: {row.configured?"Configuração local encontrada":"Não configurado para este app"} · {consent[row.consent]??"Consentimento não verificado"}</li>)}
-        {snapshot.providers.map(row=><li key={row.id}><strong>{labels[row.id]??row.id}</strong>: {row.blocked==="PROVIDER_COST_CAP"?"Novos trabalhos pagos bloqueados: teto de gasto não comprovado no provedor":row.configured?"Configuração local encontrada":"Não configurado ou desativado"}{typeof row.pending==="number"&&row.pending>0?` · ${row.pending} operação(ões) sem conciliação final`:""}</li>)}
+        {snapshot.providers.map(row=><li key={row.id}><strong>{labels[row.id]??row.id}</strong>: {row.blocked==="PROVIDER_COST_CAP"?"Novos trabalhos pagos bloqueados: teto de gasto não comprovado no provedor":row.configured?"Configuração local encontrada":row.id==="runner"?"Execução automática indisponível neste ambiente":"Não configurado ou desativado"}{row.id==="runner"&&row.assisted&&" · Plano assistido disponível em Missões. O plano não inicia uma execução."}{typeof row.pending==="number"&&row.pending>0?` · ${row.pending} operação(ões) sem conciliação final`:""}</li>)}
       </ul>
       {snapshot.workspacePending>0&&<p>Google Workspace e Drive: {snapshot.workspacePending} operação(ões) sem conciliação final. Confira os recibos abaixo antes de repetir uma escrita.</p>}
     </>}

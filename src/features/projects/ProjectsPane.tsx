@@ -1,3 +1,4 @@
+import {PersonalMemoryPanel} from "./PersonalMemoryPanel.js";
 import {exportLoadedProjectHistory,readProjectHistoryText} from "./history-download.js";
 import {PersistentChat} from "../chat/PersistentChat.js";
 import {useEffect,useRef,useState,type FormEvent} from "react";
@@ -605,6 +606,7 @@ export function MemoryDesk({csrfToken}:{csrfToken:string}){
   const {state,load}=usePage("/api/v1/projects?status=ACTIVE&limit=30",parseProjects);
   const [id,select]=useState("");
   return <section>
+    <PersonalMemoryPanel csrfToken={csrfToken}/>
     <PersonalMemoryDownload csrfToken={csrfToken}/>
     <label>Projeto
       <select className="block mt-3 w-full rounded-lg bg-slate-900 p-3" value={id} onChange={e=>select(e.target.value)}>

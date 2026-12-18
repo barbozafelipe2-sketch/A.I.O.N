@@ -167,6 +167,22 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
   const [busy,setBusy]=useState(false);
   const [edit,setEdit]=useState<{id:string;version:number;text:string}|null>(null);
   const revisionIds=useRef(new Map<string,string>());
+  const [proposal,setProposal]=useState<Record<string,string>>({});
+  const proposing=useRef(new Set<string>());
+  async function proposeMemory(m:Message){
+    if(projectId||m.role!=="USER"||m.superseded||!m.contentText||proposing.current.has(m.id))return;
+    if(!window.confirm("Enviar esta mensagem inteira para revisão em Memória? Não inclua segredos nem dados sensíveis."))return;
+    proposing.current.add(m.id);
+    const update=(value:string)=>setProposal(old=>({...old,[m.id]:value}));
+    update("Criando proposta…");
+    try{
+      const r=await fetch("/api/v1/memory/propose",{method:"POST",cache:"no-store",
+        headers:{"content-type":"application/json","x-csrf-token":csrfToken},
+        body:JSON.stringify({category:"PERSONAL",type:"FACT",sourceMessageId:m.id,content:m.contentText})});
+      if(!r.ok)throw Error();
+      update("Proposta criada. Confirme na tela Memória.");
+    }catch{update("Proposta não confirmada. Confira a tela Memória antes de repetir.");}
+  }
   const [error,setError]=useState("");
   const [reauthRequired,setReauthRequired]=useState(false);
   const [greetingVisible]=useState(()=>{try{return shouldShowGreeting(sessionStorage,userId);}catch{return true;}});
@@ -815,6 +831,8 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
           <details className="message-actions"><summary aria-label="Opções da mensagem">Mais opções</summary>
             {m.role==="USER"?<button type="button" onClick={()=>void beginEdit(m)}>Editar em nova versão</button>:
               <button type="button" onClick={()=>void revise(m,"regenerate")}>Regenerar (nova execução)</button>}
+            {!projectId&&!reauthRequired&&m.role==="USER"&&m.contentText&&
+              (proposal[m.id]?<p role="status">{proposal[m.id]}</p>:<button type="button" onClick={()=>void proposeMemory(m)}>Propor como memória pessoal</button>)}
           </details>}
         {!reauthRequired&&m.role==="ASSISTANT"&&m.status==="COMPLETE"&&<div>
           <button type="button" className="block min-h-11 text-sky-300" title="Voz de IA da ElevenLabs" onClick={()=>void toggleNarration(m)}>
