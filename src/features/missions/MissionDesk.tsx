@@ -59,6 +59,7 @@ export function MissionDesk({csrfToken}:{csrfToken:string}){
   return <section className="space-y-4 rounded-2xl border border-slate-700 p-4 text-left" aria-label="Missões">
     <div className="flex items-center justify-between"><h2 className="text-lg font-semibold">Missões</h2>
       <button className={style} disabled={busy} onClick={()=>{setNotice("");refresh(n=>n+1);}}>Atualizar</button></div>
+    <DocumentMissions tick={tick}/>
     <CognitiveMissionDesk csrfToken={csrfToken}/>
     <h3 className="font-semibold text-blue-100">Auditorias de rotinas</h3>
     {notice&&<p role="alert">{notice}</p>}
@@ -90,5 +91,39 @@ export function MissionDesk({csrfToken}:{csrfToken:string}){
         }}>{({pause:"Pausar",resume:"Retomar",cancel:"Cancelar"})[action]}</button>;
       })}</div>
     </div>}
+  </section>;
+}
+
+const documents=z.array(z.object({id:z.string().uuid(),seq:z.number(),phase:z.string(),
+  delivery:z.enum(["READY","QUEUED","FAILED"]).nullable(),checkpoints:z.number(),file:z.string().uuid().nullable()}));
+function DocumentMissions({tick}:{tick:number}){
+  const [items,setItems]=useState<z.infer<typeof documents>>([]);
+  const [failed,setFailed]=useState(false);
+  useEffect(()=>{
+    const controller=new AbortController();
+    let timer:number|undefined;
+    async function read(){
+      try{
+        const rows=documents.parse(await api("/api/v1/artifacts/document-missions",controller.signal));
+        if(controller.signal.aborted)return;
+        setItems(rows);setFailed(false);
+        if(rows.some(r=>r.delivery==="QUEUED"||["QUEUED","RUNNING"].includes(r.phase)))
+          timer=window.setTimeout(()=>void read(),10000);
+      }catch{if(!controller.signal.aborted){setItems([]);setFailed(true);}}
+    }
+    void read();
+    return ()=>{controller.abort();window.clearTimeout(timer);};
+  },[tick]);
+  if(failed)return <p role="status">Não consegui consultar os PDFs do chat. Use Atualizar para tentar novamente.</p>;
+  if(!items.length)return null;
+  return <section aria-label="PDFs do chat" className="space-y-2">
+    <h3 className="font-semibold text-blue-100">PDFs do chat</h3>
+    {items.map(r=><div key={r.id} className="rounded-xl border border-slate-700 p-3">
+      <strong>Pedido {r.seq}</strong> · {r.file?<a className="underline" href={"/api/v1/artifacts/"+r.file+"/download"}>Baixar PDF</a>:
+        r.delivery==="FAILED"?"Falha na produção":r.delivery==="QUEUED"?
+        (r.checkpoints?"Produzindo PDF · "+r.checkpoints+" etapas salvas":"Aguardando produção"):
+        r.phase==="RUNNING"?"Preparando o conteúdo":r.phase==="QUEUED"?"Na fila":
+        r.phase==="CANCELLED"?"Cancelada":"Confira a pendência no chat"}
+    </div>)}
   </section>;
 }

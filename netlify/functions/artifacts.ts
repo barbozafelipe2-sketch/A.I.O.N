@@ -1,6 +1,6 @@
 import {documentMissionEnabled} from "../../src/server/chat/document-mission.js";
 import { artifactLibraryReadRoute,exportEnabled,libraryReadEnabled,localStructuredArtifact,manualArtifactRoute } from "../../src/server/artifacts/flags.js";
-import { chatExport,exportKind } from "../../src/server/artifacts/chat-export.js";
+import { listDocumentMissions,chatExport,exportKind } from "../../src/server/artifacts/chat-export.js";
 import type { Config } from "@netlify/functions";
 import { z } from "zod";
 import { fail, newRequestId, ok, requireSession, safeHandler } from "../../src/server/http/handler.js";
@@ -47,13 +47,15 @@ export default safeHandler("/api/v1/artifacts",async req=>{
   const deny=(status:number,code:string)=>fail(status,code,"Artifact unavailable",status>=500,requestId);
   const path=new URL(req.url).pathname;
   const full=process.env.AION_F07_ARTIFACTS_ENABLED==="1"&&Number(process.versions.node.split(".")[0])>=24;
+  const missionList=req.method==="GET"&&path==="/api/v1/artifacts/document-missions";
   const receiptRead=req.method==="GET"&&/^\/api\/v1\/artifacts\/chat\/[a-f0-9-]{36}\/pdf$/i.test(path)&&documentMissionEnabled();
-  if(!full&&!receiptRead&&!(libraryReadEnabled()&&(artifactLibraryReadRoute(req.method,path)||manualArtifactRoute(req.method,path))))return deny(503,"CAPABILITY_UNAVAILABLE");
+  if(!full&&!missionList&&!receiptRead&&!(libraryReadEnabled()&&(artifactLibraryReadRoute(req.method,path)||manualArtifactRoute(req.method,path))))return deny(503,"CAPABILITY_UNAVAILABLE");
   const auth=await requireSession(req,requestId);
   if("response" in auth)return auth.response;
   const {principal,rt,session}=auth.authed;
   if(!rt.authPool)return deny(503,"STORAGE_UNAVAILABLE");
   const headers={"cache-control":"private, no-store","x-content-type-options":"nosniff","content-security-policy":"default-src 'none'; sandbox"};
+  if(missionList)return ok(documentMissionEnabled()?await listDocumentMissions(rt.authPool,principal.userId):[],requestId,headers);
   const chat=/^\/api\/v1\/artifacts\/chat\/([^/]+)\/([^/]+)$/.exec(path);
   if(chat){
     if(!exportEnabled()&&!receiptRead)return deny(503,"EXPORT_DISABLED");

@@ -88,6 +88,40 @@ const origin=`SELECT m.id,m.generation_id,m.version,m.conversation_id,t.id AS ta
   AND NOT EXISTS (SELECT 1 FROM messages newer WHERE newer.user_id=m.user_id
     AND newer.conversation_id=m.conversation_id AND newer.revision_of_id IN (m.id,m.reply_to_id))`;
 
+function receiptFields(task:"$3"|"t.id"){
+  return `    (SELECT count(*)::int FROM audit_events e WHERE e.user_id=o.user_id AND e.resource_type='ARTIFACT'
+      AND e.resource_id=o.aggregate_id::text AND e.event_type='ARTIFACT_CHECKPOINT') AS checkpoints,
+    CASE WHEN a.status='READY' AND a.task_id=${task} THEN 'READY'
+      WHEN o.published_at IS NOT NULL OR (COALESCE(o.claimed_until<=now(),true) AND (
+        (o.event_type='ARTIFACT_EXPORT' AND o.delivery_count>=4) OR
+        (o.event_type='ARTIFACT_PRODUCE' AND
+          ((${productionAttemptsChargedSql})>=${MAX_FAILED_CLAIMS} OR o.delivery_count>=${MAX_TOTAL_CLAIMS}))
+      )) THEN 'FAILED'
+      ELSE 'QUEUED' END`;
+}
+
+// One view of the chat task and its F07 receipt. No second executor,
+// prompt copy, or billable mission is created for the dashboard.
+export async function listDocumentMissions(pool:AuthPool,user:string){
+  const {rows}=await pool.query(`SELECT t.id,q.seq,t.status AS phase,
+    CASE WHEN o.id IS NULL THEN NULL ELSE receipt.state END AS delivery,
+    receipt.checkpoints,CASE WHEN receipt.state='READY' THEN a.id ELSE NULL END AS file
+    FROM tasks t JOIN conversations c ON c.id=t.conversation_id AND c.user_id=t.user_id AND c.kind='MAIN'
+    JOIN messages q ON q.id=t.source_message_id AND q.user_id=t.user_id AND q.conversation_id=c.id
+    LEFT JOIN messages m ON m.id::text=t.result_ref AND m.user_id=t.user_id AND m.conversation_id=c.id
+      AND m.reply_to_id=q.id AND m.role='ASSISTANT' AND m.status='COMPLETE' AND m.project_id IS NULL
+    LEFT JOIN outbox o ON o.user_id=t.user_id AND o.event_type='ARTIFACT_PRODUCE'
+      AND o.event_key=concat('F07:',t.user_id,':',m.id,':',m.version,':pdf')
+    LEFT JOIN artifacts a ON a.user_id=t.user_id AND a.id=o.aggregate_id AND a.project_id IS NULL
+    CROSS JOIN LATERAL (SELECT ${receiptFields("t.id")} AS state) receipt
+    WHERE t.user_id=$1 AND t.kind='CHAT' AND t.project_id IS NULL AND q.project_id IS NULL
+      AND t.acceptance->>'documentMissionV1'='pdf'
+      AND NOT EXISTS (SELECT 1 FROM messages n WHERE n.user_id=t.user_id AND n.conversation_id=c.id
+        AND n.revision_of_id IN (q.id,m.id))
+    ORDER BY t.created_at DESC,t.id DESC LIMIT 20`,[user]);
+  return rows;
+}
+
 export async function chatExport(pool:Pick<AuthPool,"query">,user:string,message:string,kind:Format,enqueue:boolean,projectId:string|null=null){
   const {rows:[m]}=await pool.query<Message>(origin,[user,message,projectId]);
   if(!m)return null;
@@ -104,15 +138,7 @@ export async function chatExport(pool:Pick<AuthPool,"query">,user:string,message
       ON CONFLICT(event_key) DO NOTHING`,[user,randomUUID(),key,JSON.stringify(payload),fromChat?"ARTIFACT_PRODUCE":"ARTIFACT_EXPORT"]);
   }
   const {rows:[row]}=await pool.query<{id:string;state:string}>(`SELECT o.aggregate_id AS id,
-    (SELECT count(*)::int FROM audit_events e WHERE e.user_id=o.user_id AND e.resource_type='ARTIFACT'
-      AND e.resource_id=o.aggregate_id::text AND e.event_type='ARTIFACT_CHECKPOINT') AS checkpoints,
-    CASE WHEN a.status='READY' AND a.task_id=$3 THEN 'READY'
-      WHEN o.published_at IS NOT NULL OR (COALESCE(o.claimed_until<=now(),true) AND (
-        (o.event_type='ARTIFACT_EXPORT' AND o.delivery_count>=4) OR
-        (o.event_type='ARTIFACT_PRODUCE' AND
-          ((${productionAttemptsChargedSql})>=${MAX_FAILED_CLAIMS} OR o.delivery_count>=${MAX_TOTAL_CLAIMS}))
-      )) THEN 'FAILED'
-      ELSE 'QUEUED' END AS state
+    ${receiptFields("$3")} AS state
     FROM outbox o LEFT JOIN artifacts a ON a.id=o.aggregate_id AND a.user_id=o.user_id AND a.project_id IS NOT DISTINCT FROM $4::uuid
     WHERE o.user_id=$1 AND o.event_type IN ('ARTIFACT_EXPORT','ARTIFACT_PRODUCE') AND o.event_key=$2`,[user,key,m.task_id,projectId]);
   return row??{state:enqueue?"DISABLED":"NEW"};

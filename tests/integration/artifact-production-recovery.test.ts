@@ -55,7 +55,7 @@ async function fixture(chat=false){
       await db.query("INSERT INTO conversations(id,user_id,kind) VALUES($1,$2,'MAIN')",[conversation,user]);
       await db.query("INSERT INTO messages(id,user_id,conversation_id,role,status,seq,content_text) VALUES($1,$2,$3,'USER','RECEIVED',1,'Synthetic prompt')",[prompt,user,conversation]);
       await db.query("INSERT INTO messages(id,user_id,conversation_id,role,status,seq,reply_to_id,generation_id) VALUES($1,$2,$3,'ASSISTANT','COMPLETE',2,$4,$5)",[messageId,user,conversation,prompt,generation]);
-      await db.query("INSERT INTO tasks(id,user_id,kind,title,objective,acceptance,status,conversation_id,source_message_id,result_ref) VALUES($1,$2,'CHAT','Fixture','Fixture','{}','COMPLETED',$3,$4,$5)",[taskRef,user,conversation,prompt,messageId]);
+      await db.query("INSERT INTO tasks(id,user_id,kind,title,objective,acceptance,status,conversation_id,source_message_id,result_ref) VALUES($1,$2,'CHAT','Fixture','Fixture',jsonb_build_object('documentMissionV1','pdf'),'COMPLETED',$3,$4,$5)",[taskRef,user,conversation,prompt,messageId]);
     }else await db.query("INSERT INTO tasks(id,user_id,kind,title,objective,acceptance,status) VALUES($1,$2,'CHAT','Fixture','Fixture','{}','COMPLETED')",[taskRef,user]);
     await new PostgresControls(db,{dailyLimitMicrousd:1000,monthlyLimitMicrousd:1000,missionLimitMicrousd:1000})
       .setDispatch({userId:user,enabled:true,requestId:randomUUID(),reason:"isolated",enablePermitted:true});
@@ -156,6 +156,9 @@ describe.runIf(enabled)("AION-043 real artifact production consumer",()=>{
       expect(await f.advance()).toMatchObject({delivery_count:5,checkpoints:21,versions:1,published:true});
       expect(await f.advance()).toMatchObject({delivery_count:5,versions:1});
       expect(await (await http("GET")).json()).toMatchObject({data:{id,state:"READY"}});
+      expect(await (await http("GET","/api/v1/artifacts/document-missions")).json()).toMatchObject({
+        data:[{id:f.taskRef,seq:1,phase:"COMPLETED",delivery:"READY",checkpoints:21,file:id}],
+      });
       const download=await http("GET","/api/v1/artifacts/"+id+"/download");
       expect(download.status).toBe(200);
       expect(download.headers.get("content-type")).toBe("application/pdf");
