@@ -15,7 +15,8 @@ export async function verifyWorkspaceRead(service:OAuthService,token:string){
   if(!r.ok)throw Error(r.status===401?"RECONNECT":"READ_UNCONFIRMED");
   const data=await r.json();
   if(!data||typeof data!=="object"||Array.isArray(data)||"error" in data)throw Error("READ_UNCONFIRMED");
-  if(field==="kind"?data.kind!==(service==="calendar"?"calendar#calendarList":"drive#fileList"):
-    !(Number.isSafeInteger(data[field])&&data[field]>=0))throw Error("READ_UNCONFIRMED");
+  const value=(data as Record<string,unknown>)[field];
+  if(field==="kind"?value!==(service==="calendar"?"calendar#calendarList":"drive#fileList"):
+    !(typeof value==="number"&&Number.isSafeInteger(value)&&value>=0))throw Error("READ_UNCONFIRMED");
   return {service,read:true,checkedAt:new Date().toISOString()};
 }
