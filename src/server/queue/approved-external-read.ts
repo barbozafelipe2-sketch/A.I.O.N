@@ -3,6 +3,10 @@ import {publicPageTarget} from "../../shared/contracts/public-page.js";
 import {isChatGitHubSnapshot} from "../../shared/contracts/github-audit.js";
 import {createHash} from "node:crypto";
 import {z} from "zod";
+import {assertPublicSearchQuery,publicSearchFailureCode} from "../../shared/contracts/public-search-tool.js";
+import type {BudgetLimits} from "../budget/ledger.js";
+import {executeFromChat,recent,sources} from "../integrations/search/service.js";
+import {searchConfig} from "../integrations/search/transport.js";
 import type {AuthPool,AuthClient} from "../auth/identity.js";
 import {integrationReadInput,executeGoogleRead,executeGitHubRead,githubReadConfig} from "../integrations/hosted-read.js";
 import {activeGitHubGrant,githubLinkConfig,linkedGitHub,permittedGitHubSnapshot,publicGitHubSnapshot} from "../integrations/github/linked-account.js";
@@ -16,11 +20,27 @@ export function chatReadIsNativeSource(action:string|undefined){
   return isChatGitHubSnapshot(action)||action==="web.publicPage";
 }
 export const externalReadConsent=z.object({input:z.union([publicPageRead,integrationReadInput]),allowModelAccess:z.literal(true),dispatchMode:z.enum(["BEFORE_BRAIN","ON_REQUEST"]).optional()}).strict();
-export const storedExternalConsent=externalReadConsent.extend({sessionId:z.string().uuid(),expiresAt:z.number().int().positive()}).strict();
+const searchRead=z.object({action:z.literal("web.publicSearch"),query:z.string().max(240)
+  .refine(query=>{const checked=assertPublicSearchQuery(query);return checked.ok&&checked.query===query;})}).strict();
+const sessionBinding={sessionId:z.string().uuid(),expiresAt:z.number().int().positive()};
+const storedApprovedRead=externalReadConsent.extend(sessionBinding).strict();
+const storedSearchRead=z.object({input:searchRead,allowModelAccess:z.literal(true),dispatchMode:z.literal("ON_REQUEST"),...sessionBinding}).strict();
+// The public HTTP message schema still uses externalReadConsent above.
+// A client cannot post a forged web.publicSearch grant or query.
+export const storedExternalConsent=z.union([storedApprovedRead,storedSearchRead]);
+export function nativeChatSearchConfig(modelId:string|undefined,env:Record<string,string|undefined>=process.env){
+  return env.AION_NATIVE_PUBLIC_SEARCH_ENABLED==="1"?searchConfig(modelId,env):null;
+}
+export function nativeSearchGrant(text:string,session:{id:string;expiresAt:number}){
+  const checked=assertPublicSearchQuery(text.replace(/^\/(?:web|buscar|pesquisar|search)\s+/iu,""));
+  if(!checked.ok||session.expiresAt<=Date.now())return null;
+  return storedSearchRead.parse({input:{action:"web.publicSearch",query:checked.query},allowModelAccess:true,
+    dispatchMode:"ON_REQUEST",sessionId:session.id,expiresAt:session.expiresAt});
+}
 type Consent=z.infer<typeof storedExternalConsent>;
 type Lease={userId:string;taskId:string;worker:string;taskFence:number;projectId:string|null};
 type Receipt={text:string;hash:string;consent:Consent;credentialHash:string};
-type Options={ownerSub:string;origin:string;secret:string;keys?:string;env:Record<string,string|undefined>;nativeSourcesOnly?:boolean};
+type Options={ownerSub:string;origin:string;secret:string;keys?:string;env:Record<string,string|undefined>;nativeSourcesOnly?:boolean;search?:{modelId:string;limits:BudgetLimits}};
 export type ExternalReadOptions=Options;
 const route="CORE_APPROVED_EXTERNAL_READ_V1";
 const hash=(s:string)=>createHash("sha256").update(s,"utf8").digest("hex");
@@ -38,6 +58,7 @@ export async function readExternalConsent(db:Pick<AuthPool,"query">,userId:strin
   return storedExternalConsent.parse(row.value);
 }
 function allowsExternalRead(c:Consent,o:Options){
+  if(c.input.action==="web.publicSearch")return !o.nativeSourcesOnly&&!!o.search&&!!nativeChatSearchConfig(o.search.modelId,o.env);
   if(c.input.action==="web.publicPage")return c.dispatchMode==="ON_REQUEST"&&publicPageEnabled(o.env);
   if(isChatGitHubSnapshot(c.input.action))return o.env.AION_CHAT_PUBLIC_GITHUB_ENABLED!=="0";
   return !o.nativeSourcesOnly&&externalChatReadsEnabled(o.env);
@@ -47,6 +68,10 @@ async function credential(db:Pick<AuthPool,"query">,userId:string,c:Consent,o:Op
   const {rows:[session]}=await db.query("SELECT id FROM sessions WHERE id=$1 AND user_id=$2 AND revoked_at IS NULL AND expires_at>clock_timestamp()"+(lock?" FOR SHARE":""),[c.sessionId,userId]);
   if(!session)return null;
   if(c.input.action==="web.publicPage")return hash("PUBLIC_HTTPS_NO_CREDENTIAL");
+  if(c.input.action==="web.publicSearch"){
+    const cfg=o.search&&nativeChatSearchConfig(o.search.modelId,o.env);
+    return cfg?hash(JSON.stringify(["PUBLIC_SEARCH",cfg.endpoint.href,cfg.tariff,cfg.key])):null;
+  }
   if(c.input.action==="github.publicSnapshot")return hash("PUBLIC_GITHUB_NO_CREDENTIAL");
   if(c.input.action==="github.repositorySnapshot"){
     const cfg=githubLinkConfig(o.origin,o.keys,o.env);
@@ -80,7 +105,12 @@ export function makeExternalChatRuntime(pool:AuthPool,o:Options){
       if(!credentialHash)throw Error("EXTERNAL_READ_NOT_AUTHORIZED");
       const {rows:[prior]}=await db.query<{payload_hash:string;status:string;response_ref:string|null}>("SELECT payload_hash,status,response_ref FROM api_idempotency WHERE user_id=$1 AND route_key=$2 AND request_id=$3",[lease.userId,route,lease.taskId]);
       if(prior){
-        if(prior.payload_hash!==paramsHash||prior.status!=="CONFIRMED"||!prior.response_ref)throw Error("EXTERNAL_READ_REVIEW_REQUIRED");
+        if(prior.payload_hash!==paramsHash)throw Error("EXTERNAL_READ_REVIEW_REQUIRED");
+        // Only the web search has a second durable, cost-bound idempotency
+        // fence. It can read or start that exact operation after a lost wake.
+        if(c.input.action==="web.publicSearch"&&prior.status==="PENDING")
+          return {kind:"CLAIMED" as const,credentialHash};
+        if(prior.status!=="CONFIRMED"||!prior.response_ref)throw Error("EXTERNAL_READ_REVIEW_REQUIRED");
         const saved=z.object({text:z.string().max(6000),hash:z.string().length(64),credentialHash:z.string().length(64)}).strict().parse(JSON.parse(prior.response_ref));
         if(saved.credentialHash!==credentialHash||hash(saved.text)!==saved.hash)throw Error("EXTERNAL_READ_REVIEW_REQUIRED");
         return {kind:"REPLAY" as const,receipt:{...saved,consent:c}};
@@ -98,6 +128,24 @@ export function makeExternalChatRuntime(pool:AuthPool,o:Options){
       let result:unknown;
       if(c.input.action==="web.publicPage"){
         result=await readPublicPage(c.input.url).catch(()=>({status:"UNAVAILABLE",message:"Não foi possível ler esta página. Não diga que a abriu."}));
+      }else if(c.input.action==="web.publicSearch"){
+        const cfg=o.search&&nativeChatSearchConfig(o.search.modelId,o.env);
+        if(!cfg||!o.search)throw Error("EXTERNAL_READ_NOT_AUTHORIZED");
+        const digest=hash("public-search:chat:v1:"+lease.taskId);
+        const searchId=digest.slice(0,8)+"-"+digest.slice(8,12)+"-4"+digest.slice(13,16)+"-8"+digest.slice(17,20)+"-"+digest.slice(20,32);
+        try{
+          await executeFromChat({user:lease.userId,pool,session:c.sessionId,secret:o.secret,gateway:cfg,limits:o.search.limits,parentChat:{taskId:lease.taskId,worker:lease.worker,fence:lease.taskFence}},
+            c.input.query,searchId,c.expiresAt);
+          const [row]=await recent(pool,lease.userId,searchId);
+          const evidence=row?.status==="COMPLETED"?await sources(pool,lease.userId,searchId):null;
+          const links=evidence?.status==="SOURCES_AVAILABLE"?evidence.sources.filter(s=>s.url.length<=640).slice(0,5):[];
+          result=evidence?.status==="SOURCES_AVAILABLE"&&links.length
+            ?{status:"SOURCES_AVAILABLE",receiptId:searchId,searchedAt:evidence.searchedAt,sources:links}
+            :{status:row?.failureCode??(row?.status==="COMPLETED"?"SEARCH_RESULT_UNAVAILABLE":"SEARCH_OUTCOME_UNCERTAIN"),receiptId:searchId};
+        }catch(error){
+          const code=publicSearchFailureCode.safeParse(error instanceof Error?error.message:null);
+          result={status:code.success?code.data:"SEARCH_OUTCOME_UNCERTAIN",receiptId:searchId};
+        }
       }else if(c.input.action==="github.publicSnapshot"||c.input.action==="github.repositorySnapshot"){
         const linkCfg=c.input.action==="github.repositorySnapshot"&&claim.credentialHash!==hash("PUBLIC_GITHUB_NO_CREDENTIAL")
           ?githubLinkConfig(o.origin,o.keys,o.env):null;
@@ -149,7 +197,7 @@ export function makeExternalChatRuntime(pool:AuthPool,o:Options){
  */
 export async function openExternalReferenceForExport(db:Pick<AuthPool,"query">,userId:string,taskId:string,o:Options){
   const consent=await readExternalConsent(db,userId,taskId);
-  if(!consent)return null;
+  if(!consent||consent.input.action==="web.publicSearch")return null;
   const paramsHash=hash(JSON.stringify(consent));
   const {rows:[row]}=await db.query<{payload_hash:string;status:string;response_ref:string|null}>(
     "SELECT payload_hash,status,response_ref FROM api_idempotency WHERE user_id=$1 AND route_key=$2 AND request_id=$3",

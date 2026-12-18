@@ -1,5 +1,5 @@
 import {accountChatNativeConfigIssue} from "../queue/platform-executor-config.js";
-import {publicPageEnabled} from "../queue/approved-external-read.js";
+import {nativeChatSearchConfig,publicPageEnabled} from "../queue/approved-external-read.js";
 import {projectsEnabled} from "../projects/capabilities.js";
 import {projectChatEnabled} from "./project-execution.js";
 import {publicChatTaskReason} from "./public-task-reason.js";
@@ -94,11 +94,14 @@ export async function chatHttp(req: Request, waitUntil?: (work:Promise<unknown>)
       (process.env.AION_CHAT_PUBLIC_GITHUB_ENABLED!=="0"||publicPageEnabled())?
       {id:session.id,expiresAt:Math.min(session.expiresAt,Date.now()+10*60_000),nativeSourcesOnly:true,allowPublicPage:publicPageEnabled()}:undefined;
     const externalReadSession=fullExternalSession??publicExternalSession;
+    const nativeSearchSession=!pilot&&!projectId&&!revision&&req.headers.get("origin")===rt.config.appOrigin&&
+      !!nativeChatSearchConfig(rt.config.modelBrainId)&&!!rt.config.ownerGoogleSub&&await lookupOwner(pool,userId,rt.config.ownerGoogleSub)
+      ?{id:session.id,expiresAt:Math.min(session.expiresAt,Date.now()+10*60_000)}:undefined;
     const checkNew=async(db:Pick<AuthPool,"query">,scope:string|null)=>{
       const {state}=await readAndReportAdmission(scope,db);
       return state==="READY"?null:state;
     };
-    const deps={pool,externalReadSession,checkNew,
+    const deps={pool,externalReadSession,nativeSearchSession,checkNew,
       ...(revision||projectId?{expectedProjectId:projectId}:{}),
       plainChatLane:true,nativeAccountChat:true,
       allowStoredText:storedTextRequested&&privateStorageReady(),

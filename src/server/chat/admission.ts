@@ -7,7 +7,7 @@ import {accountTextManifestSql, projectTextManifestSql} from "../storage/uploads
 import { ChatReferenceError, pinChatReferences } from "./references.js";
 import { appendConversationEvent } from "./events.js";
 import { createHash } from "node:crypto";
-import {chatReadIsNativeSource,externalReadConsent,storedExternalConsent} from "../queue/approved-external-read.js";
+import {chatReadIsNativeSource,externalReadConsent,nativeSearchGrant,storedExternalConsent} from "../queue/approved-external-read.js";
 
 interface DbClient {
   query<T>(sql: string, params?: unknown[]): Promise<{ rows: T[] }>;
@@ -20,6 +20,7 @@ interface AdmissionDependencies {
   allowFileSources?:boolean;
   allowStoredText?: boolean;
   externalReadSession?:{id:string;expiresAt:number;nativeSourcesOnly?:boolean;allowPublicPage?:boolean};
+  nativeSearchSession?:{id:string;expiresAt:number};
   allowProjectChat?:boolean;
   expectedProjectId?:string|null;
   checkNew?(db:DbClient,projectId:string|null):Promise<string|null>;
@@ -187,11 +188,13 @@ async function accept(client: DbClient, userId: string, input: Awaited<ReturnTyp
     `, [userId, conversation.id, clientMessageId, text, contentRef, projectId,input.replyToId]);
     if (!message) throw new Error("Missing message");
     const documentMission=!projectId&&!references&&!input.externalRead&&text&&documentMissionEnabled()&&requestsDocument(text);
+    const webGrant=deps.nativeSearchSession&&text&&!projectId&&!contentRef&&!references&&!input.externalRead&&!documentMission
+      ?nativeSearchGrant(text,deps.nativeSearchSession):null;
     const snapshot = { schemaVersion: 1, ...(documentMission?{documentMissionV1:"pdf"}:{}), conversationId: conversation.id, throughSeq: message.seq,
       ...(deps.nativeAccountChat&&!projectId?{chatWakeTransport:accountChatTransportVersion}:{}),
       ...(deps.plainChatLane&&!projectId&&!contentRef&&(!references||(deps.allowFileSources&&!references.reply&&references.files.length>0))&&(!input.externalRead||chatReadIsNativeSource(externalInput?.action))?{chatLaneVersion:plainChatLaneVersion}:{}),
       ...(projectId ? { projectId } : {}),...(references?{chatReferences:references}:{}),
-      ...(input.externalRead&&externalSession?{externalRead:storedExternalConsent.parse({...input.externalRead,sessionId:externalSession.id,expiresAt:externalSession.expiresAt})}:{}) };
+      ...(input.externalRead&&externalSession?{externalRead:storedExternalConsent.parse({...input.externalRead,sessionId:externalSession.id,expiresAt:externalSession.expiresAt})}:webGrant?{externalRead:webGrant}:{}) };
     const { rows: [task] } = await client.query<{ id: string }>(`
       INSERT INTO tasks(user_id,conversation_id,project_id,kind,title,objective,acceptance,authorized_scope,status,source_message_id,request_hash)
       VALUES ($1,$2,$3,'CHAT','Chat response','Answer accepted turn',$4::jsonb,$5::jsonb,'QUEUED',$6,$7)

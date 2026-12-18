@@ -12,15 +12,17 @@ import {buildCitedSynthesis} from "./synthesis.js";
 import {publicSearchFailureCode,type PublicSearchFailureCode} from "../../../shared/contracts/public-search-tool.js";
 import {validLateReceipt} from "../../journal/journal.js";
 
-type Context={pool:AuthPool;user:string;session:string;secret:string;gateway:SearchConfig;limits:BudgetLimits};
+type Context={pool:AuthPool;user:string;session:string;secret:string;gateway:SearchConfig;limits:BudgetLimits;
+  parentChat?:{taskId:string;worker:string;fence:number}};
+
 type Approval={id:string;expires:number;signature:string};
 function proposal(ctx:Context,query:string,id:string,expires:number){
   const t=ctx.gateway.tariff;
   const prepared=planSearch(query,t,t);
-  if(prepared.status!=="PREPARED"||prepared.quote.maxCostMicrousd>ctx.limits.missionLimitMicrousd)
-    throw Error("PLAN_BLOCKED");
+  if(prepared.status!=="PREPARED")throw Error("PLAN_BLOCKED");
+  if(prepared.quote.maxCostMicrousd>ctx.limits.missionLimitMicrousd)throw Error("INSUFFICIENT_BUDGET");
   const signature=createHmac("sha256",ctx.secret).update(JSON.stringify([
-    "public-search-v1",ctx.user,ctx.session,id,expires,prepared.paramsHash,t,ctx.gateway.endpoint.href,
+    "public-search-v1",ctx.user,ctx.session,id,expires,prepared.paramsHash,t,ctx.gateway.endpoint.href,...(ctx.parentChat?[ctx.parentChat.taskId]:[]),
   ])).digest("hex");
   return {id,expires,signature,query:prepared.body.input,paramsHash:prepared.paramsHash,
     maxMicros:prepared.quote.maxCostMicrousd,model:t.modelId};
@@ -30,8 +32,8 @@ export function quote(ctx:Context,query:string){
 }
 // Only the owner-authenticated chat route calls this. The signed approval is
 // internal: the browser cannot bypass ownership, dispatch or tariff checks.
-export function executeFromChat(ctx:Context,query:string,id:string){
-  const approval=proposal(ctx,query,id,Date.now()+120000);
+export function executeFromChat(ctx:Context,query:string,id:string,deadlineMs=Date.now()+120000){
+  const approval=proposal(ctx,query,id,Math.min(deadlineMs,Date.now()+120000));
   return execute(ctx,query,approval);
 }
 async function transaction<T>(pool:AuthPool,fn:(db:AuthClient)=>Promise<T>){
@@ -57,7 +59,15 @@ export async function execute(ctx:Context,query:string,consent:Approval){
     const {rows}=await db.query(`SELECT id FROM sessions
       WHERE id=$1 AND user_id=$2 AND revoked_at IS NULL AND expires_at>clock_timestamp()
         AND clock_timestamp()<to_timestamp($3::float8/1000) FOR SHARE`,[ctx.session,user,expires]);
-    return rows.length===1;
+    if(rows.length!==1)return false;
+    if(!ctx.parentChat)return true;
+    const parent=ctx.parentChat;
+    const {rows:active}=await db.query(`SELECT id FROM tasks
+      WHERE user_id=$1 AND id=$2 AND kind='CHAT' AND root_task_id IS NULL AND project_id IS NULL
+        AND status='RUNNING' AND lease_owner=$3 AND fence=$4 AND lease_until>clock_timestamp()
+        AND cancel_requested_at IS NULL AND pause_requested_at IS NULL FOR SHARE`,
+      [user,parent.taskId,parent.worker,parent.fence]);
+    return active.length===1;
   };
   const epoch=await transaction(pool,async db=>{
     const {rows:[control]}=await db.query<{control_epoch:number}>(`SELECT control_epoch FROM system_controls
