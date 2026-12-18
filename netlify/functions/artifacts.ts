@@ -1,4 +1,4 @@
-import { artifactLibraryReadRoute,exportEnabled,libraryReadEnabled,localStructuredArtifact,manualArtifactRoute } from "../../src/server/artifacts/flags.js";
+import { productionQueueEnabled,artifactLibraryReadRoute,exportEnabled,libraryReadEnabled,localStructuredArtifact,manualArtifactRoute } from "../../src/server/artifacts/flags.js";
 import { chatExport,exportKind } from "../../src/server/artifacts/chat-export.js";
 import type { Config } from "@netlify/functions";
 import { z } from "zod";
@@ -54,7 +54,7 @@ export default safeHandler("/api/v1/artifacts",async req=>{
   const headers={"cache-control":"private, no-store","x-content-type-options":"nosniff","content-security-policy":"default-src 'none'; sandbox"};
   const chat=/^\/api\/v1\/artifacts\/chat\/([^/]+)\/([^/]+)$/.exec(path);
   if(chat){
-    if(!exportEnabled())return deny(503,"EXPORT_DISABLED");
+    if(!exportEnabled()&&!(req.method==="GET"&&chat[2]==="pdf"&&process.env.AION_F07_CHAT_EXPORT_ENABLED==="1"&&productionQueueEnabled()))return deny(503,"EXPORT_DISABLED");
     if(req.method!=="POST"&&req.method!=="GET")return deny(405,"METHOD_NOT_ALLOWED");
     const message=z.string().uuid().toLowerCase().safeParse(chat[1]);
     const format=exportKind.safeParse(chat[2]);

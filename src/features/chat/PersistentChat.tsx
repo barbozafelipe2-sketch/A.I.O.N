@@ -1,3 +1,4 @@
+import {ChatExport} from "./ChatExport.js";
 import {canonicalChatAttachmentIds,maxChatReferenceBytes,maxChatReferenceFiles} from "../../shared/contracts/chat-text-sources.js";
 import {publicPageFromMessage} from "../../shared/contracts/public-page.js";
 import {chatRepositoryRead} from "../../shared/contracts/github-audit.js";
@@ -24,7 +25,7 @@ const taskStatusLabels:Readonly<Record<string,string>>={
   PARTIAL:"Resultado parcial",BLOCKED:"Bloqueada",FAILED:"Falhou",ERROR:"Indisponível",
   CANCELLED:"Interrompida",PAUSED:"Pausada"
 };
-type Message={chatTaskId?:string|null;chatStopRequested?:boolean;id:string;seq:number;version:number;role:string;status:string;preview:string|null;contentText:string|null;contentDeferred:boolean;generationId?:string|null;taskStatus?:string|null;taskReason?:string|null;revisionOfId?:string|null;superseded?:boolean;replyToId?:string|null;createdAt?:string|null};
+type Message={documentMission?:boolean;chatTaskId?:string|null;chatStopRequested?:boolean;id:string;seq:number;version:number;role:string;status:string;preview:string|null;contentText:string|null;contentDeferred:boolean;generationId?:string|null;taskStatus?:string|null;taskReason?:string|null;revisionOfId?:string|null;superseded?:boolean;replyToId?:string|null;createdAt?:string|null};
 const stopEligibleStatuses=new Set(["QUEUED","RUNNING","RECONCILING","WAITING_BUDGET","PAUSED"]);
 function canStopChat(m:Message){
   return m.role==="USER"&&!!m.chatTaskId&&!m.chatStopRequested&&!m.superseded&&stopEligibleStatuses.has(m.taskStatus??"");
@@ -824,6 +825,10 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
           {narration?.id===m.id&&narration.phase==="loading"&&<p role="status" className="text-xs text-slate-300">Preparando áudio…</p>}
           {narration?.id===m.id&&narration.phase==="error"&&<p role="status" className="text-sm text-amber-200">{narration.message}</p>}
         </div>}
+        {!reauthRequired&&!projectId&&!m.superseded&&m.documentMission&&m.role==="USER"&&["QUEUED","RUNNING"].includes(m.taskStatus??"")&&
+          <p role="status">Missão PDF · {m.taskStatus==="RUNNING"?"Preparando o conteúdo":"Na fila"}. Você pode fechar o app. O arquivo aparecerá nesta conversa.</p>}
+        {!reauthRequired&&(exportEnabled||m.documentMission)&&!projectId&&m.role==="ASSISTANT"&&m.status==="COMPLETE"&&m.generationId&&!m.superseded&&
+          <ChatExport key={m.id+":"+m.version+":"+m.generationId} readOnly={!exportEnabled} automatic={m.documentMission} message={m.id} csrfToken={csrfToken}/>}
         <MessageTime createdAt={m.createdAt}/>
         {shortStatus&&<small className="block text-xs text-slate-400 sm:hidden">{shortStatus}</small>}
         {m.chatStopRequested&&stopEligibleStatuses.has(m.taskStatus??"")&&<small className="hidden text-amber-200 sm:block">Interrupção solicitada</small>}

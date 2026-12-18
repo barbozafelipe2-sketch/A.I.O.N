@@ -9,12 +9,14 @@ import {randomUUID} from "node:crypto";
 import {logEvent} from "../../src/server/observability/log.js";
 import {getRuntime} from "../../src/server/http/runtime.js";
 import {runLocalTick} from "../../src/server/routines/tick.js";
+import {productionQueueEnabled} from "../../src/server/artifacts/flags.js";
 import {advanceChatAuditObjective} from "../../src/server/missions/chat-audit-executor.js";
 
 export default async function routineSweep(){
   const fullSweep=process.env.AION_ROUTINE_SWEEP_ENABLED==="1";
-  const chatOnly=!fullSweep&&nativeChatTransportReady(process.env);
-  if(!fullSweep&&!chatOnly)return;
+  const nativeChat=!fullSweep&&nativeChatTransportReady(process.env);
+  const artifactProduction=productionQueueEnabled();
+  if(!fullSweep&&!nativeChat&&!artifactProduction)return;
   // An isolated pilot is never eligible for the ordinary scheduler, even
   // after disabling the pilot or losing the independent database binding.
   const pilotSite=process.env.SITE_NAME==="aion-f04-pilot" ||
@@ -25,7 +27,7 @@ export default async function routineSweep(){
   const rt=getRuntime();
   const {authPool,config}=rt;
   if(pilotSite){
-    if(chatOnly)return;
+    if(!fullSweep)return;
     if(!authPool || !config.ownerGoogleSub ||
       !await privateRoutinePilotReady(authPool,config.ownerGoogleSub)) return;
     // Do not run non-pilot mission types in this disposable project.
@@ -36,16 +38,34 @@ export default async function routineSweep(){
     return;
   }
   if(!authPool || !config.ownerGoogleSub) throw Error("ROUTINE_STORAGE_UNAVAILABLE");
-  // A provisioned native chat must recover without enabling unrelated
-  // scheduled missions, backup, alerts, integrations or provider work.
-  if(chatOnly){
-    const {recoverHostedChat}=await import("../../src/server/queue/hosted-queue.js");
-    const outcome=await recoverHostedChat(rt,process.env,true,true);
-    if(outcome==="RECOVERY_PARTIAL")throw Error("HOSTED_CHAT_RECOVERY_PARTIAL");
-    return;
-  }
   const ownerSub=config.ownerGoogleSub;
   const now=Date.now();
+  const runLanes=async(lanes:readonly MaintenanceLane[])=>{
+    const sweepRequestId=randomUUID();
+    await runMaintenanceLanes(lanes,now,()=>performance.now(),sweepStarted,lane=>{
+      logEvent({requestId:sweepRequestId,event:"maintenance.admission",outcome:"deferred",
+        errorCode:"MAINTENANCE_DEFERRED_"+lane});
+    });
+  };
+  const artifactLane:MaintenanceLane={
+    id:"ARTIFACT_PRODUCTION",run:async()=>{
+      const {consumeProduction}=await import("../../src/server/artifacts/production-queue.js");
+      await consumeProduction(authPool,ownerSub);
+    }
+  };
+  // These two narrowly opted-in consumers do not activate any general
+  // routine, backup, cleanup, legacy export, or integration.
+  if(!fullSweep){
+    const recoverNativeChat=async()=>{
+      const {recoverHostedChat}=await import("../../src/server/queue/hosted-queue.js");
+      if(await recoverHostedChat(rt,process.env,true,true)==="RECOVERY_PARTIAL")
+        throw Error("HOSTED_CHAT_RECOVERY_PARTIAL");
+    };
+    if(!artifactProduction){await recoverNativeChat();return;}
+    const chatLane:MaintenanceLane={id:"CHAT_RECOVERY",run:recoverNativeChat};
+    await runLanes(nativeChat?[chatLane,artifactLane]:[artifactLane]);
+    return;
+  }
   const shared=sharedCoreDispatchEnabled(config.appEnv,process.env);
   const lanes:MaintenanceLane[]=[{
     id:"ROUTINES",
@@ -65,12 +85,7 @@ export default async function routineSweep(){
         keys:config.oauthEncryptionKeys,env:process.env}:undefined);
     }
   });
-  if(process.env.AION_F07_PRODUCTION_QUEUE_ENABLED==="1")lanes.push({
-    id:"ARTIFACT_PRODUCTION",run:async()=>{
-      const {consumeProduction}=await import("../../src/server/artifacts/production-queue.js");
-      await consumeProduction(authPool,ownerSub);
-    }
-  });
+  if(artifactProduction)lanes.push(artifactLane);
   if(process.env.AION_F07_ARTIFACTS_ENABLED==="1")lanes.push({
     id:"ORPHAN_CLEANUP",run:async()=>{
       const {runOrphanCleanup,createPostgresOrphanCleanup}=await import("../../src/server/storage/orphan-cleanup.js");
@@ -122,10 +137,6 @@ export default async function routineSweep(){
         throw Error("BACKUP_SNAPSHOT_PROBLEMS:"+outcome.backup.problems.map(p=>p.type).join(","));
     }
   });
-  const sweepRequestId=randomUUID();
-  await runMaintenanceLanes(lanes,now,()=>performance.now(),sweepStarted,lane=>{
-    logEvent({requestId:sweepRequestId,event:"maintenance.admission",outcome:"deferred",
-      errorCode:"MAINTENANCE_DEFERRED_"+lane});
-  });
+  await runLanes(lanes);
 }
 export const config:Config={schedule:"*/15 * * * *"};

@@ -39,7 +39,7 @@ vi.mock("../../src/server/queue/platform-executor.js",async load=>{
 });
 
 describe.runIf(enabled)("isolated authenticated native chat chain",()=>{
-  it.each(["plain","repo-selected","repo-declined","page-selected","page-declined","file-verified","file-revoked","old-awl","native-only-rollback"] as const)("accepts and terminally completes %s through native chat",async mode=>{
+  it.each(["plain","pdf","repo-selected","repo-declined","page-selected","page-declined","file-verified","file-revoked","old-awl","native-only-rollback"] as const)("accepts and terminally completes %s through native chat",async mode=>{
     const file=mode.startsWith("file"),page=mode.startsWith("page"),linked=page||mode.startsWith("repo"),select=mode==="repo-selected"||mode==="page-selected";
     const pageUrl="https://docs.openai.com/reference";
     fixture.readPage.mockReset().mockImplementation(async url=>{
@@ -54,6 +54,7 @@ describe.runIf(enabled)("isolated authenticated native chat chain",()=>{
       AION_AWL_DEPENDENCIES_REVIEWED:"0",AION_ROUTINE_SWEEP_ENABLED:"1",AION_PAID_DISPATCH_HOMOLOGATED:"1",AION_CHAT_ADMISSION_ENABLED:"1",
       AION_HOSTED_CHAT_RECOVERY_ENABLED:"1",AION_NATIVE_CHAT_BACKGROUND_ENABLED:"1",
       AION_NATIVE_CHAT_BACKGROUND_KEY:"d".repeat(64),AION_SHARED_CORE_DISPATCH_ENABLED:"0"};
+    if(mode==="pdf")Object.assign(flags,{AION_F07_ARTIFACTS_ENABLED:"1",AION_F07_CHAT_EXPORT_ENABLED:"1",AION_F07_PRODUCTION_QUEUE_ENABLED:"1"});
     if(linked)Object.assign(flags,{AION_OWNER_CHAT_PILOT_ENABLED:"1",AION_PAID_DISPATCH_HOMOLOGATED:"0",AION_CHAT_PUBLIC_GITHUB_ENABLED:"1",AION_CHAT_PUBLIC_PAGE_ENABLED:page?"1":"0"});
     if(file)Object.assign(flags,{AION_OWNER_CHAT_PILOT_ENABLED:"1",AION_PAID_DISPATCH_HOMOLOGATED:"0",AION_CHAT_FILE_SOURCES_ENABLED:"1"});
     for(const [key,value] of Object.entries(flags))vi.stubEnv(key,value);
@@ -137,7 +138,7 @@ describe.runIf(enabled)("isolated authenticated native chat chain",()=>{
       const request=(path:string,method:string,auth=true,csrf=true)=>new Request(flags.APP_ORIGIN+path,{
         method,headers:{"content-type":"application/json",origin:flags.APP_ORIGIN,...(auth?{cookie:login.cookie.split(";")[0]!}:{}),
           ...(csrf?{"x-csrf-token":issueCsrfToken(secret,login.session.id)}:{})},
-        ...(method==="POST"?{body:JSON.stringify({clientMessageId,text:file?"Compare os números no anexo":page?"Que informação dá pra tirar dessa página? "+pageUrl:linked?"Como esse código difere do nosso? https://github.com/example/aion":"Synthetic native admission",
+        ...(method==="POST"?{body:JSON.stringify({clientMessageId,text:mode==="pdf"?"Então quero um PDF revisado sobre Miami":file?"Compare os números no anexo":page?"Que informação dá pra tirar dessa página? "+pageUrl:linked?"Como esse código difere do nosso? https://github.com/example/aion":"Synthetic native admission",
           ...(file?{attachmentIds:[artifactId]}:linked?{externalRead:{input:page?{action:"web.publicPage",url:pageUrl}:{action:"github.repositorySnapshot",repo:"example/aion"},allowModelAccess:true,dispatchMode:"ON_REQUEST"}}:{})})}:{}),
       });
       if(select||file)await pool.query("DELETE FROM execution_locks WHERE lock_name='brain' AND owner IS NULL");
@@ -240,6 +241,11 @@ describe.runIf(enabled)("isolated authenticated native chat chain",()=>{
       expect(await task.json()).toMatchObject({data:{status:"COMPLETED",resultRef:expect.any(String)}});
       restart=new Client({connectionString:dbUrl});await restart.connect();
       const checked=await restart.query("SELECT t.result_ref,t.status,(t.acceptance->'externalReadDeclined') AS declined,(SELECT count(*)::int FROM cost_ledger l JOIN operations o ON o.id=l.operation_id AND o.user_id=l.user_id WHERE o.task_id=t.id) AS charges FROM tasks t WHERE t.id=$1",[taskId]);
+      if(mode==="pdf"){
+        expect(inputs[0]?.some(text=>text.includes("automatic PDF rendering"))).toBe(true);
+        const jobs=await restart.query("SELECT payload->'chatDocumentV1' AS doc FROM outbox WHERE user_id=$1 AND event_type='ARTIFACT_PRODUCE'",[owner]);
+        expect(jobs.rows).toEqual([{doc:{kind:"pdf",source:expect.objectContaining({taskId,messageId:checked.rows[0].result_ref})}}]);
+      }
       expect(checked.rows).toEqual([{result_ref:expect.any(String),status:"COMPLETED",declined:linked&&!select?true:null,charges:select?2:1}]);
     }finally{await pool.query("UPDATE execution_locks SET owner=NULL WHERE lock_name='brain' AND owner=$1",[legacyHolder]);fixture.compose=null;fixture.uploads=null;await restart?.end();vi.unstubAllGlobals();vi.unstubAllEnvs();await (pool as typeof pool&{end():Promise<void>}).end();}
   },15000);

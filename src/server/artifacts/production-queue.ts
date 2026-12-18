@@ -4,8 +4,18 @@ import type { AuthPool } from "../auth/identity.js";
 import { GOOGLE_ISSUER } from "../auth/oidc.js";
 import { productionQueueEnabled } from "./flags.js";
 import { advanceProduction, submission } from "./delivery.js";
+import { assertCurrentChatProductionSource } from "./chat-production-source.js";
+import { chatDocumentParagraphsV1 } from "./chat-document-paragraphs.js";
+import { readChatExportText } from "./chat-export-text.js";
 
 type Submission = z.infer<typeof submission>;
+const chatDocumentV1 = z.object({
+  kind:z.enum(["pdf","docx"]),
+  source:z.object({
+    conversationId:z.string().uuid(),messageId:z.string().uuid(),taskId:z.string().uuid(),
+    generationId:z.string().uuid(),version:z.number().int().positive(),
+  }).strict(),
+}).strict();
 
 /**
  * Durable production queue (Fase 07): the missing driver between
@@ -25,10 +35,16 @@ type Submission = z.infer<typeof submission>;
  */
 export const PRODUCE_PAYLOAD_MAX = 1_000_000;
 export const PRODUCE_STEPS_PER_CLAIM = 8;
-const MAX_FAILED_CLAIMS = 4;
+export const MAX_FAILED_CLAIMS = 4;
 // The plan itself is bounded (planProduction permits at most 128 steps).
 // delivery_count stays monotonic; it is a fence, not the failure budget.
-const MAX_TOTAL_CLAIMS = 128 + MAX_FAILED_CLAIMS;
+export const MAX_TOTAL_CLAIMS = 128 + MAX_FAILED_CLAIMS;
+
+// Shared with the read-only chat receipt projection; alias o is the outbox row.
+export const productionAttemptsChargedSql = `CASE
+      WHEN o.payload->>'productionAttemptsCharged' ~ '^[0-4]$' THEN (o.payload->>'productionAttemptsCharged')::integer
+      WHEN o.payload ? 'productionAttemptsCharged' THEN ${MAX_FAILED_CLAIMS}
+      ELSE o.delivery_count END`;
 
 export function productionEventKey(user: string, input: Submission): string {
   const inputHash = createHash("sha256").update(JSON.stringify(input)).digest("hex");
@@ -52,7 +68,7 @@ export async function enqueueProduction(pool: AuthPool, user: string, raw: unkno
 
 type Claim = {
   id: string; user_id: string; aggregate_id: string; delivery_count: number;
-  payload: { submission: unknown };
+  payload: { submission?: unknown; chatDocumentV1?: unknown };
 };
 
 // One production per sweep claim, a bounded number of steps per claim.
@@ -62,10 +78,7 @@ export async function consumeProduction(pool: AuthPool, ownerSub: string) {
   if (!productionQueueEnabled() || !ownerSub.trim()) return;
   const { rows: [claim] } = await pool.query<Claim>(`WITH candidate AS (
     SELECT o.id, retries.charged FROM outbox o JOIN users u ON u.id=o.user_id AND u.status='ACTIVE'
-    CROSS JOIN LATERAL (SELECT CASE
-      WHEN o.payload->>'productionAttemptsCharged' ~ '^[0-4]$' THEN (o.payload->>'productionAttemptsCharged')::integer
-      WHEN o.payload ? 'productionAttemptsCharged' THEN ${MAX_FAILED_CLAIMS}
-      ELSE o.delivery_count END AS charged) AS retries
+    CROSS JOIN LATERAL (SELECT ${productionAttemptsChargedSql} AS charged) AS retries
     JOIN system_controls c ON c.user_id=u.id AND c.dispatch_enabled
     WHERE u.google_issuer=$1 AND u.google_sub=$2 AND o.event_type='ARTIFACT_PRODUCE'
       AND o.published_at IS NULL AND o.available_at<=now() AND retries.charged<${MAX_FAILED_CLAIMS} AND o.delivery_count<${MAX_TOTAL_CLAIMS}
@@ -78,14 +91,33 @@ export async function consumeProduction(pool: AuthPool, ownerSub: string) {
   if (!claim) return;
   const { user_id: user, delivery_count: attempt } = claim;
   try {
-    const input = submission.parse(claim.payload.submission);
+    const reference=claim.payload.chatDocumentV1===undefined?null:chatDocumentV1.parse(claim.payload.chatDocumentV1);
+    const assertLease=async(db:Awaited<ReturnType<AuthPool["connect"]>>)=>{
+      if(reference)await assertCurrentChatProductionSource(db,user,reference.source);
+      const live=await db.query(
+        "SELECT o.id FROM outbox o JOIN system_controls c ON c.user_id=o.user_id AND c.dispatch_enabled WHERE o.id=$1 AND o.user_id=$2 AND o.delivery_count=$3 AND o.claimed_until>clock_timestamp() AND o.published_at IS NULL FOR UPDATE OF o",
+        [claim.id,user,attempt]);
+      if(!live.rows.length)throw Error("ARTIFACT_PRODUCTION_LEASE_LOST");
+    };
+    let input:Submission;
+    if(reference){
+      if(claim.payload.submission!==undefined)throw Error("ARTIFACT_PRODUCTION_AMBIGUOUS_INPUT");
+      // Resolve only the original version, under the same lock order as
+      // delivery. No provider call or Blob I/O happens in this transaction.
+      const db=await pool.connect();
+      try{
+        await db.query("BEGIN");
+        await assertLease(db);
+        const {source,kind}=reference;
+        const text=await readChatExportText(db,user,source.messageId,source.generationId,null);
+        input=submission.parse({id:claim.aggregate_id,taskRef:source.taskId,kind,source:"generate",
+          name:"AION-"+source.messageId+"."+kind,value:chatDocumentParagraphsV1(text)});
+        await db.query("COMMIT");
+      }catch(error){await db.query("ROLLBACK").catch(()=>undefined);throw error;}
+      finally{db.release();}
+    }else input=submission.parse(claim.payload.submission);
     const result = await advanceProduction(pool, user, input, PRODUCE_STEPS_PER_CLAIM, {
-      async assert(db) {
-        const live=await db.query(
-          "SELECT o.id FROM outbox o JOIN system_controls c ON c.user_id=o.user_id AND c.dispatch_enabled WHERE o.id=$1 AND o.user_id=$2 AND o.delivery_count=$3 AND o.claimed_until>clock_timestamp() AND o.published_at IS NULL FOR UPDATE OF o",
-          [claim.id,user,attempt]);
-        if(!live.rows.length)throw Error("ARTIFACT_PRODUCTION_LEASE_LOST");
-      },
+      assert:assertLease,
       async creditCheckpoint(db) {
         // A crash after this commit keeps the credit; before it, the
         // provisional debit remains. Several checkpoints earn one credit.

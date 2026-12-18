@@ -1,11 +1,11 @@
-import { exportEnabled } from "./flags.js";
+import { exportEnabled, productionQueueEnabled } from "./flags.js";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { AuthPool } from "../auth/identity.js";
 import { GOOGLE_ISSUER } from "../auth/oidc.js";
-import { readChatSegments } from "../chat/segments.js";
-import { CHAT_EXPORT_TEXT_LIMIT } from "./text-generation.js";
+import { readChatExportText } from "./chat-export-text.js";
 import { produce, produceChatJsonExport } from "./delivery.js";
+import { MAX_FAILED_CLAIMS, MAX_TOTAL_CLAIMS, productionAttemptsChargedSql } from "./production-queue.js";
 import { openExternalReferenceForExport, type ExternalReadOptions } from "../queue/approved-external-read.js";
 
 export const exportKind=z.enum(["docx","pdf","json","xlsx","csv","pptx","zip"]);
@@ -71,8 +71,10 @@ export function exportValue(kind:Format,messageId:string,text:string):unknown{
   if(rows.length>ROW_MAX)throw Error("EXPORT_LIMIT");
   return kind==="xlsx"?rows:{columns:["Texto"],rows};
 }
-type Message={id:string;generation_id:string;version:number;task_id:string;has_external_read:boolean};
-const origin=`SELECT m.id,m.generation_id,m.version,t.id AS task_id,
+type Message={conversation_id:string;is_main:boolean;has_source_grants:boolean;id:string;generation_id:string;version:number;task_id:string;has_external_read:boolean};
+const origin=`SELECT m.id,m.generation_id,m.version,m.conversation_id,t.id AS task_id,
+  EXISTS(SELECT 1 FROM conversations c WHERE c.user_id=m.user_id AND c.id=m.conversation_id AND c.kind='MAIN') AS is_main,
+  COALESCE(t.acceptance ?| ARRAY['externalRead','chatReferences'],false) AS has_source_grants,
   COALESCE(t.acceptance ? 'externalRead' AND t.acceptance->'externalReadDeclined' IS DISTINCT FROM 'true'::jsonb,false) AS has_external_read FROM messages m
   JOIN tasks t ON t.user_id=m.user_id AND t.conversation_id=m.conversation_id AND t.result_ref=m.id::text AND t.kind='CHAT'
   JOIN users u ON u.id=m.user_id AND u.status='ACTIVE'
@@ -85,22 +87,33 @@ const origin=`SELECT m.id,m.generation_id,m.version,t.id AS task_id,
   AND NOT EXISTS (SELECT 1 FROM messages newer WHERE newer.user_id=m.user_id
     AND newer.conversation_id=m.conversation_id AND newer.revision_of_id IN (m.id,m.reply_to_id))`;
 
-export async function chatExport(pool:AuthPool,user:string,message:string,kind:Format,enqueue:boolean,projectId:string|null=null){
+export async function chatExport(pool:Pick<AuthPool,"query">,user:string,message:string,kind:Format,enqueue:boolean,projectId:string|null=null){
   const {rows:[m]}=await pool.query<Message>(origin,[user,message,projectId]);
   if(!m)return null;
   const key=["F07",user,...(projectId?[projectId]:[]),message,m.version,kind].join(":");
   if(enqueue){
-    const payload={message,kind,version:m.version,generation:m.generation_id,...(projectId?{projectId}:{})};
+    // The canonical F07 key spans both variants. A retry never reselects
+    // the consumer for the receipt already stored under this key.
+    const fromChat=projectId===null&&m.is_main&&!m.has_source_grants&&(kind==="pdf"||kind==="docx")&&productionQueueEnabled();
+    const payload=fromChat?{chatDocumentV1:{kind,source:{
+      conversationId:m.conversation_id,messageId:message,taskId:m.task_id,generationId:m.generation_id,version:m.version,
+    }}}:{message,kind,version:m.version,generation:m.generation_id,...(projectId?{projectId}:{})};
     await pool.query(`INSERT INTO outbox(user_id,event_type,aggregate_id,event_key,payload)
-      SELECT $1,'ARTIFACT_EXPORT',$2,$3,$4::jsonb FROM system_controls WHERE user_id=$1 AND dispatch_enabled
-      ON CONFLICT(event_key) DO NOTHING`,[user,randomUUID(),key,JSON.stringify(payload)]);
+      SELECT $1,$5,$2,$3,$4::jsonb FROM system_controls WHERE user_id=$1 AND dispatch_enabled
+      ON CONFLICT(event_key) DO NOTHING`,[user,randomUUID(),key,JSON.stringify(payload),fromChat?"ARTIFACT_PRODUCE":"ARTIFACT_EXPORT"]);
   }
   const {rows:[row]}=await pool.query<{id:string;state:string}>(`SELECT o.aggregate_id AS id,
+    (SELECT count(*)::int FROM audit_events e WHERE e.user_id=o.user_id AND e.resource_type='ARTIFACT'
+      AND e.resource_id=o.aggregate_id::text AND e.event_type='ARTIFACT_CHECKPOINT') AS checkpoints,
     CASE WHEN a.status='READY' AND a.task_id=$3 THEN 'READY'
-      WHEN o.published_at IS NOT NULL OR (o.delivery_count>=4 AND COALESCE(o.claimed_until<=now(),true)) THEN 'FAILED'
+      WHEN o.published_at IS NOT NULL OR (COALESCE(o.claimed_until<=now(),true) AND (
+        (o.event_type='ARTIFACT_EXPORT' AND o.delivery_count>=4) OR
+        (o.event_type='ARTIFACT_PRODUCE' AND
+          ((${productionAttemptsChargedSql})>=${MAX_FAILED_CLAIMS} OR o.delivery_count>=${MAX_TOTAL_CLAIMS}))
+      )) THEN 'FAILED'
       ELSE 'QUEUED' END AS state
     FROM outbox o LEFT JOIN artifacts a ON a.id=o.aggregate_id AND a.user_id=o.user_id AND a.project_id IS NOT DISTINCT FROM $4::uuid
-    WHERE o.user_id=$1 AND o.event_type='ARTIFACT_EXPORT' AND o.event_key=$2`,[user,key,m.task_id,projectId]);
+    WHERE o.user_id=$1 AND o.event_type IN ('ARTIFACT_EXPORT','ARTIFACT_PRODUCE') AND o.event_key=$2`,[user,key,m.task_id,projectId]);
   return row??{state:enqueue?"DISABLED":"NEW"};
 }
 
@@ -132,15 +145,7 @@ export async function consumeChatExport(pool:AuthPool,ownerSub:string,externalRe
     // Do not export a project answer carrying legacy or inconsistent consent,
     // or substitute a text-only export when its verifier is unavailable.
     if(m.has_external_read&&(projectId!==null||!externalReadOptions))throw Error("EXPORT_REFERENCE_UNAVAILABLE");
-    let text="",after=0;
-    for(;;){
-      const page=await readChatSegments(pool,{userId:user,messageId:m.id,generationId:m.generation_id,after,limit:16,projectId});
-      if(page.kind!=="PAGE"||page.status!=="COMPLETE"||page.after<=after)throw Error("INCOMPLETE");
-      text+=page.segments.map(s=>s.text).join("");
-      if(text.length>CHAT_EXPORT_TEXT_LIMIT)throw Error("EXPORT_LIMIT");
-      if(!page.hasMore)break;
-      after=page.after;
-    }
+    let text=await readChatExportText(pool,user,m.id,m.generation_id,projectId);
     if(m.has_external_read&&projectId===null&&externalReadOptions){
       const reference=await openExternalReferenceForExport(pool,user,m.task_id,externalReadOptions);
       if(!reference)throw Error("EXPORT_REFERENCE_UNAVAILABLE");
