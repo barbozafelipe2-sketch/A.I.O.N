@@ -2,6 +2,8 @@ import {z} from "zod";
 
 // Model output supplies text fields only. This template owns every tag,
 // attribute and style. It never runs scripts or requests remote resources.
+// Reject nonprinting ASCII controls while preserving tab, line feed and carriage return.
+// eslint-disable-next-line no-control-regex
 const field=(max:number)=>z.string().trim().min(1).max(max).refine(s=>!/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(s));
 const page=z.object({title:field(160),intro:field(1600),sections:z.array(z.object({
   heading:field(160),paragraphs:z.array(field(2800)).min(1).max(8),

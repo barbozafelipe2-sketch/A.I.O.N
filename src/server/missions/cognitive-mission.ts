@@ -186,7 +186,7 @@ export async function createChatCognitiveMission(db:AuthClient,scopeInput:{
 }
 async function insertCognitiveMission(db:AuthClient,userId:string,conversationId:string,
   data:z.infer<typeof freeMissionRequest>,origin?:ChatOrigin){
-  const {projectId,title}=data;
+  const {projectId}=data;
     const id=randomUUID(),settings={...(origin?{chatOrigin:origin}:{}),criteria:data.criteria,...(data.maxRevisions===undefined?{}:{maxRevisions:data.maxRevisions}),dynamicTools:true,revision:0,...(data.tools?{tools:data.tools}:{}),...(data.nativeSkills?{nativeSkills:data.nativeSkills}:{}),
       ...(data.requiredToolIndexes?{requiredToolIndexes:data.requiredToolIndexes}:{}),...(data.requiredText?{requiredText:data.requiredText}:{})};
     await db.query("INSERT INTO tasks(id,user_id,conversation_id,kind,title,objective,acceptance,authorized_scope,status,priority,active_plan_version,eligible_wait_since,deadline_at,project_id,source_message_id) VALUES($1,$2,$3,'MISSION',$4,$5,$6::jsonb,$7::jsonb,'QUEUED',$8,1,clock_timestamp(),$9,$10,$11)",[id,userId,conversationId,data.title,data.objective,JSON.stringify(settings),scope,data.priority,data.deadlineAt??null,projectId??null,origin?.messageId??null]);

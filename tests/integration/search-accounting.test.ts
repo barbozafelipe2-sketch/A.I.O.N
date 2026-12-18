@@ -33,13 +33,14 @@ describe.runIf(enabled)("Search accounting, no provider network",()=>{
   afterAll(async()=>{if(db)await db.end();});
 
   it("binds an old search receipt to the same user, kind and query",async()=>{
-    const id=randomUUID(),query="public fixture search";
+    const id=randomUUID(),session=randomUUID(),query="public fixture search";
+    await db.query("INSERT INTO sessions(id,user_id,token_hash,expires_at,last_seen_at) VALUES($1,$2,$3,now()+interval '1 hour',now())",[session,owner,randomUUID()]);
     const tariff={modelId:"fixture",slotVersion:"local",maxToolCalls:1,maxOutputTokens:100,
       pricingVersion:"search-v1",maxInitialInputTokens:5000,maxInputTokensPerToolCall:2000,
       inputMicrousdPerMillion:1000,outputMicrousdPerMillion:10000,toolFeeMicrousdPerCall:50};
     const plan=planSearch(query,tariff,tariff);
     if(plan.status!=="PREPARED")throw Error("BAD_FIXTURE");
-    const ctx={user:owner,pool:db,session:"fixture",secret:"fixture",limits,
+    const ctx={user:owner,pool:db,session,secret:"fixture",limits,
       gateway:{endpoint:new URL("https://example.invalid"),key:"fixture",tariff}};
     await db.query(`INSERT INTO tasks(id,user_id,kind,title,objective,acceptance,status,created_at)
       SELECT CASE WHEN i=0 THEN $1::uuid ELSE gen_random_uuid() END,$2,'PUBLIC_SEARCH','Fixture','Test',$3::jsonb,
@@ -49,6 +50,8 @@ describe.runIf(enabled)("Search accounting, no provider network",()=>{
     expect(await recent(db,randomUUID(),id)).toEqual([]);
     expect(await executeFromChat(ctx,query,id)).toBe(id);
     await expect(executeFromChat(ctx,"different public search",id)).rejects.toThrow("SEARCH_RECEIPT_CONFLICT");
+    await db.query("UPDATE sessions SET revoked_at=clock_timestamp() WHERE user_id=$1 AND id=$2",[owner,session]);
+    await expect(executeFromChat(ctx,query,id)).rejects.toThrow("CONSENT_INVALID");
     expect((await db.query("SELECT id FROM operations WHERE task_id=$1",[id])).rows).toEqual([]);
   });
 
