@@ -7,15 +7,15 @@
 .console.premium-shell>header{background:transparent;border:0}
 .console .project-jump,.console .finder{display:none}
 .console .brand{letter-spacing:-.025em}
-.console .halo {
+:is(.console,.premium-login) .halo {
   display:block;position:relative;isolation:isolate;flex:none;
   width:52px;aspect-ratio:1;border-radius:50%;
   background:conic-gradient(#dcffff,#4cdcff 12%,#fff 24%,#616bff 34%,#c689ff 45%,#238bff 65%,#50eeff 87%,#fff);
   box-shadow:0 0 5px #91efff,0 0 14px #008aff,0 0 32px #0b56ff66;
 }
-.console .halo:before,.console .halo:after{content:"";position:absolute;border-radius:50%}
-.console .halo:before{inset:3%;background:radial-gradient(ellipse at 44% 63%,#020915 12%,#051028 44%,#14387d 69%,#4cbbff);box-shadow:inset 0 1px 6px #94f6ff,inset -3px -3px 8px #655bff}
-.console .halo:after{inset:0;transform:rotate(45deg) scale(1.05,.96);border:1px solid #bfeaff99;box-shadow:0 0 6px #387eff}
+:is(.console,.premium-login) .halo:before,:is(.console,.premium-login) .halo:after{content:"";position:absolute;border-radius:50%}
+:is(.console,.premium-login) .halo:before{inset:3%;background:radial-gradient(ellipse at 44% 63%,#020915 12%,#051028 44%,#14387d 69%,#4cbbff);box-shadow:inset 0 1px 6px #94f6ff,inset -3px -3px 8px #655bff}
+:is(.console,.premium-login) .halo:after{inset:0;transform:rotate(45deg) scale(1.05,.96);border:1px solid #bfeaff99;box-shadow:0 0 6px #387eff}
 .console nav .account-card{margin-top:auto;min-height:86px;border-top:1px solid #283348;border-radius:0;text-align:left;font-weight:600}
 .account-card .face{width:50px}
 .account-card>span:last-child{min-width:0;overflow-wrap:anywhere}
@@ -115,8 +115,6 @@
 }
 
 .premium-shell.has-activity .landing>.running{display:none}
-.premium-shell .landing .extras:not(:has(details[open], [role=alert], [role=status], input:focus-visible)) .chat-privacy-tools:not([open]){display:none}
-.premium-shell .landing .extras:has(.chat-privacy-tools[open]) .chat-privacy-tools{display:block}
 .premium-shell .running progress{accent-color:#449dff}
 .premium-shell .running progress::-webkit-progress-bar{background:#1c2c49;border-radius:10px}
 .premium-shell .running progress::-webkit-progress-value{background:linear-gradient(90deg,#286fff,#77caff);border-radius:10px}
@@ -133,9 +131,46 @@
  .launch p{font-size:15px}
 }
 
-@media(max-width:1023px) and (min-height:491px){
- .console.premium-shell:has(.chatArea textarea:focus) .premium-mobile-tabs{display:grid}
-}
 @media(max-height:490px){
  .console.premium-shell .premium-mobile-tabs{display:none}
 }
+
+
+/* Quiet surfaces frame the content; the orbital mark is rendered without a bitmap. */
+.premium-login .premium-login-orb{width:clamp(84px,19vmin,154px)}
+.console.premium-shell{font-family:Inter,system-ui,-apple-system,"Segoe UI",sans-serif}
+.premium-shell .conversation>ol{width:100%;max-width:960px;align-self:center;padding-inline:clamp(8px,2.2vw,28px)}
+.premium-shell .chat-message-row{align-items:flex-start;gap:12px}
+.premium-shell .chat-mark{width:25px;margin-top:7px}
+.premium-shell .chat-message{min-width:0;max-width:min(85%,740px);padding:8px 2px;font-size:clamp(15px,1.35vw,17px);line-height:1.58}
+.premium-shell .chat-response{color:#edf5ff}
+.premium-shell .chat-prompt{padding:9px 14px;background:#132440;border:1px solid #2b4264;border-radius:17px 17px 5px 17px}
+.premium-shell .chat-message-text{white-space:pre-wrap;overflow-wrap:anywhere}
+.premium-shell .chat-message time,.premium-shell .chat-message-status{display:block;font-size:.76rem;color:#a8b8d0}
+.premium-shell .chat-message .message-actions,.premium-shell .chat-audio{display:inline-block;vertical-align:top;margin:0 6px 0 0}
+.premium-shell .message-actions summary,.premium-shell .chat-inline-action{display:inline-flex;align-items:center;gap:6px;padding:0 8px;min-height:44px;color:#afc9e9;border-radius:8px;font-size:.81rem}
+.premium-shell .message-actions summary{min-width:44px;justify-content:center;list-style:none}
+.premium-shell .message-actions summary::-webkit-details-marker{display:none}
+.premium-shell .message-actions button{padding:8px;text-align:start;color:#c2dcf5}
+.premium-shell .chat-inline-action svg,.premium-shell .message-actions svg{width:17px;height:17px}
+.premium-shell :is(.chat-inline-action,.message-actions summary):hover{background:#152640}
+.premium-shell :is(.chat-inline-action,.message-actions summary):focus-visible{outline:2px solid #8bd7ff;outline-offset:2px}
+.premium-shell .conversation>form{box-shadow:0 7px 26px #0006}
+.console.premium-shell .brand{letter-spacing:-.035em}
+@media(max-width:620px){
+ .premium-shell .chat-message-row{gap:8px}
+ .premium-shell .chat-mark{width:19px;margin-top:9px}
+ .premium-shell .chat-message-row>.face{width:27px;margin-top:3px}
+ .premium-shell .chat-message{max-width:calc(100% - 33px)}
+ .premium-shell .chat-prompt{max-width:82%}
+}
+.premium-shell .conversation li>.chat-response{background:transparent;border:0;box-shadow:none}
+.premium-shell .conversation li>.chat-prompt{background:#132440;border:1px solid #2b4264;border-radius:17px 17px 5px 17px;box-shadow:none}
+.premium-shell .conversation ol .chat-inline-action{border:0;margin:0}
+.premium-shell .desk{width:100%;max-width:1120px;justify-self:center;padding:clamp(16px,3vh,32px) clamp(12px,4vw,52px) max(7vh,env(safe-area-inset-bottom))}
+.premium-shell .desk>section{background:#101a2d;border-color:#26344b;box-shadow:none}
+.premium-shell .desk>h1{font-weight:700;letter-spacing:-.03em;line-height:1.12}
+.premium-shell .overview h2 button{min-height:44px}
+.premium-shell .conversation .welcome>div{padding:5px 2px;background:transparent;border:0;box-shadow:none}
+.premium-shell .conversation .welcome strong{font-size:1.14em}
+.premium-shell .conversation .chat-message-row{margin-bottom:13px}

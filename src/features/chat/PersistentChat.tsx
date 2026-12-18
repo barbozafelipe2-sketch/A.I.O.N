@@ -4,7 +4,6 @@ import {publicPageFromMessage} from "../../shared/contracts/public-page.js";
 import {chatRepositoryRead} from "../../shared/contracts/github-audit.js";
 import {Avatar,Icon} from "../../Visual.js";
 import {AionOrb,type AionVisualState} from "../design-system/AionOrb.js";
-import {PrivateSecretScan} from "./PrivateSecretScan.js";
 import {PublicSearch} from "./PublicSearch.js";
 import {ChatWebResult,type WebEvidence,type WebTurn} from "./ChatWebResult.js";
 import {watchWebReceipts} from "./web-receipts.js";
@@ -124,7 +123,7 @@ async function api<T>(path:string,init?:RequestInit,classifyFetchNetworkFailure=
   }catch(error){if(controller.signal.aborted)throw Error("BROWSER_REQUEST_TIMEOUT");throw error;}
   finally{window.clearTimeout(timer);upstream?.removeEventListener("abort",abort);}
 }
-export function PersistentChat({home=0,navigate,userId,csrfToken,preferredName,locale,searchEnabled,exportEnabled,mission,projectId,onUpdateBlockedChange}:{home?:number;navigate?:(page:"missions"|"projects"|"routines"|"library"|"memory")=>void;onUpdateBlockedChange?:(blocked:boolean)=>void;projectId?:string;mission?:{name:string;status:string;progress?:number;done?:number;total?:number;running?:number;waiting?:number;open:()=>void};searchEnabled?:boolean;exportEnabled?:boolean;userId:string;csrfToken:string;preferredName?:string;locale?:string}){
+export function PersistentChat({home=0,navigate,userId,csrfToken,preferredName,locale,searchEnabled,exportEnabled,mission,projectId,onUpdateBlockedChange}:{home?:number;navigate?:(page:"missions"|"projects"|"routines"|"library"|"memory"|"settings")=>void;onUpdateBlockedChange?:(blocked:boolean)=>void;projectId?:string;mission?:{name:string;status:string;progress?:number;done?:number;total?:number;running?:number;waiting?:number;open:()=>void};searchEnabled?:boolean;exportEnabled?:boolean;userId:string;csrfToken:string;preferredName?:string;locale?:string}){
   const chatFormId=useId();
   const messageFieldId=chatFormId+"-message",draftStatusId=chatFormId+"-status",editFieldId=chatFormId+"-edit";
   const storageKey="aion.pending."+userId+(projectId?"."+projectId:"");
@@ -154,6 +153,8 @@ export function PersistentChat({home=0,navigate,userId,csrfToken,preferredName,l
   const webFlights=useRef(new Set<string>());
   const lastComposerKind=useRef<"chat"|"web">("chat");
   const [segments,setSegments]=useState<Record<string,{generationId:string;text:string;after:number;hasMore:boolean;version:number}>>({});
+  const [deferredFiles,setDeferredFiles]=useState<Record<string,{version:number;url:string}>>({});
+  const [readFailures,setReadFailures]=useState<Record<string,number>>({});
   const reading=useRef(new Set<string>());
   const autoReadKeys=useRef(new Set<string>());
   const [cursor,setCursor]=useState<string|null>(null);
@@ -212,7 +213,7 @@ export function PersistentChat({home=0,navigate,userId,csrfToken,preferredName,l
     setMessages([]);
     setWebTurns([]);
     setComposerFiles([]);setComposerFilesEnabled(false);setClipOpen(false);
-    setSegments({});
+    setSegments({});setDeferredFiles({});setReadFailures({});
     setEdit(null);
     stopNarration();
     speechSession.current?.stop();
@@ -656,11 +657,12 @@ export function PersistentChat({home=0,navigate,userId,csrfToken,preferredName,l
   const expand=useCallback(async(m:Message,automatic=false)=>{
     if(reading.current.has(m.id))return;
     reading.current.add(m.id);
+    if(!automatic)setReadFailures(old=>{const next={...old};delete next[m.id];return next;});
     const epoch=snapshotEpoch.current;
     try{
       if(m.generationId){
         const previous=segments[m.id],after=previous?.generationId===m.generationId?previous.after:0;
-        const limit=automatic?4:16;
+        const limit=16;
         const page=await api<{kind:string;generationId:string;segments:{segmentNo:number;text:string}[];after:number;hasMore:boolean}>(scoped("/api/v1/chat/messages/"+m.id+"/segments?generationId="+encodeURIComponent(m.generationId)+"&after="+after+"&limit="+limit));
         if(!mounted.current||snapshotEpoch.current!==epoch)return;
         if(page.kind!=="PAGE"||page.generationId!==m.generationId)throw Error("GENERATION_CHANGED");
@@ -672,29 +674,41 @@ export function PersistentChat({home=0,navigate,userId,csrfToken,preferredName,l
       }
       const data=await api<{text:string|null;generationId:string|null;downloadPath?:string}>(scoped("/api/v1/chat/messages/"+m.id+"/content"));
       if(!mounted.current||snapshotEpoch.current!==epoch)return;
-      if(data.text===null){if(projectId&&data.downloadPath===scoped("/api/v1/chat/messages/"+m.id+"/content")+"&download=1"){window.location.assign(data.downloadPath);return;}if(!projectId&&data.downloadPath&&/^\/api\/v1\/artifacts\/[0-9a-f-]{36}\/content$/i.test(data.downloadPath)){window.location.assign(data.downloadPath);return;}setError("O conteúdo segmentado ainda requer leitura dedicada.");return;}
-      setMessages(current=>current.map(x=>x.id===m.id?{...x,contentText:data.text,contentDeferred:false}:x));
+      if(data.text===null){
+        const allowed=projectId?data.downloadPath===scoped("/api/v1/chat/messages/"+m.id+"/content")+"&download=1":
+          !!data.downloadPath&&/^\/api\/v1\/artifacts\/[0-9a-f-]{36}\/content$/i.test(data.downloadPath);
+        if(!allowed||!data.downloadPath)throw Error("CONTENT_UNAVAILABLE");
+        const url=data.downloadPath;
+        setDeferredFiles(old=>({...old,[m.id]:{version:m.version,url}}));return;
+      }
+      setMessages(current=>current.map(x=>x.id===m.id&&x.version===m.version?{...x,contentText:data.text,contentDeferred:false}:x));
     }catch(error){
       if(!mounted.current||snapshotEpoch.current!==epoch)return;
       if(error instanceof Error&&error.message==="UNAUTHENTICATED")lockPrivateChat();
-      else if(!automatic)setError("Não foi possível carregar o conteúdo privado.");
+      else setReadFailures(old=>({...old,[m.id]:m.version}));
     }finally{reading.current.delete(m.id);}
-  },[scoped,segments,lockPrivateChat]);
+  },[scoped,segments,lockPrivateChat,projectId]);
+  const log=useRef<HTMLOListElement>(null);
   useEffect(()=>{
-    function readLatestReplies(){
-      if(historyStatus!=="ready"||reauthRequired||document.visibilityState!=="visible"||
-        navigator.onLine===false||!viewport.current?.getClientRects().length)return;
-      // Read only a bounded first page of recent assistant text. Private
-      // attachments, old pages and very long answers are still on demand.
-      const recent=messages.filter(m=>m.role==="ASSISTANT"&&!m.superseded&&m.generationId&&
-        m.contentDeferred&&["STREAMING","COMPLETE","PARTIAL"].includes(m.status)).slice(-4);
-      for(const message of recent){
+    const root=log.current;
+    if(!root||historyStatus!=="ready"||reauthRequired)return;
+    let frame=0;
+    function readVisibleReplies(){
+      if(!root||document.visibilityState!=="visible"||navigator.onLine===false||!root.getClientRects().length)return;
+      const bounds=root.getBoundingClientRect();
+      const entries=new Map(messages.map(m=>[m.id,m]));
+      for(const row of root.querySelectorAll<HTMLElement>("[data-reply-id]")){
+        if(reading.current.size>=4)break;
+        const box=row.getBoundingClientRect();
+        if(box.bottom<bounds.top-160||box.top>bounds.bottom+160)continue;
+        const message=entries.get(row.dataset.replyId??"");
+        if(!message||!message.contentDeferred||!["STREAMING","COMPLETE","PARTIAL"].includes(message.status)||reading.current.has(message.id))continue;
         const existing=segments[message.id];
-        if(reading.current.has(message.id)||(existing!==undefined&&existing.generationId===message.generationId&&
-          (existing.version===message.version||existing.hasMore||existing.after>=4)))continue;
-        const key=message.id+":"+message.generationId+":"+message.version;
+        if(message.generationId&&existing?.generationId===message.generationId&&existing.version===message.version&&(!existing.hasMore||existing.after>=32))continue;
+        if(deferredFiles[message.id]?.version===message.version)continue;
+        const key=message.id+":"+message.generationId+":"+message.version+":"+(existing?.after??0);
         if(autoReadKeys.current.has(key))continue;
-        if(autoReadKeys.current.size>=64){
+        if(autoReadKeys.current.size>=96){
           const first=autoReadKeys.current.values().next().value;
           if(first!==undefined)autoReadKeys.current.delete(first);
         }
@@ -702,17 +716,18 @@ export function PersistentChat({home=0,navigate,userId,csrfToken,preferredName,l
         void expand(message,true);
       }
     }
-    readLatestReplies();
-    document.addEventListener("visibilitychange",readLatestReplies);
-    window.addEventListener("focus",readLatestReplies);
-    window.addEventListener("online",readLatestReplies);
+    function schedule(){cancelAnimationFrame(frame);frame=requestAnimationFrame(readVisibleReplies);}
+    const resize=typeof ResizeObserver!=="undefined"?new ResizeObserver(schedule):null;
+    resize?.observe(root);
+    schedule();
+    root.addEventListener("scroll",schedule,{passive:true});
+    document.addEventListener("visibilitychange",schedule);
+    window.addEventListener("online",schedule);
     return()=>{
-      document.removeEventListener("visibilitychange",readLatestReplies);
-      window.removeEventListener("focus",readLatestReplies);
-      window.removeEventListener("online",readLatestReplies);
+      resize?.disconnect();cancelAnimationFrame(frame);root.removeEventListener("scroll",schedule);
+      document.removeEventListener("visibilitychange",schedule);window.removeEventListener("online",schedule);
     };
-  },[expand,historyStatus,messages,reauthRequired,segments]);
-  const log=useRef<HTMLOListElement>(null);
+  },[deferredFiles,expand,historyStatus,messages,reauthRequired,segments,readFailures,home]);
   const uploads=useRef<HTMLDivElement>(null);
   const [clipOpen,setClipOpen]=useState(false),[uploadBusy,setUploadBusy]=useState(false);
   const clipTrigger=useRef<HTMLButtonElement>(null);
@@ -842,7 +857,7 @@ export function PersistentChat({home=0,navigate,userId,csrfToken,preferredName,l
         <button aria-expanded={more} onClick={()=>setMore(!more)}><Icon name="more"/>Outras<br/>ações</button>
       </div>
       {more&&<div className="launch-more"><button onClick={()=>navigate?.("memory")}>Memória</button><button onClick={()=>navigate?.("routines")}>Rotinas</button>
-        <button onClick={()=>{const tools=uploads.current?.querySelector<HTMLDetailsElement>(".chat-privacy-tools");if(tools){tools.open=true;tools.querySelector("summary")?.focus();}}}>Privacidade</button></div>}
+        <button onClick={()=>navigate?.("settings")}>Configurações</button></div>}
       {(messages.length>0||webTurns.length>0)&&<button className="resume-chat" onClick={()=>{dismiss(home);requestAnimationFrame(jumpToLatest);}}>Voltar à conversa</button>}
     </section>}
     <div className="chat-toolbar flex gap-4"><div className="chat-state"><AionOrb state={orbState} size="compact" locale={locale} label={orbLabel}/></div><button type="button" onClick={()=>void load().catch(()=>setError("Histórico indisponível."))}>Atualizar</button>
@@ -850,24 +865,33 @@ export function PersistentChat({home=0,navigate,userId,csrfToken,preferredName,l
     {newBelow&&<button type="button" className="self-start underline" onClick={jumpToLatest}>Ir para mensagens recentes</button>}
     <ol ref={log} tabIndex={-1} onScroll={event=>onHistoryScroll(event.currentTarget)} style={{overflowAnchor:"none"}}
       aria-label="Histórico" className="max-h-[55vh] overflow-auto space-y-3" aria-live="polite">
-      {(greetingVisible||(!messages.length&&historyStatus==="ready"))&&<li className="flex welcome"><Avatar/><div><strong>{greeting.split("! ")[0]}!</strong>Como posso ajudar hoje?</div></li>}
-      {messages.flatMap(m=>{const shortStatus=mobileChatStatus(m.taskStatus??m.status,m.chatStopRequested===true,m.taskReason);return [...renderSearches(m.id),<li key={m.id} data-chat-message="1" className={"flex gap-2 "+(m.role==="USER"?"flex-row-reverse":"flex-row")}>
-        <Avatar name={m.role==="USER"?preferredName||"Barboza":undefined}/>
-        <div className={"max-w-[85%] whitespace-pre-wrap break-words rounded-2xl px-3 py-2 "+(m.role==="USER"?"border border-sky-700/50 bg-sky-600/25":"border border-slate-700 bg-slate-800/80")}>
+      {(greetingVisible||(!messages.length&&historyStatus==="ready"))&&<li className="flex welcome"><i className="halo chat-mark" aria-hidden="true"/><div><strong>{greeting.split("! ")[0]}!</strong>Como posso ajudar hoje?</div></li>}
+      {messages.flatMap(m=>{const shortStatus=mobileChatStatus(m.taskStatus??m.status,m.chatStopRequested===true,m.taskReason);const assistant=m.role==="ASSISTANT", loaded=segments[m.id]?.generationId===m.generationId?segments[m.id]:undefined;
+        const file=deferredFiles[m.id]?.version===m.version?deferredFiles[m.id]:undefined;
+        const readFailed=readFailures[m.id]===m.version;
+        return [...renderSearches(m.id),<li key={m.id} data-chat-message="1" data-reply-id={assistant?m.id:undefined} className={"chat-message-row flex gap-2 "+(m.role==="USER"?"flex-row-reverse":"flex-row")} >
+        {assistant?<i aria-hidden="true" className="halo chat-mark"/>:<Avatar name={preferredName||"Barboza"}/>}
+        <div className={"chat-message "+(assistant?"chat-response":"chat-prompt")}>
         <strong className="sr-only">{m.role==="USER"?"Você":"A.I.O.N."}</strong>
-        {segments[m.id]&&segments[m.id]?.generationId===m.generationId?segments[m.id]?.text:m.contentText??m.preview??""}
-        {m.contentDeferred&&(!segments[m.id]||segments[m.id]?.generationId!==m.generationId||segments[m.id]?.hasMore||segments[m.id]?.version!==m.version||m.status==="STREAMING")&&<button className="block text-sky-300" type="button" onClick={()=>void expand(m)}>{segments[m.id]?"Carregar mais da resposta":"Abrir conteúdo"}</button>}
+        <div className="chat-message-text">{loaded?.text||m.contentText||m.preview||""}</div>
+        {file&&<a className="chat-inline-action" href={file.url} download><Icon name="download"/>Baixar arquivo</a>}
+        {m.contentDeferred&&!file&&(readFailed
+          ?<button className="chat-inline-action" onClick={()=>void expand(m)} type="button">Tentar carregar o texto</button>
+          :loaded?.hasMore&&loaded.after>=32
+            ?<button className="chat-inline-action" onClick={()=>void expand(m)} type="button">Ler restante</button>
+            :assistant&&!loaded?.text&&!m.contentText&&!m.preview&&<span className="chat-message-status">Carregando resposta…</span>)}
+        {!assistant&&m.contentDeferred&&!file&&!readFailed&&<button className="chat-inline-action" type="button" onClick={()=>void expand(m)}>Carregar mensagem</button>}
         {m.superseded?<small className="block text-slate-400">Versão anterior preservada</small>:m.revisionOfId?<small className="block text-sky-300">Versão revisada</small>:null}
         {enabled&&!busy&&!m.superseded&&((m.role==="USER"&&["COMPLETED","PARTIAL","BLOCKED","FAILED","CANCELLED"].includes(m.taskStatus??""))||
           (m.role==="ASSISTANT"&&["COMPLETE","PARTIAL"].includes(m.status)))&&
-          <details className="message-actions"><summary aria-label="Opções da mensagem">Mais opções</summary>
+          <details className="message-actions"><summary title="Opções da mensagem" aria-label="Opções da mensagem"><Icon name="more"/></summary>
             {m.role==="USER"?<button type="button" onClick={()=>void beginEdit(m)}>Editar em nova versão</button>:
               <button type="button" onClick={()=>void revise(m,"regenerate")}>Regenerar (nova execução)</button>}
             {!projectId&&!reauthRequired&&m.role==="USER"&&m.contentText&&
               (proposal[m.id]?<p role="status">{proposal[m.id]}</p>:<button type="button" onClick={()=>void proposeMemory(m)}>Propor como memória pessoal</button>)}
           </details>}
-        {!reauthRequired&&m.role==="ASSISTANT"&&m.status==="COMPLETE"&&<div>
-          <button type="button" className="block min-h-11 text-sky-300" title="Voz de IA da ElevenLabs" onClick={()=>void toggleNarration(m)}>
+        {!reauthRequired&&m.role==="ASSISTANT"&&m.status==="COMPLETE"&&!file&&(!m.contentDeferred||!!loaded?.text||!!m.contentText)&&<div className="chat-audio">
+          <button type="button" className="chat-inline-action" title="Voz de IA da ElevenLabs" onClick={()=>void toggleNarration(m)}>
             <Icon name="sound"/>{narration?.id===m.id&&narration.phase==="playing"?"Parar leitura":
               narration?.id===m.id&&narration.phase==="loading"?"Cancelar espera":
               narration?.id===m.id&&narration.phase==="ready"?"Tocar áudio":"Ouvir resposta"}
@@ -882,11 +906,11 @@ export function PersistentChat({home=0,navigate,userId,csrfToken,preferredName,l
         <MessageTime createdAt={m.createdAt}/>
         {shortStatus&&<small className="block text-xs text-slate-400 sm:hidden">{shortStatus}</small>}
         {m.chatStopRequested&&stopEligibleStatuses.has(m.taskStatus??"")&&<small className="hidden text-amber-200 sm:block">Interrupção solicitada</small>}
-        <small className="hidden text-slate-400 sm:block">{taskStatusLabels[m.taskStatus??m.status]??(m.taskStatus??m.status)}{m.taskReason==="CHAT_RESPONSE_UNAVAILABLE"?" · A chamada foi conciliada, mas a resposta não pôde ser recuperada.":m.taskReason==="CONTEXT_CHUNK_NEXT"?" — Processando trechos do texto original":m.taskReason==="CHUNK_OUTPUT_REQUIRES_REVIEW"?" — Texto preservado; consolidação incompleta":m.taskReason==="CONTEXT_REQUIRES_CHUNKING"?" — Entrada requer processamento em partes":m.taskReason==="RESPONSE_CONTINUATION"?" · Continuando resposta":m.taskReason==="CHAT_REFERENCE_CHANGED"||m.taskReason==="CHAT_REFERENCE_NOT_FOUND"?" · Um texto foi removido ou mudou de versão":m.taskReason==="CHAT_REFERENCE_TOO_LARGE"||m.taskReason==="CHAT_TOOL_RESULTS_NEED_NARROWER_REQUEST"?" · Use textos menores ou uma consulta mais específica":m.taskReason==="EXTERNAL_READ_REVIEW_REQUIRED"?" · Não consegui confirmar a leitura da fonte.":""}</small></div></li>];})}
+        {(shortStatus||m.taskReason)&&<small className="hidden text-slate-400 sm:block">{taskStatusLabels[m.taskStatus??m.status]??(m.taskStatus??m.status)}{m.taskReason==="CHAT_RESPONSE_UNAVAILABLE"?" · A chamada foi conciliada, mas a resposta não pôde ser recuperada.":m.taskReason==="CONTEXT_CHUNK_NEXT"?" — Processando trechos do texto original":m.taskReason==="CHUNK_OUTPUT_REQUIRES_REVIEW"?" — Texto preservado; consolidação incompleta":m.taskReason==="CONTEXT_REQUIRES_CHUNKING"?" — Entrada requer processamento em partes":m.taskReason==="RESPONSE_CONTINUATION"?" · Continuando resposta":m.taskReason==="CHAT_REFERENCE_CHANGED"||m.taskReason==="CHAT_REFERENCE_NOT_FOUND"?" · Um texto foi removido ou mudou de versão":m.taskReason==="CHAT_REFERENCE_TOO_LARGE"||m.taskReason==="CHAT_TOOL_RESULTS_NEED_NARROWER_REQUEST"?" · Use textos menores ou uma consulta mais específica":m.taskReason==="EXTERNAL_READ_REVIEW_REQUIRED"?" · Não consegui confirmar a leitura da fonte.":""}</small>}</div></li>];})}
       {renderSearches("")}
       {!reauthRequired&&!projectId&&searchEnabled&&<li><PublicSearch csrfToken={csrfToken} files={!!exportEnabled} historyOnly/></li>}
     </ol>
-    {historyStatus==="ready"&&(queueNotice.waiting>0||queueCheckError)&&<section aria-label="Mensagens recebidas em processamento" className={(canRecover||queueCheckError?"block ":"hidden ")+"mx-2 shrink-0 text-sm sm:block sm:rounded-xl sm:border sm:border-sky-400/30 sm:px-3 sm:py-2"}>
+    {historyStatus==="ready"&&(!landing||canRecover||queueCheckError)&&(queueNotice.waiting>0||queueCheckError)&&<section aria-label="Mensagens recebidas em processamento" className={(canRecover||queueCheckError?"block ":"hidden ")+"mx-2 shrink-0 text-sm sm:block sm:rounded-xl sm:border sm:border-sky-400/30 sm:px-3 sm:py-2"}>
       {queueNotice.waiting>0&&<p role="status" className="hidden sm:block">{queueNotice.reconciling>0
         ?"Mensagem recebida. O AION está conferindo o resultado de uma execução anterior. Não envie outra cópia."
         :"Mensagem recebida. O processamento pode continuar em segundo plano. Não é preciso enviar de novo."}</p>}
@@ -912,7 +936,6 @@ export function PersistentChat({home=0,navigate,userId,csrfToken,preferredName,l
     </div>}
     <div ref={uploads} className="extras">
     {!reauthRequired&&!projectId&&<PrivateUploads remainingBytes={composerFiles.length>=maxChatReferenceFiles?0:maxChatReferenceBytes-composerFiles.reduce((total,item)=>total+item.bytes,0)} userId={userId} csrfToken={csrfToken} onUploadBusy={setUploadBusy} onFileTransfer={setFileTransferBusy} onAttach={composerFilesEnabled?attachComposerFile:undefined} onComparisonAccepted={()=>refreshAfterAcceptance("O pedido com os textos foi registrado.")} onSend={enabled&&storedEnabled&&!busy?sendStored:undefined}/>}
-    {!projectId&&<details className="chat-privacy-tools"><summary>Ferramentas de privacidade</summary><PrivateSecretScan key={userId} csrfToken={csrfToken}/></details>}
     </div>
     {historyStatus==="loading"&&<p id={draftStatusId} role="status" className="mx-2 shrink-0">Consultando o histórico privado…</p>}
     {historyStatus==="unavailable"&&<p id={draftStatusId} role="status" className="mx-2 shrink-0 text-amber-200">Não foi possível confirmar o acesso ao histórico agora. O envio está pausado. <button type="button" className="underline" onClick={()=>void load().catch(()=>{})}>Tentar novamente</button></p>}

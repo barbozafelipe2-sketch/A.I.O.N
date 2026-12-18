@@ -106,6 +106,46 @@ let browser;
 try{
  browser=await chromium.launch({executablePath:process.env.CHROMIUM,args:["--no-sandbox"]});
  const results=[];
+ // Read from the private response endpoints in place, without opening a file or writing.
+ for(const viewport of [{width:390,height:844},{width:1536,height:864}]){
+   const inline=await browser.newContext({serviceWorkers:"block",viewport});
+   try{
+     await inline.route("**/*",r=>r.request().url().startsWith(origin+"/")?r.continue():r.abort());
+     let reads=0;
+     await inline.route("**/api/v1/chat/messages**",async route=>{
+       const path=new URL(route.request().url()).pathname;
+       if(path.endsWith("/segments")){
+         reads++;
+         const after=Number(new URL(route.request().url()).searchParams.get("after"));
+         return route.fulfill({json:{data:{kind:"PAGE",generationId:"fixture-gen",segments:[{segmentNo:after+1,text:after?" Segue na mesma conversa.":"Resposta longa em duas partes."}],after:after+1,hasMore:after===0}}});
+       }
+       if(path.endsWith("/content")){
+         reads++;
+         return route.fulfill({json:{data:path.includes(fixtureId)?{text:"Mensagem antiga, agora na conversa.",generationId:null}:{text:null,generationId:null,downloadPath:"/api/v1/artifacts/"+anotherProject+"/content"}}});
+       }
+       return route.fulfill({json:{data:{messages:[
+         {id:fixtureId,seq:1,role:"ASSISTANT",status:"COMPLETE",contentText:null,contentDeferred:true,version:1},
+         {id:deniedProject,seq:2,role:"ASSISTANT",status:"COMPLETE",generationId:"fixture-gen",contentText:null,contentDeferred:true,version:1},
+         {id:anotherProject,seq:3,role:"ASSISTANT",status:"COMPLETE",contentText:null,contentDeferred:true,version:1},
+       ],nextCursor:null,admissionEnabled:true,admissionState:"READY"}}});
+     });
+     const inlinePage=await inline.newPage();
+     await inlinePage.goto(origin+"/chat");
+     await inlinePage.getByText("Mensagem antiga, agora na conversa.",{exact:true}).waitFor();
+     await inlinePage.getByText("Resposta longa em duas partes. Segue na mesma conversa.",{exact:true}).waitFor();
+     const download=inlinePage.getByRole("link",{name:"Baixar arquivo"});
+     await download.waitFor();
+     assert.equal(await download.getAttribute("href"),"/api/v1/artifacts/"+anotherProject+"/content");
+     assert.equal(reads,4);
+     assert.equal(await inlinePage.getByText("Abrir conteúdo",{exact:true}).count(),0);
+     assert.equal(await inlinePage.getByText("Ferramentas de privacidade",{exact:true}).count(),0);
+     assert.equal(await inlinePage.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true);
+     if(process.env.AION_DESIGN_SHOTS)await inlinePage.screenshot({path:process.env.AION_DESIGN_SHOTS+"/chat-"+viewport.width+".png"});
+     await inlinePage.goto(origin+"/settings");
+     await inlinePage.getByRole("heading",{name:"Privacidade",exact:true}).waitFor();
+   }finally { await inline.close(); }
+ }
+ results.push("390×844 e 1536×864: respostas segmentadas e antigas na conversa; download explícito; privacidade em Configurações.");
  // A confirmed send must release the composer even if the read side is slow.
  const sendContext=await browser.newContext({serviceWorkers:"block"});
  await sendContext.route("**/*",r=>r.request().url().startsWith(origin+"/")?r.continue():r.abort());
@@ -197,6 +237,13 @@ try{
    await panel.getByText("Visão parcial: uma fonte de missões está indisponível.").waitFor();
    assert.equal(await panel.getByText("Anexo não é entrega.png",{exact:true}).count(),0);
    assert.equal(await panel.getByText("Nenhuma missão ativa.").count(),0);
+   if(process.env.AION_DESIGN_SHOTS){
+     await box.fill("");
+     await page.locator("header .brand").click();
+     await page.getByRole("region",{name:"Início",exact:true}).waitFor();
+     await page.screenshot({path:process.env.AION_DESIGN_SHOTS+"/home-"+width+".png"});
+     await page.getByRole("button",{name:"Voltar à conversa"}).click();
+   }
    await page.getByRole("button",{name:"Recolher atividade"}).click();
    await page.locator("#aion-activity").waitFor({state:"detached"});
    forbiddenArtifactScope=true;
@@ -349,7 +396,10 @@ try{
    const login=page.getByRole("link",{name:"Entrar com Google"});
    await login.waitFor();
    assert.equal(await login.getAttribute("href"),"/api/auth/google/start?return=%2Fmissions");
-   await page.waitForFunction(()=>document.querySelector(".premium-login-orb")?.naturalWidth===480);
+   await page.waitForFunction(()=>{
+     const orb=document.querySelector(".premium-login-orb");
+     return orb?.tagName==="SPAN"&&window.getComputedStyle(orb).borderRadius==="50%";
+   });
    const box=await login.boundingBox();
    assert.ok(box&&box.height>=44&&box.y+box.height<=viewport.height);
    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true);

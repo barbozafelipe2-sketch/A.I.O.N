@@ -1,3 +1,4 @@
+import {PrivateSecretScan} from "../chat/PrivateSecretScan.js";
 import { GitHubConnection } from "./GitHubConnection.js";
 import { Workspace } from "../chat/Workspace.js";
 import { DailyBriefingPreference } from "../chat/DailyBriefingPreference.js";
@@ -156,6 +157,11 @@ export function SettingsPane({ csrfToken, onSettings }: { csrfToken: string; onS
       <GitHubConnection csrfToken={csrfToken}/>
       <Workspace csrfToken={csrfToken} showProviderStatus/>
       <NativeSkillControl csrfToken={csrfToken}/>
+      <section aria-labelledby="privacy-heading" className="mt-4 space-y-2 border-t border-slate-600 pt-4">
+        <h3 id="privacy-heading" className="font-medium">Privacidade</h3>
+        <p className="text-sm text-slate-300">Revise seus dados antes de compartilhar ou exportar conteúdo.</p>
+        <PrivateSecretScan csrfToken={csrfToken}/>
+      </section>
     </section>
   );
 }

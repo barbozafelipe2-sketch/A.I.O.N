@@ -260,7 +260,7 @@ export default function App() {
     <main className="premium-login mx-auto w-full text-center">
       <div className="premium-login-content">
         <h1 className="sr-only">A.I.O.N.</h1>
-        <img className="premium-login-orb" src="/brand/aion-login-orb.webp" width={480} height={480} alt="" />
+        <span className="premium-login-orb halo" aria-hidden="true" />
 
         {session.kind === "loading" && <p className="text-slate-400">Verificando sessão…</p>}
 

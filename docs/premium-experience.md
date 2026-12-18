@@ -44,3 +44,12 @@ Os filtros de Missões por objetivo e Auditorias de rotinas só classificam as l
 Rotinas distingue autorização pendente, vencida ou revogada de um agendamento ativo ou pausado, sem inferir atividade do worker. O filtro de agenda é só para rotinas de calendário; condições continuam disponíveis em Todas e, quando aplicável, em Aprovações. A aprovação, ativação, pausa, execução manual e a leitura sob demanda do histórico ainda passam pelos contratos existentes.
 
 Notificações mantém a última lista confirmada durante atualizações transitórias, identifica dados desatualizados em falhas e descarta o retrato anterior se o acesso for negado. A lista não substitui o contador do servidor, e marcar como lida continua sendo confirmado pela releitura.
+
+### Ajuste a partir das referências de desktop e iPhone (18/12)
+
+- Home desktop: três zonas, identidade orbital sem raster, ações rápidas alinhadas ao compositor e atividade recolhível. O mockup orienta a composição, não serve de fonte de missões, arquivos, perfil ou status.
+- Conversa: texto aparece no histórico; respostas privadas segmentadas são recuperadas perto da área visível, com leitura automática limitada e download explícito para arquivos. A autenticação e o escopo existentes das rotas permanecem intactos. O usuário ainda pode tentar novamente após falha e ler respostas muito longas em partes.
+- Privacidade fica em Configurações. Não removemos o verificador nem mudamos envio, ações de revisão, áudio ou login. A marca no login agora é vetorial por CSS, sem fundo retangular.
+- Layout compartilhado: conteúdo acima dos efeitos; contraste, área de toque, foco no teclado e menos bordas competindo com a leitura. Navegação inferior libera espaço enquanto o compositor recebe foco.
+- Referências de interação: [Apple, Layout](https://developer.apple.com/design/human-interface-guidelines/layout), [Linear, hierarquia visual](https://linear.app/now/behind-the-latest-design-refresh) e [IBM Carbon, chat](https://carbondesignsystem.com/community/patterns/chatbot/overview/).
+- A regressão Chromium usa sessão e respostas sintéticas. Não substitui o Safari físico, não confirma autenticação real ou narração hospedada e não implica publicação.
