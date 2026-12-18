@@ -3,6 +3,8 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 
 type Row = {
   document_mission?:boolean;
+  mission_id?:string|null; mission_status?:string|null; mission_version?:number|null;
+  mission_updated_at?:Date|null; mission_planned_steps?:number|null; mission_completed_steps?:number|null;
   chat_task_id: string | null; chat_stop_requested: boolean | null;
   id: string; seq: number; role: string; status: string; task_status: string | null; task_reason: string | null; superseded: boolean; project_id: string | null;
   reply_to_id: string | null; revision_of_id: string | null; content_text: string | null;
@@ -67,16 +69,32 @@ export function makeChatHistory(deps: ReadDependencies) {
               AND d.project_id IS NULL AND d.acceptance->>'documentMissionV1'='pdf'
           ) END AS document_mission,
           latest.status AS task_status,latest.reason_code AS task_reason,
+          mission.id AS mission_id,mission.status AS mission_status,mission.version AS mission_version,
+          mission.updated_at AS mission_updated_at,progress.planned AS mission_planned_steps,
+          progress.completed AS mission_completed_steps,
           CASE WHEN m.role='USER' AND latest.root_task_id IS NULL THEN latest.id ELSE NULL END AS chat_task_id,
           latest.cancel_requested_at IS NOT NULL AS chat_stop_requested,
           (EXISTS(SELECT 1 FROM messages n WHERE n.user_id=m.user_id AND n.conversation_id=m.conversation_id AND n.project_id IS NOT DISTINCT FROM m.project_id AND n.revision_of_id=m.id) OR EXISTS(SELECT 1 FROM messages n WHERE n.user_id=m.user_id AND n.conversation_id=m.conversation_id AND n.project_id IS NOT DISTINCT FROM m.project_id AND n.role='USER' AND n.revision_of_id=m.reply_to_id)) AS superseded
         FROM messages m
         LEFT JOIN LATERAL (
-          SELECT t.id,t.status,t.reason_code,t.root_task_id,t.cancel_requested_at,t.acceptance->>'documentMissionV1'='pdf' AS document_mission
+          SELECT t.id,t.status,t.reason_code,t.root_task_id,t.cancel_requested_at,t.acceptance->>'documentMissionV1'='pdf' AS document_mission,
+            t.acceptance->>'chatMissionTaskId' AS linked_mission_id
           FROM tasks t WHERE t.user_id=m.user_id AND t.source_message_id=m.id AND t.kind='CHAT'
             AND t.conversation_id=m.conversation_id AND t.project_id IS NOT DISTINCT FROM m.project_id
           ORDER BY t.created_at DESC,t.id DESC LIMIT 1
         ) latest ON true
+        LEFT JOIN tasks mission ON m.role='USER' AND latest.root_task_id IS NULL
+          AND mission.id=CASE WHEN latest.linked_mission_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+            THEN latest.linked_mission_id::uuid END
+          AND mission.kind='MISSION' AND mission.user_id=m.user_id
+          AND mission.conversation_id=m.conversation_id AND mission.project_id IS NOT DISTINCT FROM m.project_id
+          AND mission.source_message_id=m.id AND mission.acceptance->'chatOrigin'->>'taskId'=latest.id::text
+        LEFT JOIN LATERAL (
+          SELECT count(*)::int AS planned, (count(*) FILTER(WHERE s.status='DONE'))::int AS completed
+          FROM plan_versions p JOIN steps s ON s.user_id=p.user_id AND s.task_id=p.task_id AND s.plan_version_id=p.id
+          WHERE mission.id IS NOT NULL AND p.user_id=mission.user_id AND p.task_id=mission.id
+            AND p.version_no=mission.active_plan_version
+        ) progress ON mission.id IS NOT NULL
         WHERE m.user_id=$1 AND m.conversation_id=$2 AND m.project_id IS NOT DISTINCT FROM $5::uuid AND (m.project_id IS NULL OR EXISTS(SELECT 1 FROM projects p WHERE p.user_id=m.user_id AND p.id=m.project_id AND p.status='ACTIVE')) AND ($3::int IS NULL OR m.seq < $3)
         AND NOT EXISTS(SELECT 1 FROM tasks internal WHERE internal.user_id=m.user_id AND internal.conversation_id=m.conversation_id
           AND internal.project_id IS NOT DISTINCT FROM m.project_id AND internal.acceptance->'chatMissionInternal'='true'::jsonb
@@ -102,6 +120,11 @@ export function makeChatHistory(deps: ReadDependencies) {
           preview: privateContent ? null : text?.slice(0, 240) ?? null, contentText: privateContent ? null : text,
           contentDeferred: privateContent, generationId: row.generation_id, taskStatus: row.task_status, taskReason: publicChatTaskReason(row.task_reason), superseded: row.superseded,
           ...(row.document_mission?{documentMission:true}:{}),
+          ...(row.mission_id&&row.mission_updated_at?{mission:{
+            id:row.mission_id,status:row.mission_status,version:row.mission_version,
+            updatedAt:row.mission_updated_at.toISOString(),plannedSteps:row.mission_planned_steps??0,
+            completedSteps:row.mission_completed_steps??0,
+          }}:{}),
           chatTaskId:row.chat_task_id??null,chatStopRequested:row.chat_stop_requested===true,
         };
       });

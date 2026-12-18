@@ -256,11 +256,15 @@ export async function advanceCognitiveMission(pool:AuthPool,ownerSub:string,task
     const {rows:steps}=await db.query<Step>("SELECT id,step_key,kind,status,input_ref,output_ref,checkpoint_ref FROM steps WHERE user_id=$1 AND task_id=$2 AND plan_version_id=$3 FOR UPDATE",[h.user_id,h.id,p.id]);
     const byKey=new Map(steps.map(s=>[key(version,s),s]));
     if(byKey.size!==validated.plan.steps.length||validated.plan.steps.some(s=>byKey.get(s.key)?.kind!==s.kind))throw Error("MISSION_GRAPH_SCOPE");
-    const finish=async(status:string,reason:string,evidence:string|null=null)=>{
-      await db.query("UPDATE tasks SET status=$3,reason_code=$4,result_ref=COALESCE($5,result_ref),last_served_at=clock_timestamp(),version=version+1,fence=fence+1,updated_at=clock_timestamp() WHERE user_id=$1 AND id=$2",[h.user_id,h.id,status,reason,evidence]);
-      await event(db,h.user_id,h.id,h.status,status,reason,evidence);return true;
-    };
     const origin=settings.chatOrigin;
+    const finish=async(status:string,reason:string,evidence:string|null=null)=>{
+      const {rows:[updated]}=await db.query<{version:number}>("UPDATE tasks SET status=$3,reason_code=$4,result_ref=COALESCE($5,result_ref),last_served_at=clock_timestamp(),version=version+1,fence=fence+1,updated_at=clock_timestamp() WHERE user_id=$1 AND id=$2 RETURNING version",[h.user_id,h.id,status,reason,evidence]);
+      if(!updated)throw Error("MISSION_UPDATE_MISSING");
+      await event(db,h.user_id,h.id,h.status,status,reason,evidence);
+      if(origin)await appendConversationEvent(db,{userId:h.user_id,conversationId:h.conversation_id,
+        eventType:"TASK_MISSION_UPDATED",entityId:h.id,entityVersion:updated.version});
+      return true;
+    };
     if(origin&&!h.pause_requested_at){
       if(!await chatMissionOriginLive(db,h.user_id,h.id))return finish("BLOCKED","MISSION_CHAT_SOURCE_CHANGED");
       if(origin.references)try{

@@ -174,9 +174,15 @@ export async function chatHttp(req: Request, waitUntil?: (work:Promise<unknown>)
       const messageIds=new Set(page.events.filter(e=>!e.eventType.startsWith("TASK_")).map(e=>e.entityId));
       if(taskIds.length){
         const {rows}=await pool.query<{source_message_id:string|null}>(`
-          SELECT DISTINCT source_message_id FROM tasks
-          WHERE user_id=$1 AND conversation_id=$2 AND project_id IS NOT DISTINCT FROM $3::uuid
-            AND id=ANY($4::uuid[]) AND kind='CHAT'
+          SELECT DISTINCT t.source_message_id FROM tasks t
+          WHERE t.user_id=$1 AND t.conversation_id=$2 AND t.project_id IS NOT DISTINCT FROM $3::uuid
+            AND t.id=ANY($4::uuid[]) AND (t.kind='CHAT' OR (t.kind='MISSION' AND EXISTS(
+              SELECT 1 FROM tasks origin WHERE origin.kind='CHAT' AND origin.root_task_id IS NULL
+                AND origin.user_id=t.user_id AND origin.conversation_id=t.conversation_id
+                AND origin.project_id IS NOT DISTINCT FROM t.project_id AND origin.source_message_id=t.source_message_id
+                AND origin.acceptance->>'chatMissionTaskId'=t.id::text
+                AND t.acceptance->'chatOrigin'->>'taskId'=origin.id::text
+            )))
         `,[userId,conversationId,projectId,taskIds]);
         for(const task of rows)if(task.source_message_id)messageIds.add(task.source_message_id);
       }
