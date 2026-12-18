@@ -3,17 +3,18 @@ import { z } from "zod";
 import type { AuthPool, AuthClient } from "../auth/identity.js";
 import { netlifyPrivateObjects, privateObjectKey } from "../storage/private-object-store.js";
 import { codec, fileLimit } from "../files/codec.js";
+import { buildStaticPage, verifyStaticPage } from "./static-page.js";
 import { sniffMime } from "../files/mime-sniff.js";
 import { ARTIFACT_MIME, verifyArtifactBytes, projectArtifactManifest, type ArtifactManifestEntry } from "./manifest.js";
 import { generateCsvArtifact, generateJsonArtifact, generateChatJsonArtifact } from "./text-generation.js";
 import { planProduction, type ProductionReceipt, type ProductionStep } from "./production-plan.js";
 
-const formats=z.enum(["pdf","docx","pptx","xlsx","zip","csv","json"]);
+const formats=z.enum(["pdf","docx","pptx","xlsx","zip","csv","json","html"]);
 const uuid=z.string().uuid().toLowerCase();
 export const submission=z.object({
   id:uuid,taskRef:uuid,name:z.string().trim().min(1).max(120),kind:formats,
   source:z.enum(["upload","generate"]),value:z.unknown(),
-}).strict();
+}).strict().refine(input=>input.kind!=="html"||input.source==="generate","HTML_GENERATION_ONLY");
 type Input=z.infer<typeof submission>;
 type Row={entry:ArtifactManifestEntry;status:string;fingerprint:string};
 const hash=(v:string|Uint8Array)=>createHash("sha256").update(v).digest("hex");
@@ -23,6 +24,10 @@ const csv=z.object({columns:z.array(z.string()).min(1).max(64),
 
 async function render(input:Input){
   const {kind,value}=input;
+  if(kind==="html"){
+    if(input.source!=="generate")throw Error("INVALID_UPLOAD");
+    return buildStaticPage(value);
+  }
   if(input.source==="upload"){
     if(typeof value!=="string" || !value.length || value.length>Math.ceil(fileLimit/3)*4)throw Error("INVALID_UPLOAD");
     const bytes=Buffer.from(value,"base64");
@@ -55,6 +60,10 @@ export function verifyImageBytes(entry:ArtifactManifestEntry,bytes:Uint8Array){
 
 async function verify(entry:ArtifactManifestEntry,bytes:Uint8Array){
   if(entry.kind==="png"||entry.kind==="jpeg")return verifyImageBytes(entry,bytes);
+  if(entry.kind==="html"){
+    if(!verifyArtifactBytes(entry,bytes,ARTIFACT_MIME.html).verified)throw Error("INTEGRITY");
+    return verifyStaticPage(bytes);
+  }
   const kind=formats.parse(entry.kind);
   const observation=await codec(kind,{bytes});
   if(!verifyArtifactBytes(entry,bytes,ARTIFACT_MIME[observation.kind]).verified)throw Error("INTEGRITY");

@@ -2,7 +2,7 @@ import {z} from "zod";
 import {job} from "../artifacts/capabilities.js";
 import {workspaceWriteInput} from "../integrations/workspace/hosted-write.js";
 const uuid=z.string().uuid();
-const artifactFormat=z.enum(["pdf","docx","pptx","xlsx","zip","csv","json"]);
+const artifactFormat=z.enum(["pdf","docx","pptx","xlsx","zip","csv","json","html"]);
 const runnerRequest=job.options[1].omit({kind:true,owner:true,operation:true,deadline:true}).strict();
 export const missionTool=z.discriminatedUnion("kind",[
   z.object({kind:z.literal("artifact"),format:artifactFormat,name:z.string().trim().min(1).max(120),instruction:z.string().trim().min(1).max(2000)}).strict(),

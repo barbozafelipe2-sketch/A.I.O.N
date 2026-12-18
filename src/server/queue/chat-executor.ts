@@ -46,7 +46,7 @@ type Claim={plainChat:boolean;rootTaskId:string|null;userId:string;conversationI
   operationId:string;taskFence:number;stepFence:number;worker:string;eventKey:string;text:string|null;contentRef:string|null;sourceSeq:number;historyBeforeSeq:number;planVersion:number;resultRef:string|null;documentMission?:boolean;hasToolReceipt:boolean;references:unknown;epoch:number};
 type Ref={userId:string;operationId:string;attemptNo:number;reservationId:string};
 const sha=(s:string)=>createHash("sha256").update(s,"utf8").digest("hex");
-const missionOffer=z.object({formats:z.array(missionFormats).max(7),sourceHash:z.string().regex(/^[a-f0-9]{64}$/),file:chatMissionFilePin.optional(),publicSearchHash:z.string().regex(/^[a-f0-9]{64}$/).optional()}).strict();
+const missionOffer=z.object({formats:z.array(missionFormats).max(missionFormats.options.length),sourceHash:z.string().regex(/^[a-f0-9]{64}$/),file:chatMissionFilePin.optional(),publicSearchHash:z.string().regex(/^[a-f0-9]{64}$/).optional()}).strict();
 const chatMissionEnabled=()=>process.env.AION_CHAT_COGNITIVE_MISSIONS_ENABLED==="1"&&
   process.env.AION_SHARED_CORE_DISPATCH_ENABLED==="1"&&
   process.env.AION_ROUTINE_SWEEP_ENABLED==="1"&&process.env.AION_HOSTED_CHAT_RECOVERY_ENABLED==="1";

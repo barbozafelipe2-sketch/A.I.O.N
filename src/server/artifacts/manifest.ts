@@ -11,6 +11,7 @@ export type ArtifactKind =
   | "zip"
   | "csv"
   | "json"
+  | "html"
   | "png"
   | "jpeg";
 
@@ -22,6 +23,7 @@ export const ARTIFACT_MIME: Readonly<Record<ArtifactKind, string>> = {
   zip: "application/zip",
   csv: "text/csv",
   json: "application/json",
+  html: "text/html",
   png: "image/png",
   jpeg: "image/jpeg",
 };
@@ -34,6 +36,7 @@ export const ARTIFACT_EXTENSION: Readonly<Record<ArtifactKind, string>> = {
   zip: ".zip",
   csv: ".csv",
   json: ".json",
+  html: ".html",
   png: ".png",
   jpeg: ".jpg",
 };
@@ -72,7 +75,7 @@ export type ArtifactManifestResult = Readonly<{
 export const MAX_ARTIFACT_MANIFEST_ENTRIES = 256;
 const ID_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const SHA256_PATTERN = /^[a-f0-9]{64}$/;
-const KINDS: readonly string[] = ["pdf", "docx", "xlsx", "pptx", "zip", "csv", "json", "png", "jpeg"];
+const KINDS: readonly string[] = ["pdf", "docx", "xlsx", "pptx", "zip", "csv", "json", "html", "png", "jpeg"];
 
 function boundedText(value: unknown, max: number): string | null {
   if (typeof value !== "string") return null;

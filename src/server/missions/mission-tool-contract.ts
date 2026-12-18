@@ -20,13 +20,14 @@ export const missionStepInput=z.object({instruction:z.string().min(1).max(24000)
 export const missionToolReceipt=z.object({operationId:uuid,kind:z.enum(["artifact","workspace_write","runner","image"]),paramsHash:z.string().regex(/^[a-f0-9]{64}$/),actualMicrousd:z.number().int().nonnegative().safe(),proofKind:z.enum(["PRIVATE_ARTIFACT_DIGEST","AUTHENTICATED_WORKSPACE_RECEIPT"]).optional(),value:z.unknown()}).strict();
 export type MissionToolReceipt=z.infer<typeof missionToolReceipt>;
 function artifactShape(spec:Extract<MissionTool,{kind:"artifact"}>){
-  return spec.format==="csv"?'{"columns":["column"],"rows":[["value"]]}':spec.format==="zip"?'[{"name":"file.txt","text":"content"}]':spec.format==="xlsx"?'[["header"],["value"]]':spec.format==="json"?'any valid JSON value':'["paragraph or slide text","next paragraph"]';
+  return spec.format==="html"?'{"title":"Page title","intro":"Short introduction","sections":[{"heading":"Section title","paragraphs":["Text"]}]}':spec.format==="csv"?'{"columns":["column"],"rows":[["value"]]}':spec.format==="zip"?'[{"name":"file.txt","text":"content"}]':spec.format==="xlsx"?'[["header"],["value"]]':spec.format==="json"?'any valid JSON value':'["paragraph or slide text","next paragraph"]';
 }
 export function artifactDraft(spec:Extract<MissionTool,{kind:"artifact"}>){
   const base="Prepare content for "+spec.format+" file "+spec.name+". Return only valid JSON in this exact shape: "+artifactShape(spec)+". Task: "+spec.instruction;
   // Chapterable formats may answer with a chapter outline instead of the
   // whole content in one response (artifact-chapters.ts): the runtime
   // then drafts each chapter as its own step and assembles them in order.
+  if(spec.format==="html")return base+" Private offline single-page website. Provide plain text only. Use a .html filename; no scripts, remote resources, forms or publishing.";
   if(!isChapterableFormat(spec.format))return base;
   return base+" If the complete content is too long for a single response (for example a whole book), return instead only {\"chapters\":[\"<chapter title>\",...]} with one entry per chapter in order, at most 64 chapters; each chapter will then be drafted separately and assembled in order.";
 }
