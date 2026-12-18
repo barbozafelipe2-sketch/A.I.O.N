@@ -25,9 +25,18 @@ const searchRead=z.object({action:z.literal("web.publicSearch"),query:z.string()
 const sessionBinding={sessionId:z.string().uuid(),expiresAt:z.number().int().positive()};
 const storedApprovedRead=externalReadConsent.extend(sessionBinding).strict();
 const storedSearchRead=z.object({input:searchRead,allowModelAccess:z.literal(true),dispatchMode:z.literal("ON_REQUEST"),
-  anchorTaskId:z.string().uuid().optional(),...sessionBinding}).strict();
-// The public HTTP message schema still uses externalReadConsent above.
-// A client cannot post a forged web.publicSearch grant or query.
+  anchorTaskId:z.string().uuid().optional(),explicitPublicQuery:z.literal(true).optional(),...sessionBinding}).strict()
+    .refine(c=>!(c.anchorTaskId&&c.explicitPublicQuery));
+/** A client can supply an exact outbound query, never a stored grant. */
+export function explicitNativeSearchGrant(query:string,session:{id:string;expiresAt:number}){
+  if(session.expiresAt<=Date.now())return null;
+  return storedSearchRead.parse({input:{action:"web.publicSearch",query},allowModelAccess:true,
+    dispatchMode:"ON_REQUEST",sessionId:session.id,expiresAt:session.expiresAt,explicitPublicQuery:true});
+}
+export function isExplicitNativeSearchGrant(consent:z.infer<typeof storedExternalConsent>|null){
+  return consent?.input.action==="web.publicSearch"&&"explicitPublicQuery" in consent&&consent.explicitPublicQuery===true;
+}
+// Stored authorization is created only by the server.
 export const storedExternalConsent=z.union([storedApprovedRead,storedSearchRead]);
 export function nativeChatSearchConfig(modelId:string|undefined,env:Record<string,string|undefined>=process.env){
   return env.AION_NATIVE_PUBLIC_SEARCH_ENABLED==="1"?searchConfig(modelId,env):null;
@@ -68,7 +77,7 @@ export async function readNativeSearchAnchor(db:Pick<AuthPool,"query">,scope:{
     [scope.userId,scope.conversationId,scope.beforeSeq,scope.anchorTaskId??null,route]);
   if(!prior)return null;
   const checked=storedSearchRead.safeParse(prior.value);
-  if(!checked.success||checked.data.sessionId!==scope.sessionId||checked.data.expiresAt<=Date.now()||
+  if(!checked.success||checked.data.explicitPublicQuery||checked.data.sessionId!==scope.sessionId||checked.data.expiresAt<=Date.now()||
     hash(JSON.stringify(checked.data))!==prior.payload_hash)return null;
   // Do not use or send result text, titles, snippets, or other history; only
   // the previous exact user query, already sent under this same permission.

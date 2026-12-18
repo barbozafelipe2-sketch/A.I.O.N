@@ -7,7 +7,8 @@ import {accountTextManifestSql, projectTextManifestSql} from "../storage/uploads
 import { ChatReferenceError, pinChatReferences } from "./references.js";
 import { appendConversationEvent } from "./events.js";
 import { createHash } from "node:crypto";
-import {chatReadIsNativeSource,externalReadConsent,isNativeSearchFollowup,nativeSearchGrant,readNativeSearchAnchor,storedExternalConsent} from "../queue/approved-external-read.js";
+import {chatReadIsNativeSource,externalReadConsent,explicitNativeSearchGrant,isNativeSearchFollowup,nativeSearchGrant,readNativeSearchAnchor,storedExternalConsent} from "../queue/approved-external-read.js";
+import {assertPublicSearchQuery} from "../../shared/contracts/public-search-tool.js";
 
 interface DbClient {
   query<T>(sql: string, params?: unknown[]): Promise<{ rows: T[] }>;
@@ -40,7 +41,7 @@ interface Receipt {
 
 const route = "POST /api/v1/chat/messages";
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const allowed = new Set(["text", "clientMessageId", "attachmentIds", "contentRef", "projectId", "replyToId", "externalRead"]);
+const allowed = new Set(["text", "clientMessageId", "attachmentIds", "contentRef", "projectId", "replyToId", "externalRead", "publicSearch"]);
 
 class AdmissionError extends Error {
   constructor(readonly status: number, readonly code: string) { super(code); }
@@ -110,7 +111,21 @@ async function readRequest(request: Request, urlProject?:string|null) {
   const external=value.externalRead===undefined?null:externalReadConsent.safeParse(value.externalRead);
   if(external&&!external.success)throw new AdmissionError(400,"INVALID_EXTERNAL_READ");
   if(external&&(projectId||contentRef||files.length||replyToId))throw new AdmissionError(422,"EXTERNAL_READ_MAIN_ONLY");
-  return { clientMessageId: value.clientMessageId.toLowerCase(), text: typeof value.text === "string" ? value.text : null, contentRef, projectId,files,replyToId,externalRead:external?.data??null };
+  let publicSearchQuery:string|null=null;
+  if(value.publicSearch!==undefined){
+    const consent=value.publicSearch;
+    if(!consent||typeof consent!=="object"||Array.isArray(consent))
+      throw new AdmissionError(400,"INVALID_PUBLIC_SEARCH_CONSENT");
+    const record=consent as Record<string,unknown>;
+    if(Object.keys(record).length!==2||record.confirmPublic!==true)
+      throw new AdmissionError(400,"INVALID_PUBLIC_SEARCH_CONSENT");
+    const checked=assertPublicSearchQuery(record.query);
+    if(!checked.ok)throw new AdmissionError(400,"NOT_PUBLIC_QUERY");
+    if(projectId||contentRef||external||(!files.length&&!replyToId))
+      throw new AdmissionError(422,"PUBLIC_SEARCH_REFERENCE_SCOPE_UNSUPPORTED");
+    publicSearchQuery=checked.query;
+  }
+  return { clientMessageId: value.clientMessageId.toLowerCase(), text: typeof value.text === "string" ? value.text : null, contentRef, projectId,files,replyToId,externalRead:external?.data??null,publicSearchQuery };
 }
 
 async function accept(client: DbClient, userId: string, input: Awaited<ReturnType<typeof readRequest>>, deps:AdmissionDependencies): Promise<{receipt:Receipt;replayed:boolean}> {
@@ -118,7 +133,7 @@ async function accept(client: DbClient, userId: string, input: Awaited<ReturnTyp
   const { clientMessageId, text, contentRef, projectId } = input;
   // The projectId occupies the fourth hash slot: for Main Chat it is null,
   // so Main payload hashes are identical to the pre-project contract.
-  const hash = createHash("sha256").update(JSON.stringify([text,input.files,contentRef,projectId,input.externalRead,...(input.replyToId?[input.replyToId]:[])])).digest("hex");
+  const hash = createHash("sha256").update(JSON.stringify([text,input.files,contentRef,projectId,input.externalRead,...(input.replyToId?[input.replyToId]:[]),...(input.publicSearchQuery?[{publicSearchQuery:input.publicSearchQuery}]:[])])).digest("hex");
   await client.query("BEGIN");
   try {
     await client.query(`
@@ -161,6 +176,9 @@ async function accept(client: DbClient, userId: string, input: Awaited<ReturnTyp
       (externalSession.nativeSourcesOnly&&!chatReadIsNativeSource(input.externalRead.input.action))||
       (input.externalRead.input.action==="web.publicPage"&&!externalSession.allowPublicPage)))
       throw new AdmissionError(403,"EXTERNAL_READ_APPROVAL_REQUIRED");
+    const searchSession=deps.nativeSearchSession;
+    const explicitGrant=input.publicSearchQuery&&searchSession?explicitNativeSearchGrant(input.publicSearchQuery,searchSession):null;
+    if(input.publicSearchQuery&&!explicitGrant)throw new AdmissionError(403,"PUBLIC_SEARCH_APPROVAL_REQUIRED");
     const externalInput=input.externalRead?.input;
     if(externalInput&&(externalInput.action==="github.publicSnapshot"||externalInput.action==="github.repositorySnapshot")){
       const repository=chatRepositoryRead(text??"");
@@ -189,11 +207,10 @@ async function accept(client: DbClient, userId: string, input: Awaited<ReturnTyp
     `, [userId, conversation.id, clientMessageId, text, contentRef, projectId,input.replyToId]);
     if (!message) throw new Error("Missing message");
     const documentMission=!projectId&&!references&&!input.externalRead&&text&&documentMissionEnabled()&&requestsDocument(text);
-    const searchSession=deps.nativeSearchSession;
-    const webGrant=searchSession&&text&&!projectId&&!contentRef&&!references&&!input.externalRead&&!documentMission
+    const webGrant=explicitGrant??(searchSession&&text&&!projectId&&!contentRef&&!references&&!input.externalRead&&!documentMission
       ?nativeSearchGrant(text,searchSession,isNativeSearchFollowup(text)?await readNativeSearchAnchor(client,{
         userId,conversationId:conversation.id,beforeSeq:message.seq,sessionId:searchSession.id,
-      }):null):null;
+      }):null):null);
     const snapshot = { schemaVersion: 1, ...(documentMission?{documentMissionV1:"pdf"}:{}), conversationId: conversation.id, throughSeq: message.seq,
       ...(deps.nativeAccountChat&&!projectId?{chatWakeTransport:accountChatTransportVersion}:{}),
       ...(deps.chatMissionSession?{chatMissionSession:deps.chatMissionSession}:{}),

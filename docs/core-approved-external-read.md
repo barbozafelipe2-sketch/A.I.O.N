@@ -7,3 +7,9 @@ O executor atual usa os adaptadores autenticados Google e GitHub existentes, com
 Replanejamento: rejeita transição com lease ativa, operação despachada/incerta ou reserva pendente, preservando etapas concluídas.
 
 Validação pendente: contrato de admissão, expiração/revogação, replay, limites de resultado, falha entre provedor e recibo, recuperação, preço e integração do contexto. Sem ativação, CI, build ou deploy. Limitações remanescentes: UI da autorização, dispatch genérico de propostas externas, escrita por aprovação persistente, execução cognitiva de missões livres e replanejamento automático. Não se declara a frente 1/7 integralmente homologada ou concluída.
+
+### Busca pública separada ao usar fontes privadas
+
+Na API de chat principal, em um novo envio de texto que tenha `attachmentIds` ou `replyToId`, o cliente pode solicitar separadamente `publicSearch: {query: "eventos públicos em Miami nesta semana", confirmPublic: true}`. O cliente deve mostrar a consulta exata e obter a confirmação de que é para envio a um serviço público. Não preencha a consulta com texto do pedido privado, anexo, citação, projeto, histórico ou saída de modelo. Esse contrato não altera telas.
+
+O backend valida a consulta (até 240 caracteres), inclui-a no hash de idempotência e cria uma autorização vinculada à sessão elegível do titular e ao novo turno. O mesmo worker, recibo e orçamento de busca são usados; o modelo só pode solicitar a execução sem alterar argumentos. Nenhuma consulta para projetos, revisão/regeneração, texto primário armazenado ou outro tipo de leitura externa é habilitada por este contrato. A consulta separada não vira contexto de buscas posteriores. Anexos e citações permanecem no fluxo de fontes do chat e não são enviados ao serviço de busca. Evidência pública obtida pode compor a missão com referências privadas autorizadas.
