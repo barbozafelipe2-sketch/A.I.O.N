@@ -48,8 +48,11 @@ export async function readConversationEvents(db: EventDb, input: {
   const { rows } = await db.query<(ConversationEvent | { eventSeq: null }) & { latestSeq: number; visible:boolean }>(`
     SELECT c.event_seq AS "latestSeq", e.event_seq AS "eventSeq", e.event_type AS "eventType", e.entity_id AS "entityId",
       e.entity_version AS "entityVersion", e.created_at AS "createdAt",
-      CASE WHEN e.event_type LIKE 'TASK_%' THEN EXISTS(SELECT 1 FROM tasks t WHERE t.user_id=c.user_id AND t.conversation_id=c.id AND t.id=e.entity_id AND t.project_id IS NOT DISTINCT FROM $5::uuid)
-           ELSE EXISTS(SELECT 1 FROM messages m WHERE m.user_id=c.user_id AND m.conversation_id=c.id AND m.id=e.entity_id AND m.project_id IS NOT DISTINCT FROM $5::uuid) END AS visible
+      CASE WHEN e.event_type LIKE 'TASK_%' THEN EXISTS(SELECT 1 FROM tasks t WHERE t.user_id=c.user_id AND t.conversation_id=c.id AND t.id=e.entity_id AND t.project_id IS NOT DISTINCT FROM $5::uuid AND t.acceptance->'chatMissionInternal' IS DISTINCT FROM 'true'::jsonb)
+           ELSE EXISTS(SELECT 1 FROM messages m WHERE m.user_id=c.user_id AND m.conversation_id=c.id AND m.id=e.entity_id AND m.project_id IS NOT DISTINCT FROM $5::uuid
+             AND NOT EXISTS(SELECT 1 FROM tasks internal WHERE internal.user_id=m.user_id AND internal.conversation_id=m.conversation_id
+             AND internal.project_id IS NOT DISTINCT FROM m.project_id AND internal.acceptance->'chatMissionInternal'='true'::jsonb
+             AND internal.source_message_id=COALESCE(m.reply_to_id,m.id))) END AS visible
     FROM conversations c LEFT JOIN LATERAL (
       SELECT event_seq,event_type,entity_id,entity_version,created_at FROM conversation_events
       WHERE user_id=c.user_id AND conversation_id=c.id AND event_seq>$3
@@ -69,4 +72,5 @@ export async function readConversationEvents(db: EventDb, input: {
   const events=scanned.filter(row=>row.visible===true).map(({visible:_,...row})=>row);
   return { kind: "PAGE", events, after: lastSeq, hasMore: rows.length > input.limit } as const;
 }
+
 

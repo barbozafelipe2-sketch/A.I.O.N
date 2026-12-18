@@ -9,7 +9,11 @@ import {createHash,randomUUID} from "node:crypto";
 import {z} from "zod";
 import type {AuthPool,AuthClient} from "../auth/identity.js";
 import {GOOGLE_ISSUER} from "../auth/oidc.js";
+import {REAUTH_WINDOW_MS} from "../auth/session.js";
 import {appendConversationEvent,lockConversation} from "../chat/events.js";
+import {chatReferences,ChatReferenceError,confirmChatReferences} from "../chat/references.js";
+import type {ChatMissionProposal} from "../chat/mission-intent.js";
+import {commitInlineSegment} from "../chat/segments.js";
 import {validateObjectivePlan,selectObjectiveSteps,type ObjectiveStep} from "./objective-plan.js";
 import {missionNativeSkills,validMissionSkillGrant,executeMissionNativeSkill,verifyMissionNativeSkill} from "../skills/mission-native.js";
 
@@ -24,7 +28,10 @@ export const freeMissionRequest=z.object({clientRequestId:uuid,projectId:uuid.op
   criteria:z.array(z.string().trim().min(1).max(500)).min(1).max(16),approve:z.literal(true),
   maxRevisions:z.number().int().nonnegative().safe().optional(),deadlineAt:z.string().datetime().optional(),priority:z.number().int().min(1).max(5).default(3),tools:missionTools.optional(),nativeSkills:missionNativeSkills.optional(),requiredToolIndexes:requiredToolIndexes.optional(),requiredText:requiredText.optional()}).strict()
   .refine(data=>!data.requiredToolIndexes||data.requiredToolIndexes.every(index=>index<(data.tools?.length??0)));
-const missionSettings=z.object({criteria:z.array(z.string()).min(1).max(16),maxRevisions:z.number().int().nonnegative().safe().optional(),metCriteria:z.array(z.number().int().nonnegative()).optional(),inspectedPlanPages:z.array(z.number().int().positive()).optional(),dynamicTools:z.literal(true).optional(),revision:z.number().int().nonnegative(),tools:missionTools.optional(),nativeSkills:missionNativeSkills.optional(),requiredToolIndexes:requiredToolIndexes.optional(),requiredText:requiredText.optional()}).strict();
+const chatOrigin=z.object({taskId:uuid,messageId:uuid,version:z.number().int().positive(),
+  references:chatReferences.optional()}).strict();
+type ChatOrigin=z.infer<typeof chatOrigin>;
+const missionSettings=z.object({chatOrigin:chatOrigin.optional(),criteria:z.array(z.string()).min(1).max(16),maxRevisions:z.number().int().nonnegative().safe().optional(),metCriteria:z.array(z.number().int().nonnegative()).optional(),inspectedPlanPages:z.array(z.number().int().positive()).optional(),dynamicTools:z.literal(true).optional(),revision:z.number().int().nonnegative(),tools:missionTools.optional(),nativeSkills:missionNativeSkills.optional(),requiredToolIndexes:requiredToolIndexes.optional(),requiredText:requiredText.optional()}).strict();
 const verification=z.object({pass:z.boolean(),criteria:z.array(z.object({index:z.number().int().nonnegative(),met:z.boolean(),evidence:z.string().trim().min(1).max(500)}).strict()).min(1).max(16),
   gaps:z.array(z.string().trim().min(1).max(500)).max(16)}).strict();
 const inputSchema=missionStepInput;
@@ -74,10 +81,83 @@ export async function createCognitiveMission(pool:AuthPool,userId:string,raw:unk
     if(data.nativeSkills?.length){
       for(const grant of data.nativeSkills)if(!await validMissionSkillGrant(db,userId,grant,projectId??null))return null;
     }
-    const id=randomUUID(),settings={criteria:data.criteria,...(data.maxRevisions===undefined?{}:{maxRevisions:data.maxRevisions}),dynamicTools:true,revision:0,...(data.tools?{tools:data.tools}:{}),...(data.nativeSkills?{nativeSkills:data.nativeSkills}:{}),
+    const id=await insertCognitiveMission(db,userId,c.id,data);
+    await db.query("INSERT INTO api_idempotency(user_id,route_key,request_id,payload_hash,status,response_ref) VALUES($1,$2,$3,$4,'COMPLETE',$5)",[userId,route,data.clientRequestId,fingerprint,id]);
+    await event(db,userId,id,null,"QUEUED","OWNER_APPROVED",null);
+    return id;
+  });
+}
+/** The session proof is created by chat HTTP from a real reauthentication,
+ * never from provider output. Once admitted the mission may outlive it. */
+export async function chatMissionSessionLive(db:Pick<AuthPool,"query">,userId:string,taskId:string,lock=false){
+  const {rows}=await db.query(`
+    SELECT s.id FROM tasks t JOIN sessions s ON s.id::text=t.acceptance->'chatMissionSession'->>'id'
+      AND s.user_id=t.user_id AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp()
+    WHERE t.user_id=$1 AND t.id=$2 AND t.kind='CHAT' AND s.reauthenticated_at IS NOT NULL
+      AND s.reauthenticated_at+($3::int * interval '1 millisecond')>clock_timestamp()
+      AND to_timestamp((t.acceptance->'chatMissionSession'->>'expiresAt')::double precision/1000)>clock_timestamp()
+    ${lock?"FOR SHARE OF s":""}`,[userId,taskId,REAUTH_WINDOW_MS]);
+  return rows.length===1;
+}
+/** Verify source immediately before each step, including provider dispatch after a wake. */
+export async function chatMissionOriginLive(db:Pick<AuthPool,"query">,userId:string,missionId:string){
+  const {rows:[mission]}=await db.query<{conversation_id:string;project_id:string|null;objective:string;origin:unknown}>(`
+    SELECT conversation_id,project_id,objective,acceptance->'chatOrigin' AS origin
+    FROM tasks WHERE user_id=$1 AND id=$2 AND kind='MISSION' AND authorized_scope=$3::jsonb`,[userId,missionId,scope]);
+  if(!mission)return false;
+  if(mission.origin==null)return true; // Explicit/manual missions use their original grant path.
+  const {messageId,version}=chatOrigin.parse(mission.origin);
+  const {rows}=await db.query(`SELECT m.id FROM messages m WHERE m.user_id=$1 AND m.id=$2
+    AND m.conversation_id=$3 AND m.project_id IS NOT DISTINCT FROM $4::uuid AND m.version=$5
+    AND m.role='USER' AND m.status='RECEIVED' AND m.content_ref IS NULL
+    AND m.content_text=$6 AND NOT EXISTS(SELECT 1 FROM messages n WHERE n.user_id=m.user_id
+      AND n.conversation_id=m.conversation_id AND n.revision_of_id=m.id AND n.role='USER') FOR SHARE OF m`,
+    [userId,messageId,mission.conversation_id,mission.project_id,version,mission.objective]);
+  return rows.length===1;
+}
+/** Admission from the settled chat step. The caller holds the original
+ * conversation lock; the mission and response commit together. */
+export async function createChatCognitiveMission(db:AuthClient,scopeInput:{
+  userId:string;conversationId:string;projectId:string|null;taskId:string;messageId:string;sourceHash:string;
+},proposal:ChatMissionProposal){
+  const {userId,conversationId,projectId,taskId,messageId,sourceHash}=scopeInput;
+  if(!await chatMissionSessionLive(db,userId,taskId,true))return null;
+  const {rows:[from]}=await db.query<{content_text:string;version:number;references:unknown}>(`
+    SELECT m.content_text,m.version,t.acceptance->'chatReferences' AS "references" FROM tasks t
+    JOIN messages m ON m.id=t.source_message_id AND m.user_id=t.user_id AND m.conversation_id=t.conversation_id
+      AND m.project_id IS NOT DISTINCT FROM t.project_id
+    JOIN users u ON u.id=t.user_id AND u.status='ACTIVE'
+    JOIN system_controls c ON c.user_id=t.user_id AND c.dispatch_enabled
+    WHERE t.user_id=$1 AND t.id=$2 AND t.conversation_id=$3 AND t.project_id IS NOT DISTINCT FROM $4::uuid
+      AND t.kind='CHAT' AND t.root_task_id IS NULL AND t.result_ref IS NULL AND t.cancel_requested_at IS NULL
+      AND t.pause_requested_at IS NULL AND NOT(t.acceptance ? 'revisionOfResponseId')
+      AND NOT(t.acceptance ? 'documentMissionV1')
+      AND m.id=$5 AND m.role='USER' AND m.status='RECEIVED'
+      AND NOT EXISTS(SELECT 1 FROM messages n WHERE n.user_id=m.user_id AND n.conversation_id=m.conversation_id
+        AND n.revision_of_id=m.id AND n.role='USER')
+      AND m.content_ref IS NULL AND m.content_text IS NOT NULL FOR SHARE OF m,u`,
+    [userId,taskId,conversationId,projectId,messageId]);
+  if(!from||hash(from.content_text)!==sourceHash)return null;
+  const references=from.references==null?undefined:chatReferences.parse(from.references);
+  if(references)try{await confirmChatReferences(db,{userId,conversationId,projectId},references,true);}
+  catch(error){if(error instanceof ChatReferenceError)return null;throw error;}
+  const tools=proposal.deliverables.map(d=>({kind:"artifact" as const,...d}));
+  const data=freeMissionRequest.safeParse({clientRequestId:taskId,title:proposal.title,
+    objective:from.content_text,criteria:proposal.criteria,approve:true,priority:3,...(projectId?{projectId}:{}),
+    ...(tools.length?{tools,requiredToolIndexes:tools.map((_,i)=>i)}:{})});
+  if(!data.success)return null;
+  const origin=chatOrigin.parse({taskId,messageId,version:from.version,...(references?{references}:{})});
+  const id=await insertCognitiveMission(db,userId,conversationId,data.data,origin);
+  await event(db,userId,id,null,"QUEUED","CHAT_INTENT_ACCEPTED",null);
+  return id;
+}
+async function insertCognitiveMission(db:AuthClient,userId:string,conversationId:string,
+  data:z.infer<typeof freeMissionRequest>,origin?:ChatOrigin){
+  const {projectId,title}=data;
+    const id=randomUUID(),settings={...(origin?{chatOrigin:origin}:{}),criteria:data.criteria,...(data.maxRevisions===undefined?{}:{maxRevisions:data.maxRevisions}),dynamicTools:true,revision:0,...(data.tools?{tools:data.tools}:{}),...(data.nativeSkills?{nativeSkills:data.nativeSkills}:{}),
       ...(data.requiredToolIndexes?{requiredToolIndexes:data.requiredToolIndexes}:{}),...(data.requiredText?{requiredText:data.requiredText}:{})};
-    await db.query("INSERT INTO tasks(id,user_id,conversation_id,kind,title,objective,acceptance,authorized_scope,status,priority,active_plan_version,eligible_wait_since,deadline_at,project_id) VALUES($1,$2,$3,'MISSION',$4,$5,$6::jsonb,$7::jsonb,'QUEUED',$8,1,clock_timestamp(),$9,$10)",[id,userId,c.id,data.title,data.objective,JSON.stringify(settings),scope,data.priority,data.deadlineAt??null,projectId??null]);
-    const h:Head={id,user_id:userId,conversation_id:c.id,project_id:projectId??null,objective:data.objective,acceptance:settings,active_plan_version:1,version:1,fence:0,priority:data.priority,status:"QUEUED",cancel_requested_at:null,pause_requested_at:null};
+    await db.query("INSERT INTO tasks(id,user_id,conversation_id,kind,title,objective,acceptance,authorized_scope,status,priority,active_plan_version,eligible_wait_since,deadline_at,project_id,source_message_id) VALUES($1,$2,$3,'MISSION',$4,$5,$6::jsonb,$7::jsonb,'QUEUED',$8,1,clock_timestamp(),$9,$10,$11)",[id,userId,conversationId,data.title,data.objective,JSON.stringify(settings),scope,data.priority,data.deadlineAt??null,projectId??null,origin?.messageId??null]);
+    const h:Head={id,user_id:userId,conversation_id:conversationId,project_id:projectId??null,objective:data.objective,acceptance:settings,active_plan_version:1,version:1,fence:0,priority:data.priority,status:"QUEUED",cancel_requested_at:null,pause_requested_at:null};
     const planStep:GraphStep={key:"plan",kind:"COGNITIVE",dependsOn:[],instruction:"Return only JSON {\"steps\":[{\"key\":\"work_example\",\"instruction\":\"specific cognitive work\",\"dependsOn\":[]}]}. Plan the objective into a dependency DAG of feasible text/analysis steps. Use work_ keys, no external actions, no claims of execution. Do not include synthesis or verification; runtime adds those. Return a complete JSON page within one response. Set hasMore to true if another planning page is needed; otherwise false. "+plannerToolPrompt(data.tools??[])+(data.requiredToolIndexes?
       " Required owner-declared effect handles in the completed plan: "+data.requiredToolIndexes.map(n=>"work_tool_"+n).join(", ")+". Plan only by those exact registered handles; never invent an effect.":"")};
     let initialSteps:GraphStep[]=[planStep];
@@ -98,11 +178,9 @@ export async function createCognitiveMission(pool:AuthPool,userId:string,raw:unk
       const skillSteps:GraphStep[]=data.nativeSkills.map((grant,i)=>({key:"native_skill_"+i,kind:"DETERMINISTIC",priority:5,dependsOn:[],instruction:"Read approved native skill "+grant.skillId}));
       initialSteps=[...skillSteps,...initialSteps.map(step=>step.key==="plan"?{...step,dependsOn:[...step.dependsOn,...skillSteps.map(x=>x.key)]}:step)];
     }
-    await savePlan(db,h,1,null,initialSteps,new Map(),"OWNER_APPROVED");
-    await db.query("INSERT INTO api_idempotency(user_id,route_key,request_id,payload_hash,status,response_ref) VALUES($1,$2,$3,$4,'COMPLETE',$5)",[userId,route,data.clientRequestId,fingerprint,id]);
-    await event(db,userId,id,null,"QUEUED","OWNER_APPROVED",null);
-    return id;
-  });
+    await savePlan(db,h,1,null,initialSteps,new Map(),origin?"CHAT_INTENT_ACCEPTED":"OWNER_APPROVED");
+
+  return id;
 }
 function key(version:number,s:Step){const prefix="v"+version+"_";if(!s.step_key.startsWith(prefix))throw Error("MISSION_STEP_SCOPE");return s.step_key.slice(prefix.length);}
 async function stepText(db:AuthClient,h:Head,s:Step){
@@ -134,7 +212,9 @@ async function enqueueChild(db:AuthClient,h:Head,s:Step,prompt:string){
   const child=randomUUID(),clientMessageId=randomUUID(),fingerprint=hash(prompt);
   const {rows:[m]}=await db.query<{id:string;seq:number}>("INSERT INTO messages(user_id,conversation_id,client_message_id,role,content_text,project_id,status,seq) SELECT $1,$2,$3,'USER',$4,$5,'RECEIVED',COALESCE(MAX(seq),0)+1 FROM messages WHERE user_id=$1 AND conversation_id=$2 RETURNING id,seq",[h.user_id,h.conversation_id,clientMessageId,prompt,h.project_id]);
   if(!m)throw Error("MISSION_SOURCE_MISSING");
-  const acceptance={schemaVersion:1,conversationId:h.conversation_id,throughSeq:m.seq,historyBeforeSeq:1,missionStepId:s.id};
+  const origin=missionSettings.parse(h.acceptance).chatOrigin;
+  const acceptance={schemaVersion:1,conversationId:h.conversation_id,throughSeq:m.seq,historyBeforeSeq:1,missionStepId:s.id,
+    ...(origin?{chatMissionInternal:true}:{}),...(origin?.references?{chatReferences:origin.references}:{})};
   await db.query("INSERT INTO tasks(id,user_id,conversation_id,parent_task_id,root_task_id,kind,title,objective,acceptance,authorized_scope,status,priority,source_message_id,request_hash,project_id) VALUES($1,$2,$3,$4,$4,'CHAT','Cognitive mission step','Answer approved mission step',$5::jsonb,$6::jsonb,'QUEUED',$7,$8,$9,$10)",[child,h.user_id,h.conversation_id,h.id,JSON.stringify(acceptance),JSON.stringify({kind:"COGNITIVE_MISSION_STEP_V1",missionId:h.id,stepId:s.id}),h.priority,m.id,fingerprint,h.project_id]);
   await db.query("UPDATE steps SET status='RUNNING',input_ref=$3,version=version+1 WHERE user_id=$1 AND id=$2 AND status='READY'",[h.user_id,s.id,JSON.stringify({...inputSchema.parse(JSON.parse(s.input_ref)),childId:child})]);
   await db.query("INSERT INTO outbox(user_id,event_type,aggregate_id,event_key,payload) VALUES($1,'CHAT_ACCEPTED',$2,$3,$4::jsonb)",[h.user_id,child,"CHAT_ACCEPTED:"+child,JSON.stringify({taskId:child,messageId:m.id,conversationId:h.conversation_id,seq:m.seq,status:"QUEUED"})]);
@@ -167,6 +247,13 @@ export async function advanceCognitiveMission(pool:AuthPool,ownerSub:string,task
       await db.query("UPDATE tasks SET status=$3,reason_code=$4,result_ref=COALESCE($5,result_ref),last_served_at=clock_timestamp(),version=version+1,fence=fence+1,updated_at=clock_timestamp() WHERE user_id=$1 AND id=$2",[h.user_id,h.id,status,reason,evidence]);
       await event(db,h.user_id,h.id,h.status,status,reason,evidence);return true;
     };
+    const origin=settings.chatOrigin;
+    if(origin&&!h.pause_requested_at){
+      if(!await chatMissionOriginLive(db,h.user_id,h.id))return finish("BLOCKED","MISSION_CHAT_SOURCE_CHANGED");
+      if(origin.references)try{
+        await confirmChatReferences(db,{userId:h.user_id,projectId:h.project_id,conversationId:h.conversation_id},origin.references,true);
+      }catch{return finish("BLOCKED","MISSION_CHAT_SOURCE_CHANGED");}
+    }
     const pauseIfDrained=async(evidence:string|null=null)=>{
       const {rows:[active]}=await db.query(`
         SELECT 1 FROM tasks t WHERE t.user_id=$1 AND (t.id=$2 OR t.root_task_id=$2)
@@ -350,6 +437,7 @@ export async function advanceCognitiveMission(pool:AuthPool,ownerSub:string,task
             }
             for(const effect of steps.filter(x=>x.kind==="TOOL"||x.kind==="DETERMINISTIC"))await stepText(db,h,effect);
           }catch{return finish("BLOCKED","MISSION_COMPLETION_EVIDENCE_INVALID",deliverable.output_ref);}
+          if(origin)await projectChatMissionResult(db,h,origin,await stepText(db,h,deliverable));
           return finish("COMPLETED","MISSION_COGNITIVE_REVIEW_PASSED",deliverable.output_ref);
         }
         if(settings.revision>=Math.min(settings.maxRevisions??settings.criteria.length,settings.criteria.length))return finish("PARTIAL","MISSION_CRITERIA_UNMET",deliverable.output_ref);
@@ -551,6 +639,41 @@ export async function advanceCognitiveMission(pool:AuthPool,ownerSub:string,task
     if(Buffer.byteLength(prompt,"utf8")>STEP_CONTEXT_BUDGET_BYTES)return finish("PARTIAL","MISSION_CONTEXT_LIMIT");
     await enqueueChild(db,h,step,prompt);return finish("QUEUED","MISSION_STEP_QUEUED");
   });
+}
+async function projectChatMissionResult(db:AuthClient,h:Head,origin:ChatOrigin,result:string){
+  const {rows:assets}=await db.query<{id:string}>(
+    `SELECT a.id FROM artifacts a JOIN artifact_versions v ON v.id=a.current_version_id AND v.user_id=a.user_id
+      AND v.artifact_id=a.id AND v.status='READY'
+      WHERE a.user_id=$1 AND a.task_id=$2 AND a.project_id IS NOT DISTINCT FROM $3::uuid AND a.status='READY'
+      ORDER BY a.created_at,a.id`,[h.user_id,h.id,h.project_id]);
+  const links=assets.map((a,i)=>"[Baixar arquivo "+(i+1)+"](/api/v1/artifacts/"+a.id+"/download)").join("\n");
+  const text=result+(links?"\n\n"+links:"");
+  const generationId=randomUUID();
+  const {rows:[msg]}=await db.query<{id:string;version:number}>(`
+    INSERT INTO messages(user_id,conversation_id,reply_to_id,role,content_text,generation_id,project_id,status,seq)
+    SELECT $1,$2,$3,'ASSISTANT',$4,$5,$6,'STREAMING',COALESCE(MAX(seq),0)+1
+    FROM messages WHERE user_id=$1 AND conversation_id=$2 RETURNING id,version`,
+    [h.user_id,h.conversation_id,origin.messageId,text.slice(0,240),generationId,h.project_id]);
+  if(!msg)throw Error("MISSION_CHAT_DELIVERY_MISSING");
+  // Preserve the full verified result; each segment follows the chat byte limit.
+  const sections=Array.from(text);
+  let segment="",n=1;
+  const append=async()=>{if(!segment)return;
+    const r=await commitInlineSegment(db,{userId:h.user_id,conversationId:h.conversation_id,
+      messageId:msg.id,generationId,projectId:h.project_id,segmentNo:n++,text:segment});
+    if(r.kind!=="COMMITTED")throw Error("MISSION_CHAT_DELIVERY_CONFLICT");
+  };
+  for(const c of sections){
+    if(segment.length>=2000){await append();segment="";}
+    segment+=c;
+  }
+  await append();
+  const {rows:[saved]}=await db.query<{version:number}>(`
+    UPDATE messages SET status='COMPLETE',version=version+1,updated_at=clock_timestamp()
+    WHERE user_id=$1 AND id=$2 RETURNING version`,[h.user_id,msg.id]);
+  if(!saved)throw Error("MISSION_CHAT_DELIVERY_MISSING");
+  await appendConversationEvent(db,{userId:h.user_id,conversationId:h.conversation_id,eventType:"MESSAGE_COMPLETED",
+    entityId:msg.id,entityVersion:saved.version});
 }
 export async function cognitiveMissionView(pool:AuthPool,userId:string,id:string){
   const {rows:[h]}=await pool.query<{id:string;title:string;status:string;reason_code:string|null;active_plan_version:number;result_ref:string|null}>("SELECT id,title,status,reason_code,active_plan_version,result_ref FROM tasks WHERE user_id=$1 AND id=$2 AND kind='MISSION' AND authorized_scope=$3::jsonb",[userId,id,scope]);if(!h)return null;

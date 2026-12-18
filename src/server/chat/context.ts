@@ -94,7 +94,7 @@ export async function buildChatContext(pool:AuthPool,input:{userId:string;conver
   let continuationSlice:{segmentNo:number;segmentSha256:string;shownBytes:number;totalBytes:number}|null=null;
   if(input.continuationMessageId){
     const {rows}=await pool.query<{segment_no:number;content_text:string|null;sha256:string}>(
-      `SELECT s.segment_no,s.content_text,s.sha256 FROM message_segments s JOIN messages m ON m.user_id=s.user_id AND m.id=s.message_id WHERE s.user_id=$1 AND s.message_id=$2 AND m.conversation_id=$3 AND m.reply_to_id=$4 AND m.project_id IS NOT DISTINCT FROM $5::uuid AND ${liveAutomaticMessageSql} ORDER BY s.segment_no DESC LIMIT 8`,
+      `SELECT s.segment_no,s.content_text,s.sha256 FROM message_segments s JOIN messages m ON m.user_id=s.user_id AND m.id=s.message_id WHERE s.user_id=$1 AND s.message_id=$2 AND m.conversation_id=$3 AND m.reply_to_id=$4 AND m.project_id IS NOT DISTINCT FROM $5::uuid AND ${liveAutomaticMessageSql} AND NOT EXISTS(SELECT 1 FROM tasks internal WHERE internal.user_id=m.user_id AND internal.conversation_id=m.conversation_id AND internal.project_id IS NOT DISTINCT FROM m.project_id AND internal.acceptance->'chatMissionInternal'='true'::jsonb AND internal.source_message_id=COALESCE(m.reply_to_id,m.id)) ORDER BY s.segment_no DESC LIMIT 8`,
       [input.userId,input.continuationMessageId,input.conversationId,input.sourceId,input.projectId??null]);
     if(!rows.length)throw Error("CONTINUATION_SEGMENTS_MISSING");
     lastSegmentNo=rows[0]!.segment_no;let expected=lastSegmentNo;

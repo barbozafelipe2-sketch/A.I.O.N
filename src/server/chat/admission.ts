@@ -21,6 +21,7 @@ interface AdmissionDependencies {
   allowStoredText?: boolean;
   externalReadSession?:{id:string;expiresAt:number;nativeSourcesOnly?:boolean;allowPublicPage?:boolean};
   nativeSearchSession?:{id:string;expiresAt:number};
+  chatMissionSession?:{id:string;expiresAt:number};
   allowProjectChat?:boolean;
   expectedProjectId?:string|null;
   checkNew?(db:DbClient,projectId:string|null):Promise<string|null>;
@@ -195,6 +196,7 @@ async function accept(client: DbClient, userId: string, input: Awaited<ReturnTyp
       }):null):null;
     const snapshot = { schemaVersion: 1, ...(documentMission?{documentMissionV1:"pdf"}:{}), conversationId: conversation.id, throughSeq: message.seq,
       ...(deps.nativeAccountChat&&!projectId?{chatWakeTransport:accountChatTransportVersion}:{}),
+      ...(deps.chatMissionSession?{chatMissionSession:deps.chatMissionSession}:{}),
       ...(deps.plainChatLane&&!projectId&&!contentRef&&(!references||(deps.allowFileSources&&!references.reply&&references.files.length>0))&&(!input.externalRead||chatReadIsNativeSource(externalInput?.action))?{chatLaneVersion:plainChatLaneVersion}:{}),
       ...(projectId ? { projectId } : {}),...(references?{chatReferences:references}:{}),
       ...(input.externalRead&&externalSession?{externalRead:storedExternalConsent.parse({...input.externalRead,sessionId:externalSession.id,expiresAt:externalSession.expiresAt})}:webGrant?{externalRead:webGrant}:{}) };

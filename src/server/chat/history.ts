@@ -78,6 +78,9 @@ export function makeChatHistory(deps: ReadDependencies) {
           ORDER BY t.created_at DESC,t.id DESC LIMIT 1
         ) latest ON true
         WHERE m.user_id=$1 AND m.conversation_id=$2 AND m.project_id IS NOT DISTINCT FROM $5::uuid AND (m.project_id IS NULL OR EXISTS(SELECT 1 FROM projects p WHERE p.user_id=m.user_id AND p.id=m.project_id AND p.status='ACTIVE')) AND ($3::int IS NULL OR m.seq < $3)
+        AND NOT EXISTS(SELECT 1 FROM tasks internal WHERE internal.user_id=m.user_id AND internal.conversation_id=m.conversation_id
+          AND internal.project_id IS NOT DISTINCT FROM m.project_id AND internal.acceptance->'chatMissionInternal'='true'::jsonb
+          AND internal.source_message_id=COALESCE(m.reply_to_id,m.id))
         ${replay?"AND m.id=ANY($6::uuid[])":""}
         ORDER BY m.seq DESC LIMIT $4
       `, [userId, conversation.id, before, replay?replay.messageIds.length:limit + 1,projectId,...(replay?[replay.messageIds]:[])]);
@@ -108,3 +111,4 @@ export function makeChatHistory(deps: ReadDependencies) {
     }
   };
 }
+

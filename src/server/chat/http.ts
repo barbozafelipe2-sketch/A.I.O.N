@@ -101,7 +101,10 @@ export async function chatHttp(req: Request, waitUntil?: (work:Promise<unknown>)
       const {state}=await readAndReportAdmission(scope,db);
       return state==="READY"?null:state;
     };
-    const deps={pool,externalReadSession,nativeSearchSession,checkNew,
+    const chatMissionSession=!pilot&&!revision&&process.env.AION_CHAT_COGNITIVE_MISSIONS_ENABLED==="1"&&
+      req.headers.get("origin")===rt.config.appOrigin&&session.reauthenticatedAt!==null&&hasRecentReauth(session,Date.now())?
+      {id:session.id,expiresAt:Math.min(session.expiresAt,session.reauthenticatedAt+REAUTH_WINDOW_MS)}:undefined;
+    const deps={pool,externalReadSession,nativeSearchSession,chatMissionSession,checkNew,
       ...(revision||projectId?{expectedProjectId:projectId}:{}),
       plainChatLane:true,nativeAccountChat:true,
       allowStoredText:storedTextRequested&&privateStorageReady(),
