@@ -192,7 +192,7 @@ export function CognitiveMissionDesk({csrfToken}:{csrfToken:string}){
     if(!catalog?.runnerOperator||!catalog.recentReauth)return;
     const form=new FormData(event.currentTarget),read=(key:string)=>String(form.get(key)??"").trim();
     operatorId.current??=crypto.randomUUID();
-    void send(base+"/operator-plan",{operation:operatorId.current,branch:read("branch"),baseSha:read("baseSha"),
+    void send(base+"/operator-plan",{operation:operatorId.current,worker:read("worker")||"sonnet",branch:read("branch"),baseSha:read("baseSha"),
       files:read("files").split("\n").map(file=>file.trim()).filter(Boolean),
       prompt:read("prompt"),referenceCredits:Number(read("referenceCredits"))},data=>{
       const {plan}=z.object({plan:z.object({operation:id}).passthrough()}).parse(data);
@@ -219,7 +219,13 @@ export function CognitiveMissionDesk({csrfToken}:{csrfToken:string}){
       {!catalog.runnerOperator&&<p role="status" className="text-slate-300">Nenhum projeto isolado do Runner configurado neste ambiente.</p>}
       {catalog.runnerOperator&&<form className="my-3 space-y-2" onChange={()=>{operatorId.current=undefined;}} onSubmit={exportRunnerPlan}>
         <fieldset disabled={busy||!catalog.recentReauth} className="space-y-2">
-          <legend>Plano para {catalog.runnerOperator.repo} · {catalog.runnerOperator.model}</legend>
+          <legend>Plano para {catalog.runnerOperator.repo}</legend>
+          <label className="block"><span aria-hidden="true">{"</> "}</span>Worker do GitHub
+            <select className={field} name="worker" defaultValue="sonnet">
+              <option value="sonnet">Sonnet · padrão</option>
+              {catalog.runnerOperator.opusModel&&<option value="opus">Opus 5.5</option>}
+            </select>
+          </label>
           <p className="text-slate-300">Não inclua segredos nem dados pessoais. Use apenas uma branch de teste já enviada ao GitHub.</p>
           <label className="block">Branch-base<input className={field} name="branch" placeholder="aion-pilot/minha-tarefa" maxLength={91} required/></label>
           <label className="block">SHA completo da base<input className={field} name="baseSha" minLength={40} maxLength={40} required/></label>

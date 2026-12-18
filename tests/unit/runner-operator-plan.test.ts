@@ -19,6 +19,19 @@ describe("owner Runner plan export",()=>{
     expect(prepareRunnerOperatorPlan(target,input)).toEqual(expected);
     expect(prepareRunnerOperatorPlan(target,input)).toEqual(expected);
   });
+  it("offers Opus only when pinned by the operator, without changing the default",()=>{
+    const opus={...input,worker:"opus"};
+    expect(prepareRunnerOperatorPlan(target,opus)).toBeNull();
+    const bad=readRunnerOperatorTarget({...env,AION_RUNNER_OPERATOR_OPUS_MODEL:"claude-opus-5"})!;
+    expect(prepareRunnerOperatorPlan(bad,opus)).toBeNull();
+    expect(prepareRunnerOperatorPlan(bad,input)?.model).toBe("claude-sonnet-4");
+    const enabled=readRunnerOperatorTarget({...env,AION_RUNNER_OPERATOR_OPUS_MODEL:"claude-opus-5-5"})!;
+    const result=prepareRunnerOperatorPlan(enabled,opus);
+    expect(result).toMatchObject({operation:id,model:"claude-opus-5-5",evidence:{repo:"owner/pilot",baseSha:input.baseSha}});
+    expect(prepareRunnerOperatorPlan(enabled,opus)).toEqual(result);
+    expect(prepareRunnerOperatorPlan(enabled,{...input,worker:"sonnet"})?.model).toBe("claude-sonnet-4");
+    expect(prepareRunnerOperatorPlan(enabled,{...input,worker:"claude-opus-5-5"})).toBeNull();
+  });
   it("rejects client-selected credentials, destinations and unsafe branch or paths",()=>{
     for(const change of [{project:id},{apiKey:"synthetic"},{model:"custom"},{branch:"main"},
       {files:["src/../private"]},{files:[".git/config"]},{files:["a","a"]},{baseSha:"abcdef"}]){

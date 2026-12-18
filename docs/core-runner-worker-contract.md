@@ -223,3 +223,14 @@ the billing reference digest in the mission receipt. Deploy app and worker
 together to enable this protocol. The worker passes subprocess-specific
 allowlisted environment names; use a dedicated private execution account
 and its scoped credentials.
+
+### Choosing a model for assisted GitHub work
+
+The authenticated operator-plan form defaults to the configured Sonnet.
+After verifying Claude Opus 5.5 for the isolated Runner project, an operator may
+set `AION_RUNNER_OPERATOR_OPUS_MODEL=claude-opus-5-5` to offer it in that form.
+Other values do not enable Opus. The selected model is written into the exported
+plan and included in the CLI's exact approval hash. Export does not launch or
+charge. Execution still requires explicit per-task approval on the workstation.
+This is not the chat selector and does not enable paid in-app dispatch or relax
+spending, scope, or recovery protections.
