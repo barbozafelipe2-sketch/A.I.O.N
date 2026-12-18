@@ -1,3 +1,4 @@
+import {appendConversationEvent,lockConversation} from "../chat/events.js";
 import {readMissionArtifactDrafts} from "./artifact-draft-source.js";
 import {budgetQuoteFits} from "../queue/pre-effect-recovery.js";
 import {paramsHash as canonicalParamsHash} from "../security/approvals.js";
@@ -42,8 +43,28 @@ async function tx<T>(pool:AuthPool,fn:(db:AuthClient)=>Promise<T>){
   const db=await pool.connect();try{await db.query("BEGIN");const result=await fn(db);await db.query("COMMIT");return result;}
   catch(e){await db.query("ROLLBACK").catch(()=>undefined);throw e;}finally{db.release();}
 }
-async function event(db:AuthClient,user:string,task:string,from:string,to:string,reason:string,ref:string|null){
+// Call after the control lock and before any task/step lock in the transaction.
+// Manual missions never emit chat events and keep their original lock path.
+async function lockMissionConversation(db:AuthClient,user:string,task:string){
+  const {rows:[row]}=await db.query<{conversation_id:string|null}>(`
+    SELECT conversation_id FROM tasks WHERE user_id=$1 AND id=$2
+      AND kind='MISSION' AND authorized_scope=$3::jsonb AND acceptance ? 'chatOrigin'`,[user,task,scope]);
+  const id=row?.conversation_id;
+  if(!id)return null;
+  if(!await lockConversation(db,user,id))throw Error("MISSION_CONVERSATION_MISSING");
+  return id;
+}
+async function emitMissionProgress(db:AuthClient,user:string,task:string,conversationId:string|null){
+  if(!conversationId)return;
+  const {rows:[head]}=await db.query<{version:number}>(`
+    SELECT version FROM tasks WHERE user_id=$1 AND id=$2 AND conversation_id=$3
+      AND kind='MISSION' AND authorized_scope=$4::jsonb AND acceptance ? 'chatOrigin'`,[user,task,conversationId,scope]);
+  if(!head)throw Error("MISSION_PROGRESS_SCOPE");
+  await appendConversationEvent(db,{userId:user,conversationId,eventType:"TASK_MISSION_UPDATED",entityId:task,entityVersion:head.version});
+}
+async function event(db:AuthClient,user:string,task:string,from:string,to:string,reason:string,ref:string|null,conversationId:string|null){
   await db.query("INSERT INTO task_events(user_id,task_id,event_seq,event_type,from_status,to_status,actor_type,reason_code,evidence_ref) SELECT $1,$2,COALESCE(MAX(event_seq),0)+1,'MISSION_TRANSITION',$3,$4,'SYSTEM',$5,$6 FROM task_events WHERE user_id=$1 AND task_id=$2",[user,task,from,to,reason,ref]);
+  await emitMissionProgress(db,user,task,conversationId);
 }
 function prepared(raw:string){const v=missionStepInput.parse(JSON.parse(raw));if(!v.prepared||!v.tool||JSON.stringify(v.tool)!==JSON.stringify(v.prepared.spec))throw Error("MISSION_TOOL_SCOPE");return v.prepared;}
 async function approvalLive(db:Pick<AuthPool,"query">,user:string,task:string,step:string,p:PreparedTool,consumed=false){
@@ -76,6 +97,7 @@ async function consumeMissionApproval(db:AuthClient,c:Row,p:PreparedTool,approva
 export async function approveMissionTool(pool:AuthPool,user:string,task:string,step:string,paramsHash:string,sessionId:string,expiresAt:number,nonce:string,approvalId:string,decision:"approve"|"deny"){
   return tx(pool,async db=>{
     await db.query("SELECT user_id FROM system_controls WHERE user_id=$1 FOR UPDATE",[user]);
+    const conversationId=await lockMissionConversation(db,user,task);
     const {rows:[row]}=await db.query<{input_ref:string}>(`
       SELECT s.input_ref FROM tasks t JOIN plan_versions p ON p.user_id=t.user_id AND p.task_id=t.id AND p.version_no=t.active_plan_version
       JOIN steps s ON s.user_id=t.user_id AND s.task_id=t.id AND s.plan_version_id=p.id
@@ -96,14 +118,14 @@ export async function approveMissionTool(pool:AuthPool,user:string,task:string,s
     const {rows:[approved]}=await db.query("UPDATE approvals SET status=$3,approved_at=CASE WHEN $3='APPROVED' THEN clock_timestamp() ELSE NULL END,decided_by=$2,version=version+1 WHERE id=$1 AND version=1 AND status='PENDING' AND expires_at>clock_timestamp() RETURNING id",[approvalId,user,decision==="approve"?"APPROVED":"DENIED"]);
     if(!approved)throw Error("MISSION_APPROVAL_EXPIRED");
     if(decision==="deny"){
-      await db.query("UPDATE tasks SET status='BLOCKED',reason_code='MISSION_TOOL_OWNER_DENIED',version=version+1 WHERE user_id=$1 AND id=$2",[user,task]);
-      await event(db,user,task,"WAITING_APPROVAL","BLOCKED","MISSION_TOOL_OWNER_DENIED",p.operationId);
+      await db.query("UPDATE tasks SET status='BLOCKED',reason_code='MISSION_TOOL_OWNER_DENIED',version=version+1,updated_at=clock_timestamp() WHERE user_id=$1 AND id=$2",[user,task]);
+      await event(db,user,task,"WAITING_APPROVAL","BLOCKED","MISSION_TOOL_OWNER_DENIED",p.operationId,conversationId);
       return true;
     }
     const next={...p,approval:{approvalId,sessionId,expiresAt,paramsHash}};
     await db.query("UPDATE steps SET input_ref=$3,version=version+1 WHERE user_id=$1 AND id=$2",[user,step,JSON.stringify({...input,prepared:next})]);
-    await db.query("UPDATE tasks SET status='QUEUED',reason_code='MISSION_TOOL_APPROVED',version=version+1 WHERE user_id=$1 AND id=$2",[user,task]);
-    await event(db,user,task,"WAITING_APPROVAL","QUEUED","MISSION_TOOL_APPROVED",p.operationId);
+    await db.query("UPDATE tasks SET status='QUEUED',reason_code='MISSION_TOOL_APPROVED',version=version+1,updated_at=clock_timestamp() WHERE user_id=$1 AND id=$2",[user,task]);
+    await event(db,user,task,"WAITING_APPROVAL","QUEUED","MISSION_TOOL_APPROVED",p.operationId,conversationId);
     return true;
   });
 }
@@ -114,6 +136,7 @@ async function claim(pool:AuthPool,user:string,wake:MissionToolWake){
   return tx(pool,async db=>{
     const {rows:[control]}=await db.query<{control_epoch:number}>("SELECT c.control_epoch FROM system_controls c JOIN users u ON u.id=c.user_id AND u.status='ACTIVE' WHERE c.user_id=$1 AND c.dispatch_enabled FOR UPDATE OF c",[user]);
     if(!control)return null;
+    const conversationId=await lockMissionConversation(db,user,task);
     const {rows:[row]}=await db.query<{id:string;project_id:string|null;step_id:string;plan_id:string;input_ref:string;deadline_at:Date|null}>(`
       SELECT t.id,t.project_id,t.deadline_at,s.id AS step_id,p.id AS plan_id,s.input_ref FROM tasks t
       JOIN plan_versions p ON p.user_id=t.user_id AND p.task_id=t.id AND p.version_no=t.active_plan_version
@@ -128,15 +151,17 @@ async function claim(pool:AuthPool,user:string,wake:MissionToolWake){
     if(!row)return null;
     const p=prepared(row.input_ref);
     if(!await approvalLive(db,user,task,row.step_id,p)){
-      await db.query("UPDATE tasks SET status='WAITING_APPROVAL',reason_code='MISSION_TOOL_APPROVAL_EXPIRED',version=version+1 WHERE user_id=$1 AND id=$2",[user,task]);
+      await db.query("UPDATE tasks SET status='WAITING_APPROVAL',reason_code='MISSION_TOOL_APPROVAL_EXPIRED',version=version+1,updated_at=clock_timestamp() WHERE user_id=$1 AND id=$2",[user,task]);
+      await emitMissionProgress(db,user,task,conversationId);
       return null;
     }
     const worker=workerPrefix+randomUUID();
     const {rows:[op]}=await db.query("INSERT INTO operations(id,user_id,task_id,step_id,tool_id,tool_version,params_hash,risk,status,correlation_key,approval_id) VALUES($1,$2,$3,$4,$5,1,$6,$7,'PREPARED',$8,$9) ON CONFLICT(id) DO UPDATE SET approval_id=EXCLUDED.approval_id WHERE operations.user_id=EXCLUDED.user_id AND operations.task_id=EXCLUDED.task_id AND operations.step_id=EXCLUDED.step_id AND operations.tool_id=EXCLUDED.tool_id AND operations.tool_version=EXCLUDED.tool_version AND operations.params_hash=EXCLUDED.params_hash AND operations.status='PREPARED' AND NOT EXISTS(SELECT 1 FROM operation_attempts x WHERE x.operation_id=operations.id) AND NOT EXISTS(SELECT 1 FROM budget_reservations x WHERE x.operation_id=operations.id) AND NOT EXISTS(SELECT 1 FROM checkpoints x WHERE x.user_id=operations.user_id AND x.step_id=operations.step_id) RETURNING id",[p.operationId,user,task,row.step_id,effectKind(p.spec),missionToolHash(p),needsApproval(p.spec)?"MEDIUM":"LOW","mission-tool:"+p.operationId,p.approval?.approvalId??null]);
     if(!op)return null;
-    const {rows:[t]}=await db.query<{fence:number}>("UPDATE tasks SET status='RUNNING',lease_owner=$3,lease_until=clock_timestamp()+interval '240 seconds',fence=fence+1,version=version+1,last_served_at=clock_timestamp() WHERE user_id=$1 AND id=$2 RETURNING fence",[user,task,worker]);
+    const {rows:[t]}=await db.query<{fence:number}>("UPDATE tasks SET status='RUNNING',lease_owner=$3,lease_until=clock_timestamp()+interval '240 seconds',fence=fence+1,version=version+1,updated_at=clock_timestamp(),last_served_at=clock_timestamp() WHERE user_id=$1 AND id=$2 RETURNING fence",[user,task,worker]);
     const {rows:[s]}=await db.query<{fence:number}>("UPDATE steps SET status='RUNNING',lease_owner=$3,lease_until=clock_timestamp()+interval '240 seconds',fence=fence+1,version=version+1 WHERE user_id=$1 AND id=$2 RETURNING fence",[user,row.step_id,worker]);
     if(!t||!s)throw Error("MISSION_TOOL_CLAIM_FAILED");
+    await emitMissionProgress(db,user,task,conversationId);
     return {...row,user_id:user,fence:t.fence,step_fence:s.fence,worker,epoch:control.control_epoch};
   });
 }
@@ -208,6 +233,7 @@ async function parkAcceptedRunner(pool:AuthPool,b:RunnerWaitBinding,liveClaim?:{
   if(!runnerJobId.test(b.jobId))return false;
   return tx(pool,async db=>{
     await db.query("SELECT user_id FROM system_controls WHERE user_id=$1 FOR UPDATE",[b.user]);
+    const conversationId=await lockMissionConversation(db,b.user,b.task);
     const claimClause=liveClaim?
       `t.status='RUNNING' AND s.status='RUNNING' AND t.lease_owner=$11 AND s.lease_owner=$11
         AND t.lease_until>clock_timestamp() AND s.lease_until>clock_timestamp()
@@ -230,8 +256,8 @@ async function parkAcceptedRunner(pool:AuthPool,b:RunnerWaitBinding,liveClaim?:{
       [b.user,b.task,b.step,b.plan,scope,b.operation,b.paramsHash,b.jobId,b.taskFence,b.stepFence,...(liveClaim?[liveClaim.worker,liveClaim.epoch]:[])]);
     if(!row)return false;
     await db.query("UPDATE steps SET status='RECONCILING',lease_owner=NULL,lease_until=NULL,version=version+1 WHERE user_id=$1 AND id=$2",[b.user,b.step]);
-    await db.query("UPDATE tasks SET status='WAITING_EXTERNAL',reason_code='RUNNER_PROVIDER_PENDING',lease_owner=NULL,lease_until=NULL,version=version+1 WHERE user_id=$1 AND id=$2",[b.user,b.task]);
-    await event(db,b.user,b.task,row.status,"WAITING_EXTERNAL","RUNNER_PROVIDER_PENDING",b.operation);
+    await db.query("UPDATE tasks SET status='WAITING_EXTERNAL',reason_code='RUNNER_PROVIDER_PENDING',lease_owner=NULL,lease_until=NULL,version=version+1,updated_at=clock_timestamp() WHERE user_id=$1 AND id=$2",[b.user,b.task]);
+    await event(db,b.user,b.task,row.status,"WAITING_EXTERNAL","RUNNER_PROVIDER_PENDING",b.operation,conversationId);
     return true;
   });
 }
@@ -239,6 +265,7 @@ async function parkAcceptedRunner(pool:AuthPool,b:RunnerWaitBinding,liveClaim?:{
 async function project(pool:AuthPool,user:string,task:string,step:string,record:Stored){
   return tx(pool,async db=>{
     await db.query("SELECT user_id FROM system_controls WHERE user_id=$1 FOR UPDATE",[user]);
+    const conversationId=await lockMissionConversation(db,user,task);
     const {rows:[h]}=await db.query<{status:string;cancel_requested_at:Date|null;pause_requested_at:Date|null;deadline_passed:boolean}>("SELECT status,cancel_requested_at,pause_requested_at,COALESCE(deadline_at<=clock_timestamp(),false) AS deadline_passed FROM tasks WHERE user_id=$1 AND id=$2 FOR UPDATE",[user,task]);
     const {rows:[s]}=await db.query<{status:string;output_ref:string|null}>("SELECT s.status,s.output_ref FROM steps s JOIN tasks t ON t.id=s.task_id AND t.user_id=s.user_id JOIN plan_versions p ON p.id=s.plan_version_id AND p.user_id=s.user_id AND p.task_id=s.task_id AND p.version_no=t.active_plan_version WHERE s.user_id=$1 AND s.task_id=$2 AND s.id=$3 FOR UPDATE OF s",[user,task,step]);
     const {rows:[proof]}=await db.query<{id:string;amount_microusd:string}>("SELECT o.id,r.amount_microusd FROM operations o JOIN budget_reservations r ON r.user_id=o.user_id AND r.operation_id=o.id AND r.status='SETTLED' WHERE o.user_id=$1 AND o.task_id=$2 AND o.step_id=$3 AND o.id=$4 AND o.params_hash=$5 AND o.status='CONFIRMED' AND r.id=$6",[user,task,step,record.receipt.operationId,record.receipt.paramsHash,record.reservationId]);
@@ -256,23 +283,25 @@ async function project(pool:AuthPool,user:string,task:string,step:string,record:
     const next=h.cancel_requested_at?"CANCELLED":notAccepted?"PARTIAL":h.pause_requested_at?"PAUSED":h.deadline_passed?"PARTIAL":"QUEUED";
     const reason=overrun?"RUNNER_BUDGET_OVERRUN":terminalOnly?"RUNNER_TERMINAL_COST_RECONCILED":checksUnverified?"RUNNER_CHECKS_NOT_PASSED":next==="PAUSED"?"OWNER_PAUSED_QUEUED":h.deadline_passed?"MISSION_DEADLINE_EXPIRED":"MISSION_TOOL_CONFIRMED";
     await db.query("UPDATE steps SET status=$4,output_ref=$3,lease_owner=NULL,lease_until=NULL,version=version+1 WHERE user_id=$1 AND id=$2",[user,step,output,notAccepted?"FAILED":"DONE"]);
-    await db.query("UPDATE tasks SET status=$3,reason_code=$4,lease_owner=NULL,lease_until=NULL,version=version+1,last_served_at=clock_timestamp() WHERE user_id=$1 AND id=$2",[user,task,next,reason]);
-    await event(db,user,task,h.status,next,reason,record.receipt.operationId);return true;
+    await db.query("UPDATE tasks SET status=$3,reason_code=$4,lease_owner=NULL,lease_until=NULL,version=version+1,updated_at=clock_timestamp(),last_served_at=clock_timestamp() WHERE user_id=$1 AND id=$2",[user,task,next,reason]);
+    await event(db,user,task,h.status,next,reason,record.receipt.operationId,conversationId);return true;
   });
 }
 async function block(pool:AuthPool,c:Row,reason:string){
   await tx(pool,async db=>{
     await db.query("SELECT user_id FROM system_controls WHERE user_id=$1 FOR UPDATE",[c.user_id]);
-    const {rows:[row]}=await db.query("UPDATE tasks SET status=CASE WHEN cancel_requested_at IS NULL THEN 'BLOCKED' ELSE 'CANCELLED' END,reason_code=$5,lease_owner=NULL,lease_until=NULL,version=version+1 WHERE user_id=$1 AND id=$2 AND lease_owner=$3 AND fence=$4 AND status='RUNNING' RETURNING id",[c.user_id,c.id,c.worker,c.fence,reason]);
+    const conversationId=await lockMissionConversation(db,c.user_id,c.id);
+    const {rows:[row]}=await db.query("UPDATE tasks SET status=CASE WHEN cancel_requested_at IS NULL THEN 'BLOCKED' ELSE 'CANCELLED' END,reason_code=$5,lease_owner=NULL,lease_until=NULL,version=version+1,updated_at=clock_timestamp() WHERE user_id=$1 AND id=$2 AND lease_owner=$3 AND fence=$4 AND status='RUNNING' RETURNING id",[c.user_id,c.id,c.worker,c.fence,reason]);
     if(row){await db.query("UPDATE steps SET status='FAILED',lease_owner=NULL,lease_until=NULL,version=version+1 WHERE user_id=$1 AND id=$2 AND fence=$3",[c.user_id,c.step_id,c.step_fence]);
       const {rows:[current]}=await db.query<{status:string}>("SELECT status FROM tasks WHERE user_id=$1 AND id=$2",[c.user_id,c.id]);
-      await event(db,c.user_id,c.id,"RUNNING",current?.status??"BLOCKED",reason,c.step_id);}
+      await event(db,c.user_id,c.id,"RUNNING",current?.status??"BLOCKED",reason,c.step_id,conversationId);}
   });
 }
 
 async function parkMissionBudget(pool:AuthPool,c:Row,p:PreparedTool,quote:number){
   return tx(pool,async db=>{
     await db.query("SELECT user_id FROM system_controls WHERE user_id=$1 FOR UPDATE",[c.user_id]);
+    const conversationId=await lockMissionConversation(db,c.user_id,c.id);
     const {rows:[task]}=await db.query<{pause_requested_at:Date|null;cancel_requested_at:Date|null}>("SELECT pause_requested_at,cancel_requested_at FROM tasks WHERE user_id=$1 AND id=$2 AND status='RUNNING' AND lease_owner=$3 AND fence=$4 FOR UPDATE",[c.user_id,c.id,c.worker,c.fence]);
     if(!task)return false;
     const {rows:[op]}=await db.query(`SELECT o.id FROM operations o JOIN steps s ON s.user_id=o.user_id AND s.task_id=o.task_id AND s.id=o.step_id
@@ -286,7 +315,7 @@ async function parkMissionBudget(pool:AuthPool,c:Row,p:PreparedTool,quote:number
     const input=missionStepInput.parse(JSON.parse(c.input_ref));
     await db.query("UPDATE steps SET status='WAITING',input_ref=$3,lease_owner=NULL,lease_until=NULL,fence=fence+1,version=version+1 WHERE user_id=$1 AND id=$2",[c.user_id,c.step_id,JSON.stringify({...input,prepared:{...p,budgetQuoteMicrousd:quote}})]);
     await db.query("UPDATE tasks SET status=$3,reason_code=$4,lease_owner=NULL,lease_until=NULL,fence=fence+1,version=version+1,updated_at=clock_timestamp() WHERE user_id=$1 AND id=$2",[c.user_id,c.id,next,reason]);
-    await event(db,c.user_id,c.id,"RUNNING",next,reason,p.operationId);
+    await event(db,c.user_id,c.id,"RUNNING",next,reason,p.operationId,conversationId);
     return true;
   });
 }
@@ -296,6 +325,7 @@ export async function resumeMissionToolBudget(rt:Runtime,user:string,task:string
   return tx(pool,async db=>{
     const {rows:[control]}=await db.query<{dispatch_enabled:boolean}>("SELECT dispatch_enabled FROM system_controls WHERE user_id=$1 FOR UPDATE",[user]);
     if(!control?.dispatch_enabled)return false;
+    const conversationId=await lockMissionConversation(db,user,task);
     const {rows:[row]}=await db.query<{step_id:string;input_ref:string;operation_id:string}>(`SELECT s.id AS step_id,s.input_ref,o.id AS operation_id FROM tasks t
       JOIN plan_versions pv ON pv.user_id=t.user_id AND pv.task_id=t.id AND pv.version_no=t.active_plan_version
       JOIN steps s ON s.user_id=t.user_id AND s.task_id=t.id AND s.plan_version_id=pv.id
@@ -315,7 +345,7 @@ export async function resumeMissionToolBudget(rt:Runtime,user:string,task:string
     const allowed=await approvalLive(db,user,task,row.step_id,p);
     const next=allowed?"QUEUED":"WAITING_APPROVAL",reason=allowed?"MISSION_BUDGET_RESUMED":"MISSION_TOOL_APPROVAL_EXPIRED";
     await db.query("UPDATE tasks SET status=$3,reason_code=$4,available_at=clock_timestamp(),updated_at=clock_timestamp(),version=version+1 WHERE user_id=$1 AND id=$2",[user,task,next,reason]);
-    await event(db,user,task,"WAITING_BUDGET",next,reason,p.operationId);
+    await event(db,user,task,"WAITING_BUDGET",next,reason,p.operationId,conversationId);
     return true;
   });
 }
@@ -661,6 +691,8 @@ export async function recoverMissionTool(rt:Runtime,user:string,task:string,
             if(state===null)return false;
             if(state!=="done"){
               await tx(pool,async db=>{
+                await db.query("SELECT user_id FROM system_controls WHERE user_id=$1 FOR UPDATE",[user]);
+                const conversationId=await lockMissionConversation(db,user,task);
                 const {rows:[current]}=await db.query<{status:string}>(`SELECT t.status FROM tasks t
                   JOIN operations o ON o.user_id=t.user_id AND o.task_id=t.id
                   WHERE t.user_id=$1 AND t.id=$2 AND t.authorized_scope=$3::jsonb
@@ -669,8 +701,8 @@ export async function recoverMissionTool(rt:Runtime,user:string,task:string,
                     AND o.tool_id='mission.runner' AND o.status IN ('DISPATCHING','UNCERTAIN')
                   FOR UPDATE OF t,o`,[user,task,scope,p.operationId,row.step_id,jobId,paramsHash]);
                 if(!current)return;
-                await db.query("UPDATE tasks SET reason_code='RUNNER_STOP_CONFIRMED_COST_PENDING',version=version+1 WHERE user_id=$1 AND id=$2",[user,task]);
-                await event(db,user,task,current.status,current.status,"RUNNER_STOP_"+state.toUpperCase(),p.operationId);
+                await db.query("UPDATE tasks SET reason_code='RUNNER_STOP_CONFIRMED_COST_PENDING',version=version+1,updated_at=clock_timestamp() WHERE user_id=$1 AND id=$2",[user,task]);
+                await event(db,user,task,current.status,current.status,"RUNNER_STOP_"+state.toUpperCase(),p.operationId,conversationId);
               });
               return false;
             }
@@ -735,6 +767,7 @@ export async function recoverMissionTool(rt:Runtime,user:string,task:string,
       manifest=JSON.stringify(record);
       const valid=await tx(pool,async db=>{
         await db.query("SELECT user_id FROM system_controls WHERE user_id=$1 FOR UPDATE",[user]);
+        const conversationId=await lockMissionConversation(db,user,task);
         const {rows:[current]}=await db.query<{fence:number;provider_ref:string|null;task_status:string}>(`SELECT s.fence,o.provider_ref,t.status AS task_status FROM tasks t
           JOIN plan_versions pv ON pv.user_id=t.user_id AND pv.task_id=t.id AND pv.version_no=t.active_plan_version
           JOIN steps s ON s.user_id=t.user_id AND s.task_id=t.id AND s.plan_version_id=pv.id
@@ -746,8 +779,8 @@ export async function recoverMissionTool(rt:Runtime,user:string,task:string,
         if(!current||(runnerGate&&current.provider_ref!==row.provider_ref))return false;
         if(current.task_status==="WAITING_EXTERNAL"){
           if(!runnerGate)return false;
-          await db.query("UPDATE tasks SET status='RECONCILING',reason_code='RUNNER_RESULT_RECONCILING',version=version+1 WHERE user_id=$1 AND id=$2",[user,task]);
-          await event(db,user,task,"WAITING_EXTERNAL","RECONCILING","RUNNER_RESULT_RECONCILING",p.operationId);
+          await db.query("UPDATE tasks SET status='RECONCILING',reason_code='RUNNER_RESULT_RECONCILING',version=version+1,updated_at=clock_timestamp() WHERE user_id=$1 AND id=$2",[user,task]);
+          await event(db,user,task,"WAITING_EXTERNAL","RECONCILING","RUNNER_RESULT_RECONCILING",p.operationId,conversationId);
         }
         const inserted=await db.query("INSERT INTO checkpoints(user_id,task_id,step_id,plan_version_id,fence,checkpoint_no,manifest_ref) VALUES($1,$2,$3,$4,$5,1,$6) ON CONFLICT(step_id,checkpoint_no) DO NOTHING RETURNING id",[user,task,row.step_id,row.plan_id,row.step_fence,manifest]);
         if(runnerGate&&inserted.rows.length===1)
