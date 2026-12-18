@@ -7,6 +7,9 @@ import assert from "node:assert/strict";
 const {chromium}=createRequire(import.meta.url)(process.env.PLAYWRIGHT_PACKAGE);
 const root=resolve("dist");
 const seen=[];
+const narrationFixture=process.env.NARRATION_FIXTURE_MP3?await readFile(process.env.NARRATION_FIXTURE_MP3):null;
+const narrationMessage="1749e5cb-4ef4-4ce9-8115-c452bfd52473";
+let narrationRequests=0;
 let signedIn=true;
 let taskStatus="QUEUED";
 let verifyMissionDesk=false;
@@ -24,7 +27,16 @@ const server=createServer(async (req,res)=>{
   if(u.pathname.startsWith("/api/")) {
     seen.push([req.method,u.pathname]);
     if(u.pathname==="/api/session")return signedIn?envelope(res,{user:{id:"fixture-user"},csrfToken:"fixture-csrf",libraryEnabled:true}):envelope(res,null,401);
-    if(u.pathname==="/api/v1/chat/messages")return envelope(res,{conversationId:null,messages:[{id:"f28a7799-4a7e-4075-a38a-35c97d0dd18b",seq:1,role:"USER",status:"COMPLETE",taskId:"ab9d113d-787e-48a6-90e4-a033b9f73bf5",taskStatus,contentText:"Conversa de teste",version:1}],nextCursor:null,admissionEnabled:true,admissionState:"READY"});
+    if(narrationFixture&&u.pathname==="/api/v1/chat/narration"){
+      const buffers=[];
+      for await(const part of req) buffers.push(part);
+      assert.equal(req.method,"POST");
+      assert.equal(req.headers["x-csrf-token"],"fixture-csrf");
+      assert.deepEqual(JSON.parse(Buffer.concat(buffers).toString("utf8")),{messageId:narrationMessage,version:1,projectId:null});
+      narrationRequests++;
+      return res.writeHead(200,{"Content-Type":"audio/mpeg","Cache-Control":"private, no-store"}).end(narrationFixture);
+    }
+    if(u.pathname==="/api/v1/chat/messages")return envelope(res,{conversationId:null,messages:[{id:"f28a7799-4a7e-4075-a38a-35c97d0dd18b",seq:1,role:"USER",status:"COMPLETE",taskId:"ab9d113d-787e-48a6-90e4-a033b9f73bf5",taskStatus,contentText:"Conversa de teste",version:1},...(narrationFixture?[{id:narrationMessage,seq:2,role:"ASSISTANT",status:"COMPLETE",contentText:"Narração de teste",version:1}]:[])],nextCursor:null,admissionEnabled:true,admissionState:"READY"});
     if(u.pathname==="/api/v1/notifications")return envelope(res,{unread:0});
     if(u.pathname==="/api/v1/artifacts"){
       assert.equal(u.searchParams.get("limit"),"12");
@@ -80,6 +92,29 @@ try{
   await box.waitFor();
   await page.locator(".aion-orb[data-state=waiting]").waitFor();
   assert.equal(await page.locator(".aion-orb[data-state=executing]").count(),0);
+  if(narrationFixture&&width===390){
+    // Force the first asynchronous play to be denied as on restrictive mobile browsers.
+    await page.evaluate(()=>{
+      const original=window.HTMLMediaElement.prototype.play;
+      let first=true;
+      window.HTMLMediaElement.prototype.play=function(){
+        if(first){first=false;return Promise.reject(new window.DOMException("fixture","NotAllowedError"));}
+        return original.call(this);
+      };
+    });
+    await page.getByRole("button",{name:"Ouvir resposta"}).click();
+    const ready=page.getByRole("button",{name:"Tocar áudio"});
+    await ready.waitFor();
+    assert.equal(narrationRequests,1);
+    assert.equal(await page.locator(".aion-orb[data-state=speaking]").count(),0);
+    await ready.click();
+    const stop=page.getByRole("button",{name:"Parar leitura"});
+    await stop.waitFor();
+    await page.locator(".aion-orb[data-state=speaking]").waitFor();
+    await stop.click();
+    await page.getByRole("button",{name:"Ouvir resposta"}).waitFor();
+    assert.equal(narrationRequests,1);
+  }
   await box.fill("Continuar sem perder rascunho");
   if(width<600){
    await page.locator(".premium-mobile-tabs").waitFor({state:"hidden"});
@@ -122,7 +157,7 @@ try{
   results.push(width+"×"+height+" PASS");
   await context.close();
  }
- assert.equal(seen.filter(([method])=>method==="POST").length,0);
+ assert.equal(seen.filter(([method,path])=>method==="POST"&&!(narrationFixture&&path==="/api/v1/chat/narration")).length,0);
  const projects=await browser.newContext({viewport:{width:390,height:844},serviceWorkers:"block"});
  await projects.route("**/*",r=>r.request().url().startsWith(origin+"/")?r.continue():r.abort());
  const pp=await projects.newPage();
@@ -200,10 +235,10 @@ try{
  await kept.waitFor();
  assert.equal(await kept.inputValue(),"Meu rascunho durante falha de código");
  await isolated.close();
- assert.equal(seen.filter(([method])=>method==="POST").length,0);
+ assert.equal(seen.filter(([method,path])=>method==="POST"&&!(narrationFixture&&path==="/api/v1/chat/narration")).length,0);
  signedIn=false;
  const page=await browser.newPage({serviceWorkers:"block"});
  await page.goto(origin+"/missions");
  assert.equal(await page.getByRole("link",{name:"Entrar com Google"}).getAttribute("href"),"/api/auth/google/start?return=%2Fmissions");
- console.log(results.join("\n")+"\n401 preserva destino OAuth local; área secundária indisponível não perde rascunho; zero POST de API.");
+ console.log(results.join("\n")+"\n401 preserva destino OAuth local; área secundária indisponível não perde rascunho; zero POST não solicitado.");
 }finally{await browser?.close();await new Promise(r=>server.close(r));}

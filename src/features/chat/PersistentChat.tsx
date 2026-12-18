@@ -15,7 +15,7 @@ import {chatStopCommand,latestChatRequest,mobileChatStatus,specificChatStopSeq} 
 import {heldReceiptNotice} from "./held-receipt-notice.js";
 import {acceptedQueueNotice, preserveHistorySnapshot} from "./accepted-queue-notice.js";
 import {buildGreeting,markGreetingShown,shouldShowGreeting} from "./greeting.js";
-import {createSpeechPlayer,isSpeechSynthesisSupported} from "../voice/speech-synthesis.js";
+import {useNarration} from "../voice/use-narration.js";
 import {appendTranscript,createSpeechSession,isSpeechRecognitionSupported,type SpeechSession} from "../voice/speech-recognition.js";
 const taskStatusLabels:Readonly<Record<string,string>>={
   RECEIVED:"Mensagem recebida",QUEUED:"Na fila",RUNNING:"Em execução",STREAMING:"Resposta em trechos",
@@ -170,9 +170,7 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
   const [reauthRequired,setReauthRequired]=useState(false);
   const [greetingVisible]=useState(()=>{try{return shouldShowGreeting(sessionStorage,userId);}catch{return true;}});
   useEffect(()=>{if(greetingVisible){try{markGreetingShown(sessionStorage,userId);}catch{/* sessionStorage indisponível: a saudação pode reaparecer, sem quebrar o chat */}}},[greetingVisible,userId]);
-  const speechPlayer=useRef(createSpeechPlayer());
-  const [speakingId,setSpeakingId]=useState<string|null>(null);
-  const ttsSupported=isSpeechSynthesisSupported();
+  const {state:narration, stop:stopNarration, toggle:toggleNarration}=useNarration({userId,projectId,csrfToken});
   const [listening,setListening]=useState(false);
   const speechSession=useRef<SpeechSession|null>(null);
   const sttSupported=isSpeechRecognitionSupported();
@@ -199,15 +197,14 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
     setComposerFiles([]);setComposerFilesEnabled(false);setClipOpen(false);
     setSegments({});
     setEdit(null);
-    speechPlayer.current.stop();
+    stopNarration();
     speechSession.current?.stop();
-    setSpeakingId(null);
     setListening(false);
     setEnabled(false);
     setStoredEnabled(false);
     setHistoryStatus("unavailable");
     setReauthRequired(true);
-  },[]);
+  },[stopNarration]);
   const load=useCallback(async(older?:string,background=false,resync=false,
     options?:{preserveSnapshotOnTransientFailure?:boolean})=>{
     const sequence=older?null:++latestHistory.current;
@@ -580,12 +577,6 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
     speechSession.current=createSpeechSession({lang:locale,onFinal:text=>setDraft(current=>appendTranscript(current,text)),onError:()=>{setListening(false);setError("Não consegui captar o áudio. Você pode digitar a mensagem.");},onEnd:()=>setListening(false)});
     if(speechSession.current.start())setListening(true);else setError("Voz indisponível neste navegador. Você pode digitar a mensagem.");
   }
-  function toggleSpeak(m:Message){
-    if(speakingId===m.id){speechPlayer.current.stop();setSpeakingId(null);return;}
-    const text=segments[m.id]?.text??m.contentText??"";
-    if(!text)return;
-    if(speechPlayer.current.speak(text,{lang:locale,onEnd:()=>setSpeakingId(null)}))setSpeakingId(m.id);
-  }
   async function sendStored(artifactId:string){
     if(!enabled||!storedEnabled||flight.current)return;
     const key="aion.stored."+userId+"."+artifactId;
@@ -792,7 +783,7 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
     <ChatWebResult key={turn.id} turn={turn} onRefresh={()=>void refreshWeb(turn.id)}/>);
 
   const hasRunningTurn=messages.some(m=>m.role==="USER"&&m.taskStatus==="RUNNING");
-  const orbState:AionVisualState=historyStatus==="unavailable"?"error":listening?"listening":speakingId?"speaking":
+  const orbState:AionVisualState=historyStatus==="unavailable"?"error":listening?"listening":narration?.phase==="playing"?"speaking":
     reauthRequired?"waiting":hasRunningTurn?"executing":outstanding||busy||!enabled?"waiting":"idle";
   const orbLabel=historyStatus==="loading"?"Verificando chat":reauthRequired?"Confirme seu login":
     !enabled&&historyStatus==="ready"?"Envio indisponível":busy&&!hasRunningTurn?"Enviando":undefined;
@@ -817,7 +808,15 @@ export function PersistentChat({userId,csrfToken,preferredName,locale,searchEnab
             {m.role==="USER"?<button type="button" onClick={()=>void beginEdit(m)}>Editar em nova versão</button>:
               <button type="button" onClick={()=>void revise(m,"regenerate")}>Regenerar (nova execução)</button>}
           </details>}
-        {ttsSupported&&m.role==="ASSISTANT"&&(segments[m.id]?.text??m.contentText)&&<button type="button" className="block text-sky-300" onClick={()=>toggleSpeak(m)}><Icon name="sound"/>{speakingId===m.id?"Parar leitura":"Ouvir resposta"}</button>}
+        {!reauthRequired&&m.role==="ASSISTANT"&&m.status==="COMPLETE"&&<div>
+          <button type="button" className="block min-h-11 text-sky-300" title="Voz de IA da ElevenLabs" onClick={()=>void toggleNarration(m)}>
+            <Icon name="sound"/>{narration?.id===m.id&&narration.phase==="playing"?"Parar leitura":
+              narration?.id===m.id&&narration.phase==="loading"?"Cancelar espera":
+              narration?.id===m.id&&narration.phase==="ready"?"Tocar áudio":"Ouvir resposta"}
+          </button>
+          {narration?.id===m.id&&narration.phase==="loading"&&<p role="status" className="text-xs text-slate-300">Preparando áudio…</p>}
+          {narration?.id===m.id&&narration.phase==="error"&&<p role="status" className="text-sm text-amber-200">{narration.message}</p>}
+        </div>}
         <MessageTime createdAt={m.createdAt}/>
         {shortStatus&&<small className="block text-xs text-slate-400 sm:hidden">{shortStatus}</small>}
         {m.chatStopRequested&&stopEligibleStatuses.has(m.taskStatus??"")&&<small className="hidden text-amber-200 sm:block">Interrupção solicitada</small>}

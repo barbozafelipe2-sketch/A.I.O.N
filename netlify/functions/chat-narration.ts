@@ -1,0 +1,71 @@
+import {getStore} from "@netlify/blobs";
+import type {Config, Context} from "@netlify/functions";
+import {z} from "zod";
+import {lookupOwner} from "../../src/server/auth/identity.js";
+import {verifyCsrfToken} from "../../src/server/auth/session.js";
+import {fail, newRequestId, requireSession, safeHandler} from "../../src/server/http/handler.js";
+import {defaultNarrationVoice, generateNarration, loadNarrationText, synthesizeNarration} from "../../src/server/voice/narration.js";
+
+const path = "/api/v1/chat/narration";
+const schema = z.object({
+  messageId: z.string().uuid(), version: z.number().int().positive().max(2_147_483_647), projectId: z.string().uuid().nullable(),
+}).strict();
+
+export function createNarrationHttp(deployContext: string, {
+  authenticate = requireSession, readText = loadNarrationText, owner = lookupOwner,
+  voice = () => process.env.ELEVENLABS_VOICE_ID?.trim() || defaultNarrationVoice,
+  apiKey = () => process.env.ELEVENLABS_API_KEY?.trim(),
+  request = fetch,
+  getCache = () => {
+    const store = getStore({name: "aion-chat-narration-v1", consistency: "strong"});
+    return {
+      read: (id: string): Promise<ArrayBuffer | null> => store.get(`audio/${id}`, {type: "arrayBuffer"}),
+      async save(id: string, bytes: ArrayBuffer) {await store.set(`audio/${id}`, bytes, {onlyIfNew: true});},
+      async claim(id: string, now: number) {
+        return (await store.setJSON(`claims/${id}`, now, {onlyIfNew: true})).modified;
+      },
+      claimTime: (id: string): Promise<number | null> => store.get(`claims/${id}`, {type: "json"}),
+      release: (id: string) => store.delete(`claims/${id}`),
+    };
+  },
+} = {}) {
+  return safeHandler(path, async req => {
+    const requestId = newRequestId();
+    const refuse = (status: number, code: string) => fail(status, code, "Narração indisponível.", false, requestId);
+    if (req.method !== "POST") return refuse(405, "METHOD_NOT_ALLOWED");
+    const auth = await authenticate(req, requestId);
+    if ("response" in auth) return auth.response;
+    const {principal, rt, session} = auth.authed;
+    const {authPool, config: runtime} = rt;
+    if (req.headers.get("origin") !== runtime.appOrigin) return refuse(403, "ORIGIN_INVALID");
+    if (!runtime.sessionSecret || !verifyCsrfToken(runtime.sessionSecret, session.id, req.headers.get("x-csrf-token")))
+      return refuse(403, "CSRF_INVALID");
+    if (runtime.appEnv !== "production" || deployContext !== "production" || !authPool || !runtime.ownerGoogleSub)
+      return refuse(503, "NARRATION_UNAVAILABLE");
+    if (!await owner(authPool, principal.userId, runtime.ownerGoogleSub)) return refuse(403, "OWNER_REQUIRED");
+    const body = schema.safeParse(await req.json().catch(() => null));
+    if (!body.success) return refuse(400, "INVALID_NARRATION_REQUEST");
+    const scope = {userId: principal.userId, ...body.data};
+    const text = await readText(authPool, scope);
+    if (text.kind !== "TEXT")
+      return refuse(text.kind === "NOT_FOUND" ? 404 : text.kind === "NARRATION_TOO_LONG" ? 422 : 409, text.kind);
+    const voiceId = voice();
+    if (!/^[A-Za-z0-9]{20}$/.test(voiceId)) return refuse(503, "NARRATION_UNAVAILABLE");
+    const secret = apiKey();
+    const result = await generateNarration({...scope, voice: voiceId, text: text.text}, {
+      cache: getCache(), ...(secret ? {synthesize: () => synthesizeNarration(request, secret, voiceId, text.text)} : {}),
+    });
+    if (result.kind !== "AUDIO") {
+      return refuse(result.kind === "NARRATION_PENDING" ? 409 : 503, result.kind);
+    }
+    return new Response(result.bytes, {headers: {
+      "content-type": "audio/mpeg", "content-length": String(result.bytes.byteLength), "cache-control": "private, no-store",
+      "x-content-type-options": "nosniff", "content-security-policy": "default-src 'none'; sandbox",
+    }});
+  });
+}
+export default (req: Request, context: Context) => createNarrationHttp(context.deploy.context)(req);
+export const config: Config = {
+  path, method: "POST",
+  rateLimit: {action: "rate_limit", aggregateBy: ["ip"], windowLimit: 8, windowSize: 60},
+};

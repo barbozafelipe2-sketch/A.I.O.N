@@ -65,7 +65,7 @@ desligado — comportamento intencional e testado.
   isolamento de Personal (`src/server/projects/sharing.ts` —
   `PERSONAL_NOT_SHAREABLE`).
 - Voz sob demanda: `src/features/voice/speech-recognition.ts` e
-  `speech-synthesis.ts`, com fallback.
+  `speech-synthesis.ts`, com fallback (abordagem original, substituída pela [narração ElevenLabs](chat-narration.md)).
 - PWA: `public/sw.js` + `src/features/pwa/register-service-worker.ts`
   (atualização segura); push do SW descrito acima.
 - Caminhos de UI de aprovação/espera/resultado das missões:

@@ -1,0 +1,132 @@
+import {createHash} from "node:crypto";
+import {readChatSegments} from "../chat/segments.js";
+
+const maxCharacters = 6_000;
+const maxAudioBytes = 2_400_000;
+const claimWindow = 60_000;
+const model = "eleven_flash_v2_5";
+export const defaultNarrationVoice = "JBFqnCBsd6RMkjVDRZzb";
+const outputFormat = "mp3_22050_32";
+
+export type NarrationScope = {
+  userId: string; projectId: string | null; messageId: string; version: number;
+};
+type Db = {query<T>(sql: string, args: unknown[]): Promise<{rows: T[]}>};
+type Message = {version: number; content_ref: string | null; content_text: string | null; generation_id: string | null};
+export type NarrationText =
+  | {kind: "TEXT"; text: string}
+  | {kind: "NOT_FOUND" | "NARRATION_TOO_LONG" | "NARRATION_TEXT_UNAVAILABLE"};
+
+export async function loadNarrationText(db: Db, input: NarrationScope): Promise<NarrationText> {
+  const {rows: [row]} = await db.query<Message>(`
+    SELECT m.version, m.content_ref, m.content_text, m.generation_id
+    FROM messages m
+    JOIN conversations c ON c.id=m.conversation_id AND c.user_id=m.user_id AND c.kind='MAIN'
+    JOIN users u ON u.id=m.user_id AND u.status='ACTIVE'
+    WHERE m.user_id=$1 AND m.id=$2 AND m.project_id IS NOT DISTINCT FROM $3::uuid AND m.version=$4
+      AND m.role='ASSISTANT' AND m.status='COMPLETE'
+      AND (m.project_id IS NULL OR EXISTS (
+        SELECT 1 FROM projects p WHERE p.id=m.project_id AND p.user_id=m.user_id AND p.status='ACTIVE'
+      ))
+  `, [input.userId, input.messageId, input.projectId, input.version]);
+  if (!row) return {kind: "NOT_FOUND"};
+  if (row.content_ref !== null) return {kind: "NARRATION_TEXT_UNAVAILABLE"};
+  let text = row.content_text ?? "";
+  if (row.generation_id) {
+    const page = await readChatSegments(db, {...input, generationId: row.generation_id, after: 0, limit: 64});
+    if (page.kind !== "PAGE" || page.status !== "COMPLETE") return {kind: "NARRATION_TEXT_UNAVAILABLE"};
+    if (page.hasMore) return {kind: "NARRATION_TOO_LONG"};
+    text = page.segments.map(s => s.text).join("");
+  }
+  if (text.length > maxCharacters * 4) return {kind: "NARRATION_TOO_LONG"};
+  text = text.replace(/A\.I\.O\.N\.?|\bAION\b/g, "hey-on").replace(/\s+/g, " ").trim();
+  if (!text || text.includes("\0")) return {kind: "NARRATION_TEXT_UNAVAILABLE"};
+  if (Array.from(text).length > maxCharacters) return {kind: "NARRATION_TOO_LONG"};
+  return {kind: "TEXT", text};
+}
+
+type Cache = {
+  read(key: string): Promise<ArrayBuffer | null>;
+  save(key: string, payload: ArrayBuffer): Promise<void>;
+  claim(key: string, now: number): Promise<boolean>;
+  claimTime(key: string): Promise<number | null>;
+  release(key: string): Promise<void>;
+};
+type Synthesis =
+  | {kind: "AUDIO"; bytes: ArrayBuffer}
+  | {kind: "NARRATION_REJECTED" | "NARRATION_UNCERTAIN"};
+type Result = Synthesis | {kind: "NARRATION_PENDING" | "NARRATION_UNAVAILABLE"};
+
+export async function synthesizeNarration(request: typeof fetch, apiKey: string, voice: string, text: string): Promise<Synthesis> {
+  try {
+    const response = await request(`https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voice)}?output_format=${outputFormat}`, {
+      method: "POST",
+      headers: {"xi-api-key": apiKey, "content-type": "application/json", "accept": "audio/mpeg"},
+      body: JSON.stringify({text, model_id: model}),
+      signal: AbortSignal.timeout(24_000),
+      redirect: "error",
+    });
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
+      return {kind: [400, 401, 403, 404, 422, 429].includes(response.status) ? "NARRATION_REJECTED" : "NARRATION_UNCERTAIN"};
+    }
+    if (response.headers.get("content-type")?.split(";")[0]?.trim() !== "audio/mpeg" || !response.body) {
+      await response.body?.cancel().catch(() => {});
+      return {kind: "NARRATION_UNCERTAIN"};
+    }
+    const reader = response.body.getReader();
+    const parts: Uint8Array[] = [];
+    let total = 0;
+    try {
+      for (;;) {
+        const part = await reader.read();
+        if (part.done) break;
+        total += part.value.byteLength;
+        if (total > maxAudioBytes) {
+          await reader.cancel().catch(() => {});
+          return {kind: "NARRATION_UNCERTAIN"};
+        }
+        parts.push(part.value);
+      }
+    } finally {reader.releaseLock();}
+    if (total === 0) return {kind: "NARRATION_UNCERTAIN"};
+    const bytes = new Uint8Array(total);
+    let offset = 0;
+    for (const part of parts) {bytes.set(part, offset); offset += part.byteLength;}
+    return {kind: "AUDIO", bytes: bytes.buffer};
+  } catch {return {kind: "NARRATION_UNCERTAIN"};}
+}
+
+export async function generateNarration(input: NarrationScope & {text: string; voice: string}, deps: {
+  cache: Cache; synthesize?: () => Promise<Synthesis>; now?: () => number;
+}): Promise<Result> {
+  const {cache, synthesize, now = Date.now} = deps;
+  const key = createHash("sha256").update(JSON.stringify([
+    "aion-narration-v1", input.userId, input.projectId, input.messageId, input.version,
+    input.voice, model, outputFormat, input.text,
+  ])).digest("hex");
+  const read = async () => {
+    const bytes = await cache.read(key);
+    if (bytes && (bytes.byteLength === 0 || bytes.byteLength > maxAudioBytes)) throw new Error("Invalid narration object");
+    return bytes;
+  };
+  try {
+    const hit = await read();
+    if (hit) return {kind: "AUDIO", bytes: hit};
+    if (!synthesize) return {kind: "NARRATION_UNAVAILABLE"};
+    if (!await cache.claim(key, now())) {
+      const saved = await read();
+      if (saved) return {kind: "AUDIO", bytes: saved};
+      const claimedAt = await cache.claimTime(key);
+      return {kind: claimedAt === null || now() - claimedAt < claimWindow ? "NARRATION_PENDING" : "NARRATION_UNCERTAIN"};
+    }
+    // A paid call with an uncertain outcome is never repeated automatically.
+    try {
+      const result = await synthesize();
+      if (result.kind === "NARRATION_REJECTED") await cache.release(key);
+      if (result.kind !== "AUDIO") return result;
+      await cache.save(key, result.bytes);
+      return result;
+    } catch {return {kind: "NARRATION_UNCERTAIN"};}
+  } catch {return {kind: "NARRATION_UNAVAILABLE"};}
+}
