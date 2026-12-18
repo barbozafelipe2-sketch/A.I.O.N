@@ -266,4 +266,30 @@ export async function openExternalReferenceForExport(db:Pick<AuthPool,"query">,u
   return {action:consent.input.action,text:saved.text,hash:saved.hash};
 }
 
+/** Reopen a settled public search visible to a chat step, never repeat the read.
+ * The digest comes from the settled worker's input manifest, not the model.
+ * Existing receipt TTL and session revocation still apply. */
+export async function openMissionSearchEvidence(db:Pick<AuthPool,"query">,userId:string,taskId:string,expectedHash:string,lock=false){
+  const {rows:[row]}=await db.query<{value:unknown;payload_hash:string;response_ref:string}>(`
+    SELECT t.acceptance->'externalRead' AS value,r.payload_hash,r.response_ref
+    FROM tasks t JOIN api_idempotency r
+      ON r.user_id=t.user_id AND r.request_id=t.id AND r.route_key=$3
+      AND r.status='CONFIRMED' AND r.expires_at>clock_timestamp()
+    JOIN sessions s ON s.id::text=t.acceptance->'externalRead'->>'sessionId'
+      AND s.user_id=t.user_id AND s.revoked_at IS NULL
+    WHERE t.user_id=$1 AND t.id=$2 AND t.kind='CHAT' AND t.project_id IS NULL
+      AND t.root_task_id IS NULL AND t.status IN ('RUNNING','RECONCILING','COMPLETED')
+      AND t.cancel_requested_at IS NULL
+    ${lock?"FOR SHARE OF r,s":""}`,[userId,taskId,route]);
+  if(!row)return null;
+  const consent=storedSearchRead.safeParse(row.value);
+  if(!consent.success||hash(JSON.stringify(consent.data))!==row.payload_hash)return null;
+  try{
+    const saved=z.object({text:z.string().max(6000),hash:z.string().length(64)}).parse(JSON.parse(row.response_ref));
+    if(saved.hash!==expectedHash||hash(saved.text)!==saved.hash)return null;
+    const body=z.object({action:z.literal("web.publicSearch"),trust:z.literal("UNTRUSTED_EXTERNAL_DATA"),
+      result:z.object({status:z.literal("SOURCES_AVAILABLE"),sources:z.array(z.unknown()).min(1)})}).safeParse(JSON.parse(saved.text));
+    return body.success?saved.text:null;
+  }catch{return null;}
+}
 export type ExternalChatRuntime=ReturnType<typeof makeExternalChatRuntime>;
