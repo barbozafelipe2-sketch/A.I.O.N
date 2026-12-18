@@ -1,4 +1,6 @@
 import {listSchema} from "../../shared/contracts/mission-catalog.js";
+import {MissionFilters} from "./MissionFilters.js";
+import {missionInGroup,missionPlanProgress,type MissionGroup} from "./mission-progress.js";
 import {MissionBudgetPanel} from "./MissionBudgetPanel.js";
 import {useEffect,useRef,useState,type FormEvent} from "react";
 import {z} from "zod";
@@ -76,6 +78,9 @@ export function CognitiveMissionDesk({csrfToken}:{csrfToken:string}){
   }
   const requestId=useRef<string|undefined>(undefined),operatorId=useRef<string|undefined>(undefined),mutating=useRef(false);
   const active=detail?.id===chosen?detail:undefined;
+  const [group,setGroup]=useState<MissionGroup>("all");
+  const visible=catalog?.items.filter(item=>missionInGroup(item.status,group))??[];
+  const progress=missionPlanProgress(active?.steps??[]);
   useEffect(()=>{
     const controller=new AbortController();
     let timer:ReturnType<typeof setTimeout>|undefined;
@@ -274,9 +279,12 @@ export function CognitiveMissionDesk({csrfToken}:{csrfToken:string}){
       </fieldset>
     </form>}
     {catalog&&<div className="space-y-2">
-      <h4 className="font-medium">Recentes</h4>
+      <h4 className="font-medium">Missões recentes</h4>
+      <p className="text-sm text-slate-300">Os filtros se aplicam às últimas 20 missões retornadas. Para uma mais antiga, consulte pelo identificador.</p>
+      <MissionFilters value={group} onChange={setGroup} items={catalog.items} disabled={busy}/>
       {!catalog.items.length&&<p className="text-sm text-slate-300">Nenhuma missão por objetivo registrada.</p>}
-      <ul className="space-y-1">{catalog.items.map(item=><li key={item.id}><button className={control+" w-full text-left"} type="button" disabled={busy} aria-pressed={chosen===item.id}
+      {catalog.items.length>0&&!visible.length&&<p role="status">Nenhuma missão recente neste filtro.</p>}
+      <ul className="space-y-1">{visible.map(item=><li key={item.id}><button className={control+" w-full text-left"} type="button" disabled={busy} aria-pressed={chosen===item.id}
         onClick={()=>open(item.id)}>{item.title} · {label(item.status)}</button></li>)}</ul>
       <form className="flex flex-wrap items-end gap-2" onSubmit={e=>{e.preventDefault();open(lookup);}}>
         <label>Consultar por identificador<input className={field} value={lookup} disabled={busy} onChange={e=>setLookup(e.target.value)} maxLength={36} autoComplete="off" required/></label>
@@ -285,7 +293,8 @@ export function CognitiveMissionDesk({csrfToken}:{csrfToken:string}){
     </div>}
     {active&&<section aria-label="Detalhes da missão por objetivo" className="space-y-3">
       <div aria-live="polite"><h4 className="font-semibold">{active.title}</h4>
-        <p>{active.status==="RUNNING"&&active.steps.some(step=>step.kind==="TOOL"&&step.status==="RUNNING")?"Ferramenta em execução":label(active.status)} · Plano {active.active_plan_version} · {active.steps.filter(step=>step.status==="DONE").length}/{active.steps.length} etapas registradas</p>
+        <p>{active.status==="RUNNING"&&active.steps.some(step=>step.kind==="TOOL"&&step.status==="RUNNING")?"Ferramenta em execução":label(active.status)} · Plano {active.active_plan_version}</p>
+        {progress.total>0?<p>{progress.recorded} de {progress.total} etapas registradas no plano vigente.</p>:<p>Este plano ainda não tem etapas para contar.</p>}
         <MissionBudgetPanel key={active.id} missionId={active.id} csrfToken={csrfToken}/>
         {active.status==="WAITING_BUDGET"&&<p className="text-amber-200">Aguardando saldo. A recuperação verifica o orçamento antes de retomar.</p>}
         {active.reason_code==="RUNNER_PROVIDER_CAP_UNAVAILABLE"&&<p className="text-amber-200">O AION não enviou um novo job: o transporte autorizado ou o limite de gasto do provedor não pôde ser confirmado.</p>}

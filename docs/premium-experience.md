@@ -34,3 +34,7 @@ No painel aberto, as entregas pessoais consultam uma única página da bibliotec
 ## Workspace de projeto por URL
 
 A rota `/projects/:id` busca o projeto pela API autenticada existente, sem depender da página atual da lista. A resposta deve identificar o mesmo projeto ativo antes de montar chat, histórico, memória e compartilhamento. Voltar, recarregar e alternar projetos não reaproveitam resultados atrasados de outro workspace. Login por Google mantém a lista de projetos como destino permitido. Não foram acrescentadas rotinas ou missões de projeto sem contrato. O chat de projeto visível participa da proteção contra atualização da PWA.
+
+## Missões: grupos e progresso real
+
+Os filtros de Missões por objetivo e Auditorias de rotinas só classificam as listas já retornadas, sem criar nova consulta nem ampliar escopo. Estados desconhecidos continuam visíveis em Todas. Uma missão que aguarda ferramenta, custo ou aprovação não é contada como execução ativa. O detalhe mostra etapas registradas do plano vigente; se não há etapas, não há percentual nem 0/0. Não muda regras de aprovação, controle, trabalho em segundo plano ou recuperação. A prova em Chromium usa dados sintéticos, sem gravar ou disparar missões.

@@ -1,5 +1,7 @@
 import {useEffect,useState} from "react";
 import {z} from "zod";
+import {MissionFilters} from "./MissionFilters.js";
+import {missionInGroup,missionPlanProgress,type MissionGroup} from "./mission-progress.js";
 import {CognitiveMissionDesk} from "./CognitiveMissionDesk.js";
 
 const goals=["Audit routine history by status","Audit routine history by occurrence type"] as const;
@@ -51,10 +53,14 @@ export function MissionDesk({csrfToken}:{csrfToken:string}){
     finally{setBusy(false);refresh(n=>n+1);}
   }
   const active=current?.id===selected?current:undefined;
+  const [group,setGroup]=useState<MissionGroup>("all");
+  const visible=data?.items.filter(item=>missionInGroup(item.status,group))??[];
+  const progress=missionPlanProgress(active?.steps??[]);
   return <section className="space-y-4 rounded-2xl border border-slate-700 p-4 text-left" aria-label="Missões">
     <div className="flex items-center justify-between"><h2 className="text-lg font-semibold">Missões</h2>
       <button className={style} disabled={busy} onClick={()=>{setNotice("");refresh(n=>n+1);}}>Atualizar</button></div>
     <CognitiveMissionDesk csrfToken={csrfToken}/>
+    <h3 className="font-semibold text-blue-100">Auditorias de rotinas</h3>
     {notice&&<p role="alert">{notice}</p>}
     {data&&!data.workerEnabled&&<p role="status" className="text-amber-300">Execução automática desligada. Novas missões ficarão na fila.</p>}
     {data&&!options.length&&<p>Nenhuma rotina disponível para auditoria.</p>}
@@ -67,10 +73,13 @@ export function MissionDesk({csrfToken}:{csrfToken:string}){
         {goals.map((g,i)=><option key={g} value={g}>{labels[i]}</option>)}</select>
       <button className={style} disabled={busy}>Criar auditoria</button>
     </form>}
-    <ul className="space-y-2">{data?.items.map(m=><li key={m.id}><button disabled={busy} className={style+" w-full text-left"}
+    {data&&<MissionFilters value={group} onChange={setGroup} items={data.items} disabled={busy}/>}
+    {data?.items.length!==undefined&&data.items.length>0&&!visible.length&&<p role="status">Nenhuma auditoria nesta lista para o filtro.</p>}
+    <ul className="space-y-2">{visible.map(m=><li key={m.id}><button disabled={busy} className={style+" w-full text-left"}
       aria-pressed={m.id===selected} onClick={()=>select(m.id)}>{options.find(o=>o.id===m.routineId)?.name??"Rotina"} · {labels[goals.indexOf(m.objective)]} · {states[m.status]} · {m.id.slice(0,6)}</button></li>)}</ul>
     {active&&<div className="space-y-2" aria-live="polite">
-      <p>Plano {active.planVersion} · {active.steps.filter(s=>s.status==="COMPLETED").length}/{active.steps.length} etapas · {states[active.status]}</p>
+      <p>Plano {active.planVersion} · {states[active.status]}</p>
+      {progress.total>0?<p>{progress.recorded} de {progress.total} etapas registradas no plano vigente.</p>:<p>Este plano ainda não tem etapas para contar.</p>}
       {active.result&&<div><strong>Total de ocorrências · {active.result.total}</strong>
         {Object.entries(active.result.groups).map(([k,v])=><p key={k}>{k} · {v}</p>)}</div>}
       <div className="flex flex-wrap gap-2">{(["pause","resume","cancel"] as const).map(action=>{

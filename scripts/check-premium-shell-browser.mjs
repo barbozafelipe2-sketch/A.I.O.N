@@ -9,6 +9,7 @@ const root=resolve("dist");
 const seen=[];
 let signedIn=true;
 let taskStatus="QUEUED";
+let verifyMissionDesk=false;
 let forbiddenArtifactScope=false;
 const fixtureId="deaa7799-4a7e-4075-a38a-35c97d0dd18b";
 const anotherProject="a2aa7799-4a7e-4075-a38a-35c97d0dd18b";
@@ -34,6 +35,18 @@ const server=createServer(async (req,res)=>{
       ]});
     }
     if(u.pathname==="/api/v1/missions")return envelope(res,null,503);
+    if(verifyMissionDesk&&u.pathname==="/api/v1/missions/cognitive"&&!u.search)return envelope(res,{canQueue:false,recentReauth:false,tools:{artifact:false,docs:false},items:[
+      {id:fixtureId,title:"Missão aguardando autorização",status:"WAITING_APPROVAL"},
+      {id:anotherProject,title:"Missão com entrega parcial",status:"PARTIAL"},
+      {id:mismatchedProject,title:"Missão com entrega pronta",status:"COMPLETED"},
+      {id:deniedProject,title:"Missão em estado novo",status:"FUTURE_STATUS"},
+    ]});
+    if(verifyMissionDesk&&u.pathname==="/api/v1/missions/cognitive/"+fixtureId)return envelope(res,{
+      id:fixtureId,title:"Missão aguardando autorização",status:"WAITING_APPROVAL",reason_code:null,active_plan_version:2,result_ref:null,steps:[
+        {id:anotherProject,step_key:"coletar",kind:"DETERMINISTIC",status:"DONE",output_ref:null},
+        {id:mismatchedProject,step_key:"revisar",kind:"TOOL",status:"WAITING",output_ref:null},
+      ],
+    });
     if(u.pathname==="/api/v1/missions/cognitive")return envelope(res,{items:[
       {id:fixtureId,title:"Missão aguarda autorização",status:"WAITING_APPROVAL",total:2,done:0,running:0,waiting:1},
     ]});
@@ -48,7 +61,8 @@ const server=createServer(async (req,res)=>{
   const target=resolve(root,"."+u.pathname);
   const file=target.startsWith(root+sep)&&await stat(target).then(s=>s.isFile()).catch(()=>false)?target:resolve(root,"index.html");
   try{const types={".js":"text/javascript",".html":"text/html",".css":"text/css",".svg":"image/svg+xml",".json":"application/json"};
-    res.writeHead(200,{"Content-Type":types[extname(file)]??"application/octet-stream"}).end(await readFile(file));
+    const contents=await readFile(file);
+    res.writeHead(200,{"Content-Type":types[extname(file)]??"application/octet-stream"}).end(contents);
   }catch{res.writeHead(404).end();}
 });
 await new Promise(r=>server.listen(0,"127.0.0.1",r));
@@ -145,6 +159,25 @@ try{
  assert.equal(await desk.getByRole("heading",{name:"Projeto Alfa",exact:true}).count(),0);
  assert.equal(seen.slice(mismatchStart).filter(([,path])=>path.startsWith("/api/v1/projects/"+mismatchedProject+"/")).length,0);
  await projects.close();
+ verifyMissionDesk=true;
+ const missions=await browser.newContext({viewport:{width:320,height:568},serviceWorkers:"block"});
+ await missions.route("**/*",r=>r.request().url().startsWith(origin+"/")?r.continue():r.abort());
+ const mp=await missions.newPage();
+ await mp.goto(origin+"/missions");
+ const md=mp.getByRole("region",{name:"Missões por objetivo"});
+ await md.getByRole("button",{name:"Aguardando · 1",exact:true}).click();
+ await md.getByRole("button",{name:/Missão aguardando autorização/}).waitFor();
+ assert.equal(await md.getByRole("button",{name:/Missão com entrega parcial/}).count(),0);
+ await md.getByRole("button",{name:/Missão aguardando autorização/}).click();
+ await md.getByText("1 de 2 etapas registradas no plano vigente.",{exact:true}).waitFor();
+ assert.equal(await md.getByRole("progressbar").count(),0);
+ await md.getByRole("button",{name:"Concluídas · 1",exact:true}).click();
+ await md.getByRole("button",{name:/Missão com entrega pronta/}).waitFor();
+ assert.equal(await md.getByRole("button",{name:/Missão em estado novo/}).count(),0);
+ await md.getByRole("button",{name:"Todas · 4",exact:true}).click();
+ await md.getByRole("button",{name:/Missão em estado novo.*Estado não reconhecido/}).waitFor();
+ await missions.close();
+ verifyMissionDesk=false;
  const isolated=await browser.newContext({viewport:{width:390,height:844},serviceWorkers:"block"});
  const isolatedPage=await isolated.newPage();
  const downloaded=[];
