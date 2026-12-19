@@ -88,7 +88,8 @@ jobs:
 
   migration-test:
     name: migration applies on empty Postgres
-    runs-on: ubuntu-latest
+    # The local restore fixture requires PostgreSQL 16 tooling on the host.
+    runs-on: ubuntu-24.04
     services:
       postgres:
         image: postgres:16
