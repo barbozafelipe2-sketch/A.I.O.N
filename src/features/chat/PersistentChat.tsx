@@ -770,6 +770,8 @@ export function PersistentChat({runnerSettings,home=0,navigate,userId,csrfToken,
         <svg viewBox="0 0 600 108" fill="none"><defs>
           <linearGradient id="crest"><stop stopColor="#2444ff" stopOpacity="0"/><stop offset=".23" stopColor="#5056ff"/><stop offset=".52" stopColor="#17baff"/><stop offset=".8" stopColor="#5558ff"/><stop offset="1" stopColor="#4034ff" stopOpacity="0"/></linearGradient>
         </defs>
+        {Array.from({length:12},(_,i)=><path key={i} stroke="url(#crest)" strokeWidth=".85" opacity={.14+i*.023}
+          d={`M0 ${65-i} C118 ${70+i*3} 147 ${-20+i*6} 240 ${48+i*3} S420 ${24-i*3} 480 ${36+i*3} Q532 ${56+i*3} 600 52`}/>)}
         <path stroke="url(#crest)" strokeWidth="1.5" d="M0 69C90 71 105 4 215 54S322 96 390 56 505 84 600 48"/>
         <path stroke="url(#crest)" opacity=".42" d="M0 64Q115 46 158 40T280 83 398 57 600 65"/></svg>
         <i className="halo"/>
@@ -930,12 +932,12 @@ export function PersistentChat({runnerSettings,home=0,navigate,userId,csrfToken,
         </select>
       </label>}
       <label className="sr-only" htmlFor={messageFieldId}>Mensagem</label>
-      <textarea data-testid="aion-message" id={messageFieldId} aria-describedby={!enabled?draftStatusId:undefined} placeholder={enabled?(latestCancellable?"Digite ou use “para”":"Mensagem para o A.I.O.N.…"):"Escreva um rascunho…"} rows={1} value={draft} disabled={busy} onChange={e=>setDraft(e.target.value)} className="aion-message-input rounded-lg border border-slate-600 bg-slate-900 p-3"/>
+      <textarea data-testid="aion-message" id={messageFieldId} aria-describedby={!enabled?draftStatusId:undefined} placeholder={enabled?(latestCancellable?"Digite ou use “para”":"Sua mensagem…"):"Escreva um rascunho…"} rows={1} value={draft} disabled={busy} onChange={e=>setDraft(e.target.value)} className="aion-message-input rounded-lg border border-slate-600 bg-slate-900 p-3"/>
       <div className="flex gap-2">
       {!projectId&&<><button className="direct-photo" type="button" disabled={reauthRequired||uploadBusy} aria-label="Escolher foto" onClick={()=>chooseAttachment("photos")}><Icon name="photo"/></button>
       <button className="direct-file" type="button" disabled={reauthRequired||uploadBusy} aria-label="Escolher arquivo" onClick={()=>chooseAttachment("files")}><Icon name="clip"/></button></>}
       <button type="button" disabled={!enabled||busy||!sttSupported} aria-pressed={listening} onClick={toggleMic} title={sttSupported?"O navegador ou sistema pode processar o áudio fora deste dispositivo. O AION recebe só o texto quando você enviar.":"Voz indisponível neste navegador — digite a mensagem"} className="rounded-lg border border-slate-600 p-2 disabled:opacity-50" aria-label={listening?"Parar gravação":"Falar"}><Icon name="mic"/></button>
-      <button type="submit" disabled={busy||!draft.trim()||reauthRequired||(stopDraft?stoppingChat!==null:!enabled||fileTransferBusy||outbox.length>=outboxLimit)} className="flex-1 rounded-lg bg-sky-500 p-2 disabled:opacity-50" aria-label={busy?"Enviando…":stopDraft?"Enviar comando de parada":"Enviar"}>{busy?"…":<Icon name="send"/>}</button>
+      <button type="submit" disabled={busy||!draft.trim()||reauthRequired||(stopDraft?stoppingChat!==null:!enabled||fileTransferBusy||outbox.length>=outboxLimit)} className="chat-send" aria-label={busy?"Enviando…":stopDraft?"Enviar comando de parada":"Enviar"}>{busy?"…":<Icon name="send"/>}</button>
       </div>
     </form>
   </section>;

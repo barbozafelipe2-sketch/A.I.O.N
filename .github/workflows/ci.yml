@@ -67,6 +67,11 @@ jobs:
           node --test tests/integration/chat-composer-files-browser.test.mjs
       - name: Build and seal assets and migrations for this revision
         run: npm run release:candidate
+      - name: Verify sign-in and responsive composer in production assets
+        run: |
+          export AION_TEST_PLAYWRIGHT_PACKAGE="$RUNNER_TEMP/browser/node_modules/playwright-core"
+          export PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH="$(command -v google-chrome)"
+          node --test tests/integration/session-retry-browser.test.mjs
       - name: Production dependency findings (release gate runs separately)
         run: |
           npm audit --omit=dev --json > /tmp/aion-audit.json || true

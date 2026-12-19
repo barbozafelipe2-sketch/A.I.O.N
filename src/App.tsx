@@ -1,4 +1,4 @@
-import {Icon,Avatar} from "./Visual.js";
+import {Icon,Avatar,Mark} from "./Visual.js";
 import {Overview,useOverview,missionLabels,hasMissionWorkInFlight} from "./Overview.js";
 import "./console.css";
 import "./orbital.css";
@@ -177,7 +177,7 @@ function Workspace({session}:{session:Extract<SessionState,{kind:"authenticated"
  return <main className={"console premium-shell"+(applyUpdate?" has-update":"")+(activityVisible?" has-activity":"")}>
   <header inert={menuOpen}>
    <button aria-label="Menu" className="hamb" aria-controls="aion-navigation" aria-expanded={menuOpen} onClick={e=>{menuOpener.current=e.currentTarget;toggle(true);}}><Icon name="menu"/></button>
-   <button className="brand" onClick={()=>{go("chat");setHome(n=>n+1);}}><i className="halo"/><span>A.I.O.N.<small>Seu Assistente Pessoal</small></span></button>
+   <button className="brand" onClick={()=>{go("chat");setHome(n=>n+1);}}><i className="halo" aria-hidden="true"><Mark/></i><span>A.I.O.N.<small>Seu Assistente Pessoal</small></span></button>
    <button className="project-jump" onClick={()=>go("projects")}><Icon name="projects"/>Projetos<Icon name="down"/></button>
    <button className="finder" aria-label="Buscar áreas" onClick={()=>{setFilter("");finder.current?.showModal();}}><Icon name="search"/></button>
    <span className="presence"><i className={online?"live":"offline"}/>{online?"Navegador online":"Sem conexão"}</span>
@@ -205,7 +205,7 @@ function Workspace({session}:{session:Extract<SessionState,{kind:"authenticated"
   </div>
   {activityVisible&&<div className="activity-slot" id="aion-activity"><Overview data={data} go={go} libraryAccount={libraryEnabled?userId:undefined}/></div>}
   {!inChat&&<div ref={desk} tabIndex={-1} inert={menuOpen} className="desk" key={focus}>
-   <button onClick={()=>go("chat")}>← Chat</button><h1>{pages[focus]}</h1>
+   <button className="desk-back" onClick={()=>go("chat")}><Icon name="back"/>Chat</button><h1>{pages[focus]}</h1>
    <DeskBoundary key={focus} returnToChat={()=>go("chat")}><Suspense fallback={<p role="status">Carregando área…</p>}>
    {focus==="routines"&&<RoutineDesk csrfToken={csrfToken}/>}
    {focus==="memory"&&<MemoryDesk csrfToken={csrfToken}/>}
@@ -214,7 +214,12 @@ function Workspace({session}:{session:Extract<SessionState,{kind:"authenticated"
    {focus==="missions"&&<><MissionDesk csrfToken={csrfToken}/>{missionProofEnabled&&<MissionProofPane/>}</>}
    {focus==="alerts"&&<><p>{alerts?alerts.length+" missões pausadas ou bloqueadas.":data.jobs===null?"Missões indisponíveis.":"Consultando…"}</p><Overview data={data} go={go}/><NotificationsPane csrfToken={csrfToken} onUnread={setUnread}/></>}
    {focus==="settings"&&<SettingsPane csrfToken={csrfToken} onSettings={applyPreferences}/>}
-   {focus==="help"&&<><section>Use o clipe para abrir seus arquivos privados. O microfone usa o reconhecimento do navegador ou sistema, que pode processar o áudio fora deste aparelho. O AION não recebe esse áudio: só recebe o texto se você enviar o rascunho. Em Missões, acompanhe as etapas e pause ou retome uma execução. Para revisar autorizações, abra Rotinas.</section><DiagnosticsPane online={online} goMissions={()=>go("missions")}/></>}
+   {focus==="help"&&<><section className="help-guide">
+    <p><Icon name="clip"/>Use o clipe para abrir seus arquivos privados.</p>
+    <p><Icon name="mic"/>O navegador ou sistema pode processar o áudio fora deste aparelho. O A.I.O.N. só recebe o texto quando você envia a mensagem.</p>
+    <p><Icon name="missions"/>Em Missões, acompanhe as etapas e pause ou retome uma execução.</p>
+    <p><Icon name="routines"/>Para revisar autorizações, abra Rotinas.</p>
+   </section><DiagnosticsPane online={online} goMissions={()=>go("missions")}/></>}
    </Suspense></DeskBoundary>
   </div>}
   <div className="premium-mobile-tabs" role="navigation" aria-label="Navegação principal" inert={menuOpen}>
@@ -259,8 +264,8 @@ export default function App() {
   return (
     <main className="premium-login mx-auto w-full text-center">
       <div className="premium-login-content">
-        <h1 className="sr-only">A.I.O.N.</h1>
-        <span className="premium-login-orb halo" aria-hidden="true" />
+        <span className="premium-login-orb halo" aria-hidden="true"><Mark/></span>
+        <h1 className="login-wordmark">A.I.O.N.</h1>
 
         {session.kind === "loading" && <p className="text-slate-400">Verificando sessão…</p>}
 

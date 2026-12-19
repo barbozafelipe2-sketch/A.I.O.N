@@ -1,3 +1,4 @@
+@import "@fontsource-variable/inter/wght.css";
 /* Authenticated workspace. Keep the project conversation and active chat mounted. */
 .console.premium-shell {
   --line:#263249;--cyan:#82ceff;--rail:clamp(210px,18.5vw,300px);
@@ -80,20 +81,11 @@
 .console .launch-actions button:hover{border-color:#6bc8ff;background:#162e54}
 .launch-more,.resume-chat{margin-top:18px;font-size:15px;color:#9ddcff}
 .launch-more button,.resume-chat{padding:10px}
-.premium-shell .conversation>form{margin:2px;gap:12px;border-radius:23px;padding:clamp(8px,1.6vh,16px) 17px;border:1px solid transparent;background:linear-gradient(120deg,#111931,#162443 52%,#0b1226) padding-box,linear-gradient(110deg,#655993,#3e9eff,#494d8d) border-box;box-shadow:0 8px 35px #10257135;color:#d7e6ff}
-.premium-shell .conversation>form:focus-within{border-color:#6ec6ff}
-.premium-shell .conversation .aion-message-input{font-size:17px}
-.premium-shell .conversation .attachment-trigger>button{background:#223252;border-radius:50%}
-.premium-shell .conversation button[type=submit]{width:50px;height:50px;flex:none;background:linear-gradient(125deg,#309fff,#2145f3);box-shadow:0 0 18px #0e50ed70}
 .premium-shell .conversation button[type=submit] svg{fill:none}
-.premium-shell .conversation button[type=submit]:disabled{opacity:.82}
 @media(max-width:1023px){
  .console .brand .halo{width:31px}
  .console header .brand{gap:10px}
  .premium-shell .launch{padding-top:5vh}
- .premium-shell .conversation>form{gap:4px;padding:6px;margin:1px}
- .premium-shell .conversation button[type=submit]{width:44px;height:44px}
- .premium-shell .conversation .aion-message-input{font-size:16px}
 }
 @media(max-width:720px){
  .launch-actions{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:26px}
@@ -155,7 +147,6 @@
 .premium-shell .chat-inline-action svg,.premium-shell .message-actions svg{width:17px;height:17px}
 .premium-shell :is(.chat-inline-action,.message-actions summary):hover{background:#152640}
 .premium-shell :is(.chat-inline-action,.message-actions summary):focus-visible{outline:2px solid #8bd7ff;outline-offset:2px}
-.premium-shell .conversation>form{box-shadow:0 7px 26px #0006}
 .console.premium-shell .brand{letter-spacing:-.035em}
 @media(max-width:620px){
  .premium-shell .chat-message-row{gap:8px}
@@ -180,7 +171,7 @@
   --line: #263042;
   --panel: #111824;
   --accent: #95bcff;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  font-family: "Inter Variable", system-ui, sans-serif;
   background: radial-gradient(ellipse at 54% 24%, #101d36, transparent 55%), #080d16;
   color: #f2f5fc;
 }
@@ -258,27 +249,9 @@
 .launch-actions button:nth-child(5) svg { color: #ffd18a }
 .premium-shell .conversation li > .chat-prompt { background: #1a2a42; border-color: #293e5c }
 .premium-shell .chat-message-text { line-height: 1.65 }
-.premium-shell .conversation > form {
-  background: #141e2d;
-  border: 1px solid #344560;
-  box-shadow: 0 6px 22px #0003;
-  border-radius: 22px;
-  padding: 9px;
-  gap: 8px;
-}
-.premium-shell .conversation > form:focus-within { border-color: var(--accent) }
-.premium-shell .conversation button[type=submit] {
-  background: #2864db;
-  border-radius: 50%;
-  box-shadow: none;
-  width: 44px;
-  height: 44px;
-}
-.premium-shell .conversation button[type=submit]:disabled { background: #30415b; color: #b4c4dc }
 @container (max-width: 670px) {
   .launch-actions { grid-template-columns: repeat(3,minmax(0,1fr)); max-width: 440px }
   .console .launch-actions button { min-height: 84px; gap: 6px; padding: 7px 2px }
-  .premium-shell .conversation > form { padding: 5px; gap: 4px }
 }
 @media (min-width: 1024px) {
   .console.premium-shell > nav { padding-top: 20px }
@@ -302,3 +275,223 @@
     border-color: #5275ac;
   }
 }
+
+/* Shared typography and controls */
+.console.premium-shell, .premium-login {
+  --line: #a7c0fa21;
+  --panel: #101725;
+  --accent: #9dbbff;
+  --cyan: #96bdff;
+  -webkit-font-smoothing: antialiased;
+  background: radial-gradient(ellipse at 49% 28%, #122043 0%, transparent 48%), #080d17;
+}
+.console.premium-shell :is(button, a, input, select, textarea) { font-family: inherit }
+.console.premium-shell :is(button, a, summary):focus-visible,
+.chat-source :is(input,select):focus-visible { outline: 2px solid #9ac8ff; outline-offset: 2px }
+.console.premium-shell button svg { flex-shrink: 0 }
+.console.premium-shell > header, .console.premium-shell > nav,
+.console.premium-shell header .brand { background: #0b111d; border-color: var(--line) }
+.console header .brand { gap: 9px; letter-spacing: .015em; font-weight: 680; line-height: 1.15 }
+.console header .brand small { margin-top: 4px; font-size: 12px; color: #96a6c1 }
+.console header .brand .halo { width: 36px; display: grid; place-items: center }
+.console .brand .mark, .premium-login .mark {
+  position: absolute;
+  width: 58%;
+  inset: 23% 21% auto;
+  z-index: 1;
+  filter: drop-shadow(0 2px 5px #458cff88);
+}
+.console header button:not(.brand) { justify-content: center }
+.console header button:not(.brand) svg, .console nav button svg { width: 21px; height: 21px }
+.console header .project-jump { font-size: 14px; border-radius: 12px; padding-inline: 14px; border-color: #29354a }
+.console header .project-jump svg:last-child { width: 16px }
+.console .face {
+  background: linear-gradient(135deg,#233f65,#162440);
+  font-weight: 600;
+  border: 1px solid #769cde66;
+  box-shadow: inset 0 1px 1px #ffffff12;
+}
+.console .account-card .face { width: 38px; font-size: 15px }
+.console nav button:not(.account-card) { font-size: 14px; color: #bcc8df; border-radius: 12px }
+.console nav button[aria-pressed=true] svg { color: #91baff; filter: none }
+.console nav .horizon { min-height: 1px; height: 1px; background: var(--line); margin: 12px 10px }
+.console .overview { gap: 14px; font-size: 14px; color: #a5b4cf }
+.console .overview section { padding: 13px 17px 17px; border-radius: 16px; box-shadow: inset 0 1px #ffffff04 }
+.console .overview h2 { font-size: 15px; color: #e4ecfc; font-weight: 610; padding-bottom: 7px }
+.console .overview h2 svg { width: 19px; height: 19px; color: #90b6ff }
+.console .overview h2 button { font-size: 12px; font-weight: 500 }
+.premium-shell .desk > section { padding: clamp(14px,2vw,26px); box-shadow: none }
+.premium-shell .desk :is(input:not([type=checkbox],[type=radio],[type=range],[type=submit],[type=button],[type=color]),select,textarea) {
+  border-radius: 10px;
+  border: 1px solid #34425b;
+  background-color: #0b1220;
+  max-width: 100%;
+  padding: 10px 12px;
+}
+.premium-shell .desk :is(input,select,textarea):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+.premium-shell input { accent-color: #568cff }
+.premium-shell .desk button[class*=rounded] { border-radius: 11px }
+
+/* The same mark is used at sign-in and in the workspace. */
+.premium-login .premium-login-orb { width: clamp(82px,13vmin,112px) }
+.premium-login .login-wordmark { font-size: 28px; font-weight: 660; letter-spacing: .08em }
+.premium-login .premium-login-action { border-radius: 14px; font-size: 15px; font-weight: 580 }
+.premium-shell .launch .aurora { width: min(100%,540px); margin-bottom: 28px }
+.premium-shell .launch .aurora svg { opacity: .86; bottom: -15%; filter: drop-shadow(0 0 7px #528cff88) }
+.console .aurora .halo, .premium-login .premium-login-orb {
+  background: conic-gradient(from 20deg,#70caff,#397cff,#b499ff,#567aff,#68e5ff,#70caff);
+  box-shadow: 0 0 15px #4ca1ff70, 0 0 64px #345ffc70, 0 0 104px #4d47ec33;
+}
+.console .aurora .halo:before, .premium-login .premium-login-orb:before {
+  inset: 2%;
+  background: radial-gradient(ellipse at 34% 13%,#9cecffa8,transparent 34%),
+    radial-gradient(ellipse at 73% 91%,#9575ffbd,transparent 46%),
+    radial-gradient(ellipse at 54% 45%,#07102d 20%,#142d70 56%,#429bfa 84%);
+  box-shadow: inset 0 1px 9px #90d4ff, inset 0 -2px 8px #8578f6;
+}
+.console .aurora .halo:after { border-width: 1px; box-shadow: inset 0 0 6px #a5e3ff,0 0 9px #5b9aff }
+.premium-shell .launch h1 { font-weight: 630; letter-spacing: -.045em; line-height: 1.22 }
+.premium-shell .launch h1 span { color: #a6c2ff }
+.premium-shell .launch p { color: #a6b5d0; margin-top: 9px; letter-spacing: -.012em }
+.premium-shell .launch-actions { gap: 10px; margin-top: clamp(22px,4.5dvh,44px) }
+.console .launch-actions button {
+  background: linear-gradient(155deg, #1a2841bf, #10182adc);
+  border: 1px solid #9bbaff29;
+  box-shadow: inset 0 1px #ffffff07,0 4px 10px #03071314;
+  color: #d9e4f8;
+  font-weight: 490;
+  letter-spacing: -.012em;
+  gap: 10px;
+}
+.console .launch-actions button svg { width: 23px; height: 23px; filter: none }
+
+/* Source picker stays directly above the composer. */
+.chat-source { flex: none; min-width: 0; margin-inline: 6px; color: #aabbd5; font-size: 13px }
+.source-row { display: flex; align-items: center; gap: 7px }
+.source-row > svg { width: 16px; height: 16px; color: #93aff1 }
+.source-row > span:first-of-type { flex: none }
+.source-choice { position: relative; min-width: 0; display: flex; align-items: center }
+.source-choice svg { position: absolute; right: 9px; width: 15px; pointer-events: none }
+.chat-source .source-choice select {
+  appearance: none;
+  text-overflow: ellipsis;
+  background: #151f32;
+  border: 1px solid #a6c6ff24;
+  border-radius: 20px;
+  color: #d6e2f9;
+  cursor: pointer;
+  max-width: 100%;
+  min-width: 0;
+  field-sizing: content;
+  padding: 6px 28px 6px 12px;
+  font-weight: 500;
+}
+.source-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit,minmax(min(100%,215px),1fr));
+  gap: 10px;
+  padding: 13px;
+  margin-top: 8px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--panel);
+  max-height: 32dvh;
+  overflow: auto;
+}
+.source-fields label { min-width: 0 }
+.source-fields input:not([type=checkbox]) {
+  display: block; width: 100%; min-width: 0; margin-top: 4px; border: 1px solid #324260;
+  background: #0b1220; padding: 7px 9px; color: #e1ebff; border-radius: 8px;
+}
+.source-consent { display: flex; align-items: flex-start; gap: 9px; grid-column: 1/-1; line-height: 1.5 }
+.source-consent input { margin-top: 2px; width: 16px; height: 16px; flex: none }
+.premium-shell .conversation > form {
+  margin: 1px;
+  padding: 7px;
+  border-radius: 23px;
+  background: #131d2e;
+  border: 1px solid #35435c;
+  box-shadow: 0 6px 24px #02061633,inset 0 1px #ffffff06;
+}
+.premium-shell .conversation > form:focus-within { border-color: #739ffc; box-shadow: 0 0 0 3px #5284ff17 }
+.premium-shell .conversation .aion-message-input { font-size: 16px; line-height: 24px; padding: 10px 3px; outline: none }
+.premium-shell .aion-message-input::placeholder { color: #96a8c5 }
+.premium-shell .conversation form button svg { width: 21px; height: 21px; stroke: currentColor }
+.premium-shell .conversation form button { color: #b5c6e2 }
+.premium-shell .conversation .attachment-trigger > button { border-radius: 50%; background: #23314a; color: #d7e7ff }
+.premium-shell .conversation button.chat-send {
+  width: 44px; height: 44px; flex: 0 0 44px; min-height: 44px; padding: 0;
+  border-radius: 50%; display: grid; place-items: center; color: white;
+  background: linear-gradient(150deg,#659dff,#3966e7);
+  box-shadow: inset 0 1px #ffffff50,0 3px 12px #2b62ff38;
+}
+.premium-shell .conversation button.chat-send svg { stroke-width: 2.2; width: 23px; height: 23px }
+.premium-shell .conversation button.chat-send:disabled { opacity: 1; background: #2a3b57; color: #9fb3d0; box-shadow: none }
+.premium-shell .conversation button.chat-send:enabled:hover { color: white; filter: brightness(1.12) }
+.premium-shell .conversation li > .chat-prompt { background: #192942; border-color: #2a3a59 }
+@container (max-width:670px) {
+  .premium-shell .conversation > form { padding: 5px; gap: 4px }
+  .console .launch-actions button { font-size: clamp(11px,3.25cqi,13px); gap: 7px }
+  .premium-shell .launch-actions { gap: 8px }
+  .chat-source { font-size: 12px; margin-inline: 3px }
+  .source-row { gap: 5px }
+  .source-fields { grid-template-columns: minmax(0,1fr); padding: 10px; gap: 8px }
+  .source-fields label:not(.source-consent) { display: flex; align-items: center; gap: 6px; justify-content: space-between }
+  .source-fields input:not([type=checkbox]) { width: 65%; margin: 0; font-size: 14px }
+}
+@media (max-width:599px) {
+  .console header .brand .halo { width: 30px }
+  .premium-shell .premium-mobile-tabs button { gap: 4px; font-size: 11px; font-weight: 520 }
+  .premium-shell .premium-mobile-tabs svg { width: 21px; height: 21px }
+}
+@media (prefers-reduced-motion:no-preference) {
+  .console button, .premium-shell .conversation > form { transition: background-color .16s, border-color .16s, color .16s, box-shadow .16s, transform .16s }
+  .console .launch-actions button:enabled:active, .console button.chat-send:enabled:active { transform: scale(.97) }
+}
+
+.premium-shell .desk-back { display: inline-flex; align-items: center; gap: 6px; min-height: 40px; font-size: 14px; font-weight: 520 }
+.desk-back svg, .help-guide svg { width: 19px; height: 19px; color: var(--accent) }
+.help-guide p { display: grid; grid-template-columns: 20px 1fr; align-items: start; gap: 14px; line-height: 1.65; font-size: 15px; color: #c5d2e8 }
+.help-guide p + p { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 16px }
+.help-guide svg { margin-top: 3px }
+.premium-shell .desk > details { padding: 15px 4px; font-size: 14px; color: #bfd5ff }
+.premium-shell .desk > section > h2 { margin-bottom: 12px; letter-spacing: -.02em }
+.premium-shell .desk fieldset { min-width: 0 }
+.premium-shell .desk input[type=checkbox] { flex: none; width: 17px; height: 17px }
+.premium-shell .desk input[role=switch] {
+  appearance: none;
+  border: 1px solid #52617b;
+  border-radius: 20px;
+  width: 40px;
+  height: 24px;
+  background: radial-gradient(circle at 11px center,#d6dff0 8px, transparent 9px) #25324a;
+  cursor: pointer;
+}
+.premium-shell .desk input[role=switch]:checked {
+  background: radial-gradient(circle at 27px center,white 8px,transparent 9px) #386bea;
+  border-color: #7aa5ff;
+}
+@media (forced-colors: active) {
+  .premium-shell .desk input[role=switch] { appearance: auto }
+}
+@container (max-width: 470px) {
+  .chat-source:has(.source-fields) .source-row > span:first-of-type {
+    position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden;
+  }
+}
+@media (max-height: 700px) {
+  .premium-shell .landing:has(.source-fields) .launch { padding: 4px; min-height: 0 }
+  .premium-shell .landing:has(.source-fields) .aurora { display: none }
+  .premium-shell .landing:has(.source-fields) .launch-actions { margin-top: 12px }
+  .premium-shell .landing:has(.source-fields) .launch-actions button { min-height: 64px; gap: 4px }
+}
+.premium-shell .chat-state .aion-orb[data-size=compact] {
+  --aion-orb-size: 22px;
+  flex-direction: row;
+  gap: 8px;
+  font-family: inherit;
+  vertical-align: middle;
+}
+.premium-shell .chat-state .aion-orb__label { color: #c6d5ee; font-weight: 520 }
+.premium-shell .chat-toolbar > button { color: var(--accent); font-weight: 500 }
+.premium-shell .chat-message-row > .chat-mark { box-shadow: 0 0 9px #5984ff55 }
