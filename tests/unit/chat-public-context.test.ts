@@ -5,6 +5,7 @@ import {config,createNarrationHttp} from "../../netlify/functions/chat-narration
 
 describe("public chat",()=>{
   it("uses the server instant at Miami midnight and the daylight transition",()=>{
+    expect(localClock("Tokyo",new Date("2026-12-19T04:05Z"))).toContain("Asia/Tokyo");
     expect(localClock("Miami",new Date("2026-12-19T04:05Z"))).toContain("18/12/2026");
     expect(localClock("Miami",new Date("2026-03-08T06:59Z"))).toContain("01:59");
     expect(localClock("Miami",new Date("2026-03-08T07:00Z"))).toContain("03:00");

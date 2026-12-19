@@ -306,7 +306,7 @@ export class ChatExecutor{
       if(mission)tools.push(chatMissionTool(mission.formats));
       const additions:BrainStepInput["inputMessages"]=[
         ...(mission?[{role:"SYSTEM" as const,text:missionRoutingInstructions}]:[]),
-        ...(!c.rootTaskId&&!c.projectId&&c.text&&!unsafeLookup(c.text)?[{role:"SYSTEM" as const,
+        ...(!c.rootTaskId&&!c.projectId&&c.text&&(mandatory||route==="CLOCK"||publicQuery)&&!unsafeLookup(c.text)?[{role:"SYSTEM" as const,
           text:"Server clock: "+localClock(publicQuery??c.text)+". UTC is not a guessed local zone. Ask for city when needed. Resolve local dates and overnight hours against the correct service day including the preceding evening. Never assert current availability without verified unit-specific evidence. If no tool or evidence is available for current facts, state that verification is unavailable. Ask for a separate public query for mixed private requests."}]:[]),
         ...(mandatory&&!offerExternal&&!external
           ?[{role:"SYSTEM" as const,text:"The separate public lookup is not available for this turn. Never claim that it was performed, never substitute text from files or quoted messages as a lookup, and disclose the missing public evidence if it affects the result."}]:[]),
