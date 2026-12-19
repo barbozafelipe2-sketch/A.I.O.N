@@ -1,4 +1,5 @@
-import {readPublicPage} from "../integrations/public-page/reader.js";
+import {pageEvidence} from "../integrations/public-page/browser.js";
+import {localClock,unsafeLookup} from "../chat/public-context.js";
 import {publicPageTarget} from "../../shared/contracts/public-page.js";
 import {isChatGitHubSnapshot} from "../../shared/contracts/github-audit.js";
 import {createHash} from "node:crypto";
@@ -49,6 +50,7 @@ export function isNativeSearchFollowup(text:string){
 }
 export function nativeSearchGrant(text:string,session:{id:string;expiresAt:number},
   previous?:{taskId:string;query:string}|null){
+  if(unsafeLookup(text))return null;
   const checked=assertPublicSearchQuery(text.replace(/^\/(?:web|buscar|pesquisar|search)\s+/iu,""));
   if(!checked.ok||session.expiresAt<=Date.now())return null;
   const joined=previous&&assertPublicSearchQuery(previous.query+"; consulta atual: "+checked.query);
@@ -187,20 +189,36 @@ export function makeExternalChatRuntime(pool:AuthPool,o:Options){
       if(!allowed)throw Error("EXTERNAL_READ_NOT_AUTHORIZED");
       let result:unknown;
       if(c.input.action==="web.publicPage"){
-        result=await readPublicPage(c.input.url).catch(()=>({status:"UNAVAILABLE",message:"Não foi possível ler esta página. Não diga que a abriu."}));
+        result=await pageEvidence(c.input.url,o.env).catch(()=>({status:"UNAVAILABLE",message:"Não foi possível ler esta página. Não diga que a abriu."}));
       }else if(c.input.action==="web.publicSearch"){
         const cfg=o.search&&nativeChatSearchConfig(o.search.modelId,o.env);
         if(!cfg||!o.search)throw Error("EXTERNAL_READ_NOT_AUTHORIZED");
         const digest=hash("public-search:chat:v1:"+lease.taskId);
         const searchId=digest.slice(0,8)+"-"+digest.slice(8,12)+"-4"+digest.slice(13,16)+"-8"+digest.slice(17,20)+"-"+digest.slice(20,32);
         try{
+          const {rows:[stamp]}=await pool.query<{created_at:Date}>(
+            "SELECT created_at FROM api_idempotency WHERE user_id=$1 AND route_key=$2 AND request_id=$3",
+            [lease.userId,route,lease.taskId]);
+          const clock=localClock(c.input.query,stamp?.created_at);
+          const timed=assertPublicSearchQuery(c.input.query+" ("+clock+")");
           await executeFromChat({user:lease.userId,pool,session:c.sessionId,secret:o.secret,gateway:cfg,limits:o.search.limits,parentChat:{taskId:lease.taskId,worker:lease.worker,fence:lease.taskFence}},
-            c.input.query,searchId,c.expiresAt);
+            timed.ok?timed.query:c.input.query,searchId,c.expiresAt);
           const [row]=await recent(pool,lease.userId,searchId);
           const evidence=row?.status==="COMPLETED"?await sources(pool,lease.userId,searchId):null;
           const links=evidence?.status==="SOURCES_AVAILABLE"?evidence.sources.filter(s=>s.url.length<=640).slice(0,5):[];
+          const excerpts=evidence&&"synthesis" in evidence?evidence.synthesis?.claims?.flatMap(item=>
+            item.proof&&links.some(link=>link.url===item.proof?.url)?[{url:item.proof.url,text:item.text}]:[]).slice(0,3)??[]:[];
+          const approvedHosts=(o.env.AION_SEARCH_OFFICIAL_HOSTS??"").split(",").map(x=>x.trim()).filter(Boolean);
+          const official=links.find(link=>approvedHosts.includes(new URL(link.url).hostname));
+          const page=official&&!excerpts.length&&publicPageEnabled(o.env)?await pageEvidence(official.url,o.env):undefined;
+          const snapshot={status:"SOURCES_AVAILABLE",receiptId:searchId,searchedAt:evidence?.status==="SOURCES_AVAILABLE"?evidence.searchedAt:null,
+            clock,sources:links,excerpts,...(page?{page}:{})};
+          const oversized=()=>Buffer.byteLength(JSON.stringify(snapshot))>5800;
+          if(oversized())delete snapshot.page;
+          while(oversized()&&excerpts.length)excerpts.pop();
+          while(oversized()&&links.length>1)links.pop();
           result=evidence?.status==="SOURCES_AVAILABLE"&&links.length
-            ?{status:"SOURCES_AVAILABLE",receiptId:searchId,searchedAt:evidence.searchedAt,sources:links}
+            ?snapshot
             :{status:row?.failureCode??(row?.status==="COMPLETED"?"SEARCH_RESULT_UNAVAILABLE":"SEARCH_OUTCOME_UNCERTAIN"),receiptId:searchId};
         }catch(error){
           const code=publicSearchFailureCode.safeParse(error instanceof Error?error.message:null);

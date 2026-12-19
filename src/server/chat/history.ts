@@ -5,7 +5,7 @@ type Row = {
   document_mission?:boolean;
   mission_id?:string|null; mission_status?:string|null; mission_version?:number|null;
   mission_updated_at?:Date|null; mission_planned_steps?:number|null; mission_completed_steps?:number|null;
-  chat_task_id: string | null; chat_stop_requested: boolean | null;
+  search_receipt:string|null; search_state:string|null; chat_task_id: string | null; chat_stop_requested: boolean | null;
   id: string; seq: number; role: string; status: string; task_status: string | null; task_reason: string | null; superseded: boolean; project_id: string | null;
   reply_to_id: string | null; revision_of_id: string | null; content_text: string | null;
   content_ref: string | null; body_deferred: boolean; generation_id: string | null; version: number; created_at: Date; updated_at: Date;
@@ -73,16 +73,20 @@ export function makeChatHistory(deps: ReadDependencies) {
           mission.updated_at AS mission_updated_at,progress.planned AS mission_planned_steps,
           progress.completed AS mission_completed_steps,
           CASE WHEN m.role='USER' AND latest.root_task_id IS NULL THEN latest.id ELSE NULL END AS chat_task_id,
+          lookup.response_ref AS search_receipt,lookup.status AS search_state,
           latest.cancel_requested_at IS NOT NULL AS chat_stop_requested,
           (EXISTS(SELECT 1 FROM messages n WHERE n.user_id=m.user_id AND n.conversation_id=m.conversation_id AND n.project_id IS NOT DISTINCT FROM m.project_id AND n.revision_of_id=m.id) OR EXISTS(SELECT 1 FROM messages n WHERE n.user_id=m.user_id AND n.conversation_id=m.conversation_id AND n.project_id IS NOT DISTINCT FROM m.project_id AND n.role='USER' AND n.revision_of_id=m.reply_to_id)) AS superseded
         FROM messages m
         LEFT JOIN LATERAL (
           SELECT t.id,t.status,t.reason_code,t.root_task_id,t.cancel_requested_at,t.acceptance->>'documentMissionV1'='pdf' AS document_mission,
+            t.acceptance->'externalRead'->'input'->>'action' AS read_kind,
             t.acceptance->>'chatMissionTaskId' AS linked_mission_id
           FROM tasks t WHERE t.user_id=m.user_id AND t.source_message_id=m.id AND t.kind='CHAT'
             AND t.conversation_id=m.conversation_id AND t.project_id IS NOT DISTINCT FROM m.project_id
           ORDER BY t.created_at DESC,t.id DESC LIMIT 1
         ) latest ON true
+        LEFT JOIN api_idempotency lookup ON m.role='USER' AND latest.read_kind='web.publicSearch'
+          AND lookup.user_id=m.user_id AND lookup.request_id=latest.id AND lookup.route_key='CORE_APPROVED_EXTERNAL_READ_V1'
         LEFT JOIN tasks mission ON m.role='USER' AND latest.root_task_id IS NULL
           AND mission.id=CASE WHEN latest.linked_mission_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
             THEN latest.linked_mission_id::uuid END
@@ -125,6 +129,7 @@ export function makeChatHistory(deps: ReadDependencies) {
             updatedAt:row.mission_updated_at.toISOString(),plannedSteps:row.mission_planned_steps??0,
             completedSteps:row.mission_completed_steps??0,
           }}:{}),
+          ...(row.search_state?{searchStatus:searchStatus(row.search_state,row.search_receipt,row.task_status)}:{}),
           chatTaskId:row.chat_task_id??null,chatStopRequested:row.chat_stop_requested===true,
         };
       });
@@ -135,3 +140,15 @@ export function makeChatHistory(deps: ReadDependencies) {
   };
 }
 
+
+function searchStatus(state:string,receipt:string|null,task:string|null){
+  if(state==="PENDING"&&task==="RUNNING")return "Pesquisando…";
+  if(state==="CONFIRMED"&&receipt){
+    try{
+      const {result}=JSON.parse(JSON.parse(receipt).text);
+      if(result?.status==="SOURCES_AVAILABLE"&&result.sources?.length)return "Fontes encontradas";
+      if(result?.status==="NO_RESULTS"||result?.status==="NO_USABLE_SOURCES")return "Nenhuma fonte confirmou";
+    }catch{/* no evidence */}
+  }
+  return "Busca indisponível";
+}

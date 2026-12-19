@@ -11,7 +11,7 @@ const tariffSchema=z.object({
   inputMicrousdPerMillion:positive,outputMicrousdPerMillion:positive,toolFeeMicrousdPerCall:positive,
 }).strict();
 
-export function searchConfig(model:string|undefined,env=process.env){
+export function searchConfig(_chatModel:string|undefined,env=process.env){
   if(env.AION_SEARCH_ENABLED!=="1"||env.AION_SEARCH_HOMOLOGATED!=="1"||
     env.AION_GATEWAY_HOMOLOGATED!=="1"||env.AION_JOURNAL_HOMOLOGATED!=="1"||
     env.AION_PAID_DISPATCH_HOMOLOGATED!=="1"||env.AION_EXECUTOR_ENABLED!=="1"||
@@ -23,7 +23,7 @@ export function searchConfig(model:string|undefined,env=process.env){
     if(endpoint.protocol!=="https:"||endpoint.username||endpoint.password||endpoint.hash||endpoint.search)return null;
     endpoint.pathname=endpoint.pathname.replace(/\/$/,"").replace(/\/v1$/,"")+"/v1/responses";
     const tariff=tariffSchema.parse(JSON.parse(env.AION_SEARCH_TARIFF));
-    if(tariff.modelId!==model||tariff.pricingVersion!==env.AION_PRICE_VERSION||
+    if((env.AION_SEARCH_MODEL_ID!==undefined&&tariff.modelId!==env.AION_SEARCH_MODEL_ID)||tariff.pricingVersion!==(env.AION_SEARCH_PRICE_VERSION??env.AION_PRICE_VERSION)||
       tariff.slotVersion!=="terra:"+tariff.pricingVersion)return null;
     return {endpoint,key:env.NETLIFY_AI_GATEWAY_KEY,tariff};
   }catch{return null;}

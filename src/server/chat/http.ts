@@ -97,7 +97,7 @@ export async function chatHttp(req: Request, waitUntil?: (work:Promise<unknown>)
       (process.env.AION_CHAT_PUBLIC_GITHUB_ENABLED!=="0"||publicPageEnabled())?
       {id:session.id,expiresAt:Math.min(session.expiresAt,Date.now()+10*60_000),nativeSourcesOnly:true,allowPublicPage:publicPageEnabled()}:undefined;
     const externalReadSession=fullExternalSession??publicExternalSession;
-    const nativeSearchSession=!manualModels&&!pilot&&!projectId&&!revision&&req.headers.get("origin")===rt.config.appOrigin&&
+    const nativeSearchSession=!pilot&&!projectId&&!revision&&req.headers.get("origin")===rt.config.appOrigin&&
       !!nativeChatSearchConfig(rt.config.modelBrainId)&&!!rt.config.ownerGoogleSub&&await lookupOwner(pool,userId,rt.config.ownerGoogleSub)
       ?{id:session.id,expiresAt:Math.min(session.expiresAt,Date.now()+10*60_000)}:undefined;
     const checkNew=async(db:Pick<AuthPool,"query">,scope:string|null)=>{

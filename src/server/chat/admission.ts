@@ -1,3 +1,4 @@
+import {unsafeLookup} from "./public-context.js";
 import {documentMissionEnabled,requestsDocument} from "./document-mission.js";
 import {contextualDocumentAdmissionEnabled} from "./mission-capabilities.js";
 import {accountChatTransportVersion} from "../queue/chat-wake-routing.js";
@@ -224,12 +225,16 @@ async function accept(client: DbClient, userId: string, input: Awaited<ReturnTyp
       ?nativeSearchGrant(text,searchSession,isNativeSearchFollowup(text)?await readNativeSearchAnchor(client,{
         userId,conversationId:conversation.id,beforeSeq:message.seq,sessionId:searchSession.id,
       }):null):null);
+    const pageUrl=text&&!projectId&&!references&&!input.externalRead&&!contentRef&&externalSession?.allowPublicPage&&
+      externalSession.expiresAt>Date.now()&&!unsafeLookup(text)?publicPageFromMessage(text):null;
+    const pageGrant=pageUrl&&externalSession?storedExternalConsent.parse({input:{action:"web.publicPage",url:pageUrl},
+      sessionId:externalSession.id,expiresAt:externalSession.expiresAt,dispatchMode:"ON_REQUEST",allowModelAccess:true}):null;
     const snapshot = { schemaVersion: 1, ...(documentMission?{documentMissionV1:"pdf"}:{}), conversationId: conversation.id, throughSeq: message.seq,
       ...(deps.nativeAccountChat&&!projectId?{chatWakeTransport:accountChatTransportVersion}:{}),
       ...(deps.chatMissionSession?{chatMissionSession:deps.chatMissionSession}:{}),
       ...(deps.plainChatLane&&!projectId&&!contentRef&&(!references||(deps.allowFileSources&&!references.reply&&references.files.length>0))&&(!input.externalRead||chatReadIsNativeSource(externalInput?.action))?{chatLaneVersion:plainChatLaneVersion}:{}),
       ...(projectId ? { projectId } : {}),...(input.model?{selectedModel:input.model,modelRouteVersion}:{}),...(references?{chatReferences:references}:{}),
-      ...(input.externalRead&&externalSession?{externalRead:storedExternalConsent.parse({...input.externalRead,sessionId:externalSession.id,expiresAt:externalSession.expiresAt})}:webGrant?{externalRead:webGrant}:{}) };
+      ...(input.externalRead&&externalSession&&!(externalInput?.action==="web.publicPage"&&unsafeLookup(text??""))?{externalRead:storedExternalConsent.parse({...input.externalRead,sessionId:externalSession.id,expiresAt:externalSession.expiresAt})}:pageGrant?{externalRead:pageGrant}:webGrant?{externalRead:webGrant}:{}) };
     const { rows: [task] } = await client.query<{ id: string }>(`
       INSERT INTO tasks(user_id,conversation_id,project_id,kind,title,objective,acceptance,authorized_scope,status,source_message_id,request_hash)
       VALUES ($1,$2,$3,'CHAT','Chat response','Answer accepted turn',$4::jsonb,$5::jsonb,'QUEUED',$6,$7)
