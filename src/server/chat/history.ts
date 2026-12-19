@@ -2,7 +2,7 @@ import {publicChatTaskReason} from "./public-task-reason.js";
 import { createHmac, timingSafeEqual } from "node:crypto";
 
 type Row = {
-  document_mission?:boolean;
+  document_mission?:boolean; plan_version:number|null; tool_ids:string[];
   mission_id?:string|null; mission_status?:string|null; mission_version?:number|null;
   mission_updated_at?:Date|null; mission_planned_steps?:number|null; mission_completed_steps?:number|null;
   search_receipt:string|null; search_state:string|null; chat_task_id: string | null; chat_stop_requested: boolean | null;
@@ -68,18 +68,25 @@ export function makeChatHistory(deps: ReadDependencies) {
               AND d.source_message_id=m.reply_to_id AND d.kind='CHAT' AND d.result_ref=m.id::text
               AND d.project_id IS NULL AND d.acceptance->>'documentMissionV1'='pdf'
           ) END AS document_mission,
+          latest.active_plan_version AS plan_version,
+          ARRAY(SELECT substring(s.output_ref from '"toolId":"(aion_[a-z_]{1,72})"')
+            FROM steps s JOIN plan_versions p ON p.id=s.plan_version_id AND p.user_id=s.user_id AND p.task_id=s.task_id
+            WHERE s.user_id=m.user_id AND s.task_id=latest.id AND s.status='DONE'
+              AND starts_with(s.output_ref,'AION_CHAT_TOOL_V1:') ORDER BY p.version_no LIMIT 8) AS tool_ids,
           latest.status AS task_status,latest.reason_code AS task_reason,
           mission.id AS mission_id,mission.status AS mission_status,mission.version AS mission_version,
           mission.updated_at AS mission_updated_at,progress.planned AS mission_planned_steps,
           progress.completed AS mission_completed_steps,
           CASE WHEN m.role='USER' AND latest.root_task_id IS NULL THEN latest.id ELSE NULL END AS chat_task_id,
-          lookup.response_ref AS search_receipt,lookup.status AS search_state,
+          lookup.response_ref AS search_receipt,COALESCE(lookup.status::text,CASE WHEN latest.explicit_search AND latest.status IN ('BLOCKED','PARTIAL','COMPLETED')
+            THEN 'NOT_EXECUTED' END) AS search_state,
           latest.cancel_requested_at IS NOT NULL AS chat_stop_requested,
           (EXISTS(SELECT 1 FROM messages n WHERE n.user_id=m.user_id AND n.conversation_id=m.conversation_id AND n.project_id IS NOT DISTINCT FROM m.project_id AND n.revision_of_id=m.id) OR EXISTS(SELECT 1 FROM messages n WHERE n.user_id=m.user_id AND n.conversation_id=m.conversation_id AND n.project_id IS NOT DISTINCT FROM m.project_id AND n.role='USER' AND n.revision_of_id=m.reply_to_id)) AS superseded
         FROM messages m
         LEFT JOIN LATERAL (
-          SELECT t.id,t.status,t.reason_code,t.root_task_id,t.cancel_requested_at,t.acceptance->>'documentMissionV1'='pdf' AS document_mission,
+          SELECT t.id,t.status,t.active_plan_version,t.reason_code,t.root_task_id,t.cancel_requested_at,t.acceptance->>'documentMissionV1'='pdf' AS document_mission,
             t.acceptance->'externalRead'->'input'->>'action' AS read_kind,
+            t.acceptance->'externalRead'->>'explicitPublicQuery'='true' AS explicit_search,
             t.acceptance->>'chatMissionTaskId' AS linked_mission_id
           FROM tasks t WHERE t.user_id=m.user_id AND t.source_message_id=m.id AND t.kind='CHAT'
             AND t.conversation_id=m.conversation_id AND t.project_id IS NOT DISTINCT FROM m.project_id
@@ -123,6 +130,7 @@ export function makeChatHistory(deps: ReadDependencies) {
           createdAt: row.created_at.toISOString(), updatedAt: row.updated_at.toISOString(),
           preview: privateContent ? null : text?.slice(0, 240) ?? null, contentText: privateContent ? null : text,
           contentDeferred: privateContent, generationId: row.generation_id, taskStatus: row.task_status, taskReason: publicChatTaskReason(row.task_reason), superseded: row.superseded,
+          ...(row.plan_version?{planVersion:row.plan_version,toolIds:row.tool_ids.filter(Boolean)}:{}),
           ...(row.document_mission?{documentMission:true}:{}),
           ...(row.mission_id&&row.mission_updated_at?{mission:{
             id:row.mission_id,status:row.mission_status,version:row.mission_version,
@@ -142,10 +150,15 @@ export function makeChatHistory(deps: ReadDependencies) {
 
 
 export function searchStatus(state:string,receipt:string|null,task:string|null){
+  if(state==="NOT_EXECUTED")return "Busca não executada. Verifique a disponibilidade e renove a autorização.";
   if(state==="PENDING"&&task==="RUNNING")return "Pesquisando…";
   if(state==="CONFIRMED"&&receipt){
     try{
       const {result}=JSON.parse(JSON.parse(receipt).text);
+      if(result?.attempts?.length===2){
+        if(result.status==="SOURCES_AVAILABLE"&&result.sources?.length)return "Fontes encontradas na segunda busca";
+        if(result.status==="NO_RESULTS")return "Nenhuma fonte confirmou após duas buscas";
+      }
       if(result?.status==="SOURCES_AVAILABLE"&&result.sources?.length)return "Fontes encontradas";
       if(result?.status==="NO_RESULTS"||result?.status==="NO_USABLE_SOURCES")return "Nenhuma fonte confirmou";
       if(result?.status==="INSUFFICIENT_BUDGET")return "Busca não iniciada: orçamento indisponível.";

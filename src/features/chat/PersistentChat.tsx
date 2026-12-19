@@ -26,7 +26,7 @@ const taskStatusLabels:Readonly<Record<string,string>>={
   PARTIAL:"Resultado parcial",BLOCKED:"Bloqueada",FAILED:"Falhou",ERROR:"Indisponível",
   CANCELLED:"Interrompida",PAUSED:"Pausada"
 };
-type Message={searchStatus?:string;documentMission?:boolean;chatTaskId?:string|null;chatStopRequested?:boolean;id:string;seq:number;version:number;role:string;status:string;preview:string|null;contentText:string|null;contentDeferred:boolean;generationId?:string|null;taskStatus?:string|null;taskReason?:string|null;revisionOfId?:string|null;superseded?:boolean;replyToId?:string|null;createdAt?:string|null};
+type Message={planVersion?:number;toolIds?:string[];searchStatus?:string;documentMission?:boolean;chatTaskId?:string|null;chatStopRequested?:boolean;id:string;seq:number;version:number;role:string;status:string;preview:string|null;contentText:string|null;contentDeferred:boolean;generationId?:string|null;taskStatus?:string|null;taskReason?:string|null;revisionOfId?:string|null;superseded?:boolean;replyToId?:string|null;createdAt?:string|null};
 const stopEligibleStatuses=new Set(["QUEUED","RUNNING","RECONCILING","WAITING_BUDGET","PAUSED"]);
 function canStopChat(m:Message){
   return m.role==="USER"&&!!m.chatTaskId&&!m.chatStopRequested&&!m.superseded&&stopEligibleStatuses.has(m.taskStatus??"");
@@ -813,6 +813,11 @@ export function PersistentChat({active=true,runnerSettings,home=0,navigate,userI
         <div className={"chat-message "+(assistant?"chat-response":"chat-prompt")}>
         <strong className="sr-only">{m.role==="USER"?"Você":"A.I.O.N."}</strong>
         <div className="chat-message-text">{loaded?.text||m.contentText||m.preview||""}</div>
+        {m.planVersion&&m.chatTaskId&&<details className="text-xs text-slate-400">
+          <summary className="cursor-pointer">Execução · etapa {m.planVersion}</summary>
+          <p>{m.taskStatus} {m.taskReason}</p>
+          {m.toolIds?.map(id=><div key={id}>{id}</div>)}
+        </details>}
         {m.searchStatus&&<small role="status">{m.searchStatus}</small>}
         {reasonText&&<small className="block text-xs text-amber-200">{reasonText}</small>}
         {file&&<a className="chat-inline-action" href={file.url} download><Icon name="download"/>Baixar arquivo</a>}

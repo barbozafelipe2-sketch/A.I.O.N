@@ -26,6 +26,9 @@ export function assertPublicSearchQuery(raw: unknown, maxLength = 240):
   const normalized=query.normalize("NFKD").replace(/\p{M}/gu,"").toLowerCase();
   if(/@|:\/\/|www\.|\blocalhost\b|(?:\d[\s().+-]*){7}|\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|akia[0-9a-z]{16})/u.test(normalized))return denied;
   if(/\b(?:meus?|minhas?|nossos?|nossas?|my|our|mis?|nuestros?|nuestras?|privad[oa]s?|private|confidential|confidencial|contrasena|senha|tokens?|bearer|chave de api|cpf|ssn|passwords?|passcode|api[_ -]?key|secret|anexos?|adjuntos?|attachments?|repositorios?|repository|inbox|gmail|drive|calendar|agenda|prontuario|medical records?)\b/u.test(normalized))return denied;
-  if(/\b(?:system prompt|ignore (?:as|todas|all|previous)|me lembre|remind me|envie|enviar|mande|send|publique|publish|commit|edite|delete|apague|salve|save)\b/u.test(normalized))return denied;
+  // Only the documented command name in an informational query is exempt.
+  const actionText=/^(?:documentacao|manual|como funciona|what is|documentation)(?: do| de| for)? git commit\b/u.test(normalized)
+    ?normalized.replace("git commit","git"):normalized;
+  if(/\b(?:system prompt|ignore (?:as|todas|all|previous)|me lembre|remind me|envie|enviar|mande|send|publique|publish|commit|edite|delete|apague|salve|save)\b/u.test(actionText))return denied;
   return {ok:true,query};
 }
