@@ -6,6 +6,7 @@ const allowed = new Set([
   "CHAT_REFERENCE_NOT_FOUND", "CHAT_REFERENCE_TOO_LARGE", "CHAT_REFERENCE_CHANGED",
   "CHAT_RESPONSE_UNAVAILABLE", "CHAT_STOPPED_BEFORE_DISPATCH", "CHAT_STOPPED_AFTER_SETTLEMENT",
   "EXTERNAL_READ_REVIEW_REQUIRED", "INSUFFICIENT_BUDGET", "EFFECT_RECONCILIATION_REQUIRED",
+  "CHAT_PROVIDER_TOOL_INVALID", "CHAT_MODEL_UNAVAILABLE",
 ]);
 export function publicChatTaskReason(reason: string | null): string | null {
   return reason !== null && allowed.has(reason) ? reason : null;

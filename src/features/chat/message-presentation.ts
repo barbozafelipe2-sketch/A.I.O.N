@@ -40,3 +40,17 @@ export function mobileChatStatus(status:string,stopRequested:boolean,reason?:str
     default:return null;
   }
 }
+
+/** Render only known, actionable diagnostics; never reflect a backend error payload. */
+export function chatTaskReasonText(status:string,reason?:string|null){
+  if(!["PARTIAL","BLOCKED","FAILED","ERROR"].includes(status))return null;
+  switch(reason){
+    case "CHAT_PROVIDER_TOOL_INVALID":return "O modelo não conseguiu pedir a ferramenta corretamente.";
+    case "CHAT_MODEL_UNAVAILABLE":return "O modelo selecionado não está disponível para esta mensagem.";
+    case "EXTERNAL_READ_REVIEW_REQUIRED":return "Não consegui confirmar a leitura da fonte.";
+    case "CHAT_TOOL_CONTEXT_UNAVAILABLE":return "Não consegui incluir as fontes no contexto desta mensagem.";
+    case "CHAT_TOOL_RESULTS_NEED_NARROWER_REQUEST":return "Use menos fontes ou uma consulta mais específica.";
+    case "CONTINUATION_OVERLAP_REVIEW":return "A resposta parou ao detectar texto repetido.";
+    default:return null;
+  }
+}

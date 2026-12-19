@@ -13,7 +13,7 @@ import {ChatRunnerControl} from "./ChatRunnerControl.js";
 import type {UserSettings} from "../settings/settings-client.js";
 import {PrivateUploads,type ComposerFile} from "./PrivateUploads.js";
 import {chatScrollAfterUpdate,isChatNearBottom} from "./chat-scroll-policy.js";
-import {chatStopCommand,latestChatRequest,mobileChatStatus,specificChatStopSeq} from "./message-presentation.js";
+import {chatTaskReasonText, chatStopCommand,latestChatRequest,mobileChatStatus,specificChatStopSeq} from "./message-presentation.js";
 import {heldReceiptNotice} from "./held-receipt-notice.js";
 import {acceptedQueueNotice, preserveHistorySnapshot} from "./accepted-queue-notice.js";
 import {buildGreeting,markGreetingShown,shouldShowGreeting} from "./greeting.js";
@@ -805,7 +805,7 @@ export function PersistentChat({active=true,runnerSettings,home=0,navigate,userI
     <ol ref={log} tabIndex={-1} onScroll={event=>onHistoryScroll(event.currentTarget)} style={{overflowAnchor:"none"}}
       aria-label="Histórico" className="max-h-[55vh] overflow-auto space-y-3" aria-live="polite">
       {(greetingVisible||(!messages.length&&historyStatus==="ready"))&&<li className="flex welcome"><i className="halo chat-mark" aria-hidden="true"/><div><strong>{greeting.split("! ")[0]}!</strong>Como posso ajudar hoje?</div></li>}
-      {messages.flatMap(m=>{const shortStatus=mobileChatStatus(m.taskStatus??m.status,m.chatStopRequested===true,m.taskReason);const assistant=m.role==="ASSISTANT", loaded=segments[m.id]?.generationId===m.generationId?segments[m.id]:undefined;
+      {messages.flatMap(m=>{const reasonText=chatTaskReasonText(m.taskStatus??m.status,m.taskReason);const shortStatus=mobileChatStatus(m.taskStatus??m.status,m.chatStopRequested===true,m.taskReason);const assistant=m.role==="ASSISTANT", loaded=segments[m.id]?.generationId===m.generationId?segments[m.id]:undefined;
         const file=deferredFiles[m.id]?.version===m.version?deferredFiles[m.id]:undefined;
         const readFailed=readFailures[m.id]===m.version;
         return [<li key={m.id} data-chat-message="1" data-reply-id={assistant?m.id:undefined} className={"chat-message-row flex gap-2 "+(m.role==="USER"?"flex-row-reverse":"flex-row")} >
@@ -814,6 +814,7 @@ export function PersistentChat({active=true,runnerSettings,home=0,navigate,userI
         <strong className="sr-only">{m.role==="USER"?"Você":"A.I.O.N."}</strong>
         <div className="chat-message-text">{loaded?.text||m.contentText||m.preview||""}</div>
         {m.searchStatus&&<small role="status">{m.searchStatus}</small>}
+        {reasonText&&<small className="block text-xs text-amber-200">{reasonText}</small>}
         {file&&<a className="chat-inline-action" href={file.url} download><Icon name="download"/>Baixar arquivo</a>}
         {m.contentDeferred&&!file&&(readFailed
           ?<button className="chat-inline-action" onClick={()=>void expand(m)} type="button">Tentar carregar o texto</button>
@@ -846,7 +847,7 @@ export function PersistentChat({active=true,runnerSettings,home=0,navigate,userI
         <MessageTime createdAt={m.createdAt}/>
         {shortStatus&&<small className="block text-xs text-slate-400 sm:hidden">{shortStatus}</small>}
         {m.chatStopRequested&&stopEligibleStatuses.has(m.taskStatus??"")&&<small className="hidden text-amber-200 sm:block">Interrupção solicitada</small>}
-        {(shortStatus||m.taskReason)&&<small className="hidden text-slate-400 sm:block">{taskStatusLabels[m.taskStatus??m.status]??(m.taskStatus??m.status)}{m.taskReason==="CHAT_RESPONSE_UNAVAILABLE"?" · A chamada foi conciliada, mas a resposta não pôde ser recuperada.":m.taskReason==="CONTEXT_CHUNK_NEXT"?" — Processando trechos do texto original":m.taskReason==="CHUNK_OUTPUT_REQUIRES_REVIEW"?" — Texto preservado; consolidação incompleta":m.taskReason==="CONTEXT_REQUIRES_CHUNKING"?" — Entrada requer processamento em partes":m.taskReason==="RESPONSE_CONTINUATION"?" · Continuando resposta":m.taskReason==="CHAT_REFERENCE_CHANGED"||m.taskReason==="CHAT_REFERENCE_NOT_FOUND"?" · Um texto foi removido ou mudou de versão":m.taskReason==="CHAT_REFERENCE_TOO_LARGE"||m.taskReason==="CHAT_TOOL_RESULTS_NEED_NARROWER_REQUEST"?" · Use textos menores ou uma consulta mais específica":m.taskReason==="EXTERNAL_READ_REVIEW_REQUIRED"?" · Não consegui confirmar a leitura da fonte.":""}</small>}</div></li>];})}
+        {(shortStatus||m.taskReason)&&<small className="hidden text-slate-400 sm:block">{taskStatusLabels[m.taskStatus??m.status]??(m.taskStatus??m.status)}{m.taskReason==="CHAT_RESPONSE_UNAVAILABLE"?" · A chamada foi conciliada, mas a resposta não pôde ser recuperada.":m.taskReason==="CONTEXT_CHUNK_NEXT"?" — Processando trechos do texto original":m.taskReason==="CHUNK_OUTPUT_REQUIRES_REVIEW"?" — Texto preservado; consolidação incompleta":m.taskReason==="CONTEXT_REQUIRES_CHUNKING"?" — Entrada requer processamento em partes":m.taskReason==="RESPONSE_CONTINUATION"?" · Continuando resposta":m.taskReason==="CHAT_REFERENCE_CHANGED"||m.taskReason==="CHAT_REFERENCE_NOT_FOUND"?" · Um texto foi removido ou mudou de versão":m.taskReason==="CHAT_REFERENCE_TOO_LARGE"?" · Use textos menores ou uma consulta mais específica":""}</small>}</div></li>];})}
       {!reauthRequired&&!projectId&&searchEnabled&&<li><PublicSearch csrfToken={csrfToken} files={!!exportEnabled} historyOnly/></li>}
     </ol>
     {historyStatus==="ready"&&(!landing||canRecover||queueCheckError)&&(queueNotice.waiting>0||queueCheckError)&&<section aria-label="Mensagens recebidas em processamento" className={(canRecover||queueCheckError?"block ":"hidden ")+"mx-2 shrink-0 text-sm sm:block sm:rounded-xl sm:border sm:border-sky-400/30 sm:px-3 sm:py-2"}>

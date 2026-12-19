@@ -141,13 +141,18 @@ export function makeChatHistory(deps: ReadDependencies) {
 }
 
 
-function searchStatus(state:string,receipt:string|null,task:string|null){
+export function searchStatus(state:string,receipt:string|null,task:string|null){
   if(state==="PENDING"&&task==="RUNNING")return "Pesquisando…";
   if(state==="CONFIRMED"&&receipt){
     try{
       const {result}=JSON.parse(JSON.parse(receipt).text);
       if(result?.status==="SOURCES_AVAILABLE"&&result.sources?.length)return "Fontes encontradas";
       if(result?.status==="NO_RESULTS"||result?.status==="NO_USABLE_SOURCES")return "Nenhuma fonte confirmou";
+      if(result?.status==="INSUFFICIENT_BUDGET")return "Busca não iniciada: orçamento indisponível.";
+      if(result?.status==="NOT_PUBLIC_QUERY")return "Busca não iniciada: envie só a parte pública da consulta.";
+      if(result?.status==="CONSENT_INVALID"||result?.status==="SEARCH_NOT_AUTHORIZED")return "Busca não autorizada nesta mensagem.";
+      if(result?.status==="SEARCH_TIMEOUT")return "A busca demorou demais e não retornou fontes confirmadas.";
+      if(result?.status==="SEARCH_OUTCOME_UNCERTAIN")return "Não foi possível confirmar o resultado da busca.";
     }catch{/* no evidence */}
   }
   return "Busca indisponível";

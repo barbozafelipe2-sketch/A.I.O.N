@@ -693,7 +693,8 @@ export class ChatExecutor{
       const complete=missionResponse!==null||(valid&&!duplicate&&staged.result.status==="COMPLETE"&&staged.result.finishReason==="STOP"&&proposals.every(p=>p.kind==="RESPONSE"&&p.complete));
       const continuing=projectActive&&missionActive&&valid&&!duplicate&&!complete&&staged.result.finishReason==="LENGTH"&&this.cfg.autoContinue===true;
       const status=complete?"COMPLETED":continuing?"QUEUED":"PARTIAL";
-      const reason=complete?null:continuing?"RESPONSE_CONTINUATION":duplicate?"CONTINUATION_OVERLAP_REVIEW":"RESPONSE_REQUIRES_CONTINUATION_OR_REVIEW";
+      const reason=complete?null:continuing?"RESPONSE_CONTINUATION":duplicate?"CONTINUATION_OVERLAP_REVIEW":
+        staged.result.error?.code==="CHAT_PROVIDER_TOOL_INVALID"?"CHAT_PROVIDER_TOOL_INVALID":"RESPONSE_REQUIRES_CONTINUATION_OR_REVIEW";
       // Mark a completed optional offer as unused only after proving the
       // settled chain never requested it. Export still revalidates every used source.
       const offeredRead=complete&&!node&&scope.project_id===null?await readExternalConsent(db,userId,taskId):null;
