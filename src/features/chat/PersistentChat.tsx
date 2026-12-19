@@ -7,7 +7,6 @@ import {publicPageFromMessage} from "../../shared/contracts/public-page.js";
 import {chatRepositoryRead} from "../../shared/contracts/github-audit.js";
 import {Avatar,Icon} from "../../Visual.js";
 import {AionOrb,type AionVisualState} from "../design-system/AionOrb.js";
-import {PublicSearch} from "./PublicSearch.js";
 import { useCallback,useEffect,useId,useLayoutEffect,useRef,useState,type FormEvent,type MouseEvent } from "react";
 import {ChatRunnerControl} from "./ChatRunnerControl.js";
 import type {UserSettings} from "../settings/settings-client.js";
@@ -128,7 +127,7 @@ async function api<T>(path:string,init?:RequestInit,classifyFetchNetworkFailure=
   }catch(error){if(controller.signal.aborted)throw Error("BROWSER_REQUEST_TIMEOUT");throw error;}
   finally{window.clearTimeout(timer);upstream?.removeEventListener("abort",abort);}
 }
-export function PersistentChat({active=true,runnerSettings,home=0,navigate,userId,csrfToken,preferredName,locale,searchEnabled,exportEnabled,mission,projectId,onUpdateBlockedChange}:{active?:boolean;runnerSettings?:UserSettings|null;home?:number;navigate?:(page:"missions"|"projects"|"routines"|"library"|"memory"|"settings")=>void;onUpdateBlockedChange?:(blocked:boolean)=>void;projectId?:string;mission?:{name:string;status:string;progress?:number;done?:number;total?:number;running?:number;waiting?:number;open:()=>void};searchEnabled?:boolean;exportEnabled?:boolean;userId:string;csrfToken:string;preferredName?:string;locale?:string}){
+export function PersistentChat({active=true,runnerSettings,home=0,navigate,userId,csrfToken,preferredName,locale,exportEnabled,mission,projectId,onUpdateBlockedChange}:{active?:boolean;runnerSettings?:UserSettings|null;home?:number;navigate?:(page:"missions"|"projects"|"routines"|"library"|"memory"|"settings")=>void;onUpdateBlockedChange?:(blocked:boolean)=>void;projectId?:string;mission?:{name:string;status:string;progress?:number;done?:number;total?:number;running?:number;waiting?:number;open:()=>void};searchEnabled?:boolean;exportEnabled?:boolean;userId:string;csrfToken:string;preferredName?:string;locale?:string}){
   const chatFormId=useId();
   const messageFieldId=chatFormId+"-message",draftStatusId=chatFormId+"-status",editFieldId=chatFormId+"-edit";
   const storageKey="aion.pending."+userId+(projectId?"."+projectId:"");
@@ -813,11 +812,6 @@ export function PersistentChat({active=true,runnerSettings,home=0,navigate,userI
         <div className={"chat-message "+(assistant?"chat-response":"chat-prompt")}>
         <strong className="sr-only">{m.role==="USER"?"Você":"A.I.O.N."}</strong>
         <div className="chat-message-text">{loaded?.text||m.contentText||m.preview||""}</div>
-        {m.planVersion&&m.chatTaskId&&<details className="text-xs text-slate-400">
-          <summary className="cursor-pointer">Execução · etapa {m.planVersion}</summary>
-          <p>{m.taskStatus} {m.taskReason}</p>
-          {m.toolIds?.map(id=><div key={id}>{id}</div>)}
-        </details>}
         {m.searchStatus&&<small role="status">{m.searchStatus}</small>}
         {reasonText&&<small className="block text-xs text-amber-200">{reasonText}</small>}
         {file&&<a className="chat-inline-action" href={file.url} download><Icon name="download"/>Baixar arquivo</a>}
@@ -853,7 +847,6 @@ export function PersistentChat({active=true,runnerSettings,home=0,navigate,userI
         {shortStatus&&<small className="block text-xs text-slate-400 sm:hidden">{shortStatus}</small>}
         {m.chatStopRequested&&stopEligibleStatuses.has(m.taskStatus??"")&&<small className="hidden text-amber-200 sm:block">Interrupção solicitada</small>}
         {(shortStatus||m.taskReason)&&<small className="hidden text-slate-400 sm:block">{taskStatusLabels[m.taskStatus??m.status]??(m.taskStatus??m.status)}{m.taskReason==="CHAT_RESPONSE_UNAVAILABLE"?" · A chamada foi conciliada, mas a resposta não pôde ser recuperada.":m.taskReason==="CONTEXT_CHUNK_NEXT"?" — Processando trechos do texto original":m.taskReason==="CHUNK_OUTPUT_REQUIRES_REVIEW"?" — Texto preservado; consolidação incompleta":m.taskReason==="CONTEXT_REQUIRES_CHUNKING"?" — Entrada requer processamento em partes":m.taskReason==="RESPONSE_CONTINUATION"?" · Continuando resposta":m.taskReason==="CHAT_REFERENCE_CHANGED"||m.taskReason==="CHAT_REFERENCE_NOT_FOUND"?" · Um texto foi removido ou mudou de versão":m.taskReason==="CHAT_REFERENCE_TOO_LARGE"?" · Use textos menores ou uma consulta mais específica":""}</small>}</div></li>];})}
-      {!reauthRequired&&!projectId&&searchEnabled&&<li><PublicSearch csrfToken={csrfToken} files={!!exportEnabled} historyOnly/></li>}
     </ol>
     {historyStatus==="ready"&&(!landing||canRecover||queueCheckError)&&(queueNotice.waiting>0||queueCheckError)&&<section aria-label="Mensagens recebidas em processamento" className={(canRecover||queueCheckError?"block ":"hidden ")+"mx-2 shrink-0 text-sm sm:block sm:rounded-xl sm:border sm:border-sky-400/30 sm:px-3 sm:py-2"}>
       {queueNotice.waiting>0&&<p role="status" className="hidden sm:block">{queueNotice.reconciling>0

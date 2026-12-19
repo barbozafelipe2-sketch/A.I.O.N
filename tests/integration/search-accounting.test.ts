@@ -2,7 +2,7 @@ import {executeFromChat,recent} from "../../src/server/integrations/search/servi
 import {planSearch,reserveSearch,recordSearchCost} from "../../src/server/integrations/search/accounting.js";
 import {randomUUID} from "node:crypto";
 import {createRequire} from "node:module";
-import {afterAll,beforeAll,describe,expect,it} from "vitest";
+import {vi,afterAll,beforeAll,describe,expect,it} from "vitest";
 import type {AuthPool} from "../../src/server/auth/identity.js";
 import {BlobJournal} from "../../src/server/journal/blob-journal.js";
 import {PostgresControls} from "../../src/server/budget/postgres-controls.js";
@@ -93,5 +93,42 @@ describe.runIf(enabled)("Search accounting, no provider network",()=>{
     expect((await db.query("SELECT spent_microusd::int AS spent,reserved_microusd::int AS held FROM budget_buckets WHERE user_id=$1",[owner])).rows)
       .toEqual([{spent:50,held:0},{spent:50,held:0}]);
   });
-});
+  it("executes a fresh local-hours search and settles exactly once",async()=>{
+    const id=randomUUID(),session=randomUUID(),query="Quais restaurantes estão abertos agora em Miami?";
+    await db.query("INSERT INTO sessions(id,user_id,token_hash,expires_at,last_seen_at) VALUES($1,$2,$3,now()+interval '1 hour',now())",[session,owner,randomUUID()]);
+    const tariff={modelId:"fixture",slotVersion:"terra:search-v1",maxToolCalls:1,maxOutputTokens:100,
+      pricingVersion:"search-v1",maxInitialInputTokens:5000,maxInputTokensPerToolCall:2000,
+      inputMicrousdPerMillion:1000,outputMicrousdPerMillion:10000,toolFeeMicrousdPerCall:50};
+    const {makeExternalChatRuntime,nativeSearchGrant}=await import("../../src/server/queue/approved-external-read.js");
+    const consent=nativeSearchGrant(query,{id:session,expiresAt:Date.now()+60000})!;
+    await db.query("INSERT INTO tasks(id,user_id,kind,title,objective,acceptance,status,lease_owner,lease_until,fence) VALUES($1,$2,'CHAT','Fixture','Test',$3::jsonb,'RUNNING',$4,now()+interval '5 minutes',1)",
+      [id,owner,JSON.stringify({externalRead:consent}),lease.worker]);
+    const runtime=makeExternalChatRuntime(db,{origin:"https://example.invalid",ownerSub:owner,secret:"fixture",
+      search:{modelId:"fixture",limits},env:{AION_SEARCH_TARIFF:JSON.stringify(tariff),AION_PRICE_VERSION:"search-v1",
+        OPENAI_BASE_URL:"https://example.invalid",AION_HOMOLOGATED_GATEWAY_URL:"https://example.invalid",
+        NETLIFY_AI_GATEWAY_KEY:"fixture",APP_ENV:"production",SITE_NAME:"aion-agent",AION_NATIVE_PUBLIC_SEARCH_ENABLED:"1",
+        AION_SEARCH_ENABLED:"1",AION_SEARCH_HOMOLOGATED:"1",AION_GATEWAY_HOMOLOGATED:"1",AION_JOURNAL_HOMOLOGATED:"1",
+        AION_PAID_DISPATCH_HOMOLOGATED:"1",AION_EXECUTOR_ENABLED:"1"}});
+    const run=()=>runtime.execute({...lease,userId:owner,taskId:id,projectId:null},consent);
+    vi.spyOn(await import("../../src/server/journal/blob-journal.js"),"netlifyIndependentJournal").mockReturnValue(journal);
+    const stored=new Map<string,Uint8Array>();
+    vi.spyOn(await import("../../src/server/storage/private-object-store.js"),"netlifyPrivateObjects").mockReturnValue({
+      put:async(_key:unknown,bytes:Uint8Array)=>{stored.set(id,bytes);return {sha256:"a".repeat(64)};},
+      read:async()=>stored.get(id)
+    } as unknown as ReturnType<typeof import("../../src/server/storage/private-object-store.js").netlifyPrivateObjects>);
+    const post=vi.fn(async()=>Response.json({status:"completed",usage:{input_tokens:40,output_tokens:30},output:[
+      {type:"web_search_call",status:"completed",action:{type:"search"}},
+      {type:"message",role:"assistant",status:"completed",content:[{type:"output_text",text:"Open until 4 AM",
+        annotations:[{type:"url_citation",url:"https://example.com/hours",title:"Hours"}]}]}]}));
+    vi.stubGlobal("fetch",post);
+    try{
+      const receipt=await run();
+      const {result}=JSON.parse(receipt.text);
+      expect(result).toMatchObject({status:"SOURCES_AVAILABLE",summary:"Open until 4 AM"});
+      expect(await recent(db,owner,result.receiptId)).toMatchObject([{status:"COMPLETED",amount:"52"}]);
+      expect((await run()).hash).toBe(receipt.hash);
+      expect(post).toHaveBeenCalledTimes(1);
+    }finally{vi.restoreAllMocks();vi.unstubAllGlobals();}
+  });
 
+});

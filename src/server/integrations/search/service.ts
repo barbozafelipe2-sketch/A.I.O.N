@@ -90,8 +90,8 @@ export async function execute(ctx:Context,query:string,consent:Approval){
       VALUES($1,$2,$1,$1,'search','SEARCH','RUNNING',$3,now()+interval '90 seconds',1)`,[id,user,worker]);
     await db.query(`INSERT INTO operations(id,user_id,task_id,step_id,tool_id,tool_version,params_hash,risk,status,correlation_key)
       VALUES($1,$2,$1,$1,'gateway.web_search',1,$3,'LOW','PREPARED',$4)`,[id,user,p.paramsHash,"search:"+id]);
-    await db.query(`INSERT INTO audit_events(user_id,actor_type,event_type,resource_type,resource_id,safe_metadata)
-      VALUES($1,'USER','SEARCH_CONSENT','OPERATION',$2,$3::jsonb)`,[user,id,JSON.stringify({
+    await db.query(`INSERT INTO audit_events(user_id,actor_type,event_type,resource_type,resource_id,safe_metadata,occurred_at)
+      VALUES($1,'USER','SEARCH_CONSENT','OPERATION',$2,$3::jsonb,clock_timestamp())`,[user,id,JSON.stringify({
         paramsHash:p.paramsHash,expires,maxMicros:p.maxMicros,pricingVersion:gateway.tariff.pricingVersion,
       })]);
     return control.control_epoch;

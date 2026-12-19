@@ -7,8 +7,7 @@ import {createHash} from "node:crypto";
 import {z} from "zod";
 import {assertPublicSearchQuery,publicSearchFailureCode} from "../../shared/contracts/public-search-tool.js";
 import type {BudgetLimits} from "../budget/ledger.js";
-import {retryQuery} from "../integrations/search/chat-retry.js";
-import {executeFromChat,recent,sources,quote} from "../integrations/search/service.js";
+import {executeFromChat,recent,sources} from "../integrations/search/service.js";
 import {searchConfig} from "../integrations/search/transport.js";
 import type {AuthPool,AuthClient} from "../auth/identity.js";
 import {integrationReadInput,executeGoogleRead,executeGitHubRead,githubReadConfig} from "../integrations/hosted-read.js";
@@ -186,12 +185,9 @@ export function makeExternalChatRuntime(pool:AuthPool,o:Options){
       }else if(c.input.action==="web.publicSearch"){
         const cfg=o.search&&nativeChatSearchConfig(o.search.modelId,o.env);
         if(!cfg||!o.search)throw Error("EXTERNAL_READ_NOT_AUTHORIZED");
-        const receiptId=(retry:boolean)=>{
-          const digest=hash("public-search:chat:v1:"+(retry?"retry:":"")+lease.taskId);
-          return digest.slice(0,8)+"-"+digest.slice(8,12)+"-4"+digest.slice(13,16)+"-8"+digest.slice(17,20)+"-"+digest.slice(20,32);
-        };
-        let searchId=receiptId(false);
-        const attempts=[searchId];
+        // One durable search per chat turn, including worker recovery.
+        const digest=hash("public-search:chat:v1:"+lease.taskId);
+        const searchId=digest.slice(0,8)+"-"+digest.slice(8,12)+"-4"+digest.slice(13,16)+"-8"+digest.slice(17,20)+"-"+digest.slice(20,32);
         try{
           const {rows:[stamp]}=await pool.query<{created_at:Date}>(
             "SELECT created_at FROM api_idempotency WHERE user_id=$1 AND route_key=$2 AND request_id=$3",
@@ -199,17 +195,8 @@ export function makeExternalChatRuntime(pool:AuthPool,o:Options){
           const clock=localClock(c.input.query,stamp?.created_at);
           const timed=assertPublicSearchQuery(c.input.query+" ("+clock+")");
           const ctx={user:lease.userId,pool,session:c.sessionId,secret:o.secret,gateway:cfg,limits:o.search.limits,parentChat:{taskId:lease.taskId,worker:lease.worker,fence:lease.taskFence}};
-          const first=timed.ok?timed.query:c.input.query;
-          await executeFromChat(ctx,first,searchId,c.expiresAt);
-          let [row]=await recent(pool,lease.userId,searchId);
-          const retry=isExplicitNativeSearchGrant(c)?null:retryQuery(row,c.input.query,first,c.expiresAt,
-            ctx.limits.missionLimitMicrousd,q=>quote(ctx,q).maxMicros);
-          if(retry){
-            searchId=receiptId(true);
-            attempts.push(searchId);
-            await executeFromChat(ctx,retry,searchId,c.expiresAt);
-            [row]=await recent(pool,lease.userId,searchId);
-          }
+          await executeFromChat(ctx,timed.ok?timed.query:c.input.query,searchId,c.expiresAt);
+          const [row]=await recent(pool,lease.userId,searchId);
           const evidence=row?.status==="COMPLETED"?await sources(pool,lease.userId,searchId):null;
           const links=evidence?.status==="SOURCES_AVAILABLE"?evidence.sources.filter(s=>s.url.length<=640).slice(0,5):[];
           const verified=z.object({synthesis:z.object({status:z.literal("CITED"),claims:claimReviews})}).safeParse(evidence);
@@ -217,19 +204,25 @@ export function makeExternalChatRuntime(pool:AuthPool,o:Options){
             item.proof&&links.some(link=>link.url===item.proof?.url)?[{url:item.proof.url,text:item.text}]:[]).slice(0,3):[];
           const approvedHosts=(o.env.AION_SEARCH_OFFICIAL_HOSTS??"").split(",").map(x=>x.trim()).filter(Boolean);
           const official=links.find(link=>approvedHosts.includes(new URL(link.url).hostname));
-          const page=official&&!excerpts.length&&publicPageEnabled(o.env)?await pageEvidence(official.url,o.env):undefined;
-          const snapshot={status:"SOURCES_AVAILABLE",receiptId:searchId,attempts,searchedAt:evidence?.status==="SOURCES_AVAILABLE"?evidence.searchedAt:null,
-            clock,sources:links,excerpts,...(page?{page}:{})};
+          const page=official&&!excerpts.length&&publicPageEnabled(o.env)?await pageEvidence(official.url,o.env).catch(()=>undefined):undefined;
+          // Cited synthesis is secondary evidence, never a verbatim source excerpt.
+          const cited=z.object({synthesis:z.object({status:z.literal("CITED"),text:z.string().min(1),
+            sources:z.array(z.object({url:z.string()})).min(1)})}).safeParse(evidence);
+          const summary=cited.success&&cited.data.synthesis.sources.every(s=>links.some(l=>l.url===s.url))
+            ?cited.data.synthesis.text.slice(0,1800):undefined;
+          const snapshot={status:"SOURCES_AVAILABLE",receiptId:searchId,searchedAt:evidence?.status==="SOURCES_AVAILABLE"?evidence.searchedAt:null,
+            clock,sources:links,excerpts,...(summary?{summary}:{}),...(page?{page}:{})};
           const oversized=()=>Buffer.byteLength(JSON.stringify(snapshot))>5800;
+          if(oversized())delete snapshot.summary;
           if(oversized())delete snapshot.page;
           while(oversized()&&excerpts.length)excerpts.pop();
           while(oversized()&&links.length>1)links.pop();
           result=evidence?.status==="SOURCES_AVAILABLE"&&links.length
             ?snapshot
-            :{status:row?.failureCode??(row?.status==="COMPLETED"?"SEARCH_RESULT_UNAVAILABLE":"SEARCH_OUTCOME_UNCERTAIN"),receiptId:searchId,attempts};
+            :{status:row?.failureCode??(row?.status==="COMPLETED"?"SEARCH_RESULT_UNAVAILABLE":"SEARCH_OUTCOME_UNCERTAIN"),receiptId:searchId};
         }catch(error){
           const code=publicSearchFailureCode.safeParse(error instanceof Error?error.message:null);
-          result={status:code.success?code.data:"SEARCH_OUTCOME_UNCERTAIN",receiptId:searchId,attempts};
+          result={status:code.success?code.data:"SEARCH_OUTCOME_UNCERTAIN",receiptId:searchId};
         }
       }else if(c.input.action==="github.publicSnapshot"||c.input.action==="github.repositorySnapshot"){
         const linkCfg=c.input.action==="github.repositorySnapshot"&&claim.credentialHash!==hash("PUBLIC_GITHUB_NO_CREDENTIAL")
