@@ -1,5 +1,7 @@
 import {createCipheriv,createDecipheriv,randomBytes,randomUUID} from "node:crypto";
 import {z} from "zod";
+import {commitApprovedMain,describeMainCommit,type MainCommitRequest} from "./direct-main-commit.js";
+import {linkedMainWriteAllowed} from "./linked-main-permission.js";
 import type {AuthPool,AuthClient} from "../../auth/identity.js";
 import {PostgresAuthFlowStore} from "../../auth/postgres.js";
 import {AUTH_FLOW_TTL_MS,newOpaqueToken,newPkcePair,sha256Hex} from "../../auth/oidc.js";
@@ -34,7 +36,7 @@ export function githubLinkConfig(origin:string,raw:string|undefined,env=process.
     const keys=z.record(z.string(),z.string().regex(/^[A-Za-z0-9+/]{43}=$/)).parse(JSON.parse(raw));
     const key=(v:string)=>{if(!Object.hasOwn(keys,v))throw Error("KEY_UNAVAILABLE");return Buffer.from(keys[v]!,"base64");};
     key(version);
-    return {clientId,clientSecret,version,key,redirect:origin+githubLinkPath,
+    return {clientId,clientSecret,version,key,slug,redirect:origin+githubLinkPath,
       installUrl:"https://github.com/apps/"+slug+"/installations/new"};
   }catch{return null;}
 }
@@ -132,7 +134,22 @@ export function linkedGitHub(pool:AuthPool,user:string,session:string,secret:str
     // Lose local access immediately, even if GitHub is temporarily unreachable.
     await pool.query("UPDATE oauth_credentials SET ciphertext='',revoked_at=now(),expires_at=NULL,updated_at=now() WHERE "+current,params);
   }
-  return {begin,finish,status,access,disconnect};
+  /** Internal write entry point only. The caller must authenticate the owner
+   * and atomically consume a persisted approval bound to both the immutable
+   * commit and grant ID. Never expose the existing OAuth token to the UI. */
+  async function commitMain(request:MainCommitRequest,
+    scope:Parameters<typeof describeMainCommit>[1],
+    consume: (approval:NonNullable<ReturnType<typeof describeMainCommit>> & {grantId:string})=>Promise<boolean>) {
+    if(!describeMainCommit(request,scope))return {state:"NOT_DISPATCHED",reason:"INVALID_INTENT"} as const;
+    const grantId=await activeGitHubGrant(pool,user,c);
+    if(!grantId)return {state:"NOT_DISPATCHED",reason:"LINK_MISSING"} as const;
+    const token=await access();
+    if(!await linkedMainWriteAllowed(scope.repository,c.slug,path=>githubJson(token,path)))
+      return {state:"NOT_DISPATCHED",reason:"GITHUB_CONTENTS_WRITE_REQUIRED"} as const;
+    return commitApprovedMain(request,scope,{token,consumeApproval:async binding=>
+      (await activeGitHubGrant(pool,user,c))===grantId&&await consume({...binding,grantId})});
+  }
+  return {begin,finish,status,access,disconnect,commitMain};
 }
 const repos=z.object({repositories:z.array(z.object({full_name:repoName,default_branch:z.string().max(250),
   private:z.boolean()})).max(100)});
