@@ -12,7 +12,7 @@ import {githubReadConfig} from "../../src/server/integrations/hosted-read.js";
 import {searchConfig} from "../../src/server/integrations/search/transport.js";
 import {oauthServices,settings,storedWorkspaceConsent} from "../../src/server/integrations/workspace/oauth.js";
 import {configuredWebPush} from "../../src/server/notifications/web-push.js";
-import {accountChatNativeConfigIssue,platformExecutorConfigIssue,readPlatformExecutorConfig} from "../../src/server/queue/platform-executor-config.js";
+import {accountChatNativeConfigIssue,paidChatConfigurationIssue,platformExecutorConfigIssue,readPlatformExecutorConfig} from "../../src/server/queue/platform-executor-config.js";
 
 const path="/api/v1/integrations/status";
 const headers={"cache-control":"private, no-store"};
@@ -49,6 +49,7 @@ export default safeHandler(path,async req=>{
   const chatIssue=accountChatNativeConfigIssue(env)??platformExecutorConfigIssue(config.modelBrainId,env);
   const localProviders=[
     {id:"gateway",configured:gateway,blocked:chatIssue},
+    {id:"paidChat",configured:!chatIssue&&paidExecutionEnabled(env),blocked:chatIssue??paidChatConfigurationIssue(env)},
     {id:"chatReads",configured:paidExecutionEnabled(env)&&!chatIssue&&env.AION_CHAT_EXTERNAL_READS_ENABLED==="1"&&env.AION_INTEGRATION_READS_ENABLED==="1"},
     {id:"chatSearch",configured:paidExecutionEnabled(env)&&!chatIssue&&env.AION_NATIVE_PUBLIC_SEARCH_ENABLED==="1"&&set(()=>searchConfig(config.modelBrainId,env))},
     {id:"missionQueue",configured:canQueue},

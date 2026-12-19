@@ -32,7 +32,7 @@ describe.runIf(enabled)("Phase 02 local golden set: transport and accounting, no
     for(const user of [userId,otherId])
       await pool.query("INSERT INTO users(id,google_issuer,google_sub,display_name,status) VALUES($1,'fixture',$2,'Synthetic golden owner','ACTIVE')",[user,user]);
     await pool.query("INSERT INTO system_controls(user_id,dispatch_enabled,control_epoch,changed_by) VALUES($1,true,1,'fixture')",[userId]);
-    const admit=makeChatAdmission({pool,authenticate:async()=>({userId,csrfValid:true})});
+    const admit=makeChatAdmission({pool,plainChatLane:true,nativeAccountChat:true,authenticate:async()=>({userId,csrfValid:true})});
     const requestId=randomUUID();
     const request=()=>new Request("https://fixture.invalid/api/v1/chat/messages",{method:"POST",headers:{"content-type":"application/json"},
       body:JSON.stringify({clientMessageId:requestId,text:entry.prompt})});

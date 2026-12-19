@@ -85,3 +85,16 @@ export function readPlatformExecutorConfig(modelId:string|undefined,env:Record<s
   return inspectPlatformExecutorConfig(modelId,env).settings??null;
 }
 
+
+/** Only fixed diagnostic codes leave the server. This checks the full paid
+ * lane, not owner-pilot eligibility, available balance, or provider health. */
+export function paidChatConfigurationIssue(env:Record<string,string|undefined>=process.env){
+  if(env.APP_ENV!=="production")return "ENVIRONMENT";
+  if(env.AION_EXECUTOR_ENABLED!=="1")return "EXECUTOR_DISABLED";
+  if(env.AION_GATEWAY_HOMOLOGATED!=="1")return "GATEWAY_NOT_HOMOLOGATED";
+  if(env.AION_JOURNAL_HOMOLOGATED!=="1")return "JOURNAL_NOT_HOMOLOGATED";
+  if(!chatTransportOperational(env))return "CHAT_TRANSPORT_NOT_READY";
+  if(env.AION_PAID_DISPATCH_HOMOLOGATED!=="1")return "PAID_DISPATCH_NOT_HOMOLOGATED";
+  if(env.AION_CHAT_ADMISSION_ENABLED!=="1")return "CHAT_ADMISSION_DISABLED";
+  return null;
+}

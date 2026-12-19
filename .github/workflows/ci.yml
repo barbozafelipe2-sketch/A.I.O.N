@@ -29,8 +29,8 @@ jobs:
         run: npm run typecheck
       - name: Unit & contract tests
         run: npm run test
-      - name: Check Runner creation and replay with local CLI fixtures
-        run: node --test tests/integration/runner-create.test.mjs
+      - name: Check Runner replay, model contract and operation policy with local fixtures
+        run: node --test tests/integration/runner-create.test.mjs tests/integration/brain-adapter.test.mjs tests/integration/chat-operation-policy.test.mjs
       - name: Check access to private skill sources
         id: olympus
         if: github.event_name == 'push'
@@ -139,3 +139,13 @@ jobs:
         env:
           AION_AUTH_DB_TEST: "1"
         run: npm exec -- vitest run --no-file-parallelism tests/integration/approved-job.test.ts tests/integration/memory-projects.test.ts tests/integration/objective-missions.test.ts tests/integration/phase02-golden-local.test.ts tests/integration/project-artifact-metadata.test.ts tests/integration/project-chat-admission.test.ts tests/integration/project-chat-isolation.test.ts tests/integration/project-chat-lab.test.ts tests/integration/project-history.test.ts tests/integration/routine-coalescing-authoring.test.ts tests/integration/routine-condition-authoring.test.ts tests/integration/routine-local-condition.test.ts
+
+      - name: Project history restore and daily briefing (separate disposable Postgres)
+        run: |
+          pg_bin=/usr/lib/postgresql/16/bin
+          if [ ! -x "$pg_bin/initdb" ]; then
+            sudo apt-get update
+            sudo apt-get install -y postgresql-16
+          fi
+          export PATH="$pg_bin:$PATH"
+          bash tests/integration/run-local-mission-proof.sh --with-project-restore

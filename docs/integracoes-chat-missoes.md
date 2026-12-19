@@ -20,3 +20,9 @@ A opção automática identifica uma capacidade pelo objetivo. Por exemplo, “C
 2. Em uma conta autorizada, use uma planilha de teste com dados sintéticos. Leia um intervalo conhecido e confira a resposta. Repita sem consentimento e confirme que nenhuma mensagem foi enviada.
 3. Registre uma missão de escrita para a planilha de teste. Confira que ela aguarda aprovação e que o recibo final corresponde a uma única alteração.
 4. Confira as operações pendentes e o orçamento. O Runner aceita trabalhos sem garantia de teto do provedor. A Netlify pode cobrar acima do valor reservado. Cada trabalho exige aprovação. Publique o app e o worker privado atualizados juntos, valide a configuração descrita em `workers/netlify-agent-runner/README.md` e confira o SHA da branch-base remota antes de aprovar. Se o despacho ficar incerto, preserve o registro da operação para conciliação.
+
+### Como ler o diagnóstico
+
+O painel distingue o diagnóstico local do Gateway do diagnóstico da faixa de chat com execução paga. Este último informa o primeiro pré-requisito ausente (ambiente, executor, homologações, transporte ou admissão). Configuração encontrada não confirma saldo, resposta do modelo ou execução no provedor. O estado do piloto do proprietário é separado.
+
+Além das suítes principais, a CI roda o contrato do modelo, a política de operações e um ensaio local de restauração do histórico e entrega única de briefing. A restauração e o briefing usam bancos descartáveis separados; nenhum chama provedor externo ou comprova entrega em produção.

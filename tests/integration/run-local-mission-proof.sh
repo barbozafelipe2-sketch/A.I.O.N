@@ -56,6 +56,13 @@ if "$project_restore"; then
   echo "Mode: REAL local PostgreSQL logical backup/restore; synthetic project data and HTTP session."
   AION_PROJECT_RESTORE_FIXTURE=1 npm exec -- vitest run --no-file-parallelism tests/integration/project-history-restore.test.ts
 fi
+# Use a separate database on the same verified disposable cluster.
+createdb -h 127.0.0.1 -p "$port" -U postgres aion_briefing_fixture
+(
+  export DATABASE_URL="postgres://postgres:${PGPASSWORD}@127.0.0.1:${port}/aion_briefing_fixture"
+  npm run db:migrate
+  AION_BRIEFING_PG_TEST=1 npm exec -- vitest run --no-file-parallelism tests/integration/daily-briefing-delivery.test.ts
+)
 if "$browser"; then
   echo "Mode: REAL local Chromium; synthetic session and HTTP responses; not hosted end-to-end."
   node --test tests/integration/project-pane-browser.test.mjs

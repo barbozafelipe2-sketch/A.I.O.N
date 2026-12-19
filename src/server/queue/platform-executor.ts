@@ -1,7 +1,7 @@
 import {readManualChatModelConfig} from "./manual-chat-model-config.js";
 import {hostedChatWakeRouting} from "./chat-wake-routing.js";
 import {chatExecutionWindow} from "./chat-execution-window.js";
-import {awlTransportOperational,chatTransportOperational,ownerPilotTransportOperational,readPlatformExecutorConfig} from "./platform-executor-config.js";
+import {awlTransportOperational,chatTransportOperational,ownerPilotTransportOperational,paidChatConfigurationIssue,readPlatformExecutorConfig} from "./platform-executor-config.js";
 export {platformOpenAiGatewayUrl,platformExecutorConfigIssue,readPlatformExecutorConfig} from "./platform-executor-config.js";
 import {cognitiveMissionEnabled} from "../missions/cognitive-mission.js";
 import {externalChatReadsEnabled,makeExternalChatRuntime,nativeChatSearchConfig,publicPageEnabled} from "./approved-external-read.js";
@@ -22,7 +22,7 @@ export function platformExecutorEnabled(env:Record<string,string|undefined>=proc
 }
 
 export function paidExecutionEnabled(env:Record<string,string|undefined>=process.env){
-  return platformExecutorEnabled(env)&&env.AION_PAID_DISPATCH_HOMOLOGATED==="1"&&env.AION_CHAT_ADMISSION_ENABLED==="1";
+  return paidChatConfigurationIssue(env)===null;
 }
 
 /** Explicit owner-only trial. Does not mark any provider homologated or

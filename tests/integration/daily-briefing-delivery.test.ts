@@ -6,8 +6,9 @@ import {makeChatHistory} from "../../src/server/chat/history.js";
 import {deliverDailyBriefing,readDailyBriefingPreference,setDailyBriefingPreference} from "../../src/server/operations/daily-briefing-delivery.js";
 
 const enabled=process.env.AION_BRIEFING_PG_TEST==="1";
-const connectionString="postgres://agent@127.0.0.1:55498/aion_briefing_fixture";
-if(enabled&&process.env.DATABASE_URL!==connectionString)throw Error("DISPOSABLE_BRIEFING_DB_REQUIRED");
+const connectionString=process.env.DATABASE_URL??"";
+const disposable=/^postgres:\/\/postgres:[a-f0-9]{48}@127\.0\.0\.1:\d{4,5}\/aion_briefing_fixture$/;
+if(enabled&&(!disposable.test(connectionString)||process.env.AION_AUTH_DB_TEST!=="1"))throw Error("DISPOSABLE_BRIEFING_DB_REQUIRED");
 const {Pool}=createRequire(import.meta.url)("pg") as {Pool:new(o:{connectionString:string})=>AuthPool&{end():Promise<void>}};
 const eight=Date.parse("2026-03-08T12:00:00Z");
 const nextDay=eight+24*3600000;
