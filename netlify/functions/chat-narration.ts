@@ -66,6 +66,6 @@ export function createNarrationHttp(deployContext: string, {
 }
 export default (req: Request, context: Context) => createNarrationHttp(context.deploy.context)(req);
 export const config: Config = {
-  path, method: "POST",
+  path: "/api/v1/chat/narration", method: "POST",
   rateLimit: {action: "rate_limit", aggregateBy: ["ip"], windowLimit: 8, windowSize: 60},
 };
