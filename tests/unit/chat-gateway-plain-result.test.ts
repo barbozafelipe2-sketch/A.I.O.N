@@ -4,12 +4,12 @@ import {NetlifyGatewayBrain} from "../../src/server/models/netlify-gateway.js";
 import type {BrainStepInput} from "../../src/server/models/brain-adapter.js";
 
 const usage={prompt_tokens:10,completion_tokens:5};
-function setup(choice:unknown,plain=true){
+function setup(choice:unknown,plain=true,tools:BrainStepInput["tools"]=[]){
   const request=vi.fn<typeof fetch>(async()=>Response.json({id:"fixture",choices:[choice],usage}));
   const permit=vi.fn(async()=>true);
   const brain=new NetlifyGatewayBrain({baseUrl:"https://example.invalid",key:"test-only",modelId:"test",slotVersion:"test",homologated:true,
     price:{version:"test",inputPerMillionMicros:1000000,outputPerMillionMicros:2000000,maxInputTokens:8192,maxOutputTokens:1024}},permit,request);
-  const input:BrainStepInput={operationId:randomUUID(),modelSlotVersion:"test",inputMessages:[{role:"USER",text:"Oi"}],tools:[],
+  const input:BrainStepInput={operationId:randomUUID(),modelSlotVersion:"test",inputMessages:[{role:"USER",text:"Oi"}],tools,
     outputBudgetPerCall:128,timeoutMs:1000,...(plain?{responseMode:"CHAT_TEXT" as const}:{})};
   return {run:()=>brain.generateStep(input),request,permit};
 }
@@ -37,6 +37,28 @@ describe("plain Gateway chat result",()=>{
     expect(await p.run()).toMatchObject({status:"PARTIAL",finishReason,proposals:[],contentSegments:[],toolCalls:[],
       usage:{input:10,output:5},error:{code,retryable:false}});
     expect(p.request).toHaveBeenCalledTimes(1);
+  });
+
+  const approved={toolId:"aion_approved_external_read",schemaVersion:"1",
+    schema:{type:"object",properties:{},additionalProperties:false}};
+  const requested={id:"fixture-tool",type:"function",
+    function:{name:approved.toolId,arguments:"{}"}};
+  it("discards a preamble and gives the executor only the registered proposal",async()=>{
+    const p=setup({message:{content:"Vou buscar e volto com as fontes.",tool_calls:[requested]},
+      finish_reason:"tool_calls"},true,[approved]);
+    expect(await p.run()).toMatchObject({status:"COMPLETE",finishReason:"TOOL_PROPOSAL",
+      proposals:[],contentSegments:[],toolCalls:[{toolId:approved.toolId,schemaVersion:"1",args:{}}]});
+    expect(p.request).toHaveBeenCalledTimes(1);
+  });
+  it.each([
+    {finish:"tool_calls",calls:[requested,requested],tools:[approved],plain:true,refusal:undefined},
+    {finish:"tool_calls",calls:[requested],tools:[],plain:true,refusal:undefined},
+    {finish:"stop",calls:[requested],tools:[approved],plain:true,refusal:undefined},
+    {finish:"tool_calls",calls:[requested],tools:[approved],plain:true,refusal:"Provider refused"},
+    {finish:"tool_calls",calls:[requested],tools:[approved],plain:false,refusal:undefined},
+  ])("rejects mixed output without a valid plain-chat tool decision (%#)",async ({finish,calls,tools,plain,refusal})=>{
+    const p=setup({message:{content:"Preamble",tool_calls:calls,refusal},finish_reason:finish},plain,tools);
+    expect(await p.run()).toMatchObject({status:"PARTIAL",proposals:[],contentSegments:[],toolCalls:[]});
   });
 
   it("keeps explicit stop and visible length semantics",async()=>{

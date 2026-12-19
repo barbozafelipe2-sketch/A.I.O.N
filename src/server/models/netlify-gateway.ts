@@ -155,7 +155,12 @@ export class NetlifyGatewayBrain implements BrainAdapter {
         let value:unknown;
         try{value=call?JSON.parse(call.function.arguments):null;}catch{value=null;}
         const args=z.record(z.string(),z.unknown()).safeParse(value);
-        if(first.finish_reason!=="tool_calls"||first.message.tool_calls?.length!==1||!registered||!args.success||first.message.content?.trim())
+        // A provider can send a preamble alongside one native tool call. For
+        // plain chat, discard that text rather than losing the valid proposal
+        // or publishing a claim before the tool runs. Structured paths keep
+        // their stricter all-tool/no-preamble contract.
+        if(first.finish_reason!=="tool_calls"||first.message.tool_calls?.length!==1||!registered||!args.success||
+          (!spec.plain&&first.message.content?.trim()))
           return spec.plain?plainPartial("CHAT_PROVIDER_TOOL_INVALID","TOOL_PROPOSAL"):
             parseBrainStepResult(input.operationId,{...common,status:"PARTIAL",finishReason:"TOOL_PROPOSAL"});
         return parseBrainStepResult(input.operationId,{...common,status:"COMPLETE",finishReason:"TOOL_PROPOSAL",
