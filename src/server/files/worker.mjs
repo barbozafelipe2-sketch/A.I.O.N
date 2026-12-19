@@ -79,7 +79,7 @@ async function generate(kind,value){
 }
 async function pdf(bytes){
   const {getDocument}=await import("pdfjs-dist/legacy/build/pdf.mjs");
-  const job=getDocument({data:Uint8Array.from(bytes),isEvalSupported:false,useSystemFonts:false,
+  const job=getDocument({standardFontDataUrl:require.resolve("pdfjs-dist/package.json").replace(/package\.json$/,"standard_fonts/"),data:Uint8Array.from(bytes),isEvalSupported:false,useSystemFonts:false,
     disableFontFace:true,useWasm:false,stopAtErrors:true,maxImageSize:8000000});
   try{
     const doc=await job.promise;

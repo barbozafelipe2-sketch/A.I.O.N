@@ -29,6 +29,23 @@ jobs:
         run: npm run typecheck
       - name: Unit & contract tests
         run: npm run test
+      - name: Verify skill sources at the reviewed revision
+        env:
+          OLYMPUS_REVISION: 476233bafba23c575e2043508d53ce64a9d2eaf0
+        run: |
+          export AION_OLYMPUS_CHECKOUT="$RUNNER_TEMP/olympus"
+          git init -q "$AION_OLYMPUS_CHECKOUT"
+          git -C "$AION_OLYMPUS_CHECKOUT" fetch --depth=1 https://github.com/barbozafelipe2-sketch/skill.git "$OLYMPUS_REVISION"
+          git -C "$AION_OLYMPUS_CHECKOUT" checkout --detach "$OLYMPUS_REVISION"
+          npm exec -- vitest run tests/integration/skill-sources.test.ts
+      - name: Check chat attachments, consent and retry in Chromium
+        env:
+          AION_TEST_COMPOSER_FILES_BROWSER: "1"
+        run: |
+          npm install --prefix "$RUNNER_TEMP/browser" --ignore-scripts playwright-core@1.56.1
+          export AION_TEST_PLAYWRIGHT_PACKAGE="$RUNNER_TEMP/browser/node_modules/playwright-core"
+          export PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH="$(command -v google-chrome)"
+          node --test tests/integration/chat-composer-files-browser.test.mjs
       - name: Build and seal assets and migrations for this revision
         run: npm run release:candidate
       - name: Production dependency findings (release gate runs separately)
@@ -93,3 +110,8 @@ jobs:
         env:
           AION_AUTH_DB_TEST: "1"
         run: npm exec -- vitest run --no-file-parallelism tests/integration/artifact-production-recovery.test.ts
+
+      - name: Additional project, mission and routine integrations
+        env:
+          AION_AUTH_DB_TEST: "1"
+        run: npm exec -- vitest run --no-file-parallelism tests/integration/approved-job.test.ts tests/integration/memory-projects.test.ts tests/integration/objective-missions.test.ts tests/integration/phase02-golden-local.test.ts tests/integration/project-artifact-metadata.test.ts tests/integration/project-chat-admission.test.ts tests/integration/project-chat-isolation.test.ts tests/integration/project-chat-lab.test.ts tests/integration/project-history.test.ts tests/integration/routine-coalescing-authoring.test.ts tests/integration/routine-condition-authoring.test.ts tests/integration/routine-local-condition.test.ts

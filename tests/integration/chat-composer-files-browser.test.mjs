@@ -76,6 +76,22 @@ test("mobile composer waits for verified text and retries using the same file id
     await page.getByRole("button",{name:"Tentar o mesmo envio"}).waitFor({state:"hidden"});
     assert.equal(admissions.length,2);
     assert.deepEqual(admissions[1],admissions[0]);
+    admissions.length=0;
+    await page.locator('[name="readAction"]').selectOption("sheets.get");
+    await page.locator('[name="readFirst"]').fill("fixture-sheet");
+    await page.locator('[name="readSecond"]').fill("A1:C4");
+    await question.fill("Resuma a planilha.");
+    await send.click();
+    assert.equal(admissions.length,0);
+    await page.locator('[name="readConsent"]').check();
+    await send.click();
+    await page.getByRole("button",{name:"Tentar o mesmo envio"}).waitFor();
+    assert.deepEqual(admissions[0].externalRead,{input:{action:"sheets.get",fileId:"fixture-sheet",range:"A1:C4"},allowModelAccess:true,dispatchMode:"BEFORE_BRAIN"});
+    await page.reload();
+    page.once("dialog",dialog=>dialog.accept());
+    await page.getByRole("button",{name:"Tentar o mesmo envio"}).click();
+    await page.getByRole("button",{name:"Tentar o mesmo envio"}).waitFor({state:"hidden"});
+    assert.deepEqual(admissions[1],admissions[0]);
   }finally{
     finishUpload();
     await browser?.close();

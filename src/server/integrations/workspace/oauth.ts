@@ -51,7 +51,7 @@ export function settings(service:OAuthService,origin:string,raw?:string){
   const env=process.env,prefix="AION_"+service.toUpperCase();
   const client_id=env[prefix+"_CLIENT_ID"],client_secret=env[prefix+"_CLIENT_SECRET"];
   const version=env.OAUTH_ACTIVE_VERSION;
-  if(env[prefix+"_ENABLED"]!=="true"||!client_id||!client_secret||!version||!raw||
+  if(!["true","1"].includes(env[prefix+"_ENABLED"]??"")||!client_id||!client_secret||!version||!raw||
     !origin.startsWith("https://"))return null;
   const keys=z.record(z.string(),z.string().regex(/^[A-Za-z0-9+/]{43}=$/)).parse(JSON.parse(raw));
   function key(v:string){

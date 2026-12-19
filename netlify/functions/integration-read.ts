@@ -1,3 +1,4 @@
+import {activeGitHubGrant,githubLinkConfig,linkedGitHub,permittedGitHubSnapshot,publicGitHubSnapshot} from "../../src/server/integrations/github/linked-account.js";
 import type {Config} from "@netlify/functions";
 import type {AuthPool} from "../../src/server/auth/identity.js";
 import {verifyCsrfToken,hasRecentReauth} from "../../src/server/auth/session.js";
@@ -41,7 +42,13 @@ export default safeHandler(path,async req=>{
   if(!await reserveRead(pool,user,input.action,rid))return deny(429,"RATE_LIMIT");
   try{
     let result:unknown;
-    if(input.action.startsWith("github.")){
+    if(input.action==="github.publicSnapshot"||input.action==="github.repositorySnapshot"){
+      if(process.env.AION_CHAT_PUBLIC_GITHUB_ENABLED==="0")return deny(503,"DISABLED");
+      const link=input.action==="github.repositorySnapshot"?githubLinkConfig(appOrigin,oauthEncryptionKeys,process.env):null;
+      result=link&&await activeGitHubGrant(pool,user,link)
+        ?await permittedGitHubSnapshot(input.repo,()=>linkedGitHub(pool,user,session.id,sessionSecret,link).access())
+        :await publicGitHubSnapshot(input.repo);
+    }else if(input.action.startsWith("github.")){
       const config=githubReadConfig();if(!config)return deny(503,"DISABLED");
       result=await executeGitHubRead(input,config);
     }else{

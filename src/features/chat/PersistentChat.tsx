@@ -1,3 +1,5 @@
+import {ReadSource} from "./ReadSource";
+import {readInput,readSelection,type Selection} from "../../shared/contracts/chat-source";
 import {CHAT_MODEL_CATALOG,parseChatModelMode,type ChatModelMode} from "../../shared/contracts/chat-model-selection.js";
 import {ChatExport} from "./ChatExport.js";
 import {canonicalChatAttachmentIds,maxChatReferenceBytes,maxChatReferenceFiles} from "../../shared/contracts/chat-text-sources.js";
@@ -84,7 +86,7 @@ function secureRequestId():string|null{
     return hex.slice(0,8)+"-"+hex.slice(8,12)+"-"+hex.slice(12,16)+"-"+hex.slice(16,20)+"-"+hex.slice(20);
   }catch{return null;}
 }
-type Pending={clientMessageId:string;text:string;pageSource?:string;attachmentIds?:string[];modelMode?:ChatModelMode};
+type Pending={source?:Selection;clientMessageId:string;text:string;pageSource?:string;attachmentIds?:string[];modelMode?:ChatModelMode};
 const outboxLimit=4;
 function readPending(key:string):Pending[]{
   try{
@@ -96,10 +98,12 @@ function readPending(key:string):Pending[]{
     for(const row of rows.slice(0,outboxLimit)){
       if(row&&typeof row.clientMessageId==="string"&&/^[0-9a-f-]{36}$/i.test(row.clientMessageId)&&
         typeof row.text==="string"&&row.text.trim()&&new TextEncoder().encode(JSON.stringify({clientMessageId:row.clientMessageId,text:row.text})).byteLength<=24000){
+        const source=row.source===undefined?undefined:readSelection.safeParse(row.source);
+        if(source&&!source.success)continue;
         const pageSource=typeof row.pageSource==="string"&&publicPageFromMessage(row.text)===row.pageSource?row.pageSource:undefined;
         const attachmentIds=row.attachmentIds===undefined?[]:canonicalChatAttachmentIds(row.attachmentIds);
         const mode=parseChatModelMode(row.modelMode);
-        if(attachmentIds&&(row.modelMode===undefined||mode))unique.set(row.clientMessageId,{clientMessageId:row.clientMessageId,text:row.text,...(mode?{modelMode:mode}:{}),
+        if(attachmentIds&&(row.modelMode===undefined||mode))unique.set(row.clientMessageId,{...(source?{source:source.data}:{}),clientMessageId:row.clientMessageId,text:row.text,...(mode?{modelMode:mode}:{}),
           ...(attachmentIds.length?{attachmentIds}:pageSource?{pageSource}:{})});
       }
     }
@@ -139,6 +143,7 @@ export function PersistentChat({runnerSettings,home=0,navigate,userId,csrfToken,
   }
   const reauthDraftKey=storageKey+".reauth";
   const tabDraftKey=storageKey+".draft";
+  const [sourceKey,setSourceKey]=useState(0);
   const [draft,setDraft]=useState(()=>{
     try{return sessionStorage.getItem(reauthDraftKey)??sessionStorage.getItem(tabDraftKey)??"";}catch{return "";}
   });
@@ -447,23 +452,39 @@ export function PersistentChat({runnerSettings,home=0,navigate,userId,csrfToken,
     }
     const clientMessageId=secureRequestId();
     if(!clientMessageId){setError(requestIdUnavailable);return;}
-    const pageSource=!projectId&&!attachmentIds.length&&publicPageEnabled?publicPageFromMessage(draft):null;
-    const next:Pending={text:draft,clientMessageId,...(manualModes&&modelMode?{modelMode}:{}),...(attachmentIds.length?{attachmentIds}:pageSource?{pageSource}:{})};
+    const fields=new FormData(e.currentTarget);
+    let source:Selection|undefined;
+    if(fields.get("readAction")){
+      if(projectId||attachmentIds.length||!fields.has("readConsent")){setError("Autorize a consulta em uma mensagem sem anexos.");return;}
+      try{
+        const action=fields.get("readAction");
+        const value=(name:string)=>{
+          const raw=String(fields.get(name)??"").trim();
+          return action==="calendar.list"?new Date(raw).toISOString():raw;
+        };
+        source=readSelection.parse({action,first:value("readFirst"),second:value("readSecond")});
+        readInput(source);
+      }catch{setError("Confira os parâmetros e as datas da consulta. O período máximo é de 366 dias.");return;}
+    }
+    const pageSource=!source&&!projectId&&!attachmentIds.length&&publicPageEnabled?publicPageFromMessage(draft):null;
+    const next:Pending={...(source?{source}:{}),text:draft,clientMessageId,...(manualModes&&modelMode?{modelMode}:{}),...(attachmentIds.length?{attachmentIds}:pageSource?{pageSource}:{})};
     if(new TextEncoder().encode(JSON.stringify(next)).byteLength>24000){setError("Esta mensagem excede o transporte atual. Use Arquivos privados para enviar um texto em partes.");return;}
     await transmit(next,true);
   }
   async function transmit(p:Pending,fromDraft=false){
     if(flight.current||reauthRequired||!mounted.current||(!fromDraft&&!pending.current.some(row=>row.clientMessageId===p.clientMessageId&&row.text===p.text)))return;
+    if(p.source&&(projectId||p.attachmentIds?.length||(!fromDraft&&!window.confirm("Autorizar novamente a consulta "+p.source.action+" "+p.source.first+" "+p.source.second+" e enviar o resultado ao modelo?"))))return;
     flight.current=true;setBusy(true);setError("");
     if(fromDraft){saveOutbox([...pending.current,p]);}
     try{
       const repository=projectId||p.attachmentIds?.length?null:chatRepositoryRead(p.text);
       const page=!repository&&!projectId?p.pageSource:null;
-      await api(scoped("/api/v1/chat/messages"),{method:"POST",headers:{"content-type":"application/json","x-csrf-token":csrfToken},body:JSON.stringify({clientMessageId:p.clientMessageId,text:p.text,...(p.modelMode?{modelMode:p.modelMode}:{}),...(p.attachmentIds?.length?{attachmentIds:p.attachmentIds}:{}),...(projectId?{projectId}:{}),...(repository?{
+      await api(scoped("/api/v1/chat/messages"),{method:"POST",headers:{"content-type":"application/json","x-csrf-token":csrfToken},body:JSON.stringify({clientMessageId:p.clientMessageId,text:p.text,...(p.modelMode?{modelMode:p.modelMode}:{}),...(p.attachmentIds?.length?{attachmentIds:p.attachmentIds}:{}),...(projectId?{projectId}:{}),...(p.source?{externalRead:{input:readInput(p.source),allowModelAccess:true,dispatchMode:"BEFORE_BRAIN"}}:repository?{
         externalRead:{input:{action:"github.repositorySnapshot",repo:repository.repo},allowModelAccess:true,dispatchMode:repository.dispatchMode}
       }:page?{externalRead:{input:{action:"web.publicPage",url:page},allowModelAccess:true,dispatchMode:"ON_REQUEST"}}:{})})});
       if(!mounted.current)return;
       saveOutbox(pending.current.filter(row=>row.clientMessageId!==p.clientMessageId));
+      if(p.source)setSourceKey(k=>k+1);
       setDraft(current=>current===p.text?"":current);
       if(p.attachmentIds?.length)setComposerFiles(files=>files.filter(file=>!p.attachmentIds!.includes(file.id)));
       // Receipt confirmed: history is a read, not part of submission. The
@@ -475,6 +496,9 @@ export function PersistentChat({runnerSettings,home=0,navigate,userId,csrfToken,
       if(code==="UNAUTHENTICATED"||code==="CSRF_INVALID"){
         lockPrivateChat();
         setError("A sessão precisa ser confirmada. Seu rascunho foi mantido.");
+      }else if(["EXTERNAL_READ_APPROVAL_REQUIRED","INVALID_EXTERNAL_READ","EXTERNAL_READ_MAIN_ONLY"].includes(code)){
+        saveOutbox(pending.current.filter(row=>row.clientMessageId!==p.clientMessageId));
+        setError(code==="EXTERNAL_READ_APPROVAL_REQUIRED"?"Confirme o login e verifique se as leituras externas do chat estão habilitadas.":"Confira os dados da fonte e envie no chat pessoal sem anexos.");
       }else if(["DISPATCH_PAUSED","CHAT_RUNTIME_PENDING","CHAT_NOT_HOMOLOGATED","PROJECT_CHAT_NOT_ENABLED"].includes(code)){
         setEnabled(false);setStoredEnabled(false);
         // Configuration changed after the last snapshot. Read the current
@@ -879,7 +903,8 @@ export function PersistentChat({runnerSettings,home=0,navigate,userId,csrfToken,
     </section>}
     {stopNotice&&!reauthRequired&&<p role="status" className="text-sm text-amber-200">{stopNotice}</p>}
     {!projectId&&!reauthRequired&&runnerSettings?.runnerEnabled&&<ChatRunnerControl plan={runnerSettings.runnerPlan} csrfToken={csrfToken}/>}
-    <form onSubmit={e=>{dismiss(home);void submit(e);}} className="grid gap-2">
+    {!projectId&&!reauthRequired&&!composerFiles.length&&<ReadSource key={sourceKey} busy={busy} form={messageFieldId+"-form"}/>}
+    <form id={messageFieldId+"-form"} onSubmit={e=>{dismiss(home);void submit(e);}} className="grid gap-2">
       <div className="attachment-trigger" onKeyDown={e=>{if(e.key==="Escape"&&clipOpen){setClipOpen(false);clipTrigger.current?.focus();}}}>
         <button ref={clipTrigger} type="button" disabled={reauthRequired||!!projectId||uploadBusy} aria-label="Anexar arquivo" aria-expanded={clipOpen}
           onClick={()=>setClipOpen(open=>!open)}><Icon name="plus"/></button>

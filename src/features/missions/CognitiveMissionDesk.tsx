@@ -136,6 +136,19 @@ export function CognitiveMissionDesk({csrfToken}:{csrfToken:string}){
       const format=z.enum(["pdf","docx","pptx","xlsx","zip","csv","json"]).safeParse(form.get("format"));
       if(!format.success||!instruction||!name.toLowerCase().endsWith("."+format.data)){setNotice("Use um nome com a extensão do arquivo escolhido.");return;}
       tools.push({kind:"artifact",format:format.data,name,instruction});
+    }else if(tool==="drive"||tool==="sheets"){
+      if(!catalog.tools[tool]){setNotice("Capacidade indisponível.");return;}
+      const target=String(form.get("targetId")??"").trim(),label=String(form.get("targetLabel")??"").trim();
+      const text=String(form.get("targetText")??"");
+      if(!/^[A-Za-z0-9_-]{1,200}$/.test(target)||!label||!text.trim()){setNotice("Confira o destino e o conteúdo.");return;}
+      if(tool==="drive")tools.push({kind:"workspace_write",input:{action:"drive.createText",folderId:target,name:label,text}});
+      else{
+        const values=text.replace(/\r?\n$/,"").split(/\r?\n/).map(row=>row.split("\t"));
+        if(values.length>100||values.some(row=>row.length!==values[0]!.length||row.length>26||row.some(cell=>cell.length>4000))){
+          setNotice("Use até 100 linhas com o mesmo número de colunas, até 26 colunas e 4.000 caracteres por célula.");return;
+        }
+        tools.push({kind:"workspace_write",input:{action:"sheets.appendRows",fileId:target,range:label,values}});
+      }
     }else if(catalog.tools.docs&&tool==="docs"){
       const fileId=String(form.get("fileId")??"").trim(),text=String(form.get("appendText")??"");
       if(!/^[A-Za-z0-9_-]{1,200}$/.test(fileId)||!text.trim()){setNotice("Informe o ID do Google Doc e o texto exato.");return;}
@@ -209,14 +222,19 @@ export function CognitiveMissionDesk({csrfToken}:{csrfToken:string}){
         <label className="block">Inserir texto de um TXT ou Markdown<input className={field} type="file" accept=".txt,.md,text/plain,text/markdown" disabled={busy} onChange={e=>{const chosen=e.target.files?.[0];e.target.value="";void importObjective(chosen)}}/></label>
         <small>Até 256 KiB de texto. O arquivo vira rascunho editável, sem envio automático.</small>
         <label className="block">Critérios de entrega, um por linha<textarea className={field} rows={3} maxLength={8016} name="criteria" required/></label>
-        {(catalog.tools.artifact||catalog.tools.docs||catalog.tools.gmail||catalog.tools.calendar||catalog.tools.github||catalog.tools.image||catalog.runnerInApp)&&<label className="block">Capacidade opcional<select className={field} value={tool} onChange={e=>setTool(e.target.value)}>
-          <option value="none">Apenas texto e análise</option>{catalog.tools.artifact&&<option value="artifact">Gerar arquivo privado</option>}{catalog.tools.docs&&<option value="docs">Acrescentar texto a um Google Doc</option>}{catalog.tools.gmail&&<option value="gmail">Enviar e-mail</option>}{catalog.tools.calendar&&<option value="calendar">Criar evento privado</option>}{catalog.tools.github&&<option value="github">Criar issue no GitHub</option>}{catalog.tools.image&&<option value="image">Gerar ou editar imagem privada</option>}{catalog.runnerInApp&&<option value="runner">Solicitar revisão de código no Runner</option>}
+        {(catalog.tools.artifact||catalog.tools.drive||catalog.tools.sheets||catalog.tools.docs||catalog.tools.gmail||catalog.tools.calendar||catalog.tools.github||catalog.tools.image||catalog.runnerInApp)&&<label className="block">Capacidade opcional<select className={field} value={tool} onChange={e=>setTool(e.target.value)}>
+          <option value="none">Apenas texto e análise</option>{catalog.tools.artifact&&<option value="artifact">Gerar arquivo privado</option>}{catalog.tools.drive&&<option value="drive">Criar arquivo de texto no Drive</option>}{catalog.tools.sheets&&<option value="sheets">Acrescentar linhas no Sheets</option>}{catalog.tools.docs&&<option value="docs">Acrescentar texto a um Google Doc</option>}{catalog.tools.gmail&&<option value="gmail">Enviar e-mail</option>}{catalog.tools.calendar&&<option value="calendar">Criar evento privado</option>}{catalog.tools.github&&<option value="github">Criar issue no GitHub</option>}{catalog.tools.image&&<option value="image">Gerar ou editar imagem privada</option>}{catalog.runnerInApp&&<option value="runner">Solicitar revisão de código no Runner</option>}
         </select></label>}
         {tool!=="none"&&<label className="block"><input type="checkbox" name="requiredTool"/> Exigir o resultado desta capacidade para concluir a missão</label>}
         {catalog.tools&&tool==="artifact"&&<div className="space-y-2">
           <label className="block">Formato<select className={field} name="format">{["pdf","docx","pptx","xlsx","zip","csv","json"].map(f=><option key={f}>{f}</option>)}</select></label>
           <label className="block">Nome do arquivo<input className={field} name="artifactName" maxLength={120} required/></label>
           <label className="block">Instrução do arquivo<textarea className={field} name="artifactInstruction" maxLength={2000} required/></label>
+        </div>}
+        {(tool==="drive"||tool==="sheets")&&<div key={tool} className="space-y-2">
+          <label className="block">{tool==="drive"?"ID da pasta":"ID da planilha"}<input className={field} name="targetId" required maxLength={200}/></label>
+          <label className="block">{tool==="drive"?"Nome do arquivo":"Intervalo em notação A1"}<input className={field} name="targetLabel" required maxLength={tool==="drive"?120:200}/></label>
+          <label className="block">{tool==="drive"?"Texto do arquivo":"Cole as linhas com colunas separadas por tabulação"}<textarea className={field} name="targetText" maxLength={20000} required/></label>
         </div>}
         {catalog.tools&&tool==="docs"&&<div className="space-y-2">
           <label className="block">ID do Google Doc<input className={field} name="fileId" maxLength={200} required/></label>

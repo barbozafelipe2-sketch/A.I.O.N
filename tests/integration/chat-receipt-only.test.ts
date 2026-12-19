@@ -55,12 +55,16 @@ describe.runIf(enabled)("independent receipt recovery for the exact expired hold
     await db.query("UPDATE tasks SET lease_until=clock_timestamp()+interval '2 minutes' WHERE id=(SELECT task_id FROM operations WHERE id=$1)",[first.ref.operationId]);
     expect(await settleHeldChatReceiptOnly(db,journal,owner)).toBe(false);
     await db.query("UPDATE tasks SET lease_until=clock_timestamp()-interval '2 minutes' WHERE id=(SELECT task_id FROM operations WHERE id=$1)",[first.ref.operationId]);
-    await db.query("CREATE FUNCTION fixture_fail_projection() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'fixture projection failed'; END; $$");
-    await db.query("CREATE TRIGGER fixture_projection BEFORE INSERT ON conversation_events FOR EACH ROW EXECUTE FUNCTION fixture_fail_projection()");
-    await expect(settleHeldChatReceiptOnly(db,journal,owner)).rejects.toThrow("fixture projection failed");
-    const {rows:[afterFailure]}=await db.query<{owner:string;charges:number}>("SELECT owner,(SELECT count(*)::int FROM cost_ledger WHERE operation_id=$1) AS charges FROM execution_locks WHERE lock_name='brain'",[first.ref.operationId]);
-    expect(afterFailure).toEqual({owner:first.ref.operationId,charges:0});
-    await db.query("DROP TRIGGER fixture_projection ON conversation_events");
+    await db.query("CREATE OR REPLACE FUNCTION fixture_fail_projection() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'fixture projection failed'; END; $$");
+    try{
+      await db.query("CREATE TRIGGER fixture_projection BEFORE INSERT ON conversation_events FOR EACH ROW EXECUTE FUNCTION fixture_fail_projection()");
+      await expect(settleHeldChatReceiptOnly(db,journal,owner)).rejects.toThrow("fixture projection failed");
+      const {rows:[afterFailure]}=await db.query<{owner:string;charges:number}>("SELECT owner,(SELECT count(*)::int FROM cost_ledger WHERE operation_id=$1) AS charges FROM execution_locks WHERE lock_name='brain'",[first.ref.operationId]);
+      expect(afterFailure).toEqual({owner:first.ref.operationId,charges:0});
+    }finally{
+      await db.query("DROP TRIGGER IF EXISTS fixture_projection ON conversation_events");
+      await db.query("DROP FUNCTION IF EXISTS fixture_fail_projection()");
+    }
     expect(await settleHeldChatReceiptOnly(db,journal,owner)).toBe(true);
     expect(await settleHeldChatReceiptOnly(db,journal,owner)).toBe(false);
     expect(await dispatch.authorize(second.ref,lease,100,"fixture-price")).toBe(true);

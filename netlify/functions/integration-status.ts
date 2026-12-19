@@ -12,7 +12,7 @@ import {githubReadConfig} from "../../src/server/integrations/hosted-read.js";
 import {searchConfig} from "../../src/server/integrations/search/transport.js";
 import {oauthServices,settings,storedWorkspaceConsent} from "../../src/server/integrations/workspace/oauth.js";
 import {configuredWebPush} from "../../src/server/notifications/web-push.js";
-import {readPlatformExecutorConfig} from "../../src/server/queue/platform-executor-config.js";
+import {accountChatNativeConfigIssue,platformExecutorConfigIssue,readPlatformExecutorConfig} from "../../src/server/queue/platform-executor-config.js";
 
 const path="/api/v1/integrations/status";
 const headers={"cache-control":"private, no-store"};
@@ -46,8 +46,13 @@ export default safeHandler(path,async req=>{
     env.AION_HOSTED_CHAT_RECOVERY_ENABLED==="1"&&env.AION_ROUTINE_SWEEP_ENABLED==="1"&&missionToolsEnabled();
   const transport=canQueue&&env.AION_RUNNER_HOMOLOGATED==="1"?createNetlifyWorkerTransport()??undefined:undefined;
   const dispatch=runnerDispatchAvailability(rt,env,transport);
+  const chatIssue=accountChatNativeConfigIssue(env)??platformExecutorConfigIssue(config.modelBrainId,env);
   const localProviders=[
-    {id:"gateway",configured:gateway},
+    {id:"gateway",configured:gateway,blocked:chatIssue},
+    {id:"chatReads",configured:paidExecutionEnabled(env)&&!chatIssue&&env.AION_CHAT_EXTERNAL_READS_ENABLED==="1"&&env.AION_INTEGRATION_READS_ENABLED==="1"},
+    {id:"chatSearch",configured:paidExecutionEnabled(env)&&!chatIssue&&env.AION_NATIVE_PUBLIC_SEARCH_ENABLED==="1"&&set(()=>searchConfig(config.modelBrainId,env))},
+    {id:"missionQueue",configured:canQueue},
+    {id:"githubApp",configured:env.AION_INTEGRATION_READS_ENABLED==="1"&&set(()=>githubReadConfig(env))},
     {id:"search",configured:set(()=>searchConfig(config.modelBrainId,env))},
     {id:"github",configured:gitLinked||(env.AION_INTEGRATION_READS_ENABLED==="1"&&set(()=>githubReadConfig(env)))},
     {id:"image",configured:env.AION_IMAGE_HOMOLOGATED==="1"&&Boolean(config.modelImageId&&env.NETLIFY_AI_GATEWAY_KEY&&

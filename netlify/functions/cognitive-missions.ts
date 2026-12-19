@@ -63,14 +63,17 @@ export default safeHandler(base,async req=>{
       WHERE user_id=$1 AND kind='MISSION' AND authorized_scope=$2::jsonb ORDER BY updated_at DESC,id DESC LIMIT 20`,
       [user,JSON.stringify(cognitiveMissionScope)]);
     const toolGate=canQueue&&missionToolsEnabled();
+    const workspaceWrites=toolGate&&process.env.AION_INTEGRATION_WRITES_ENABLED==="1"&&process.env.AION_MISSION_WORKSPACE_ZERO_COST_HOMOLOGATED==="1";
     const imageQuote=toolGate?missionImageQuote(process.env,rt.config.modelImageId??undefined):null;
     return ok({items,canQueue,runner:runner?undefined:{...netlifyRunnerCapability,reason:runnerDispatch.reason},
       runnerInApp:runner&&await isRunnerEnabled(pool,user)?{repo:runner.repository,allowedFiles:[...runner.allowedFiles],maxCeiling:rt.config.budget.missionLimitMicrousd}:null,recentReauth:hasRecentReauth(session,Date.now()),
       tools:{image:imageQuote&&imageQuote.ceiling<=rt.config.budget.missionLimitMicrousd?imageQuote:null,artifact:toolGate&&process.env.AION_F07_ARTIFACTS_ENABLED==="1"&&Number(process.versions.node.split(".")[0])>=24,
-        docs:toolGate&&process.env.AION_INTEGRATION_WRITES_ENABLED==="1"&&process.env.AION_MISSION_WORKSPACE_ZERO_COST_HOMOLOGATED==="1",
-        gmail:toolGate&&process.env.AION_INTEGRATION_WRITES_ENABLED==="1"&&process.env.AION_MISSION_WORKSPACE_ZERO_COST_HOMOLOGATED==="1"&&process.env.AION_MISSION_GMAIL_WRITE_ENABLED==="1",
-        calendar:toolGate&&process.env.AION_INTEGRATION_WRITES_ENABLED==="1"&&process.env.AION_MISSION_WORKSPACE_ZERO_COST_HOMOLOGATED==="1"&&process.env.AION_MISSION_CALENDAR_WRITE_ENABLED==="1",
-        github:toolGate&&process.env.AION_INTEGRATION_WRITES_ENABLED==="1"&&process.env.AION_MISSION_WORKSPACE_ZERO_COST_HOMOLOGATED==="1"&&process.env.AION_MISSION_GITHUB_WRITE_ENABLED==="1"}},rid,{"cache-control":"private, no-store"});
+        docs:workspaceWrites,
+        drive:workspaceWrites,
+        sheets:workspaceWrites,
+        gmail:workspaceWrites&&process.env.AION_MISSION_GMAIL_WRITE_ENABLED==="1",
+        calendar:workspaceWrites&&process.env.AION_MISSION_CALENDAR_WRITE_ENABLED==="1",
+        github:workspaceWrites&&process.env.AION_MISSION_GITHUB_WRITE_ENABLED==="1"}},rid,{"cache-control":"private, no-store"});
   }
   if(req.method==="GET"&&target.success&&!match?.[2]){
     const view=await cognitiveMissionView(pool,user,target.data);
