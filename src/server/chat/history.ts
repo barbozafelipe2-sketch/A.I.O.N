@@ -86,7 +86,7 @@ export function makeChatHistory(deps: ReadDependencies) {
           ORDER BY t.created_at DESC,t.id DESC LIMIT 1
         ) latest ON true
         LEFT JOIN api_idempotency lookup ON m.role='USER' AND latest.read_kind='web.publicSearch'
-          AND lookup.user_id=m.user_id AND lookup.request_id=latest.id AND lookup.route_key='CORE_APPROVED_EXTERNAL_READ_V1'
+          AND lookup.user_id=m.user_id AND lookup.request_id=latest.id::text AND lookup.route_key='CORE_APPROVED_EXTERNAL_READ_V1'
         LEFT JOIN tasks mission ON m.role='USER' AND latest.root_task_id IS NULL
           AND mission.id=CASE WHEN latest.linked_mission_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
             THEN latest.linked_mission_id::uuid END

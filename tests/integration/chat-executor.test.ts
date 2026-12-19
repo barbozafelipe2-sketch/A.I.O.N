@@ -1,4 +1,4 @@
-import {randomUUID} from "node:crypto";
+import {randomUUID,createHash} from "node:crypto";
 import {createRequire} from "node:module";
 import {afterAll,beforeAll,describe,expect,it} from "vitest";
 import type {AuthPool} from "../../src/server/auth/identity.js";
@@ -280,4 +280,65 @@ describe.runIf(enabled)("Durable chat executor: no provider network",()=>{
     expect([selectedCalls,legacyCalls]).toEqual([1,0]);
   });
 
+  it.each(["chat","work","code","codex"] as const)("searches before synthesis and ignores duplicate wake in %s",async mode=>{
+    failReceipt=false;
+    const slot="selected-work-v1", selectedPrice={...price,version:"selected-price",inputPerMillionMicros:2000000};
+    const accept=makeChatAdmission({pool:db,authenticate:async()=>({userId:owner,csrfValid:true}),
+      nativeSearchSession:{id:randomUUID(),expiresAt:Date.now()+60000},
+      selectedModelAvailable:model=>model.mode===mode?slot:null});
+    async function add(){
+      const req=new Request("https://fixture.invalid/api/v1/chat/messages",{method:"POST",headers:{"content-type":"application/json"},
+        body:JSON.stringify({clientMessageId:randomUUID(),text:mode==="chat"?"/web restaurantes abertos em Miami agora":"Onde está aberto agora em Miami?",modelMode:mode})});
+      const response=await accept(req);
+      expect(response.status).toBe(202);
+      return (await response.json() as {taskId:string}).taskId;
+    }
+    let searches=0;
+    let selectedCalls=0,legacyCalls=0;
+    const worker=(version:string)=>new ChatExecutor(db,journal,{...cfg,
+      limits:{dailyLimitMicrousd:10000,monthlyLimitMicrousd:10000,missionLimitMicrousd:10000},
+      publicWebSearch:()=>true,
+      externalReads:{
+        authorize:async()=>true,
+        execute:async(lease,consent)=>{
+          expect(lease.taskId).toBe(good);
+          expect(consent.input.action).toBe("web.publicSearch");
+          searches++;
+          const text=JSON.stringify({action:"web.publicSearch",trust:"UNTRUSTED_EXTERNAL_DATA",
+            result:mode==="codex"?{status:"NO_RESULTS"}:{status:"SOURCES_AVAILABLE",sources:[{url:"https://www.miami.gov/"}]}});
+          return {text,hash:createHash("sha256").update(text).digest("hex"),credentialHash:"a".repeat(64),consent};
+        }
+      },
+      selectedRuntime:model=>{
+        expect(model.mode).toBe(mode);
+        return {slotVersion:version,outputBudget:90,contextBytes:16000,price:selectedPrice,
+          makeBrain:permit=>({
+            getCapabilities:async()=>({supportsCancellation:false,supportedEfforts:[]}),
+            estimateMaxCost:async()=>({currency:"USD",maximumMicros:100}),
+            normalizeUsage:()=>undefined,cancel:async()=>"UNSUPPORTED",
+            generateStep:async input=>{
+              expect(input.inputMessages.some(m=>m.text.includes("America/New_York"))).toBe(true);
+              expect(input.inputMessages.some(m=>m.role==="TOOL"&&m.text.includes(mode==="codex"?"NO_RESULTS":"SOURCES_AVAILABLE"))).toBe(true);
+              expect(input.modelSlotVersion).toBe(slot);
+              expect(input.outputBudgetPerCall).toBe(90);
+              expect(await permit({operationId:input.operationId,maxCostMicrousd:100,pricingVersion:selectedPrice.version})).toBe(true);
+              selectedCalls++;
+              return parseBrainStepResult(input.operationId,{operationId:input.operationId,status:"COMPLETE",
+                proposals:[{kind:"RESPONSE",text:"[Fixture] Selected route",complete:true}],contentSegments:[{text:"[Fixture] Selected route"}],
+                toolCalls:[],finishReason:"STOP",usage:{input:10,output:5},startedAt:new Date().toISOString()});
+            },
+          }),
+        };
+      },
+    },()=>{legacyCalls++;throw Error("MUST_NOT_FALL_BACK");});
+    const good=await add(),outbox=new ChatOutbox(db,"test"),wake=await outbox.claim(owner);
+    expect(wake?.wake.taskId).toBe(good);
+    const a=worker(slot);
+    expect(await a.consume(wake!.wake)).toBe("COMPLETED");
+    expect(await a.consume(wake!.wake)).toBe("STALE");
+    const {rows:[settled]}=await db.query<{amount_microusd:string;pricing_version:string}>(
+      "SELECT r.amount_microusd,r.pricing_version FROM budget_reservations r JOIN operations o ON o.id=r.operation_id WHERE o.task_id=$1",[good]);
+    expect(settled?.pricing_version).toBe(selectedPrice.version);
+    expect([searches,selectedCalls,legacyCalls]).toEqual([1,1,0]);
+  });
 });

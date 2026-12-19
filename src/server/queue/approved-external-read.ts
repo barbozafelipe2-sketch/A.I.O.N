@@ -1,3 +1,4 @@
+import {claimReviews} from "../integrations/search/claim-evidence.js";
 import {pageEvidence} from "../integrations/public-page/browser.js";
 import {localClock,unsafeLookup} from "../chat/public-context.js";
 import {publicPageTarget} from "../../shared/contracts/public-page.js";
@@ -67,7 +68,7 @@ export async function readNativeSearchAnchor(db:Pick<AuthPool,"query">,scope:{
      FROM messages m
      JOIN tasks t ON t.user_id=m.user_id AND t.conversation_id=m.conversation_id AND t.source_message_id=m.id
        AND t.project_id IS NULL AND t.root_task_id IS NULL AND t.kind='CHAT' AND t.status='COMPLETED'
-     JOIN api_idempotency p ON p.user_id=t.user_id AND p.route_key=$5 AND p.request_id=t.id
+     JOIN api_idempotency p ON p.user_id=t.user_id AND p.route_key=$5 AND p.request_id=t.id::text
        AND p.status='CONFIRMED' AND p.expires_at>clock_timestamp()
      WHERE m.user_id=$1 AND m.conversation_id=$2 AND m.role='USER' AND m.project_id IS NULL AND m.content_ref IS NULL
        AND m.seq=(SELECT max(n.seq) FROM messages n WHERE n.user_id=$1 AND n.conversation_id=$2
@@ -206,8 +207,9 @@ export function makeExternalChatRuntime(pool:AuthPool,o:Options){
           const [row]=await recent(pool,lease.userId,searchId);
           const evidence=row?.status==="COMPLETED"?await sources(pool,lease.userId,searchId):null;
           const links=evidence?.status==="SOURCES_AVAILABLE"?evidence.sources.filter(s=>s.url.length<=640).slice(0,5):[];
-          const excerpts=evidence&&"synthesis" in evidence?evidence.synthesis?.claims?.flatMap(item=>
-            item.proof&&links.some(link=>link.url===item.proof?.url)?[{url:item.proof.url,text:item.text}]:[]).slice(0,3)??[]:[];
+          const verified=z.object({synthesis:z.object({status:z.literal("CITED"),claims:claimReviews})}).safeParse(evidence);
+          const excerpts=verified.success?verified.data.synthesis.claims.flatMap(item=>
+            item.proof&&links.some(link=>link.url===item.proof?.url)?[{url:item.proof.url,text:item.text}]:[]).slice(0,3):[];
           const approvedHosts=(o.env.AION_SEARCH_OFFICIAL_HOSTS??"").split(",").map(x=>x.trim()).filter(Boolean);
           const official=links.find(link=>approvedHosts.includes(new URL(link.url).hostname));
           const page=official&&!excerpts.length&&publicPageEnabled(o.env)?await pageEvidence(official.url,o.env):undefined;
@@ -300,7 +302,7 @@ export async function openMissionSearchEvidence(db:Pick<AuthPool,"query">,userId
   const {rows:[row]}=await db.query<{value:unknown;payload_hash:string;response_ref:string}>(`
     SELECT t.acceptance->'externalRead' AS value,r.payload_hash,r.response_ref
     FROM tasks t JOIN api_idempotency r
-      ON r.user_id=t.user_id AND r.request_id=t.id AND r.route_key=$3
+      ON r.user_id=t.user_id AND r.request_id=t.id::text AND r.route_key=$3
       AND r.status='CONFIRMED' AND r.expires_at>clock_timestamp()
     JOIN sessions s ON s.id::text=t.acceptance->'externalRead'->>'sessionId'
       AND s.user_id=t.user_id AND s.revoked_at IS NULL
