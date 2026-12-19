@@ -57,7 +57,7 @@ export default safeHandler(path,async req=>{
     {id:"github",configured:gitLinked||(env.AION_INTEGRATION_READS_ENABLED==="1"&&set(()=>githubReadConfig(env)))},
     {id:"image",configured:env.AION_IMAGE_HOMOLOGATED==="1"&&Boolean(config.modelImageId&&env.NETLIFY_AI_GATEWAY_KEY&&
       env.OPENAI_BASE_URL&&env.OPENAI_BASE_URL===env.AION_HOMOLOGATED_GATEWAY_URL),pending:count("mission.image","capability.image")},
-    {id:"runner",configured:!!dispatch.runner,assisted:!!readRunnerOperatorTarget(),blocked:dispatch.reason==="RUNNER_PROVIDER_CAP_UNAVAILABLE"?"PROVIDER_COST_CAP":dispatch.reason,pending:count("mission.runner")},
+    {id:"runner",configured:!!dispatch.runner,assisted:!!readRunnerOperatorTarget(),blocked:dispatch.reason,pending:count("mission.runner")},
     {id:"push",configured:set(()=>configuredWebPush(env))},
   ];
   const google=oauthServices.options.map(service=>{

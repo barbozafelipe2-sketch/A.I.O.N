@@ -172,6 +172,6 @@ export function composeCodeRunner(rt: Runtime, env: Record<string,string|undefin
 export function runnerDispatchAvailability(rt:Runtime,env:Record<string,string|undefined>,transport?:RunnerTransport){
   const runner=composeCodeRunner(rt,env,transport);
   if(!runner||!transport?.readRunCost||!transport.readRunResult)return {runner:null,reason:netlifyRunnerUnavailable} as const;
-  if(transport.providerSpendCeilingEnforced!==true)return {runner:null,reason:"RUNNER_PROVIDER_CAP_UNAVAILABLE"} as const;
+  // A reservation controls admission. Billing evidence may exceed it.
   return {runner,reason:null} as const;
 }

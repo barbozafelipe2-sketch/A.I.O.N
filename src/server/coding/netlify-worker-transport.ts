@@ -147,10 +147,14 @@ export class NetlifyWorkerTransport implements RunnerTransport {
 
   readonly providerSpendCeilingEnforced=false as const;
 
-  async createRun(_input: RunnerDispatchRequest): Promise<{jobId:string;pullRequest?:number}> {
-    // There is no provider-side monetary cap on the supported CLI. Do
-    // not call even older workers that would still create paid jobs.
-    throw Error("RUNNER_PROVIDER_CAP_UNAVAILABLE");
+  async createRun(input: RunnerDispatchRequest): Promise<{jobId:string;pullRequest?:number}> {
+    const payload={operation:input.operation,repo:input.repo,branch:input.branch,baseSha:input.baseSha,
+      objective:input.objective,files:[...input.files]};
+    const accepted=z.object({operation:z.literal(input.operation),state:z.literal("ACCEPTED"),
+      jobId:z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,199}$/),acceptedAt:z.union([z.number(),z.string()])}).strict()
+      .parse(await this.call("/v1/runs",payload,input.signal));
+    this.remember({...payload,jobId:accepted.jobId});
+    return {jobId:accepted.jobId};
   }
 
   async recoverAcceptedRun(input: RunnerDispatchRequest):Promise<{jobId:string}|null> {

@@ -29,6 +29,8 @@ jobs:
         run: npm run typecheck
       - name: Unit & contract tests
         run: npm run test
+      - name: Check Runner creation and replay with local CLI fixtures
+        run: node --test tests/integration/runner-create.test.mjs
       - name: Verify skill sources at the reviewed revision
         env:
           OLYMPUS_REVISION: 476233bafba23c575e2043508d53ce64a9d2eaf0

@@ -1,10 +1,10 @@
 # A.I.O.N. — Netlify Agent Runner worker (private)
 
 Standalone worker for the A.I.O.N. Agent Runner front (`code_review` only).
-It uses fixed **Netlify CLI** commands to observe, stop and reconcile
-accepted runs behind HMAC-authenticated requests. The create endpoint is
-disabled with `409 RUNNER_PROVIDER_CAP_UNAVAILABLE` until the provider can
-enforce an approved spending ceiling. It does not create a second dispatch path.
+The signed create endpoint starts approved runs using fixed Netlify CLI arguments.
+The remote base branch must already exist at the approved SHA. A reservation
+limits local admission only. Netlify can charge more than this amount.
+An uncertain dispatch is never automatically repeated.
 The integration contract lives in `docs/core-runner-worker-contract.md`.
 
 This worker is **not** a Netlify Function, is never imported by the app,

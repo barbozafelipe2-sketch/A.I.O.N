@@ -77,10 +77,10 @@ test("mobile composer waits for verified text and retries using the same file id
     assert.equal(admissions.length,2);
     assert.deepEqual(admissions[1],admissions[0]);
     admissions.length=0;
-    await page.locator('[name="readAction"]').selectOption("sheets.get");
+    await question.fill("Resuma a planilha.");
+    assert.equal(await page.locator('[name="readAction"]').inputValue(),"sheets.get");
     await page.locator('[name="readFirst"]').fill("fixture-sheet");
     await page.locator('[name="readSecond"]').fill("A1:C4");
-    await question.fill("Resuma a planilha.");
     await send.click();
     assert.equal(admissions.length,0);
     await page.locator('[name="readConsent"]').check();

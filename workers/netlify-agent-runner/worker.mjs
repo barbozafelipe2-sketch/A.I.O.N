@@ -24,6 +24,7 @@ import { execFile } from "node:child_process";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { existsSync, fsyncSync, mkdirSync, openSync, closeSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { pathToFileURL } from "node:url";
 import { join } from "node:path";
 
 // ---------------------------------------------------------------- config
@@ -282,21 +283,40 @@ async function handleCreate(cfg, body) {
   const intentPath = join(dir, "intent.json");
   const dispatchDigest = digestDispatch(job);
   const jobPath = join(dir, "job.json");
-  const existingJob = readJson(jobPath);
   if (existsSync(intentPath)) {
-    const intent = readJson(intentPath);
-    if (!intent || intent.dispatchDigest !== dispatchDigest) throw Error("INTENT_CONFLICT");
-    if (existingJob && jobIdRe.test(existingJob.jobId)) {
-      // Idempotent replay of an accepted create: same ID, never a new job.
-      return { status: 200, body: { operation: job.operation, jobId: existingJob.jobId, state: "ACCEPTED", acceptedAt: existingJob.acceptedAt } };
+    const accepted = handleAccepted(cfg, body);
+    if (accepted.body.state === "ACCEPTED") {
+      const existingJob = readJson(jobPath);
+      return { status: 200, body: { operation: job.operation, jobId: accepted.body.jobId,
+        state: "ACCEPTED", acceptedAt: existingJob.acceptedAt } };
     }
-    // Intent recorded, no job ID: the earlier dispatch is uncertain.
-    // Never create again for this operation.
-    return { status: 409, body: { operation: job.operation, state: "UNCERTAIN_DISPATCH", error: "UNCERTAIN_DISPATCH" } };
+    return { status: 409, body: { operation: job.operation, error: "UNCERTAIN_DISPATCH" } };
   }
-  // Agent Runner cannot enforce a provider-side monetary ceiling on this
-  // CLI surface. Recovery and stopping accepted jobs remain available.
-  return { status: 409, body: { operation: job.operation, error: "RUNNER_PROVIDER_CAP_UNAVAILABLE" } };
+  if (existsSync(jobPath)) throw Error("INTENT_CONFLICT");
+  await checkCloneOrigin(cfg);
+  if (await remoteRef(cfg, job.branch) !== job.baseSha) throw Error("RUNNER_BASE_MISMATCH");
+  const prompt = [
+    "Work in " + job.repo + " from " + job.branch + " at " + job.baseSha + ". Verify the base before editing.",
+    "Only change these files: " + JSON.stringify(job.files),
+    "Run relevant checks. Open a pull request against the approved branch. Never merge or deploy.",
+    "Objective: " + job.objective,
+  ].join("\n");
+  fsyncDir(cfg.dataDir);
+  writeDurableNew(intentPath, JSON.stringify({operation:job.operation, dispatchDigest,
+    project:cfg.project, model:cfg.model, branch:job.branch, baseSha:job.baseSha, files:job.files, repo:job.repo}));
+  try {
+    const raw = await cli(cfg, ["agents:create", "--agent", "claude", "--model", cfg.model,
+      "--branch", job.branch, "--prompt", prompt, "--project", cfg.project, "--json"]);
+    const task = JSON.parse(raw);
+    if (typeof task?.id !== "string" || !jobIdRe.test(task.id) ||
+        (task.branch != null && task.branch !== job.branch)) throw Error("INVALID_JOB");
+    validateTask(cfg, {...task,state:task.state??"new"}, task.id);
+    const record = {operation:job.operation, dispatchDigest, jobId:task.id, acceptedAt:Date.now()};
+    writeDurableNew(jobPath, JSON.stringify(record));
+    return {status:200,body:{operation:job.operation, jobId:record.jobId, state:"ACCEPTED", acceptedAt:record.acceptedAt}};
+  } catch {
+    return {status:409,body:{operation:job.operation,error:"UNCERTAIN_DISPATCH"}};
+  }
 }
 
 async function showSeparated(cfg, operation, jobId, record) {
@@ -556,7 +576,14 @@ async function main() {
   if (!existsSync(join(cfg.cloneDir, ".git"))) throw Error("WORKER_CLONE_MISSING");
   await checkCloneOrigin(cfg);
   await runFixed("netlify", ["--version"], { timeout: 15000 }); // fail closed without the official CLI
-  const server = createServer((req, res) => {
+  const server = workerServer(cfg);
+  server.listen(cfg.port, cfg.host, () => {
+    console.log(JSON.stringify({ worker: "aion-netlify-agent-runner", host: cfg.host, port: cfg.port, project: cfg.project, repository: cfg.repository }));
+  });
+}
+
+export function workerServer(cfg) {
+  return createServer((req, res) => {
     const chunks = [];
     let size = 0;
     req.on("data", (chunk) => { size += chunk.length; if (size <= 65536) chunks.push(chunk); });
@@ -594,9 +621,7 @@ async function main() {
       }
     });
   });
-  server.listen(cfg.port, cfg.host, () => {
-    console.log(JSON.stringify({ worker: "aion-netlify-agent-runner", host: cfg.host, port: cfg.port, project: cfg.project, repository: cfg.repository }));
-  });
 }
 
-await main();
+export {handleCreate,handleAccepted};
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main();

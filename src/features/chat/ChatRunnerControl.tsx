@@ -56,7 +56,7 @@ export function ChatRunnerControl({plan,csrfToken}:{plan:UserSettings["runnerPla
       "Min: Sonnet · Max: Opus"+(!plan.opusAvailable?" (indisponível)":"")}</p>
     <div id={id+"-plan"} hidden={!expanded||!plan||!worker}>
       {expanded&&plan&&worker&&<form onSubmit={e=>void submit(e)} onChange={()=>{request.current=undefined;}} className="max-h-[35dvh] space-y-2 overflow-y-auto rounded-lg border border-slate-600 p-3">
-        <p>Nenhum disparo pelo AION sem teto de gasto garantido. Este formulário só prepara um plano para {plan.repo}.</p>
+        <p>Este formulário prepara um plano para {plan.repo}. Para executar, use Missões. A Netlify pode cobrar acima da reserva.</p>
         {!plan.recentReauth&&<p role="status">Confirme sua conta antes de preparar o plano.</p>}
         <fieldset disabled={busy||!plan.recentReauth} className="space-y-2">
           <legend className="sr-only">Plano do Runner</legend>

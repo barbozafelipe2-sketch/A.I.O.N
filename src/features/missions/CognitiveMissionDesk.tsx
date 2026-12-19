@@ -1,3 +1,4 @@
+import {suggestMission} from "../../shared/contracts/automatic-tools";
 import {listSchema} from "../../shared/contracts/mission-catalog.js";
 import {MissionFilters} from "./MissionFilters.js";
 import {missionInGroup,missionPlanProgress,type MissionGroup} from "./mission-progress.js";
@@ -64,8 +65,11 @@ export function CognitiveMissionDesk({csrfToken}:{csrfToken:string}){
   const [availability,setAvailability]=useState<"loading"|"off"|"ready"|"error">("loading");
   const [detail,setDetail]=useState<z.infer<typeof detailSchema>>();
   const [chosen,select]=useState(""),[lookup,setLookup]=useState(""),[revision,refresh]=useState(0);
-  const [notice,setNotice]=useState(""),[busy,setBusy]=useState(false),[tool,setTool]=useState("none");
+  const [notice,setNotice]=useState(""),[busy,setBusy]=useState(false),[choice,setTool]=useState("auto");
   const [objectiveDraft,setObjectiveDraft]=useState("");
+  const suggested=choice==="auto"?suggestMission(objectiveDraft):undefined;
+  const available=suggested==="runner"?catalog?.runnerInApp:suggested&&catalog?.tools[suggested];
+  const tool=choice==="auto"?(available&&suggested?suggested:"none"):choice;
   async function importObjective(file:File|undefined){
     if(!file)return;
     if(!/\.(txt|md)$/i.test(file.name)||file.size>262144){setNotice("Escolha um TXT ou Markdown de até 256 KiB.");return;}
@@ -122,6 +126,7 @@ export function CognitiveMissionDesk({csrfToken}:{csrfToken:string}){
   }
   function create(event:FormEvent<HTMLFormElement>){
     event.preventDefault();if(!catalog?.canQueue||!catalog.recentReauth)return;
+    if(suggested&&!available){setNotice("A capacidade detectada está indisponível. Se quiser somente análise, selecione essa opção.");return;}
     const form=new FormData(event.currentTarget);
     const title=String(form.get("title")??"").trim(),objective=String(form.get("objective")??"").trim();
     if(new TextEncoder().encode(objective).byteLength>262144){setNotice("O objetivo excede 256 KiB em UTF-8.");return;}
@@ -222,8 +227,8 @@ export function CognitiveMissionDesk({csrfToken}:{csrfToken:string}){
         <label className="block">Inserir texto de um TXT ou Markdown<input className={field} type="file" accept=".txt,.md,text/plain,text/markdown" disabled={busy} onChange={e=>{const chosen=e.target.files?.[0];e.target.value="";void importObjective(chosen)}}/></label>
         <small>Até 256 KiB de texto. O arquivo vira rascunho editável, sem envio automático.</small>
         <label className="block">Critérios de entrega, um por linha<textarea className={field} rows={3} maxLength={8016} name="criteria" required/></label>
-        {(catalog.tools.artifact||catalog.tools.drive||catalog.tools.sheets||catalog.tools.docs||catalog.tools.gmail||catalog.tools.calendar||catalog.tools.github||catalog.tools.image||catalog.runnerInApp)&&<label className="block">Capacidade opcional<select className={field} value={tool} onChange={e=>setTool(e.target.value)}>
-          <option value="none">Apenas texto e análise</option>{catalog.tools.artifact&&<option value="artifact">Gerar arquivo privado</option>}{catalog.tools.drive&&<option value="drive">Criar arquivo de texto no Drive</option>}{catalog.tools.sheets&&<option value="sheets">Acrescentar linhas no Sheets</option>}{catalog.tools.docs&&<option value="docs">Acrescentar texto a um Google Doc</option>}{catalog.tools.gmail&&<option value="gmail">Enviar e-mail</option>}{catalog.tools.calendar&&<option value="calendar">Criar evento privado</option>}{catalog.tools.github&&<option value="github">Criar issue no GitHub</option>}{catalog.tools.image&&<option value="image">Gerar ou editar imagem privada</option>}{catalog.runnerInApp&&<option value="runner">Solicitar revisão de código no Runner</option>}
+        {(suggested||catalog.tools.artifact||catalog.tools.drive||catalog.tools.sheets||catalog.tools.docs||catalog.tools.gmail||catalog.tools.calendar||catalog.tools.github||catalog.tools.image||catalog.runnerInApp)&&<label className="block">Capacidade opcional<select className={field} value={choice} onChange={e=>setTool(e.target.value)}>
+          <option value="auto">Automática{suggested?" · "+suggested+(available?"":" (indisponível)"):""}</option><option value="none">Apenas texto e análise</option>{catalog.tools.artifact&&<option value="artifact">Gerar arquivo privado</option>}{catalog.tools.drive&&<option value="drive">Criar arquivo de texto no Drive</option>}{catalog.tools.sheets&&<option value="sheets">Acrescentar linhas no Sheets</option>}{catalog.tools.docs&&<option value="docs">Acrescentar texto a um Google Doc</option>}{catalog.tools.gmail&&<option value="gmail">Enviar e-mail</option>}{catalog.tools.calendar&&<option value="calendar">Criar evento privado</option>}{catalog.tools.github&&<option value="github">Criar issue no GitHub</option>}{catalog.tools.image&&<option value="image">Gerar ou editar imagem privada</option>}{catalog.runnerInApp&&<option value="runner">Solicitar revisão de código no Runner</option>}
         </select></label>}
         {tool!=="none"&&<label className="block"><input type="checkbox" name="requiredTool"/> Exigir o resultado desta capacidade para concluir a missão</label>}
         {catalog.tools&&tool==="artifact"&&<div className="space-y-2">
@@ -247,7 +252,7 @@ export function CognitiveMissionDesk({csrfToken}:{csrfToken:string}){
           <label className="block">SHA completo da base<input className={field} name="runnerBaseSha" minLength={40} maxLength={40} required/></label>
           <fieldset className="space-y-1"><legend>Arquivos permitidos</legend>{catalog.runnerInApp.allowedFiles.map(file=><label key={file} className="block"><input type="checkbox" name="runnerFile" value={file}/> <code>{file}</code></label>)}</fieldset>
           <label className="block">Reserva máxima no A.I.O.N. (microdólares)<input className={field} name="runnerCeiling" inputMode="numeric" maxLength={15} required/></label>
-          <p className="text-sm text-slate-300">1.000.000 microdólares = US$ 1. A reserva não é um teto de cobrança imposto pela Netlify.</p>
+          <p className="text-sm text-slate-300">1.000.000 microdólares = US$ 1. A Netlify pode cobrar mais do que a reserva. A cobrança final depende do consumo real.</p>
         </div>}
         {tool==="image"&&catalog.tools.image&&<div className="space-y-2"><label className="block">Nome da imagem<input className={field} name="imageName" maxLength={100} required/></label><label className="block">Prompt exato<textarea className={field} name="imagePrompt" maxLength={8000} required/></label><label className="block">SHA-256 da imagem existente (opcional; preencher transforma em edição)<input className={field} name="imageOriginal" maxLength={64}/></label><p className="text-sm">Cotação estimada: {catalog.tools.image.ceiling} microdólares. Aprovação posterior obrigatória.</p></div>}
         {(tool==="gmail"||tool==="calendar"||tool==="github")&&<div className="space-y-2">

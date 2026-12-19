@@ -139,7 +139,7 @@ treats the number alone as proof.
 
 | Route | Purpose | Transport method |
 |---|---|---|
-| `/v1/runs` | compatibility endpoint: returns `409 RUNNER_PROVIDER_CAP_UNAVAILABLE`; no new run or acceptance | `createRun` (blocked) |
+| `/v1/runs` | start one approved job and persist its provider ID | `createRun` |
 | `/v1/runs/accepted` | read an already persisted acceptance by exact dispatch digest; no CLI call | `recoverAcceptedRun` |
 | `/v1/runs/show` | `agents:show` by the recorded ID; separated states | (diagnostics) |
 | `/v1/runs/result` | finished + verified result for recovery | `readRunResult` |
@@ -208,11 +208,11 @@ pending for reconciliation rather than assuming zero cost.
 
 ## Paid-dispatch boundary and terminal settlement
 
-The hosted app, transport and worker refuse any new paid Runner dispatch
-because this CLI contract exposes no provider-enforced monetary ceiling.
-A reservation, timeout or spend alert is not such a ceiling. Previous
-accepted jobs remain readable, stoppable on authorized request and
-reconcilable. No feature flag overrides this boundary.
+Approved jobs may start without a provider-enforced spending ceiling.
+The local reservation limits admission. Actual charges can exceed it.
+The worker verifies the remote base branch against the approved SHA,
+persists the intent and makes at most one CLI create attempt per operation.
+Existing jobs remain observable and stoppable through the signed endpoints.
 
 The signed `/v1/runs/terminal-cost` proof is bound to the exact job,
 operation, repo, approved branch and base. It requires a terminal provider

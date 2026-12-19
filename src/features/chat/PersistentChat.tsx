@@ -903,7 +903,7 @@ export function PersistentChat({runnerSettings,home=0,navigate,userId,csrfToken,
     </section>}
     {stopNotice&&!reauthRequired&&<p role="status" className="text-sm text-amber-200">{stopNotice}</p>}
     {!projectId&&!reauthRequired&&runnerSettings?.runnerEnabled&&<ChatRunnerControl plan={runnerSettings.runnerPlan} csrfToken={csrfToken}/>}
-    {!projectId&&!reauthRequired&&!composerFiles.length&&<ReadSource key={sourceKey} busy={busy} form={messageFieldId+"-form"}/>}
+    {!projectId&&!reauthRequired&&!composerFiles.length&&<ReadSource draft={draft} key={sourceKey} busy={busy} form={messageFieldId+"-form"}/>}
     <form id={messageFieldId+"-form"} onSubmit={e=>{dismiss(home);void submit(e);}} className="grid gap-2">
       <div className="attachment-trigger" onKeyDown={e=>{if(e.key==="Escape"&&clipOpen){setClipOpen(false);clipTrigger.current?.focus();}}}>
         <button ref={clipTrigger} type="button" disabled={reauthRequired||!!projectId||uploadBusy} aria-label="Anexar arquivo" aria-expanded={clipOpen}
