@@ -9,7 +9,7 @@ import {accountTextManifestSql, projectTextManifestSql} from "../storage/uploads
 import { ChatReferenceError, pinChatReferences } from "./references.js";
 import { appendConversationEvent } from "./events.js";
 import { createHash } from "node:crypto";
-import {chatReadIsNativeSource,externalReadConsent,explicitNativeSearchGrant,isNativeSearchFollowup,nativeSearchGrant,readNativeSearchAnchor,storedExternalConsent} from "../queue/approved-external-read.js";
+import {chatReadIsNativeSource,externalReadConsent,explicitNativeSearchGrant,nativeSearchGrant,storedExternalConsent} from "../queue/approved-external-read.js";
 import {assertPublicSearchQuery} from "../../shared/contracts/public-search-tool.js";
 
 import { pinChatModel, type PinnedChatModel } from "../../shared/contracts/chat-model-selection.js";
@@ -222,9 +222,7 @@ async function accept(client: DbClient, userId: string, input: Awaited<ReturnTyp
     const documentMission=!contextualDocumentAdmissionEnabled(deps.chatMissionSession)&&
       !projectId&&!references&&!input.externalRead&&text&&documentMissionEnabled()&&requestsDocument(text);
     const webGrant=explicitGrant??(searchSession&&text&&!projectId&&!contentRef&&!references&&!input.externalRead&&!documentMission
-      ?nativeSearchGrant(text,searchSession,isNativeSearchFollowup(text)?await readNativeSearchAnchor(client,{
-        userId,conversationId:conversation.id,beforeSeq:message.seq,sessionId:searchSession.id,
-      }):null):null);
+      ?nativeSearchGrant(text,searchSession):null);
     const pageUrl=text&&!projectId&&!references&&!input.externalRead&&!contentRef&&externalSession?.allowPublicPage&&
       externalSession.expiresAt>Date.now()&&!unsafeLookup(text)?publicPageFromMessage(text):null;
     const pageGrant=pageUrl&&externalSession?storedExternalConsent.parse({input:{action:"web.publicPage",url:pageUrl},

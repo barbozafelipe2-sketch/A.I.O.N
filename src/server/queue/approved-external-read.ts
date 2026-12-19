@@ -43,21 +43,12 @@ export const storedExternalConsent=z.union([storedApprovedRead,storedSearchRead]
 export function nativeChatSearchConfig(modelId:string|undefined,env:Record<string,string|undefined>=process.env){
   return env.AION_NATIVE_PUBLIC_SEARCH_ENABLED==="1"?searchConfig(modelId,env):null;
 }
-export function isNativeSearchFollowup(text:string){
-  const hint=text.trim().normalize("NFKD").replace(/\p{M}/gu,"").toLowerCase();
-  // Context hint only, never the search trigger. The model still decides
-  // whether the current turn is a continuation that needs a fresh search.
-  return hint.length<=90&&/^(?:e|and|y|amanha|tomorrow|manana|hoje|today|hoy)(?:\s|[?!.]|$)/u.test(hint);
-}
-export function nativeSearchGrant(text:string,session:{id:string;expiresAt:number},
-  previous?:{taskId:string;query:string}|null){
+export function nativeSearchGrant(text:string,session:{id:string;expiresAt:number}){
   if(unsafeLookup(text))return null;
   const checked=assertPublicSearchQuery(text.replace(/^\/(?:web|buscar|pesquisar|search)\s+/iu,""));
   if(!checked.ok||session.expiresAt<=Date.now())return null;
-  const joined=previous&&assertPublicSearchQuery(previous.query+"; consulta atual: "+checked.query);
-  return storedSearchRead.parse({input:{action:"web.publicSearch",query:joined?.ok?joined.query:checked.query},allowModelAccess:true,
-    dispatchMode:"ON_REQUEST",sessionId:session.id,expiresAt:session.expiresAt,
-    ...(previous&&joined?.ok?{anchorTaskId:previous.taskId}:{})});
+  return storedSearchRead.parse({input:{action:"web.publicSearch",query:checked.query},allowModelAccess:true,
+    dispatchMode:"ON_REQUEST",sessionId:session.id,expiresAt:session.expiresAt});
 }
 
 export async function readNativeSearchAnchor(db:Pick<AuthPool,"query">,scope:{

@@ -1,5 +1,5 @@
 import {describe,it,expect,vi} from "vitest";
-import {localClock,lookupRoute} from "../../src/server/chat/public-context.js";
+import {localClock,unsafeLookup} from "../../src/server/chat/public-context.js";
 import {pageEvidence} from "../../src/server/integrations/public-page/browser.js";
 import {config,createNarrationHttp} from "../../netlify/functions/chat-narration.js";
 
@@ -10,13 +10,11 @@ describe("public chat",()=>{
     expect(localClock("Miami",new Date("2026-03-08T06:59Z"))).toContain("01:59");
     expect(localClock("Miami",new Date("2026-03-08T07:00Z"))).toContain("03:00");
   });
-  it("separates current facts, clock, examples and public followups",()=>{
-    expect(lookupRoute("Onde está aberto agora em Miami?")).toBe("SEARCH");
-    expect(lookupRoute("Que horas são em Miami?")).toBe("CLOCK");
-    expect(lookupRoute("E os que fecham depois da meia-noite?",true)).toBe("SEARCH");
-    expect(lookupRoute("E os que fecham depois da meia-noite?")).toBe("OPTIONAL");
-    expect(lookupRoute('Traduza "bares abertos hoje"')).toBe("PRIVATE");
-    expect(lookupRoute("restaurantes agora 25.1234, -80.1234")).toBe("PRIVATE");
+  it("keeps privacy checks without treating public topics as triggers",()=>{
+    expect(unsafeLookup("Quem assumiu a presidência da empresa?")).toBe(false);
+    expect(unsafeLookup("Onde está aberto agora em Miami?")).toBe(false);
+    expect(unsafeLookup('Traduza "bares abertos hoje"')).toBe(true);
+    expect(unsafeLookup("restaurantes agora 25.1234, -80.1234")).toBe(true);
   });
   it("only renders an empty page with an approved isolated free renderer",async()=>{
     const url="https://www.miami.gov/";

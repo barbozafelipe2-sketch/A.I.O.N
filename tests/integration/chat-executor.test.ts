@@ -280,15 +280,16 @@ describe.runIf(enabled)("Durable chat executor: no provider network",()=>{
     expect([selectedCalls,legacyCalls]).toEqual([1,0]);
   });
 
-  it.each(["chat","work","code","codex"] as const)("searches before synthesis and ignores duplicate wake in %s",async mode=>{
+  it.each(["chat","work","code","codex"] as const)("lets %s propose a search without keywords, respects a direct answer and deduplicates wakes",async mode=>{
     failReceipt=false;
     const slot="selected-work-v1", selectedPrice={...price,version:"selected-price",inputPerMillionMicros:2000000};
     const accept=makeChatAdmission({pool:db,authenticate:async()=>({userId:owner,csrfValid:true}),
       nativeSearchSession:{id:randomUUID(),expiresAt:Date.now()+60000},
       selectedModelAvailable:model=>model.mode===mode?slot:null});
+    const query=mode==="code"?"Crie um texto fictício sobre eventos de hoje em Miami.":"Quem assumiu a presidência da Acme?";
     async function add(){
       const req=new Request("https://fixture.invalid/api/v1/chat/messages",{method:"POST",headers:{"content-type":"application/json"},
-        body:JSON.stringify({clientMessageId:randomUUID(),text:mode==="chat"?"/web restaurantes abertos em Miami agora":"Onde está aberto agora em Miami?",modelMode:mode})});
+        body:JSON.stringify({clientMessageId:randomUUID(),text:query,modelMode:mode})});
       const response=await accept(req);
       expect(response.status).toBe(202);
       return (await response.json() as {taskId:string}).taskId;
@@ -302,7 +303,7 @@ describe.runIf(enabled)("Durable chat executor: no provider network",()=>{
         authorize:async()=>true,
         execute:async(lease,consent)=>{
           expect(lease.taskId).toBe(good);
-          expect(consent.input.action).toBe("web.publicSearch");
+          expect(consent.input).toEqual({action:"web.publicSearch",query});
           searches++;
           const text=JSON.stringify({action:"web.publicSearch",trust:"UNTRUSTED_EXTERNAL_DATA",
             result:mode==="codex"?{status:"NO_RESULTS"}:{status:"SOURCES_AVAILABLE",sources:[{url:"https://www.miami.gov/"}]}});
@@ -317,12 +318,19 @@ describe.runIf(enabled)("Durable chat executor: no provider network",()=>{
             estimateMaxCost:async()=>({currency:"USD",maximumMicros:100}),
             normalizeUsage:()=>undefined,cancel:async()=>"UNSUPPORTED",
             generateStep:async input=>{
-              expect(input.inputMessages.some(m=>m.text.includes("America/New_York"))).toBe(true);
-              expect(input.inputMessages.some(m=>m.role==="TOOL"&&m.text.includes(mode==="codex"?"NO_RESULTS":"SOURCES_AVAILABLE"))).toBe(true);
               expect(input.modelSlotVersion).toBe(slot);
               expect(input.outputBudgetPerCall).toBe(90);
               expect(await permit({operationId:input.operationId,maxCostMicrousd:100,pricingVersion:selectedPrice.version})).toBe(true);
               selectedCalls++;
+              if(selectedCalls===1){
+                expect(searches).toBe(0);
+                expect(input.tools.map(t=>t.toolId)).toContain("aion_approved_external_read");
+                if(mode!=="code")return parseBrainStepResult(input.operationId,{
+                  operationId:input.operationId,status:"COMPLETE",proposals:[],contentSegments:[],
+                  toolCalls:[{toolId:"aion_approved_external_read",schemaVersion:"1",args:{}}],
+                  finishReason:"TOOL_PROPOSAL",usage:{input:10,output:5},startedAt:new Date().toISOString(),
+                });
+              }else expect(input.inputMessages.some(m=>m.role==="TOOL"&&m.text.includes(mode==="codex"?"NO_RESULTS":"SOURCES_AVAILABLE"))).toBe(true);
               return parseBrainStepResult(input.operationId,{operationId:input.operationId,status:"COMPLETE",
                 proposals:[{kind:"RESPONSE",text:"[Fixture] Selected route",complete:true}],contentSegments:[{text:"[Fixture] Selected route"}],
                 toolCalls:[],finishReason:"STOP",usage:{input:10,output:5},startedAt:new Date().toISOString()});
@@ -334,11 +342,17 @@ describe.runIf(enabled)("Durable chat executor: no provider network",()=>{
     const good=await add(),outbox=new ChatOutbox(db,"test"),wake=await outbox.claim(owner);
     expect(wake?.wake.taskId).toBe(good);
     const a=worker(slot);
-    expect(await a.consume(wake!.wake)).toBe("COMPLETED");
+    expect(await a.consume(wake!.wake)).toBe(mode==="code"?"COMPLETED":"CONTINUE_QUEUED");
     expect(await a.consume(wake!.wake)).toBe("STALE");
+    if(mode!=="code"){
+      const resumed=await outbox.claim(owner);
+      expect(resumed?.wake.taskId).toBe(good);
+      expect(await a.consume(resumed!.wake)).toBe("COMPLETED");
+      expect(await a.consume(resumed!.wake)).toBe("STALE");
+    }
     const {rows:[settled]}=await db.query<{amount_microusd:string;pricing_version:string}>(
       "SELECT r.amount_microusd,r.pricing_version FROM budget_reservations r JOIN operations o ON o.id=r.operation_id WHERE o.task_id=$1",[good]);
     expect(settled?.pricing_version).toBe(selectedPrice.version);
-    expect([searches,selectedCalls,legacyCalls]).toEqual([1,1,0]);
+    expect([searches,selectedCalls,legacyCalls]).toEqual(mode==="code"?[0,1,0]:[1,2,0]);
   });
 });
