@@ -57,6 +57,13 @@
       "when": 1797221086865,
       "tag": "0007_lumpy_saracen",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1797647903322,
+      "tag": "0008_runner_preference",
+      "breakpoints": true
     }
   ]
 }

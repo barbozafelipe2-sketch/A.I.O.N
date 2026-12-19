@@ -90,7 +90,7 @@ function fakeTransport(cost:unknown={operation:operationId,pullRequest:7,actualM
 }
 
 /** Stateful in-memory stand-in for every SQL surface the mission runner path touches. */
-function fakeDb() {
+function fakeDb(runnerEnabled=true) {
   const state = {
     worker: "",
     providerRef: null as string | null,
@@ -110,6 +110,10 @@ function fakeDb() {
     if (sql.includes("SELECT conversation_id FROM tasks") && sql.includes("acceptance ? 'chatOrigin'")) {
       expect(params.slice(0, 2)).toEqual([user, taskId]);
       return { rows: [] }; // This fixture runs a manually created mission.
+    }
+    if(sql==="SELECT runner_enabled FROM user_settings WHERE user_id=$1"){
+      expect(params).toEqual([user]);
+      return {rows:[{runner_enabled:runnerEnabled}]};
     }
     // capability gate (durable, audit_events)
     if (sql.includes("INSERT INTO audit_events") && sql.includes("ON CONFLICT")) {
@@ -196,7 +200,8 @@ function fakeDb() {
       return { rows: [{ ...state.attempt }] };
     }
     if (sql.includes("SET provider_ref=$6")){
-      if(state.providerRef!==null)return {rows:[]};
+      expect(sql).toContain("us.runner_enabled IS TRUE");
+      if(!runnerEnabled||state.providerRef!==null)return {rows:[]};
       state.providerRef=params[5] as string;
       return {rows:[{id:operationId}]};
     }
@@ -279,6 +284,18 @@ describe("mission runner dispatch (audit bloco 3/5)", () => {
     expect(calls).toEqual(["create"]);
     expect(state.costLedger).toEqual([]);
     expect(state.stepDone).toBe(false);
+  });
+
+  it("owner preference off blocks dispatch before reserving any credit", async () => {
+    effects.journal = new TestJournal();
+    effects.reserve.mockClear();
+    const {pool,state}=fakeDb(false);
+    const {transport,calls}=fakeTransport();
+    const rt={authPool:pool,config:{}} as unknown as Parameters<typeof executeMissionTool>[0];
+    expect(await executeMissionTool(rt,user,wake,homologatedEnv,{runnerTransport:transport})).toBe(false);
+    expect(state.blockReason).toBe("RUNNER_OFF");
+    expect(effects.reserve).not.toHaveBeenCalled();
+    expect(calls).toEqual([]);
   });
 
   it("flag off: keeps the historical fail-closed block and never touches the transport", async () => {

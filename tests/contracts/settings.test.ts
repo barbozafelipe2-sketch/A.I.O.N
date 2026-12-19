@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { settingsRepository } from "../../src/server/settings/settings-service.js";
+import { isRunnerEnabled, settingsRepository } from "../../src/server/settings/settings-service.js";
 import type { AuthPool } from "../../src/server/auth/identity.js";
 
 const OWNER = "11111111-1111-4111-8111-111111111111";
 
 type Row = {
   preferred_name: string; timezone: string; locale: string;
-  notification_preferences: Record<string, boolean>; version: number; updated_at: Date;
+  notification_preferences: Record<string, boolean>; runner_enabled: boolean; version: number; updated_at: Date;
 };
 
 /** In-memory user_settings: one row per user, optimistic version. */
@@ -14,7 +14,7 @@ function fakePool() {
   const rows = new Map<string, Row>();
   const pool = {
     async query(text: string, params: unknown[] = []) {
-      const [owner, a, b, c, d, e] = params as [string, string, string, string, string, number];
+      const [owner, a, b, c, d, enabled, e] = params as [string, string, string, string, string, boolean, number];
       if (text.startsWith("SELECT") && text.includes("FROM user_settings")) {
         const row = rows.get(owner);
         return { rows: row ? [row] : [] };
@@ -23,7 +23,7 @@ function fakePool() {
         if (rows.has(owner)) return { rows: [] };
         const row: Row = {
           preferred_name: a, timezone: b, locale: c,
-          notification_preferences: JSON.parse(d), version: 1, updated_at: new Date(),
+          notification_preferences: JSON.parse(d), runner_enabled:enabled, version: 1, updated_at: new Date(),
         };
         rows.set(owner, row);
         return { rows: [row] };
@@ -33,7 +33,7 @@ function fakePool() {
         if (!row || row.version !== e) return { rows: [] };
         const next: Row = {
           preferred_name: a, timezone: b, locale: c,
-          notification_preferences: JSON.parse(d), version: row.version + 1, updated_at: new Date(),
+          notification_preferences: JSON.parse(d), runner_enabled:enabled, version: row.version + 1, updated_at: new Date(),
         };
         rows.set(owner, next);
         return { rows: [next] };
@@ -68,6 +68,19 @@ describe("settings service (F08-006 contract)", () => {
     if (second.kind !== "UPDATED") return;
     expect(second.settings.preferredName).toBe("Felipe");
     expect(second.settings.notificationPreferences).toEqual({ briefing: true, email: false });
+  });
+
+  it("defaults off, saves only for the authenticated owner, and explicitly switches off", async () => {
+    const pool=fakePool(),repo=settingsRepository(pool,OWNER);
+    const other="22222222-2222-4222-8222-222222222222";
+    expect(await isRunnerEnabled(pool,OWNER)).toBe(false);
+    await repo.patch({expectedVersion:0,fields:{runnerEnabled:true}});
+    expect(await isRunnerEnabled(pool,OWNER)).toBe(true);
+    expect(await isRunnerEnabled(pool,other)).toBe(false);
+    await repo.patch({expectedVersion:1,fields:{locale:"en-US"}});
+    expect(await isRunnerEnabled(pool,OWNER)).toBe(true);
+    await repo.patch({expectedVersion:2,fields:{runnerEnabled:false}});
+    expect(await isRunnerEnabled(pool,OWNER)).toBe(false);
   });
 
   it("rejects a stale writer with STALE instead of overwriting", async () => {

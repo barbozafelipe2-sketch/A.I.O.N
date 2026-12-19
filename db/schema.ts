@@ -96,6 +96,7 @@ export const userSettings = pgTable(
     timezone: text("timezone").notNull(),
     locale: text("locale").notNull(),
     notificationPreferences: jsonb("notification_preferences").notNull().default({}),
+    runnerEnabled: boolean("runner_enabled").notNull().default(false),
     version: version(),
     updatedAt: updatedAt(),
   },

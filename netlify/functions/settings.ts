@@ -1,8 +1,10 @@
 import type { Config } from "@netlify/functions";
-import { verifyCsrfToken } from "../../src/server/auth/session.js";
+import { hasRecentReauth, verifyCsrfToken } from "../../src/server/auth/session.js";
 import { fail, newRequestId, ok, requireSession, safeHandler } from "../../src/server/http/handler.js";
 import { readProjectJson } from "../../src/server/projects/project-json.js";
-import { patchSettingsInput, settingsRepository } from "../../src/server/settings/settings-service.js";
+import { readRunnerOperatorTarget } from "../../src/server/coding/operator-plan.js";
+import { cognitiveMissionEnabled } from "../../src/server/missions/cognitive-mission.js";
+import { patchSettingsInput, settingsRepository, type UserSettings } from "../../src/server/settings/settings-service.js";
 
 const base = "/api/v1/settings";
 
@@ -24,9 +26,14 @@ export function createSettingsHttp({ authenticate = requireSession } = {}) {
       return fail(503, "SETTINGS_STORAGE_UNAVAILABLE", "settings storage unavailable", true, requestId);
     }
     const repo = settingsRepository(rt.authPool, principal.userId);
+    const payload = (settings: UserSettings) => {
+      const target = settings.runnerEnabled && cognitiveMissionEnabled() ? readRunnerOperatorTarget() : null;
+      return {...settings, runnerPlan: target ? {repo:target.repo, opusAvailable:!!target.opusModel,
+        recentReauth:hasRecentReauth(session, Date.now())} : null};
+    };
     if (req.method === "GET") {
       if (url.search) return fail(400, "INVALID_QUERY", "settings query unavailable", false, requestId);
-      return ok(await repo.get(), requestId);
+      return ok(payload(await repo.get()), requestId, {"cache-control":"private, no-store"});
     }
     if (req.method !== "PATCH") {
       return fail(405, "METHOD_NOT_ALLOWED", "GET or PATCH required", false, requestId);
@@ -51,7 +58,7 @@ export function createSettingsHttp({ authenticate = requireSession } = {}) {
     if (!parsed.success) return fail(400, "INVALID_BODY", "settings request unavailable", false, requestId);
     const result = await repo.patch(parsed.data);
     return result.kind === "UPDATED"
-      ? ok(result.settings, requestId)
+      ? ok(payload(result.settings), requestId, {"cache-control":"private, no-store"})
       : fail(409, "VERSION_CHANGED", "settings changed elsewhere; reload before saving", false, requestId);
   });
 }

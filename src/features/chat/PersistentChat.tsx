@@ -10,6 +10,8 @@ import {ChatWebResult,type WebEvidence,type WebTurn} from "./ChatWebResult.js";
 import {watchWebReceipts} from "./web-receipts.js";
 import {publicSearchIntent} from "./public-search-intent.js";
 import { useCallback,useEffect,useId,useLayoutEffect,useRef,useState,type FormEvent,type MouseEvent } from "react";
+import {ChatRunnerControl} from "./ChatRunnerControl.js";
+import type {UserSettings} from "../settings/settings-client.js";
 import {PrivateUploads,type ComposerFile} from "./PrivateUploads.js";
 import {chatScrollAfterUpdate,isChatNearBottom} from "./chat-scroll-policy.js";
 import {chatStopCommand,latestChatRequest,mobileChatStatus,specificChatStopSeq} from "./message-presentation.js";
@@ -125,7 +127,7 @@ async function api<T>(path:string,init?:RequestInit,classifyFetchNetworkFailure=
   }catch(error){if(controller.signal.aborted)throw Error("BROWSER_REQUEST_TIMEOUT");throw error;}
   finally{window.clearTimeout(timer);upstream?.removeEventListener("abort",abort);}
 }
-export function PersistentChat({home=0,navigate,userId,csrfToken,preferredName,locale,searchEnabled,exportEnabled,mission,projectId,onUpdateBlockedChange}:{home?:number;navigate?:(page:"missions"|"projects"|"routines"|"library"|"memory"|"settings")=>void;onUpdateBlockedChange?:(blocked:boolean)=>void;projectId?:string;mission?:{name:string;status:string;progress?:number;done?:number;total?:number;running?:number;waiting?:number;open:()=>void};searchEnabled?:boolean;exportEnabled?:boolean;userId:string;csrfToken:string;preferredName?:string;locale?:string}){
+export function PersistentChat({runnerSettings,home=0,navigate,userId,csrfToken,preferredName,locale,searchEnabled,exportEnabled,mission,projectId,onUpdateBlockedChange}:{runnerSettings?:UserSettings|null;home?:number;navigate?:(page:"missions"|"projects"|"routines"|"library"|"memory"|"settings")=>void;onUpdateBlockedChange?:(blocked:boolean)=>void;projectId?:string;mission?:{name:string;status:string;progress?:number;done?:number;total?:number;running?:number;waiting?:number;open:()=>void};searchEnabled?:boolean;exportEnabled?:boolean;userId:string;csrfToken:string;preferredName?:string;locale?:string}){
   const chatFormId=useId();
   const messageFieldId=chatFormId+"-message",draftStatusId=chatFormId+"-status",editFieldId=chatFormId+"-edit";
   const storageKey="aion.pending."+userId+(projectId?"."+projectId:"");
@@ -986,6 +988,7 @@ export function PersistentChat({home=0,navigate,userId,csrfToken,preferredName,l
       <button type="button" className="min-h-11 self-start underline" onClick={()=>setChoosingStop(false)}>Voltar sem interromper</button>
     </section>}
     {stopNotice&&!reauthRequired&&<p role="status" className="text-sm text-amber-200">{stopNotice}</p>}
+    {!projectId&&!reauthRequired&&runnerSettings?.runnerEnabled&&<ChatRunnerControl plan={runnerSettings.runnerPlan} csrfToken={csrfToken}/>}
     <form onSubmit={e=>{dismiss(home);void submit(e);}} className="grid gap-2">
       <div className="attachment-trigger" onKeyDown={e=>{if(e.key==="Escape"&&clipOpen){setClipOpen(false);clipTrigger.current?.focus();}}}>
         <button ref={clipTrigger} type="button" disabled={reauthRequired||!!projectId||uploadBusy} aria-label="Anexar arquivo" aria-expanded={clipOpen}

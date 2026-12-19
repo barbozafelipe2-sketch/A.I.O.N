@@ -33,6 +33,7 @@ export function SettingsPane({ csrfToken, onSettings }: { csrfToken: string; onS
   const [name, setName] = useState("");
   const [timezone, setTimezone] = useState("America/New_York");
   const [locale, setLocale] = useState("pt-BR");
+  const [runnerEnabled,setRunnerEnabled]=useState(false);
   const [prefs, setPrefs] = useState<NotificationPreferences>({});
   const flight = useRef<AbortController | null>(null);
 
@@ -44,6 +45,7 @@ export function SettingsPane({ csrfToken, onSettings }: { csrfToken: string; onS
     setTimezone(next.timezone);
     setLocale(next.locale);
     setPrefs(next.notificationPreferences ?? {});
+    setRunnerEnabled(next.runnerEnabled);
   }
 
   async function load() {
@@ -74,6 +76,7 @@ export function SettingsPane({ csrfToken, onSettings }: { csrfToken: string; onS
       preferredName: cleanName,
       timezone,
       locale,
+      runnerEnabled,
       notificationPreferences: {push:prefs.push??false,email:prefs.email??false},
     });
     if (result.ok) {
@@ -136,9 +139,18 @@ export function SettingsPane({ csrfToken, onSettings }: { csrfToken: string; onS
             {toggle("push")}
             <p className="text-sm text-slate-300">Para receber avisos também é preciso autorizar este aparelho no painel de Notificações. Desmarcar e salvar suspende novos envios em todos os aparelhos, sem afetar os avisos internos.</p>
           </fieldset>
+          <fieldset className="space-y-1">
+            <legend className="font-medium">Runner Netlify</legend>
+            <label className="flex min-h-11 items-center gap-2">
+              <input type="checkbox" role="switch" aria-label="Runner Netlify" checked={runnerEnabled}
+                disabled={status==="saving"} onChange={e=>setRunnerEnabled(e.target.checked)}/>
+              {runnerEnabled?"Ligado":"Desligado"}
+            </label>
+            <p className="text-sm text-slate-300">Depois de salvar, escolha Min ou Max no chat. Ligar não inicia uma execução nem gasta créditos.</p>
+          </fieldset>
           {notice && <p role="status" className="text-amber-300">{notice}</p>}
           {conflict&&<div className="space-y-2">
-            <p>Versão salva · {conflict.preferredName} · {conflict.timezone} · {conflict.locale} · push {conflict.notificationPreferences.push?"sim":"não"} · e-mail {conflict.notificationPreferences.email?"sim":"não"}</p>
+            <p>Versão salva · {conflict.preferredName} · {conflict.timezone} · {conflict.locale} · push {conflict.notificationPreferences.push?"sim":"não"} · e-mail {conflict.notificationPreferences.email?"sim":"não"} · Runner {conflict.runnerEnabled?"ligado":"desligado"}</p>
             <button type="button" className={secondary} onClick={()=>{apply(conflict);setNotice("");}}>Usar versão salva</button>
             <button type="button" className={secondary} onClick={()=>{setSettings(conflict);setConflict(null);setNotice("Revise seu rascunho e salve para substituir os campos exibidos.");}}>Manter rascunho</button>
           </div>}

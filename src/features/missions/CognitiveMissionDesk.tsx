@@ -43,6 +43,7 @@ async function api(path:string,csrf:string,options:{body?:unknown;signal?:AbortS
 }
 function message(error:unknown){
   if(error instanceof MissionError){
+    if(error.code==="RUNNER_OFF")return "Runner desligado nas Configurações. Nenhum trabalho foi iniciado.";
     if(error.code==="NETLIFY_AGENT_RUNNER_UNAVAILABLE")return "O Runner não está disponível neste ambiente. Nenhum novo trabalho foi iniciado.";
     if(error.code==="REAUTH_REQUIRED")return "Confirme sua conta com o Google e volte para atualizar a missão.";
     if(error.status===409||error.code==="INVALID_APPROVAL_NONCE")return "A missão ou a aprovação mudou. Atualize e confira os dados antes de tentar de novo.";
@@ -76,7 +77,7 @@ export function CognitiveMissionDesk({csrfToken}:{csrfToken:string}){
       setObjectiveDraft(combined);setNotice("Texto inserido no objetivo. Revise antes de registrar a missão.");
     }catch{setNotice("Não consegui abrir este arquivo como texto UTF-8.");}
   }
-  const requestId=useRef<string|undefined>(undefined),operatorId=useRef<string|undefined>(undefined),mutating=useRef(false);
+  const requestId=useRef<string|undefined>(undefined),mutating=useRef(false);
   const active=detail?.id===chosen?detail:undefined;
   const [group,setGroup]=useState<MissionGroup>("all");
   const visible=catalog?.items.filter(item=>missionInGroup(item.status,group))??[];
@@ -187,26 +188,6 @@ export function CognitiveMissionDesk({csrfToken}:{csrfToken:string}){
       open(taskId);requestId.current=undefined;setNotice("Missão registrada. Acompanhe o estado abaixo.");
     });
   }
-  function exportRunnerPlan(event:FormEvent<HTMLFormElement>){
-    event.preventDefault();
-    if(!catalog?.runnerOperator||!catalog.recentReauth)return;
-    const form=new FormData(event.currentTarget),read=(key:string)=>String(form.get(key)??"").trim();
-    const worker=read("worker");
-    if(worker!=="sonnet"&&(worker!=="opus"||!catalog.runnerOperator.opusModel)){
-      setNotice("Selecione uma opção disponível em Worker.");return;
-    }
-    operatorId.current??=crypto.randomUUID();
-    void send(base+"/operator-plan",{operation:operatorId.current,worker,branch:read("branch"),baseSha:read("baseSha"),
-      files:read("files").split("\n").map(file=>file.trim()).filter(Boolean),
-      prompt:read("prompt"),referenceCredits:Number(read("referenceCredits"))},data=>{
-      const {plan}=z.object({plan:z.object({operation:id}).passthrough()}).parse(data);
-      const url=URL.createObjectURL(new Blob([JSON.stringify(plan,null,2)],{type:"application/json"}));
-      const link=document.createElement("a");
-      link.href=url;link.download="aion-runner-"+plan.operation+".json";
-      document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
-      setNotice("Plano baixado. Nenhum trabalho foi iniciado nem cobrado. Na estação do operador, rode o comando de revisão indicado abaixo.");
-    });
-  }
   return <section aria-labelledby="cognitive-missions" className="space-y-4 rounded-xl border border-blue-900/80 bg-slate-950/70 p-4">
     <h3 className="font-semibold text-blue-100" id="cognitive-missions">Missões por objetivo</h3>
     <p className="text-sm text-slate-300">Defina um resultado e como conferir a entrega. Escritas externas exigem uma segunda decisão para os parâmetros exatos.</p>
@@ -218,38 +199,6 @@ export function CognitiveMissionDesk({csrfToken}:{csrfToken:string}){
     {catalog?.runner?.state==="BLOCKED"&&<div className="rounded-lg border border-blue-900 bg-slate-900 p-3 text-sm">
       {catalog.runner.reason==="RUNNER_PROVIDER_CAP_UNAVAILABLE"&&<p role="status">O provedor não garante o teto de gasto por execução. Novos trabalhos automáticos estão bloqueados.</p>}
       {catalog.runner.reason==="NETLIFY_AGENT_RUNNER_UNAVAILABLE"&&<p role="status">O Runner automático está indisponível neste ambiente.</p>}
-      <p className="font-medium text-blue-100">Netlify Agent Runner · execução assistida</p>
-      <p className="text-slate-300">Baixar um plano só prepara o trabalho. O operador autoriza separadamente cada execução paga na Netlify. A referência de créditos não limita o gasto no provedor. O AION não inicia um novo job automaticamente.</p>
-      {!catalog.runnerOperator&&<p role="status" className="text-slate-300">Nenhum projeto isolado do Runner configurado neste ambiente.</p>}
-      {catalog.runnerOperator&&<form className="my-3 space-y-2" onChange={()=>{operatorId.current=undefined;}} onSubmit={exportRunnerPlan}>
-        <fieldset disabled={busy||!catalog.recentReauth} className="space-y-2">
-          <legend>Plano para {catalog.runnerOperator.repo}</legend>
-          <fieldset className="space-y-1.5" aria-describedby="runner-worker-models">
-            <legend className="font-medium text-blue-100"><span aria-hidden="true">{"</> "}</span>Worker</legend>
-            <div className="inline-grid grid-cols-2 gap-1 rounded-lg border border-blue-900 bg-slate-950 p-1">
-              <label className="block">
-                <input type="radio" className="peer sr-only" name="worker" value="sonnet" defaultChecked required/>
-                <span className="flex min-h-11 min-w-16 cursor-pointer items-center justify-center rounded-md px-4 text-slate-300 peer-checked:bg-blue-700 peer-checked:text-white peer-focus-visible:ring-2 peer-focus-visible:ring-blue-300 peer-disabled:cursor-not-allowed peer-disabled:opacity-50">Min</span>
-              </label>
-              <label className="block">
-                <input type="radio" className="peer sr-only" name="worker" value="opus" disabled={!catalog.runnerOperator.opusModel}/>
-                <span className="flex min-h-11 min-w-16 cursor-pointer items-center justify-center rounded-md px-4 text-slate-300 peer-checked:bg-blue-700 peer-checked:text-white peer-focus-visible:ring-2 peer-focus-visible:ring-blue-300 peer-disabled:cursor-not-allowed peer-disabled:opacity-50">Max</span>
-              </label>
-            </div>
-            <p id="runner-worker-models" className="text-xs text-slate-300">Min: Sonnet. Max: Opus{!catalog.runnerOperator.opusModel&&" (indisponível neste ambiente)"}.</p>
-          </fieldset>
-          <p className="text-slate-300">Não inclua segredos nem dados pessoais. Use apenas uma branch de teste já enviada ao GitHub.</p>
-          <label className="block">Branch-base<input className={field} name="branch" placeholder="aion-pilot/minha-tarefa" maxLength={91} required/></label>
-          <label className="block">SHA completo da base<input className={field} name="baseSha" minLength={40} maxLength={40} required/></label>
-          <label className="block">Arquivos permitidos (um por linha)<textarea className={field} name="files" rows={3} maxLength={12400} required/></label>
-          <label className="block">Instrução exata<textarea className={field} name="prompt" rows={4} maxLength={10000} required/></label>
-          <label className="block">Créditos de referência (não é teto)<input className={field} name="referenceCredits" type="number" min="0.01" step="0.01" required/></label>
-          <button className={control} type="submit">Baixar plano do Runner</button>
-        </fieldset>
-        <p className="text-slate-300">Revisão local, sem iniciar: <code>node scripts/agent-runner-operator.mjs plan CAMINHO_DO_JSON</code></p>
-        {!catalog.recentReauth&&<p className="text-slate-300">Entre novamente com o Google para preparar o plano.</p>}
-      </form>}
-      <a className="text-blue-300 underline" href="https://docs.netlify.com/build/build-with-ai/agent-runners/overview/" target="_blank" rel="noopener noreferrer">Consultar a documentação da Netlify</a>
     </div>}
     {catalog&&!catalog.recentReauth&&<p className="text-sm text-slate-300">Para iniciar uma missão ou decidir uma aprovação pendente, <a className="text-blue-300 underline" href="/api/auth/google/start">entre novamente com o Google</a>.</p>}
     {catalog?.canQueue&&<form className="space-y-2" onChange={()=>{requestId.current=undefined;}} onSubmit={create}>
@@ -315,6 +264,7 @@ export function CognitiveMissionDesk({csrfToken}:{csrfToken:string}){
         {progress.total>0?<p>{progress.recorded} de {progress.total} etapas registradas no plano vigente.</p>:<p>Este plano ainda não tem etapas para contar.</p>}
         <MissionBudgetPanel key={active.id} missionId={active.id} csrfToken={csrfToken}/>
         {active.status==="WAITING_BUDGET"&&<p className="text-amber-200">Aguardando saldo. A recuperação verifica o orçamento antes de retomar.</p>}
+        {active.reason_code==="RUNNER_OFF"&&<p className="text-amber-200">O Runner está desligado nas Configurações.</p>}
         {active.reason_code==="RUNNER_PROVIDER_CAP_UNAVAILABLE"&&<p className="text-amber-200">O AION não enviou um novo job: o transporte autorizado ou o limite de gasto do provedor não pôde ser confirmado.</p>}
         {active.reason_code==="RUNNER_STOP_CONFIRMED_COST_PENDING"&&<p className="text-amber-200">O provedor confirmou o encerramento do job. A cobrança ainda não foi conciliada; o valor não foi presumido como zero.</p>}
         {active.reason_code==="RUNNER_TERMINAL_COST_RECONCILED"&&<p className="text-amber-200">Custo conciliado. O encerramento do job não comprova uma entrega de código.</p>}

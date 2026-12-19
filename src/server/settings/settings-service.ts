@@ -62,6 +62,7 @@ export const patchSettingsInput = z
         preferredName: preferredName.optional(),
         timezone: timezone.optional(),
         locale: locale.optional(),
+        runnerEnabled: z.boolean().optional(),
         notificationPreferences: notificationPreferencesSchema.optional(),
       })
       .strict()
@@ -74,6 +75,7 @@ export interface UserSettings {
   timezone: string;
   locale: string;
   notificationPreferences: NotificationPreferences;
+  runnerEnabled: boolean;
   version: number;
   updatedAt: string | null;
 }
@@ -83,6 +85,7 @@ export const DEFAULT_SETTINGS: Omit<UserSettings, "version" | "updatedAt"> = {
   timezone: "America/New_York",
   locale: "pt-BR",
   notificationPreferences: {},
+  runnerEnabled: false,
 };
 
 type SettingsRow = {
@@ -90,17 +93,19 @@ type SettingsRow = {
   timezone: string;
   locale: string;
   notification_preferences: NotificationPreferences;
+  runner_enabled: boolean;
   version: number;
   updated_at: Date;
 };
 
-const columns = "preferred_name,timezone,locale,notification_preferences,version,updated_at";
+const columns = "preferred_name,timezone,locale,notification_preferences,runner_enabled,version,updated_at";
 
 const mapped = (row: SettingsRow): UserSettings => ({
   preferredName: row.preferred_name,
   timezone: row.timezone,
   locale: row.locale,
   notificationPreferences: row.notification_preferences ?? {},
+  runnerEnabled: row.runner_enabled === true,
   version: row.version,
   updatedAt: row.updated_at ? new Date(row.updated_at).toISOString() : null,
 });
@@ -132,6 +137,7 @@ export function settingsRepository(pool: AuthPool, ownerId: string) {
         preferredName: f.preferredName ?? current.preferredName,
         timezone: f.timezone ?? current.timezone,
         locale: f.locale ?? current.locale,
+        runnerEnabled: f.runnerEnabled ?? current.runnerEnabled,
         notificationPreferences: {
           ...current.notificationPreferences,
           ...(f.notificationPreferences ?? {}),
@@ -139,20 +145,28 @@ export function settingsRepository(pool: AuthPool, ownerId: string) {
       };
       if (!row) {
         const { rows: [inserted] } = await pool.query<SettingsRow>(
-          "INSERT INTO user_settings(user_id,preferred_name,timezone,locale,notification_preferences) VALUES($1,$2,$3,$4,$5) ON CONFLICT(user_id) DO NOTHING RETURNING " + columns,
-          [owner, next.preferredName, next.timezone, next.locale, JSON.stringify(next.notificationPreferences)],
+          "INSERT INTO user_settings(user_id,preferred_name,timezone,locale,notification_preferences,runner_enabled) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(user_id) DO NOTHING RETURNING " + columns,
+          [owner, next.preferredName, next.timezone, next.locale, JSON.stringify(next.notificationPreferences), next.runnerEnabled],
         );
         return inserted
           ? ({ kind: "UPDATED", settings: mapped(inserted) } as const)
           : ({ kind: "STALE" } as const);
       }
       const { rows: [updated] } = await pool.query<SettingsRow>(
-        "UPDATE user_settings SET preferred_name=$2,timezone=$3,locale=$4,notification_preferences=$5,version=version+1,updated_at=clock_timestamp() WHERE user_id=$1 AND version=$6 RETURNING " + columns,
-        [owner, next.preferredName, next.timezone, next.locale, JSON.stringify(next.notificationPreferences), x.expectedVersion],
+        "UPDATE user_settings SET preferred_name=$2,timezone=$3,locale=$4,notification_preferences=$5,runner_enabled=$6,version=version+1,updated_at=clock_timestamp() WHERE user_id=$1 AND version=$7 RETURNING " + columns,
+        [owner, next.preferredName, next.timezone, next.locale, JSON.stringify(next.notificationPreferences), next.runnerEnabled, x.expectedVersion],
       );
       return updated
         ? ({ kind: "UPDATED", settings: mapped(updated) } as const)
         : ({ kind: "STALE" } as const);
     },
   };
+}
+
+/** Preference only; never grants capability, spend approval, or provider admission. */
+export async function isRunnerEnabled(pool: Pick<AuthPool, "query">, user: string): Promise<boolean> {
+  const { rows: [row] } = await pool.query<{runner_enabled:boolean}>(
+    "SELECT runner_enabled FROM user_settings WHERE user_id=$1", [user],
+  );
+  return row?.runner_enabled === true;
 }

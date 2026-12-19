@@ -12,6 +12,7 @@ import {hasRecentReauth,verifyCsrfToken,REAUTH_WINDOW_MS} from "../../src/server
 import {readProjectJson} from "../../src/server/projects/project-json.js";
 import {cognitiveMissionEnabled,cognitiveMissionScope,cognitiveMissionView,createCognitiveMission,freeMissionRequest} from "../../src/server/missions/cognitive-mission.js";
 import {appendConversationEvent,lockConversation} from "../../src/server/chat/events.js";
+import {isRunnerEnabled} from "../../src/server/settings/settings-service.js";
 import {paidExecutionEnabled} from "../../src/server/queue/platform-executor.js";
 import {publishHostedQueue} from "../../src/server/queue/hosted-queue.js";
 import {sharedCoreDispatchEnabled} from "../../src/server/queue/core-dispatch.js";
@@ -64,7 +65,7 @@ export default safeHandler(base,async req=>{
     const toolGate=canQueue&&missionToolsEnabled();
     const imageQuote=toolGate?missionImageQuote(process.env,rt.config.modelImageId??undefined):null;
     return ok({items,canQueue,runner:runner?undefined:{...netlifyRunnerCapability,reason:runnerDispatch.reason},
-      runnerInApp:runner?{repo:runner.repository,allowedFiles:[...runner.allowedFiles],maxCeiling:rt.config.budget.missionLimitMicrousd}:null,runnerOperator:operator?{repo:operator.repo,model:operator.model,...(operator.opusModel?{opusModel:operator.opusModel}:{})}:null,recentReauth:hasRecentReauth(session,Date.now()),
+      runnerInApp:runner&&await isRunnerEnabled(pool,user)?{repo:runner.repository,allowedFiles:[...runner.allowedFiles],maxCeiling:rt.config.budget.missionLimitMicrousd}:null,recentReauth:hasRecentReauth(session,Date.now()),
       tools:{image:imageQuote&&imageQuote.ceiling<=rt.config.budget.missionLimitMicrousd?imageQuote:null,artifact:toolGate&&process.env.AION_F07_ARTIFACTS_ENABLED==="1"&&Number(process.versions.node.split(".")[0])>=24,
         docs:toolGate&&process.env.AION_INTEGRATION_WRITES_ENABLED==="1"&&process.env.AION_MISSION_WORKSPACE_ZERO_COST_HOMOLOGATED==="1",
         gmail:toolGate&&process.env.AION_INTEGRATION_WRITES_ENABLED==="1"&&process.env.AION_MISSION_WORKSPACE_ZERO_COST_HOMOLOGATED==="1"&&process.env.AION_MISSION_GMAIL_WRITE_ENABLED==="1",
@@ -89,6 +90,7 @@ export default safeHandler(base,async req=>{
   if(req.headers.get("origin")!==rt.config.appOrigin||!verifyCsrfToken(rt.config.sessionSecret,session.id,req.headers.get("x-csrf-token")))return deny(403,"CSRF_INVALID");
   if(url.pathname===base+"/operator-plan"){
     if(!operator)return deny(404,"NOT_FOUND");
+    if(!await isRunnerEnabled(pool,user))return deny(409,"RUNNER_OFF");
     if(!hasRecentReauth(session,Date.now()))return deny(403,"REAUTH_REQUIRED");
     let raw:unknown;try{raw=await readProjectJson(req,65000);}catch{return deny(400,"INVALID_RUNNER_PLAN");}
     const plan=prepareRunnerOperatorPlan(operator,raw);
@@ -192,6 +194,7 @@ export default safeHandler(base,async req=>{
   // the durable capability gate and composition still gate every run.
   for(const tool of data.data.tools??[]){
     if(tool.kind!=="runner")continue;
+    if(!await isRunnerEnabled(pool,user))return deny(409,"RUNNER_OFF");
     if(!runner)return fail(503,runnerDispatch.reason??netlifyRunnerUnavailable,"Netlify Agent Runner is not available for new paid in-app dispatch",false,rid);
     const request=tool.request;
     if(request.repo!==runner.repository||request.ceiling<=0||request.ceiling>rt.config.budget.missionLimitMicrousd||

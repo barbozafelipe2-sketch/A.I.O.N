@@ -5,6 +5,7 @@ import {paramsHash as canonicalParamsHash} from "../security/approvals.js";
 import {dispatchRegisteredTool,toolSchemaVersion} from "../queue/tool-registry.js";
 import {createHash,randomUUID} from "node:crypto";
 import {z} from "zod";
+import {isRunnerEnabled} from "../settings/settings-service.js";
 import type {AuthPool,AuthClient} from "../auth/identity.js";
 import type {Runtime} from "../http/runtime.js";
 import {PostgresControls} from "../budget/postgres-controls.js";
@@ -457,6 +458,7 @@ export async function executeMissionTool(rt:Runtime,user:string,wake:MissionTool
   const missionDeadline=c.deadline_at?.getTime()??Infinity;
   try{
     const runnerDispatch=p.spec.kind==="runner"?runnerDispatchAvailability(rt,env,runnerTransport):null;
+    if(runnerDispatch&&!await isRunnerEnabled(pool,user))throw Error("RUNNER_OFF");
     if(runnerDispatch&&!runnerDispatch.runner)throw Error(runnerDispatch.reason);
     if(missionDeadline<=Date.now())throw Error("MISSION_DEADLINE_EXPIRED");
     const quote=preflight(p,env);quoteAmount=quote;
@@ -544,6 +546,7 @@ export async function executeMissionTool(rt:Runtime,user:string,wake:MissionTool
               FROM tasks t, steps s
               WHERE o.user_id=$1 AND o.task_id=$2 AND o.step_id=$3 AND o.id=$4 AND o.params_hash=$5
               AND o.tool_id='mission.runner' AND o.status='DISPATCHING' AND o.provider_ref IS NULL
+              AND EXISTS (SELECT 1 FROM user_settings us WHERE us.user_id=o.user_id AND us.runner_enabled IS TRUE)
               AND t.user_id=o.user_id AND t.id=o.task_id AND s.user_id=o.user_id AND s.task_id=t.id AND s.id=o.step_id
               AND t.status='RUNNING' AND s.status='RUNNING' AND t.cancel_requested_at IS NULL AND t.pause_requested_at IS NULL
               AND (t.deadline_at IS NULL OR t.deadline_at>clock_timestamp())
@@ -599,7 +602,7 @@ export async function executeMissionTool(rt:Runtime,user:string,wake:MissionTool
         await parkMissionBudget(pool,c,p,quoteAmount);return false;
       }
     }
-    await block(pool,c,p.spec.kind==="runner"?error instanceof Error&&error.message==="RUNNER_PROVIDER_CAP_UNAVAILABLE"?
+    await block(pool,c,p.spec.kind==="runner"?error instanceof Error&&["RUNNER_PROVIDER_CAP_UNAVAILABLE","RUNNER_OFF"].includes(error.message)?
       error.message:netlifyRunnerUnavailable:"MISSION_TOOL_REVIEW_REQUIRED");return false;
   }
 }

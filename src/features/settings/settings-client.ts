@@ -16,6 +16,8 @@ export interface UserSettings {
   timezone: string;
   locale: string;
   notificationPreferences: NotificationPreferences;
+  runnerEnabled: boolean;
+  runnerPlan: {repo:string; opusAvailable:boolean; recentReauth:boolean} | null;
   version: number;
   updatedAt: string | null;
 }
@@ -25,11 +27,13 @@ export interface SettingsFields {
   timezone?: string;
   locale?: string;
   notificationPreferences?: NotificationPreferences;
+  runnerEnabled?: boolean;
 }
 
 function parseSettings(value: unknown): UserSettings | null {
   if (typeof value !== "object" || value === null) return null;
   const v = value as Record<string, unknown>;
+  const plan = v.runnerPlan as Record<string, unknown> | null | undefined;
   if (
     typeof v.preferredName !== "string" ||
     typeof v.timezone !== "string" ||
@@ -45,6 +49,9 @@ function parseSettings(value: unknown): UserSettings | null {
     timezone: v.timezone,
     locale: v.locale,
     notificationPreferences: v.notificationPreferences as NotificationPreferences,
+    runnerEnabled: v.runnerEnabled === true,
+    runnerPlan: plan && typeof plan.repo === "string" && typeof plan.opusAvailable === "boolean" && typeof plan.recentReauth === "boolean"
+      ? {repo:plan.repo, opusAvailable:plan.opusAvailable, recentReauth:plan.recentReauth} : null,
     version: v.version,
     updatedAt: typeof v.updatedAt === "string" ? v.updatedAt : null,
   };
