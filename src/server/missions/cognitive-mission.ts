@@ -1,3 +1,4 @@
+import {readPinnedChatModel,type PinnedChatModel} from "../../shared/contracts/chat-model-selection.js";
 import {missionDraftHash,assembleMissionArtifactDrafts,verifiedMissionChildText as childText} from "./artifact-draft-source.js";
 import {plannerOutput,planningCatalog,resolvePlanningPage,planCatalogPage,planSubplanSynthesis} from "./planner-tools.js";
 import {missionTools,missionStepInput,artifactDraft,artifactChapterDraft,needsApproval,type MissionTool,type PreparedTool,type ContextFragment} from "./mission-tool-contract.js";
@@ -34,9 +35,11 @@ export const chatMissionFilePin=z.object({id:uuid,versionId:uuid,version:z.numbe
 export type ChatMissionFilePin=z.infer<typeof chatMissionFilePin>;
 export type ChatMissionFileSource={pin:ChatMissionFilePin;text:string};
 const samePin=(a:ChatMissionFilePin|null,b:ChatMissionFilePin)=>!!a&&a.id===b.id&&a.versionId===b.versionId&&a.version===b.version&&a.sha256===b.sha256&&a.bytes===b.bytes;
+const pinnedMissionModel=z.custom<PinnedChatModel>(value=>readPinnedChatModel(value)!==null);
 const chatOrigin=z.object({taskId:uuid,messageId:uuid,version:z.number().int().positive(),
   sourceHash:z.string().regex(/^[a-f0-9]{64}$/).optional(),file:chatMissionFilePin.optional(),
-  objectiveHash:z.string().regex(/^[a-f0-9]{64}$/).optional(),references:chatReferences.optional(),publicSearchHash:z.string().regex(/^[a-f0-9]{64}$/).optional()}).strict();
+  objectiveHash:z.string().regex(/^[a-f0-9]{64}$/).optional(),references:chatReferences.optional(),publicSearchHash:z.string().regex(/^[a-f0-9]{64}$/).optional(),selectedModel:pinnedMissionModel.optional(),modelRouteVersion:z.string().max(128).optional()}).strict()
+  .refine(v=>!!v.selectedModel===!!v.modelRouteVersion);
 type ChatOrigin=z.infer<typeof chatOrigin>;
 const missionSettings=z.object({chatOrigin:chatOrigin.optional(),criteria:z.array(z.string()).min(1).max(16),maxRevisions:z.number().int().nonnegative().safe().optional(),metCriteria:z.array(z.number().int().nonnegative()).optional(),inspectedPlanPages:z.array(z.number().int().positive()).optional(),dynamicTools:z.literal(true).optional(),revision:z.number().int().nonnegative(),tools:missionTools.optional(),nativeSkills:missionNativeSkills.optional(),requiredToolIndexes:requiredToolIndexes.optional(),requiredText:requiredText.optional()}).strict();
 const verification=z.object({pass:z.boolean(),criteria:z.array(z.object({index:z.number().int().nonnegative(),met:z.boolean(),evidence:z.string().trim().min(1).max(500)}).strict()).min(1).max(16),
@@ -146,8 +149,8 @@ export async function createChatCognitiveMission(db:AuthClient,scopeInput:{
 },proposal:ChatMissionProposal,fileSource?:ChatMissionFileSource){
   const {userId,conversationId,projectId,taskId,messageId,sourceHash,publicSearchHash}=scopeInput;
   if(!await chatMissionSessionLive(db,userId,taskId,true))return null;
-  const {rows:[from]}=await db.query<{content_text:string|null;content_ref:string|null;version:number;references:unknown}>(`
-    SELECT m.content_text,m.content_ref,m.version,t.acceptance->'chatReferences' AS "references" FROM tasks t
+  const {rows:[from]}=await db.query<{content_text:string|null;content_ref:string|null;version:number;references:unknown;model_selected?:boolean;selected_model?:unknown;model_route_version?:string|null}>(`
+    SELECT m.content_text,m.content_ref,m.version,t.acceptance->'chatReferences' AS "references",t.acceptance ? 'selectedModel' AS model_selected,t.acceptance->'selectedModel' AS selected_model,t.acceptance->>'modelRouteVersion' AS model_route_version FROM tasks t
     JOIN messages m ON m.id=t.source_message_id AND m.user_id=t.user_id AND m.conversation_id=t.conversation_id
       AND m.project_id IS NOT DISTINCT FROM t.project_id
     JOIN users u ON u.id=t.user_id AND u.status='ACTIVE'
@@ -162,6 +165,8 @@ export async function createChatCognitiveMission(db:AuthClient,scopeInput:{
       FOR SHARE OF m,u`,
     [userId,taskId,conversationId,projectId,messageId]);
   if(!from)return null;
+  const selectedModel=from.model_selected?readPinnedChatModel(from.selected_model):null;
+  if(from.model_selected&&(!selectedModel||!from.model_route_version))return null;
   let original=from.content_text;
   if(fileSource){
     if(publicSearchHash||from.content_ref!==fileSource.pin.id||original!==null||fileSource.pin.sha256!==sourceHash||
@@ -179,7 +184,7 @@ export async function createChatCognitiveMission(db:AuthClient,scopeInput:{
     objective:original,criteria:proposal.criteria,approve:true,priority:3,...(projectId?{projectId}:{}),
     ...(tools.length?{tools,requiredToolIndexes:tools.map((_,i)=>i)}:{})});
   if(!data.success)return null;
-  const origin=chatOrigin.parse({taskId,messageId,version:from.version,sourceHash,...(fileSource?{file:fileSource.pin,objectiveHash:hash(data.data.objective)}:{}),...(references?{references}:{}),...(publicSearchHash?{publicSearchHash}:{})});
+  const origin=chatOrigin.parse({taskId,messageId,version:from.version,sourceHash,...(selectedModel?{selectedModel,modelRouteVersion:from.model_route_version}:{}),...(fileSource?{file:fileSource.pin,objectiveHash:hash(data.data.objective)}:{}),...(references?{references}:{}),...(publicSearchHash?{publicSearchHash}:{})});
   const id=await insertCognitiveMission(db,userId,conversationId,data.data,origin);
   await event(db,userId,id,null,"QUEUED","CHAT_INTENT_ACCEPTED",null);
   return id;
@@ -247,7 +252,7 @@ async function enqueueChild(db:AuthClient,h:Head,s:Step,prompt:string){
   if(!m)throw Error("MISSION_SOURCE_MISSING");
   const origin=missionSettings.parse(h.acceptance).chatOrigin;
   const acceptance={schemaVersion:1,conversationId:h.conversation_id,throughSeq:m.seq,historyBeforeSeq:1,missionStepId:s.id,
-    ...(origin?{chatMissionInternal:true}:{}),...(origin?.references?{chatReferences:origin.references}:{})};
+    ...(origin?{chatMissionInternal:true}:{}),...(origin?.selectedModel?{selectedModel:origin.selectedModel,modelRouteVersion:origin.modelRouteVersion}:{}),...(origin?.references?{chatReferences:origin.references}:{})};
   await db.query("INSERT INTO tasks(id,user_id,conversation_id,parent_task_id,root_task_id,kind,title,objective,acceptance,authorized_scope,status,priority,source_message_id,request_hash,project_id) VALUES($1,$2,$3,$4,$4,'CHAT','Cognitive mission step','Answer approved mission step',$5::jsonb,$6::jsonb,'QUEUED',$7,$8,$9,$10)",[child,h.user_id,h.conversation_id,h.id,JSON.stringify(acceptance),JSON.stringify({kind:"COGNITIVE_MISSION_STEP_V1",missionId:h.id,stepId:s.id}),h.priority,m.id,fingerprint,h.project_id]);
   await db.query("UPDATE steps SET status='RUNNING',input_ref=$3,version=version+1 WHERE user_id=$1 AND id=$2 AND status='READY'",[h.user_id,s.id,JSON.stringify({...inputSchema.parse(JSON.parse(s.input_ref)),childId:child})]);
   await db.query("INSERT INTO outbox(user_id,event_type,aggregate_id,event_key,payload) VALUES($1,'CHAT_ACCEPTED',$2,$3,$4::jsonb)",[h.user_id,child,"CHAT_ACCEPTED:"+child,JSON.stringify({taskId:child,messageId:m.id,conversationId:h.conversation_id,seq:m.seq,status:"QUEUED"})]);

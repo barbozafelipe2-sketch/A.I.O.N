@@ -228,4 +228,56 @@ describe.runIf(enabled)("Durable chat executor: no provider network",()=>{
     expect(after).toEqual({id:prior!.id,n:1});
   },30000);
 
+  it("executes the manual route and price once; a changed route never falls back to legacy",async()=>{
+    failReceipt=false;
+    const slot="selected-work-v1", selectedPrice={...price,version:"selected-price",inputPerMillionMicros:2000000};
+    const accept=makeChatAdmission({pool:db,authenticate:async()=>({userId:owner,csrfValid:true}),
+      selectedModelAvailable:model=>model.mode==="work"?slot:null});
+    async function add(){
+      const req=new Request("https://fixture.invalid/api/v1/chat/messages",{method:"POST",headers:{"content-type":"application/json"},
+        body:JSON.stringify({clientMessageId:randomUUID(),text:"Use the chosen model",modelMode:"work"})});
+      const response=await accept(req);
+      expect(response.status).toBe(202);
+      return (await response.json() as {taskId:string}).taskId;
+    }
+    let selectedCalls=0,legacyCalls=0;
+    const worker=(version:string)=>new ChatExecutor(db,journal,{...cfg,
+      limits:{dailyLimitMicrousd:10000,monthlyLimitMicrousd:10000,missionLimitMicrousd:10000},
+      selectedRuntime:model=>{
+        expect(model.modelId).toBe("gemini-4-hydrogen");
+        return {slotVersion:version,outputBudget:90,contextBytes:16000,price:selectedPrice,
+          makeBrain:permit=>({
+            getCapabilities:async()=>({supportsCancellation:false,supportedEfforts:[]}),
+            estimateMaxCost:async()=>({currency:"USD",maximumMicros:100}),
+            normalizeUsage:()=>undefined,cancel:async()=>"UNSUPPORTED",
+            generateStep:async input=>{
+              expect(input.modelSlotVersion).toBe(slot);
+              expect(input.outputBudgetPerCall).toBe(90);
+              expect(await permit({operationId:input.operationId,maxCostMicrousd:100,pricingVersion:selectedPrice.version})).toBe(true);
+              selectedCalls++;
+              return parseBrainStepResult(input.operationId,{operationId:input.operationId,status:"COMPLETE",
+                proposals:[{kind:"RESPONSE",text:"[Fixture] Selected route",complete:true}],contentSegments:[{text:"[Fixture] Selected route"}],
+                toolCalls:[],finishReason:"STOP",usage:{input:10,output:5},startedAt:new Date().toISOString()});
+            },
+          }),
+        };
+      },
+    },()=>{legacyCalls++;throw Error("MUST_NOT_FALL_BACK");});
+    const good=await add(),outbox=new ChatOutbox(db,"test"),wake=await outbox.claim(owner);
+    expect(wake?.wake.taskId).toBe(good);
+    const a=worker(slot);
+    expect(await a.consume(wake!.wake)).toBe("COMPLETED");
+    expect(await a.consume(wake!.wake)).toBe("STALE");
+    const {rows:[settled]}=await db.query<{amount_microusd:string;pricing_version:string}>(
+      "SELECT r.amount_microusd,r.pricing_version FROM budget_reservations r JOIN operations o ON o.id=r.operation_id WHERE o.task_id=$1",[good]);
+    expect(settled?.pricing_version).toBe(selectedPrice.version);
+    const mismatch=await add(),changed=await outbox.claim(owner);
+    expect(changed?.wake.taskId).toBe(mismatch);
+    expect(await worker("changed-version").consume(changed!.wake)).toBe("BLOCKED");
+    const {rows:[blocked]}=await db.query<{reason_code:string;n:number}>(
+      "SELECT t.reason_code,(SELECT count(*)::int FROM budget_reservations r JOIN operations o ON o.id=r.operation_id WHERE o.task_id=t.id) AS n FROM tasks t WHERE t.id=$1",[mismatch]);
+    expect(blocked).toEqual({reason_code:"CHAT_MODEL_UNAVAILABLE",n:0});
+    expect([selectedCalls,legacyCalls]).toEqual([1,0]);
+  });
+
 });

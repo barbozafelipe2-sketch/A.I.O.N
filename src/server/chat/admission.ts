@@ -11,6 +11,8 @@ import { createHash } from "node:crypto";
 import {chatReadIsNativeSource,externalReadConsent,explicitNativeSearchGrant,isNativeSearchFollowup,nativeSearchGrant,readNativeSearchAnchor,storedExternalConsent} from "../queue/approved-external-read.js";
 import {assertPublicSearchQuery} from "../../shared/contracts/public-search-tool.js";
 
+import { pinChatModel, type PinnedChatModel } from "../../shared/contracts/chat-model-selection.js";
+
 interface DbClient {
   query<T>(sql: string, params?: unknown[]): Promise<{ rows: T[] }>;
   release(): void;
@@ -27,6 +29,8 @@ interface AdmissionDependencies {
   allowProjectChat?:boolean;
   expectedProjectId?:string|null;
   checkNew?(db:DbClient,projectId:string|null):Promise<string|null>;
+  /** Install only when the matching worker resolves pinned choices before dispatch. */
+  selectedModelAvailable?(model:PinnedChatModel,projectId:string|null):string|null;
   authenticate(request: Request): Promise<{ userId: string; csrfValid: boolean } | null>;
 }
 interface Receipt {
@@ -38,11 +42,12 @@ interface Receipt {
   /** Present only for project-scoped admissions (Fase 03). Main Chat
    *  receipts keep the original shape byte for byte. */
   projectId?: string;
+  selectedModel?: PinnedChatModel;
 }
 
 const route = "POST /api/v1/chat/messages";
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const allowed = new Set(["text", "clientMessageId", "attachmentIds", "contentRef", "projectId", "replyToId", "externalRead", "publicSearch"]);
+const allowed = new Set(["text", "clientMessageId", "attachmentIds", "contentRef", "projectId", "replyToId", "externalRead", "publicSearch", "modelMode"]);
 
 class AdmissionError extends Error {
   constructor(readonly status: number, readonly code: string) { super(code); }
@@ -82,6 +87,8 @@ async function readRequest(request: Request, urlProject?:string|null) {
       typeof value.clientMessageId !== "string" || !uuid.test(value.clientMessageId)) {
     throw new AdmissionError(400, "INVALID_MESSAGE");
   }
+  const model=pinChatModel(value.modelMode);
+  if(value.modelMode!==undefined&&!model)throw new AdmissionError(400,"INVALID_CHAT_MODEL");
   const rawFiles=value.attachmentIds===undefined?[]:value.attachmentIds;
   const rawReply=value.replyToId;
   if((value.contentRef!==undefined&&(typeof value.contentRef!=="string"||!uuid.test(value.contentRef)))||
@@ -126,7 +133,7 @@ async function readRequest(request: Request, urlProject?:string|null) {
       throw new AdmissionError(422,"PUBLIC_SEARCH_REFERENCE_SCOPE_UNSUPPORTED");
     publicSearchQuery=checked.query;
   }
-  return { clientMessageId: value.clientMessageId.toLowerCase(), text: typeof value.text === "string" ? value.text : null, contentRef, projectId,files,replyToId,externalRead:external?.data??null,publicSearchQuery };
+  return { clientMessageId: value.clientMessageId.toLowerCase(), text: typeof value.text === "string" ? value.text : null, contentRef, projectId,files,replyToId,externalRead:external?.data??null,publicSearchQuery,model };
 }
 
 async function accept(client: DbClient, userId: string, input: Awaited<ReturnType<typeof readRequest>>, deps:AdmissionDependencies): Promise<{receipt:Receipt;replayed:boolean}> {
@@ -134,7 +141,7 @@ async function accept(client: DbClient, userId: string, input: Awaited<ReturnTyp
   const { clientMessageId, text, contentRef, projectId } = input;
   // The projectId occupies the fourth hash slot: for Main Chat it is null,
   // so Main payload hashes are identical to the pre-project contract.
-  const hash = createHash("sha256").update(JSON.stringify([text,input.files,contentRef,projectId,input.externalRead,...(input.replyToId?[input.replyToId]:[]),...(input.publicSearchQuery?[{publicSearchQuery:input.publicSearchQuery}]:[])])).digest("hex");
+  const hash = createHash("sha256").update(JSON.stringify([text,input.files,contentRef,projectId,input.externalRead,...(input.replyToId?[input.replyToId]:[]),...(input.publicSearchQuery?[{publicSearchQuery:input.publicSearchQuery}]:[]),...(input.model?[{selectedModel:input.model}]:[])])).digest("hex");
   await client.query("BEGIN");
   try {
     await client.query(`
@@ -169,6 +176,10 @@ async function accept(client: DbClient, userId: string, input: Awaited<ReturnTyp
     // Replays need the same authenticated scope and payload, not permission
     // to create another task. Apply current rollout/dispatch gates only now.
     if(projectId&&deps.allowProjectChat===false)throw new AdmissionError(503,"PROJECT_CHAT_NOT_ENABLED");
+    if(deps.selectedModelAvailable&&!input.model)throw new AdmissionError(422,"CHAT_MODEL_REQUIRED");
+    const modelRouteVersion=input.model?deps.selectedModelAvailable?.(input.model,projectId):null;
+    if(input.model&&!modelRouteVersion)
+      throw new AdmissionError(503,"CHAT_MODEL_UNAVAILABLE");
     const unavailable=await deps.checkNew?.(client,projectId);
     if(unavailable)throw new AdmissionError(503,unavailable);
     if(!deps.allowStoredText&&(contentRef||input.replyToId||
@@ -217,7 +228,7 @@ async function accept(client: DbClient, userId: string, input: Awaited<ReturnTyp
       ...(deps.nativeAccountChat&&!projectId?{chatWakeTransport:accountChatTransportVersion}:{}),
       ...(deps.chatMissionSession?{chatMissionSession:deps.chatMissionSession}:{}),
       ...(deps.plainChatLane&&!projectId&&!contentRef&&(!references||(deps.allowFileSources&&!references.reply&&references.files.length>0))&&(!input.externalRead||chatReadIsNativeSource(externalInput?.action))?{chatLaneVersion:plainChatLaneVersion}:{}),
-      ...(projectId ? { projectId } : {}),...(references?{chatReferences:references}:{}),
+      ...(projectId ? { projectId } : {}),...(input.model?{selectedModel:input.model,modelRouteVersion}:{}),...(references?{chatReferences:references}:{}),
       ...(input.externalRead&&externalSession?{externalRead:storedExternalConsent.parse({...input.externalRead,sessionId:externalSession.id,expiresAt:externalSession.expiresAt})}:webGrant?{externalRead:webGrant}:{}) };
     const { rows: [task] } = await client.query<{ id: string }>(`
       INSERT INTO tasks(user_id,conversation_id,project_id,kind,title,objective,acceptance,authorized_scope,status,source_message_id,request_hash)
@@ -228,7 +239,7 @@ async function accept(client: DbClient, userId: string, input: Awaited<ReturnTyp
     if (!task) throw new Error("Missing task");
     const receipt: Receipt = { messageId: message.id, taskId: task.id, seq: message.seq,
       status: "QUEUED", acceptedAt: message.created_at.toISOString(),
-      ...(projectId ? { projectId } : {}) };
+      ...(projectId ? { projectId } : {}),...(input.model?{selectedModel:input.model}:{}) };
     await client.query(`
       INSERT INTO outbox(user_id,event_type,aggregate_id,event_key,payload)
       VALUES ($1,'CHAT_ACCEPTED',$2,$3,$4::jsonb)

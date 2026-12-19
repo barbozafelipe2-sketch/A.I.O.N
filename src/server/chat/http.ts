@@ -1,3 +1,5 @@
+import type {PinnedChatModel} from "../../shared/contracts/chat-model-selection.js";
+import {manualChatReadyModes,readManualChatModelConfig} from "../queue/manual-chat-model-config.js";
 import {accountChatNativeConfigIssue} from "../queue/platform-executor-config.js";
 import {nativeChatSearchConfig,publicPageEnabled} from "../queue/approved-external-read.js";
 import {projectsEnabled} from "../projects/capabilities.js";
@@ -46,6 +48,7 @@ export async function chatHttp(req: Request, waitUntil?: (work:Promise<unknown>)
   if(req.method==="GET"&&projectId&&(!projectsEnabled()||!(await pool.query("SELECT id FROM projects WHERE user_id=$1 AND id=$2 AND status='ACTIVE'",[userId,projectId])).rows.length))
     return fail(404,"NOT_FOUND","project unavailable",false,requestId);
   const pilot=ownerChatPilotEnabled()&&!paidExecutionEnabled();
+  const manualModels=!pilot&&process.env.AION_MANUAL_CHAT_MODELS_ENABLED==="1";
   const storedTextRequested=!pilot&&process.env.AION_STORED_TEXT_ENABLED==="1";
   const composerFilesRequested=!projectId&&(storedTextRequested||chatFileSourcesEnabled());
   const privateStorageReady=()=>{try{return Boolean(uploadService(rt));}catch{return false;}};
@@ -94,7 +97,7 @@ export async function chatHttp(req: Request, waitUntil?: (work:Promise<unknown>)
       (process.env.AION_CHAT_PUBLIC_GITHUB_ENABLED!=="0"||publicPageEnabled())?
       {id:session.id,expiresAt:Math.min(session.expiresAt,Date.now()+10*60_000),nativeSourcesOnly:true,allowPublicPage:publicPageEnabled()}:undefined;
     const externalReadSession=fullExternalSession??publicExternalSession;
-    const nativeSearchSession=!pilot&&!projectId&&!revision&&req.headers.get("origin")===rt.config.appOrigin&&
+    const nativeSearchSession=!manualModels&&!pilot&&!projectId&&!revision&&req.headers.get("origin")===rt.config.appOrigin&&
       !!nativeChatSearchConfig(rt.config.modelBrainId)&&!!rt.config.ownerGoogleSub&&await lookupOwner(pool,userId,rt.config.ownerGoogleSub)
       ?{id:session.id,expiresAt:Math.min(session.expiresAt,Date.now()+10*60_000)}:undefined;
     const checkNew=async(db:Pick<AuthPool,"query">,scope:string|null)=>{
@@ -107,6 +110,7 @@ export async function chatHttp(req: Request, waitUntil?: (work:Promise<unknown>)
     const deps={pool,externalReadSession,nativeSearchSession,chatMissionSession,checkNew,
       ...(revision||projectId?{expectedProjectId:projectId}:{}),
       plainChatLane:true,nativeAccountChat:true,
+      ...(manualModels?{selectedModelAvailable:(model:PinnedChatModel)=>readManualChatModelConfig(model)?.slotVersion??null}:{}),
       allowStoredText:storedTextRequested&&privateStorageReady(),
       allowFileSources:composerFilesRequested&&privateStorageReady(),
       authenticate:async()=>({userId,csrfValid:true})};
@@ -159,7 +163,7 @@ export async function chatHttp(req: Request, waitUntil?: (work:Promise<unknown>)
     const data = await response.json() as {code?:string};
     if (response.status!==200) return fail(response.status,data.code??"HISTORY_UNAVAILABLE","history unavailable",response.status>=500,requestId);
     const {state:admissionState,issue:admissionDiagnostic}=await readAndReportAdmission();
-    return ok({...data,admissionEnabled:admissionState==="READY",admissionState,...(admissionDiagnostic?{admissionDiagnostic}:{}),canActivateDispatch:!projectId&&admissionState==="DISPATCH_PAUSED"&&hasRecentReauth(session,Date.now()),publicPageEnabled:!projectId&&publicPageEnabled(),composerFilesEnabled:composerFilesRequested&&privateStorageReady(),storedTextEnabled:!projectId&&storedTextRequested&&privateStorageReady()},requestId);
+    return ok({...data,...(manualModels?{manualModelModes:manualChatReadyModes()}:{}),admissionEnabled:admissionState==="READY",admissionState,...(admissionDiagnostic?{admissionDiagnostic}:{}),canActivateDispatch:!projectId&&admissionState==="DISPATCH_PAUSED"&&hasRecentReauth(session,Date.now()),publicPageEnabled:!projectId&&publicPageEnabled(),composerFilesEnabled:composerFilesRequested&&privateStorageReady(),storedTextEnabled:!projectId&&storedTextRequested&&privateStorageReady()},requestId);
   }
   if (path === "/api/v1/chat/events") {
     const after=numberParam(url.searchParams,"after",0,0,2147483647);

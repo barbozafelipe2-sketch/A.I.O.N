@@ -1,3 +1,4 @@
+import {pinChatModel,type PinnedChatModel} from "../../shared/contracts/chat-model-selection.js";
 import {accountChatTransportVersion} from "../queue/chat-wake-routing.js";
 import {chatReferences} from "./references.js";
 import {createHash} from "node:crypto";
@@ -8,13 +9,13 @@ import {accountTextManifestSql,projectTextManifestSql} from "../storage/uploads.
 import {invalidateSummariesForMessage} from "../memory/consolidation.js";
 
 const uuid=z.string().uuid().transform(s=>s.toLowerCase());
-const base={clientMessageId:uuid,expectedVersion:z.number().int().positive().max(2147483647)};
+const base={clientMessageId:uuid,expectedVersion:z.number().int().positive().max(2147483647),modelMode:z.string().max(16).optional()};
 const editSchema=z.object({...base,text:z.string().refine(s=>Boolean(s.trim())&&!s.includes(String.fromCharCode(0))).optional(),contentRef:uuid.optional()}).strict().refine(x=>(x.text===undefined)!==(x.contentRef===undefined));
 const regenerateSchema=z.object(base).strict();
 type Action="EDIT"|"REGENERATE";
 class RevisionError extends Error{constructor(readonly status:number,readonly code:string){super(code);}}
-type RequestData={clientMessageId:string;expectedVersion:number;text?:string;contentRef?:string};
-type Receipt={messageId:string;taskId:string;seq:number;status:"QUEUED";acceptedAt:string;action:Action;revisionOfId:string};
+type RequestData={clientMessageId:string;expectedVersion:number;text?:string;contentRef?:string;modelMode?:string};
+type Receipt={messageId:string;taskId:string;seq:number;status:"QUEUED";acceptedAt:string;action:Action;revisionOfId:string;selectedModel?:PinnedChatModel};
 type Source={id:string;seq:number;role:string;status:string;version:number;reply_to_id:string|null;content_text:string|null;content_ref:string|null};
 const response=(data:object,status:number)=>Response.json(data,{status,headers:{"cache-control":"no-store"}});
 async function body(req:Request){
@@ -29,7 +30,7 @@ const terminal="('COMPLETED','PARTIAL','BLOCKED','FAILED','CANCELLED')";
 /** An immutable revision is a new request. It never mutates old messages
  * or replays previous operations. The conversation lock serializes edits,
  * regenerations and normal admission; replay is checked before staleness. */
-export function makeChatRevision(deps:{pool:AuthPool;nativeAccountChat?:boolean;allowStoredText?:boolean;allowProjectChat?:boolean;expectedProjectId?:string|null;checkNew?(db:Pick<AuthPool,"query">,projectId:string|null):Promise<string|null>;authenticate(req:Request):Promise<{userId:string;csrfValid:boolean}|null>}){
+export function makeChatRevision(deps:{pool:AuthPool;nativeAccountChat?:boolean;allowStoredText?:boolean;allowProjectChat?:boolean;expectedProjectId?:string|null;selectedModelAvailable?(model:PinnedChatModel,projectId:string|null):string|null;checkNew?(db:Pick<AuthPool,"query">,projectId:string|null):Promise<string|null>;authenticate(req:Request):Promise<{userId:string;csrfValid:boolean}|null>}){
   return async(req:Request,targetId:string,action:Action)=>{
     if(req.method!=="POST")return response({code:"METHOD_NOT_ALLOWED"},405);
     try{
@@ -40,8 +41,10 @@ export function makeChatRevision(deps:{pool:AuthPool;nativeAccountChat?:boolean;
       const raw=await body(req),parsed=(action==="EDIT"?editSchema:regenerateSchema).safeParse(raw);
       if(!parsed.success)throw new RevisionError(400,"INVALID_REVISION");
       const data:RequestData=parsed.data,userId=principal.userId;
+      const model=pinChatModel(data.modelMode);
+      if(data.modelMode!==undefined&&!model)throw new RevisionError(400,"INVALID_CHAT_MODEL");
       const route=action==="EDIT"?"POST /api/v1/chat/revisions":"POST /api/v1/chat/regenerate";
-      const hash=createHash("sha256").update(JSON.stringify([action,targetId,data.expectedVersion,data.text??null,data.contentRef??null])).digest("hex");
+      const hash=createHash("sha256").update(JSON.stringify([action,targetId,data.expectedVersion,data.text??null,data.contentRef??null,...(model?[{selectedModel:model}]:[])])).digest("hex");
       const db=await deps.pool.connect();
       try{
         await db.query("BEGIN");
@@ -63,6 +66,9 @@ export function makeChatRevision(deps:{pool:AuthPool;nativeAccountChat?:boolean;
           if(!prior.response_ref)throw Error("REVISION_RECEIPT_MISSING");
           await db.query("COMMIT");return Response.json(JSON.parse(prior.response_ref) as Receipt,{status:202,headers:{"cache-control":"no-store","x-aion-internal-replay":"1"}});
         }
+        if(deps.selectedModelAvailable&&!model)throw new RevisionError(422,"CHAT_MODEL_REQUIRED");
+        const modelRouteVersion=model?deps.selectedModelAvailable?.(model,projectId):null;
+        if(model&&!modelRouteVersion)throw new RevisionError(503,"CHAT_MODEL_UNAVAILABLE");
         if(projectId&&deps.allowProjectChat===false)throw new RevisionError(503,"PROJECT_CHAT_NOT_ENABLED");
         const unavailable=await deps.checkNew?.(db,projectId);
         if(unavailable)throw new RevisionError(503,unavailable);
@@ -116,11 +122,11 @@ export function makeChatRevision(deps:{pool:AuthPool;nativeAccountChat?:boolean;
           await appendConversationEvent(db,{userId,conversationId,eventType:"MESSAGE_RECEIVED",entityId:messageId,entityVersion:1});
         }else if(source.content_ref&&!deps.allowStoredText)throw new RevisionError(422,"REFERENCES_NOT_SUPPORTED");
         const snapshot={schemaVersion:1,conversationId,throughSeq:seq,historyBeforeSeq,revisionAction:action,revisionTargetId:targetId,
-          ...(projectId?{projectId}:{}),...(deps.nativeAccountChat&&!projectId?{chatWakeTransport:accountChatTransportVersion}:{}),...(references?.data?{chatReferences:references.data}:{}),
+          ...(model?{selectedModel:model,modelRouteVersion}:{}),          ...(projectId?{projectId}:{}),...(deps.nativeAccountChat&&!projectId?{chatWakeTransport:accountChatTransportVersion}:{}),...(references?.data?{chatReferences:references.data}:{}),
           ...(action==="REGENERATE"?{revisionOfResponseId:targetId}:{})};
         const {rows:[task]}=await db.query<{id:string;created_at:Date}>("INSERT INTO tasks(user_id,conversation_id,project_id,kind,title,objective,acceptance,authorized_scope,status,source_message_id,request_hash) VALUES($1,$2,$3,'CHAT',$4,'Answer accepted revision',$5::jsonb,$6::jsonb,'QUEUED',$7,$8) RETURNING id,created_at",[userId,conversationId,projectId,action==="EDIT"?"Edited prompt response":"Regenerate response",JSON.stringify(snapshot),projectId?JSON.stringify({kind:"AION_PROJECT_CHAT_V1",projectId}):null,messageId,hash]);
         if(!task)throw Error("REVISION_TASK_MISSING");
-        const receipt:Receipt={messageId,taskId:task.id,seq,status:"QUEUED",acceptedAt:task.created_at.toISOString(),action,revisionOfId:targetId};
+        const receipt:Receipt={messageId,taskId:task.id,seq,status:"QUEUED",acceptedAt:task.created_at.toISOString(),action,revisionOfId:targetId,...(model?{selectedModel:model}:{})};
         await db.query("INSERT INTO outbox(user_id,event_type,aggregate_id,event_key,payload) VALUES($1,'CHAT_ACCEPTED',$2,$3,$4::jsonb)",[userId,task.id,"CHAT_ACCEPTED:"+task.id,JSON.stringify({...receipt,conversationId})]);
         await appendConversationEvent(db,{userId,conversationId,eventType:"TASK_QUEUED",entityId:task.id,entityVersion:1});
         await db.query("INSERT INTO api_idempotency(user_id,route_key,request_id,payload_hash,response_ref,status) VALUES($1,$2,$3,$4,$5,'COMPLETE')",[userId,route,data.clientMessageId,hash,JSON.stringify(receipt)]);

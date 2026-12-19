@@ -1,3 +1,4 @@
+import {CHAT_MODEL_CATALOG,parseChatModelMode,type ChatModelMode} from "../../shared/contracts/chat-model-selection.js";
 import {ChatExport} from "./ChatExport.js";
 import {canonicalChatAttachmentIds,maxChatReferenceBytes,maxChatReferenceFiles} from "../../shared/contracts/chat-text-sources.js";
 import {publicPageFromMessage} from "../../shared/contracts/public-page.js";
@@ -57,7 +58,7 @@ function mergeHistory(current:Message[],incoming:Message[],acceptEqualVersion:bo
     !message.superseded&&(revised.has(message.id)||(!!message.replyToId&&revisedPrompts.has(message.replyToId)))
       ?{...message,superseded:true}:message).sort((a,b)=>a.seq-b.seq);
 }
-type History={conversationId:string|null;eventAfter?:number;messages:Message[];nextCursor:string|null;admissionEnabled:boolean;admissionState?:string;admissionDiagnostic?:string;canActivateDispatch?:boolean;storedTextEnabled?:boolean;publicPageEnabled?:boolean;composerFilesEnabled?:boolean};
+type History={conversationId:string|null;eventAfter?:number;messages:Message[];nextCursor:string|null;admissionEnabled:boolean;admissionState?:string;admissionDiagnostic?:string;canActivateDispatch?:boolean;storedTextEnabled?:boolean;publicPageEnabled?:boolean;composerFilesEnabled?:boolean;manualModelModes?:ChatModelMode[]};
 type ChatReplayCursor={id:string;after:number};
 type ChatReplayPage={after:number;hasMore:boolean;messages:Message[]};
 const runtimeIssueText:ReadonlyMap<string,string>=new Map([
@@ -84,7 +85,7 @@ function secureRequestId():string|null{
     return hex.slice(0,8)+"-"+hex.slice(8,12)+"-"+hex.slice(12,16)+"-"+hex.slice(16,20)+"-"+hex.slice(20);
   }catch{return null;}
 }
-type Pending={clientMessageId:string;text:string;pageSource?:string;attachmentIds?:string[]};
+type Pending={clientMessageId:string;text:string;pageSource?:string;attachmentIds?:string[];modelMode?:ChatModelMode};
 const outboxLimit=4;
 function readPending(key:string):Pending[]{
   try{
@@ -98,7 +99,8 @@ function readPending(key:string):Pending[]{
         typeof row.text==="string"&&row.text.trim()&&new TextEncoder().encode(JSON.stringify({clientMessageId:row.clientMessageId,text:row.text})).byteLength<=24000){
         const pageSource=typeof row.pageSource==="string"&&publicPageFromMessage(row.text)===row.pageSource?row.pageSource:undefined;
         const attachmentIds=row.attachmentIds===undefined?[]:canonicalChatAttachmentIds(row.attachmentIds);
-        if(attachmentIds)unique.set(row.clientMessageId,{clientMessageId:row.clientMessageId,text:row.text,
+        const mode=parseChatModelMode(row.modelMode);
+        if(attachmentIds&&(row.modelMode===undefined||mode))unique.set(row.clientMessageId,{clientMessageId:row.clientMessageId,text:row.text,...(mode?{modelMode:mode}:{}),
           ...(attachmentIds.length?{attachmentIds}:pageSource?{pageSource}:{})});
       }
     }
@@ -159,6 +161,9 @@ export function PersistentChat({home=0,navigate,userId,csrfToken,preferredName,l
   const autoReadKeys=useRef(new Set<string>());
   const [cursor,setCursor]=useState<string|null>(null);
   const [publicPageEnabled,setPublicPageEnabled]=useState(false);
+  const [manualModes,setManualModes]=useState<ChatModelMode[]|null>(null);
+  const [modelMode,setModelMode]=useState<ChatModelMode|null>(null);
+  const needsModel=manualModes!==null&&(!modelMode||!manualModes.includes(modelMode));
   const [composerFilesEnabled,setComposerFilesEnabled]=useState(false);
   const [composerFiles,setComposerFiles]=useState<ComposerFile[]>([]);
   const [fileTransferBusy,setFileTransferBusy]=useState(false);
@@ -239,7 +244,7 @@ export function PersistentChat({home=0,navigate,userId,csrfToken,preferredName,l
         if(!data.conversationId)replay.current=null;
         else if(Number.isSafeInteger(data.eventAfter)&&(resync||replay.current?.id!==data.conversationId))replay.current={id:data.conversationId,after:data.eventAfter!};
       }
-      if(sequence!==null){setEnabled(data.admissionEnabled);setAdmission({state:data.admissionState,diagnostic:data.admissionDiagnostic,canActivate:data.canActivateDispatch});setStoredEnabled(Boolean(data.storedTextEnabled));setPublicPageEnabled(data.publicPageEnabled===true);setComposerFilesEnabled(data.composerFilesEnabled===true);setHistoryStatus("ready");setReauthRequired(false);}
+      if(sequence!==null){setEnabled(data.admissionEnabled);setAdmission({state:data.admissionState,diagnostic:data.admissionDiagnostic,canActivate:data.canActivateDispatch});setStoredEnabled(Boolean(data.storedTextEnabled));setPublicPageEnabled(data.publicPageEnabled===true);setComposerFilesEnabled(data.composerFilesEnabled===true);setManualModes(Array.isArray(data.manualModelModes)?data.manualModelModes.map(parseChatModelMode).filter((m):m is ChatModelMode=>m!==null):null);setHistoryStatus("ready");setReauthRequired(false);}
       if(!background)setError("");
     }catch(e){
       if(!mounted.current||snapshotEpoch.current!==epoch||(sequence!==null&&sequence!==latestHistory.current))return;
@@ -534,6 +539,7 @@ export function PersistentChat({home=0,navigate,userId,csrfToken,preferredName,l
     const publicQuery=!projectId&&!attachmentIds.length?publicSearchIntent(draft):null;
     if(publicQuery){await startWeb(draft,publicQuery);return;}
     if(!enabled)return;
+    if(needsModel){setError("Escolha um modelo antes de enviar.");return;}
     if(pending.current.some(receipt=>receipt.text===draft&&JSON.stringify(receipt.attachmentIds??[])===JSON.stringify(attachmentIds))){
       setError("Já existe um envio não confirmado com esse texto. Use o botão de tentar o mesmo envio na lista abaixo.");return;
     }
@@ -543,7 +549,7 @@ export function PersistentChat({home=0,navigate,userId,csrfToken,preferredName,l
     const clientMessageId=secureRequestId();
     if(!clientMessageId){setError(requestIdUnavailable);return;}
     const pageSource=!projectId&&!attachmentIds.length&&publicPageEnabled?publicPageFromMessage(draft):null;
-    const next:Pending={text:draft,clientMessageId,...(attachmentIds.length?{attachmentIds}:pageSource?{pageSource}:{})};
+    const next:Pending={text:draft,clientMessageId,...(manualModes&&modelMode?{modelMode}:{}),...(attachmentIds.length?{attachmentIds}:pageSource?{pageSource}:{})};
     if(new TextEncoder().encode(JSON.stringify(next)).byteLength>24000){setError("Esta mensagem excede o transporte atual. Use Arquivos privados para enviar um texto em partes.");return;}
     await transmit(next,true);
   }
@@ -554,7 +560,7 @@ export function PersistentChat({home=0,navigate,userId,csrfToken,preferredName,l
     try{
       const repository=projectId||p.attachmentIds?.length?null:chatRepositoryRead(p.text);
       const page=!repository&&!projectId?p.pageSource:null;
-      await api(scoped("/api/v1/chat/messages"),{method:"POST",headers:{"content-type":"application/json","x-csrf-token":csrfToken},body:JSON.stringify({clientMessageId:p.clientMessageId,text:p.text,...(p.attachmentIds?.length?{attachmentIds:p.attachmentIds}:{}),...(projectId?{projectId}:{}),...(repository?{
+      await api(scoped("/api/v1/chat/messages"),{method:"POST",headers:{"content-type":"application/json","x-csrf-token":csrfToken},body:JSON.stringify({clientMessageId:p.clientMessageId,text:p.text,...(p.modelMode?{modelMode:p.modelMode}:{}),...(p.attachmentIds?.length?{attachmentIds:p.attachmentIds}:{}),...(projectId?{projectId}:{}),...(repository?{
         externalRead:{input:{action:"github.repositorySnapshot",repo:repository.repo},allowModelAccess:true,dispatchMode:repository.dispatchMode}
       }:page?{externalRead:{input:{action:"web.publicPage",url:page},allowModelAccess:true,dispatchMode:"ON_REQUEST"}}:{})})});
       if(!mounted.current)return;
@@ -576,6 +582,9 @@ export function PersistentChat({home=0,navigate,userId,csrfToken,preferredName,l
         // admission reason so the owner sees the real recovery step.
         await load(undefined,true).catch(()=>{});
         if(mounted.current)setError("O servidor não habilitou o envio. Seu rascunho foi mantido.");
+      }else if(["CHAT_MODEL_REQUIRED","CHAT_MODEL_UNAVAILABLE","INVALID_CHAT_MODEL"].includes(code)){
+        saveOutbox(pending.current.filter(row=>row.clientMessageId!==p.clientMessageId));
+        setError("O modelo selecionado não está disponível para este envio. Nenhum outro foi usado.");
       }else if(code==="BROWSER_REQUEST_TIMEOUT")setError("O navegador parou de esperar. O servidor pode ter recebido a mensagem. Confira o envio pendente; não envie outra cópia.");
       else if(["CHAT_REFERENCE_TOO_LARGE","CHAT_REFERENCE_NOT_FOUND","CHAT_REFERENCE_CHANGED","REFERENCES_NOT_SUPPORTED"].includes(code)){
         saveOutbox(pending.current.filter(row=>row.clientMessageId!==p.clientMessageId));
@@ -604,15 +613,16 @@ export function PersistentChat({home=0,navigate,userId,csrfToken,preferredName,l
   }
   async function sendStored(artifactId:string){
     if(!enabled||!storedEnabled||flight.current)return;
-    const key="aion.stored."+userId+"."+artifactId;
-    let clientMessageId=storedIds.current.get(artifactId);
+    if(needsModel){setError("Escolha um modelo antes de enviar.");return;}
+    const key="aion.stored."+userId+"."+artifactId+(manualModes&&modelMode?"."+modelMode:"");
+    let clientMessageId=storedIds.current.get(key);
     try{clientMessageId=sessionStorage.getItem(key)??clientMessageId;}catch{/* keep the ID in this tab */}
     clientMessageId=clientMessageId??secureRequestId()??undefined;
     if(!clientMessageId){setError(requestIdUnavailable);return;}
     try{sessionStorage.setItem(key,clientMessageId);}catch{/* keep the ID in this tab */}
-    storedIds.current.set(artifactId,clientMessageId);
+    storedIds.current.set(key,clientMessageId);
     flight.current=true;setBusy(true);setError("");
-    try{await api("/api/v1/chat/messages",{method:"POST",headers:{"content-type":"application/json","x-csrf-token":csrfToken},body:JSON.stringify({clientMessageId,contentRef:artifactId})});await refreshAfterAcceptance("O texto foi registrado.");}
+    try{await api("/api/v1/chat/messages",{method:"POST",headers:{"content-type":"application/json","x-csrf-token":csrfToken},body:JSON.stringify({clientMessageId,contentRef:artifactId,...(manualModes&&modelMode?{modelMode}:{})})});await refreshAfterAcceptance("O texto foi registrado.");}
     catch{setError("Envio do texto não confirmado. Retome pelo mesmo arquivo.");}
     finally{flight.current=false;if(mounted.current)setBusy(false);}
   }
@@ -632,7 +642,9 @@ export function PersistentChat({home=0,navigate,userId,csrfToken,preferredName,l
   }
   async function revise(m:{id:string;version:number},action:"revisions"|"regenerate",text?:string){
     if(!enabled||flight.current)return;
-    const key=JSON.stringify([m.id,m.version,action,text??null]);
+    if(needsModel){setError("Escolha um modelo antes de revisar.");return;}
+    const revisionMode=manualModes?modelMode:null;
+    const key=JSON.stringify([m.id,m.version,action,text??null,...(revisionMode?[revisionMode]:[])]);
     // Store only a stable request ID and digest, not another plaintext copy.
     let digest:string;
     try{
@@ -646,7 +658,7 @@ export function PersistentChat({home=0,navigate,userId,csrfToken,preferredName,l
     if(!clientMessageId){setError(requestIdUnavailable);return;}
     try{sessionStorage.setItem(cacheKey,clientMessageId);}catch{/* retain in memory */}
     revisionIds.current.set(digest,clientMessageId);
-    const body=JSON.stringify({clientMessageId,expectedVersion:m.version,...(action==="revisions"?{text}:{})});
+    const body=JSON.stringify({clientMessageId,expectedVersion:m.version,...(revisionMode?{modelMode:revisionMode}:{}),...(action==="revisions"?{text}:{})});
     if(new TextEncoder().encode(body).byteLength>24000){setError("Texto extenso: use upload em partes para uma nova revisão.");return;}
     flight.current=true;setBusy(true);setError("");
     try{await api(scoped("/api/v1/chat/messages/"+m.id+"/"+action),{method:"POST",headers:{"content-type":"application/json","x-csrf-token":csrfToken},body});
@@ -990,6 +1002,15 @@ export function PersistentChat({home=0,navigate,userId,csrfToken,preferredName,l
           <span>{file.name}</span>{" "}<button type="button" disabled={busy} onClick={()=>setComposerFiles(files=>files.filter(item=>item.id!==file.id))}>Remover<span className="sr-only"> {file.name}</span></button>
         </li>)}
       </ul>}
+      {manualModes!==null&&!reauthRequired&&<label className="flex items-center gap-2 text-sm">
+        Modelo
+        <select value={modelMode??""} disabled={busy} onChange={e=>setModelMode(parseChatModelMode(e.target.value))} className="rounded-lg border border-slate-600 bg-slate-900 p-2">
+          <option value="">Selecione</option>
+          {(Object.keys(CHAT_MODEL_CATALOG) as ChatModelMode[]).map(mode=><option key={mode} value={mode} disabled={!manualModes.includes(mode)}>
+            {CHAT_MODEL_CATALOG[mode].label} · {CHAT_MODEL_CATALOG[mode].modelId}
+          </option>)}
+        </select>
+      </label>}
       <label className="sr-only" htmlFor={messageFieldId}>Mensagem</label>
       <textarea data-testid="aion-message" id={messageFieldId} aria-describedby={!enabled?draftStatusId:undefined} placeholder={enabled?(latestCancellable?"Digite ou use “para”":"Mensagem para o A.I.O.N.…"):"Escreva um rascunho…"} rows={1} value={draft} disabled={busy} onChange={e=>setDraft(e.target.value)} className="aion-message-input rounded-lg border border-slate-600 bg-slate-900 p-3"/>
       <div className="flex gap-2">
