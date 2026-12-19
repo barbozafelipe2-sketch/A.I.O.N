@@ -31,14 +31,31 @@ jobs:
         run: npm run test
       - name: Check Runner creation and replay with local CLI fixtures
         run: node --test tests/integration/runner-create.test.mjs
-      - name: Verify skill sources at the reviewed revision
+      - name: Check access to private skill sources
+        id: olympus
+        if: github.event_name == 'push'
         env:
-          OLYMPUS_REVISION: 476233bafba23c575e2043508d53ce64a9d2eaf0
+          READ_TOKEN: ${{ secrets.OLYMPUS_READ_TOKEN }}
         run: |
+          if [ -n "$READ_TOKEN" ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Private skill source verification skipped. Configure OLYMPUS_READ_TOKEN with read access to the skill repository."
+          fi
+      - name: Check out reviewed skill sources
+        if: steps.olympus.outputs.available == 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: barbozafelipe2-sketch/skill
+          ref: 476233bafba23c575e2043508d53ce64a9d2eaf0
+          token: ${{ secrets.OLYMPUS_READ_TOKEN }}
+          persist-credentials: false
+          path: .olympus-review
+      - name: Verify skill sources at the reviewed revision
+        if: steps.olympus.outputs.available == 'true'
+        run: |
+          mv .olympus-review "$RUNNER_TEMP/olympus"
           export AION_OLYMPUS_CHECKOUT="$RUNNER_TEMP/olympus"
-          git init -q "$AION_OLYMPUS_CHECKOUT"
-          git -C "$AION_OLYMPUS_CHECKOUT" fetch --depth=1 https://github.com/barbozafelipe2-sketch/skill.git "$OLYMPUS_REVISION"
-          git -C "$AION_OLYMPUS_CHECKOUT" checkout --detach "$OLYMPUS_REVISION"
           npm exec -- vitest run tests/integration/skill-sources.test.ts
       - name: Check chat attachments, consent and retry in Chromium
         env:
