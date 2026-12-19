@@ -365,27 +365,8 @@
 }
 .console .launch-actions button svg { width: 23px; height: 23px; filter: none }
 
-/* Source picker stays directly above the composer. */
+/* Contextual read confirmation appears only above a matching draft. */
 .chat-source { flex: none; min-width: 0; margin-inline: 6px; color: #aabbd5; font-size: 13px }
-.source-row { display: flex; align-items: center; gap: 7px }
-.source-row > svg { width: 16px; height: 16px; color: #93aff1 }
-.source-row > span:first-of-type { flex: none }
-.source-choice { position: relative; min-width: 0; display: flex; align-items: center }
-.source-choice svg { position: absolute; right: 9px; width: 15px; pointer-events: none }
-.chat-source .source-choice select {
-  appearance: none;
-  text-overflow: ellipsis;
-  background: #151f32;
-  border: 1px solid #a6c6ff24;
-  border-radius: 20px;
-  color: #d6e2f9;
-  cursor: pointer;
-  max-width: 100%;
-  min-width: 0;
-  field-sizing: content;
-  padding: 6px 28px 6px 12px;
-  font-weight: 500;
-}
 .source-fields {
   display: grid;
   grid-template-columns: repeat(auto-fit,minmax(min(100%,215px),1fr));
@@ -434,7 +415,6 @@
   .console .launch-actions button { font-size: clamp(11px,3.25cqi,13px); gap: 7px }
   .premium-shell .launch-actions { gap: 8px }
   .chat-source { font-size: 12px; margin-inline: 3px }
-  .source-row { gap: 5px }
   .source-fields { grid-template-columns: minmax(0,1fr); padding: 10px; gap: 8px }
   .source-fields label:not(.source-consent) { display: flex; align-items: center; gap: 6px; justify-content: space-between }
   .source-fields input:not([type=checkbox]) { width: 65%; margin: 0; font-size: 14px }
@@ -475,9 +455,6 @@
   .premium-shell .desk input[role=switch] { appearance: auto }
 }
 @container (max-width: 470px) {
-  .chat-source:has(.source-fields) .source-row > span:first-of-type {
-    position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden;
-  }
 }
 @media (max-height: 700px) {
   .premium-shell .landing:has(.source-fields) .launch { padding: 4px; min-height: 0 }

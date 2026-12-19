@@ -63,3 +63,47 @@ test("workspace keeps the send control round and visible across screen sizes",as
     try{await browser?.close();}finally{await new Promise(resolve=>server.httpServer.close(resolve));}
   }
 });
+
+test("returning to personal chat preserves scroll and only suggests a source when relevant",async()=>{
+  const server=await preview({preview:{host:"127.0.0.1",port:0},configFile:"vite.config.ts"});
+  let browser;
+  try{
+    browser=await chromium.launch({executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH});
+    const page=await browser.newPage({viewport:{width:390,height:844},serviceWorkers:"block"});
+    page.setDefaultTimeout(7000);
+    const messages=Array.from({length:35},(_,i)=>({id:`fixture-${i}`,seq:i+1,version:1,role:"USER",status:"COMPLETE",
+      contentText:`Mensagem de prova ${i+1}. `+"Conteúdo de teste. ".repeat(7),createdAt:"2026-12-18T20:00:00Z"}));
+    await page.route("**/api/**",route=>{
+      const url=route.request().url();
+      const data=url.endsWith("/api/session")?{user:{id:"fixture"},csrfToken:"fixture"}:
+        url.includes("/chat/messages")?{messages,admissionEnabled:true,admissionState:"READY",nextCursor:null}:
+        {items:[],workerEnabled:false,entries:[],nextCursor:null};
+      return route.fulfill({json:{data}});
+    });
+    await page.goto("http://127.0.0.1:"+server.httpServer.address().port);
+    const history=page.getByRole("list",{name:"Histórico"});
+    await history.locator("[data-chat-message]").last().waitFor();
+    await page.waitForFunction(()=>{const e=globalThis.document.querySelector('ol[aria-label="Histórico"]');return e&&e.scrollHeight-e.clientHeight-e.scrollTop<8;});
+    const draft=page.getByTestId("aion-message");
+    assert.equal(await page.getByText("Fonte da mensagem",{exact:true}).count(),0);
+    await draft.fill("Minha agenda amanhã");
+    await page.getByRole("checkbox",{name:/Autorizo esta consulta/}).waitFor();
+    await page.getByRole("button",{name:"Enviar sem consultar"}).click();
+    await page.locator("input[name=readAction]").waitFor({state:"detached"});
+    assert.equal(await page.locator("input[name=readAction]").count(),0);
+    await draft.fill("");
+    await history.evaluate(e=>{e.scrollTop=420;e.dispatchEvent(new Event("scroll"));});
+    const before=await history.evaluate(e=>e.scrollTop);
+    assert.ok(before>200);
+    await page.getByRole("button",{name:"Menu",exact:true}).click();
+    await page.locator("#aion-navigation button").filter({hasText:/^Projetos$/}).click();
+    await history.waitFor({state:"hidden"});
+    await page.getByRole("button",{name:"Menu",exact:true}).click();
+    await page.locator("#aion-navigation button").filter({hasText:/^Chat$/}).click();
+    await history.waitFor();
+    const after=await history.evaluate(e=>e.scrollTop);
+    assert.ok(Math.abs(before-after)<=4,`scroll changed from ${before} to ${after}`);
+  }finally{
+    try{await browser?.close();}finally{await new Promise(resolve=>server.httpServer.close(resolve));}
+  }
+});

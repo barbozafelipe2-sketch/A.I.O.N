@@ -97,7 +97,7 @@ function Workspace({session}:{session:Extract<SessionState,{kind:"authenticated"
    if(wasMenuOpen.current){
     const target=focusPage.current?(inChat?chatArea.current:desk.current):!wide?menuOpener.current:null;
     focusPage.current=false;
-    target?.focus();
+    target?.focus({preventScroll:true});
    }
    wasMenuOpen.current=false;return;
   }
@@ -201,7 +201,7 @@ function Workspace({session}:{session:Extract<SessionState,{kind:"authenticated"
    <button className="account-card" onClick={()=>go("settings")}><Avatar name={name}/><span>{name}<small><i className={online?"live":"offline"}/>{online?"Online":"Offline"}</small></span></button>
   </nav>
   <div ref={chatArea} tabIndex={-1} inert={menuOpen} hidden={!inChat} className="chatArea">
-   <PersistentChat runnerSettings={preferences} home={home} navigate={go} mission={running?{name:running.title??data.rows?.find(r=>r.id===running.routineId)?.name??"Missão "+running.id.slice(0,6),status:missionLabels[running.status]??running.status,done:running.done,total:running.total,running:running.running,waiting:running.waiting,open:()=>go("missions")}:undefined} userId={userId} csrfToken={csrfToken} preferredName={name} locale={locale} searchEnabled={searchEnabled} exportEnabled={exportEnabled} onUpdateBlockedChange={trackUpdateBlock}/>
+   <PersistentChat active={inChat} runnerSettings={preferences} home={home} navigate={go} mission={running?{name:running.title??data.rows?.find(r=>r.id===running.routineId)?.name??"Missão "+running.id.slice(0,6),status:missionLabels[running.status]??running.status,done:running.done,total:running.total,running:running.running,waiting:running.waiting,open:()=>go("missions")}:undefined} userId={userId} csrfToken={csrfToken} preferredName={name} locale={locale} searchEnabled={searchEnabled} exportEnabled={exportEnabled} onUpdateBlockedChange={trackUpdateBlock}/>
   </div>
   {activityVisible&&<div className="activity-slot" id="aion-activity"><Overview data={data} go={go} libraryAccount={libraryEnabled?userId:undefined}/></div>}
   {!inChat&&<div ref={desk} tabIndex={-1} inert={menuOpen} className="desk" key={focus}>

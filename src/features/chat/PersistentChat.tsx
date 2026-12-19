@@ -128,7 +128,7 @@ async function api<T>(path:string,init?:RequestInit,classifyFetchNetworkFailure=
   }catch(error){if(controller.signal.aborted)throw Error("BROWSER_REQUEST_TIMEOUT");throw error;}
   finally{window.clearTimeout(timer);upstream?.removeEventListener("abort",abort);}
 }
-export function PersistentChat({runnerSettings,home=0,navigate,userId,csrfToken,preferredName,locale,searchEnabled,exportEnabled,mission,projectId,onUpdateBlockedChange}:{runnerSettings?:UserSettings|null;home?:number;navigate?:(page:"missions"|"projects"|"routines"|"library"|"memory"|"settings")=>void;onUpdateBlockedChange?:(blocked:boolean)=>void;projectId?:string;mission?:{name:string;status:string;progress?:number;done?:number;total?:number;running?:number;waiting?:number;open:()=>void};searchEnabled?:boolean;exportEnabled?:boolean;userId:string;csrfToken:string;preferredName?:string;locale?:string}){
+export function PersistentChat({active=true,runnerSettings,home=0,navigate,userId,csrfToken,preferredName,locale,searchEnabled,exportEnabled,mission,projectId,onUpdateBlockedChange}:{active?:boolean;runnerSettings?:UserSettings|null;home?:number;navigate?:(page:"missions"|"projects"|"routines"|"library"|"memory"|"settings")=>void;onUpdateBlockedChange?:(blocked:boolean)=>void;projectId?:string;mission?:{name:string;status:string;progress?:number;done?:number;total?:number;running?:number;waiting?:number;open:()=>void};searchEnabled?:boolean;exportEnabled?:boolean;userId:string;csrfToken:string;preferredName?:string;locale?:string}){
   const chatFormId=useId();
   const messageFieldId=chatFormId+"-message",draftStatusId=chatFormId+"-status",editFieldId=chatFormId+"-edit";
   const storageKey="aion.pending."+userId+(projectId?"."+projectId:"");
@@ -689,6 +689,8 @@ export function PersistentChat({runnerSettings,home=0,navigate,userId,csrfToken,
   },[onUpdateBlockedChange,busy,draft,outbox.length,edit,listening,uploadToolsOpen,uploadBusy,clipOpen]);
   useEffect(()=>()=>onUpdateBlockedChange?.(false),[onUpdateBlockedChange]);
   const followingTail=useRef(true);
+  const lastVisibleScroll=useRef(0);
+  const returnToHistory=useRef(false);
   const visibleAnchor=useRef<{el:HTMLElement;top:number}|null>(null);
   const rendered=useRef<{first:number|undefined;last:string|undefined}|null>(null);
   const [newBelow,setNewBelow]=useState(false);
@@ -704,13 +706,18 @@ export function PersistentChat({runnerSettings,home=0,navigate,userId,csrfToken,
     }
   }
   function onHistoryScroll(el:HTMLOListElement){
+    if(!active||!el.clientHeight)return;
+    lastVisibleScroll.current=el.scrollTop;
     followingTail.current=isChatNearBottom(el.scrollTop,el.scrollHeight,el.clientHeight);
     captureVisibleAnchor(el);
     if(followingTail.current)setNewBelow(false);
   }
   useLayoutEffect(()=>{
     const el=log.current;
-    if(!el)return;
+    if(!active){returnToHistory.current=true;return;}
+    if(!el||!el.clientHeight)return;
+    const returning=returnToHistory.current;
+    returnToHistory.current=false;
     const previous=rendered.current;
     if(!last&&previous?.last){
       followingTail.current=true;
@@ -718,14 +725,16 @@ export function PersistentChat({runnerSettings,home=0,navigate,userId,csrfToken,
       setNewBelow(false);
     }
     const anchor=visibleAnchor.current;
+    if(returning&&!followingTail.current&&(!anchor||!el.contains(anchor.el)))el.scrollTop=lastVisibleScroll.current;
     const target=chatScrollAfterUpdate({following:followingTail.current,scrollHeight:el.scrollHeight,
-      scrollTop:el.scrollTop,prepended:previous?.first!==undefined&&firstSeq!==undefined&&firstSeq<previous.first,
+      scrollTop:el.scrollTop,prepended:returning||(previous?.first!==undefined&&firstSeq!==undefined&&firstSeq<previous.first),
       anchorDelta:anchor&&el.contains(anchor.el)?anchor.el.getBoundingClientRect().top-anchor.top:null});
     if(target!==null)el.scrollTop=target;
     if(!followingTail.current&&previous?.last&&last&&previous.last!==last)setNewBelow(true);
     rendered.current={first:firstSeq,last};
+    lastVisibleScroll.current=el.scrollTop;
     captureVisibleAnchor(el);
-  },[firstSeq,last,segments]);
+  },[active,firstSeq,last,segments]);
   function jumpToLatest(){
     const el=log.current;
     if(!el)return;
