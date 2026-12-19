@@ -48,6 +48,22 @@ describe("manual chat model gateway",()=>{
     const pin=pinChatModel("chat")!;
     expect(readManualChatModelConfig(pin,env)?.slotVersion).not.toBe(readManualChatModelConfig(pin,{...env,AION_CHAT_CHAT_OUTPUT_BUDGET:"50"})?.slotVersion);
   });
+  it("uses the injected Netlify pair for the same Gemini model when the provider pair is absent",async()=>{
+    const shared={...env,NETLIFY_AI_GATEWAY_URL:base+"/.netlify/ai/v1"};
+    const fallback:Record<string,string>={...shared};
+    delete fallback.GOOGLE_GEMINI_BASE_URL;
+    delete fallback.GEMINI_API_KEY;
+    expect(manualChatReadyModes(fallback)).toEqual(modes);
+    const selected=readManualChatModelConfig(pinChatModel("chat")!,fallback)!;
+    const fetcher=vi.fn<typeof fetch>(async()=>Response.json(gemini("Resposta")));
+    const brain=new NetlifyGatewayBrain({...selected,homologated:true},async()=>true,fetcher);
+    expect((await brain.generateStep(inputs(selected.slotVersion))).status).toBe("COMPLETE");
+    const [url,init]=fetcher.mock.calls[0]!;
+    expect(String(url)).toBe(base+"/.netlify/ai/v1beta/models/gemini-3.8-flash:generateContent");
+    expect(new Headers(init?.headers).get("x-goog-api-key")).toBe("openai-test");
+    expect(manualChatReadyModes({...fallback,NETLIFY_AI_GATEWAY_KEY:""})).toEqual([]);
+    expect(manualChatReadyModes({...fallback,GOOGLE_GEMINI_BASE_URL:"https://other.example"})).toEqual(["codex"]);
+  });
   it("never calls the network without the selected durable slot and permit",async()=>{
     const selected=readManualChatModelConfig(pinChatModel("chat")!,env)!;
     const network=vi.fn<typeof fetch>();

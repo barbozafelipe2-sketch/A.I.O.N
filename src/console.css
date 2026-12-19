@@ -183,7 +183,11 @@
 .premium-shell .chat-toolbar{align-items:center;gap:.5rem;flex-wrap:wrap;padding-inline:.5rem}
 .premium-shell .chat-state{margin-inline-end:auto}
 .premium-shell .chat-toolbar>button{min-height:44px}
-.premium-shell .conversation>form:has(>ul){display:grid;grid-template-columns:44px minmax(0,1fr) auto}
-.premium-shell .conversation>form>ul{grid-column:1/-1;grid-row:1;max-block-size:20dvh;overflow:auto}
-.premium-shell .conversation>form>ul>li{max-width:100%;min-width:0;margin:0;overflow-wrap:anywhere}
-.premium-shell .aion-message-input{width:100%}
+/* The input has its own full-width row; tools cannot shrink its inline size. */
+.conversation>form.aion-composer{display:grid;grid-template-columns:44px minmax(0,1fr);align-items:center;gap:4px 8px;min-width:0}
+.aion-composer>.attachment-trigger{grid-column:1;grid-row:3}
+.aion-composer>ul{grid-column:1/-1;grid-row:1;max-block-size:20dvh;overflow:auto}
+.aion-composer>ul>li{max-width:100%;min-width:0;margin:0;overflow-wrap:anywhere}
+.conversation .aion-composer>.aion-message-input{grid-column:1/-1;grid-row:2;box-sizing:border-box;width:100%;min-height:44px}
+.aion-composer-tools{grid-row:3;grid-column:2;display:flex;align-items:center;justify-content:flex-end;gap:4px;min-width:0}
+.aion-model-select{min-width:0;max-width:100%;inline-size:clamp(72px,32vw,148px);min-block-size:44px;margin-inline-end:auto;border:1px solid var(--line);border-radius:12px;padding:4px 8px;background:#182339;color:inherit;font-size:16px}

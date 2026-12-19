@@ -55,7 +55,7 @@ export class NetlifyGatewayBrain implements BrainAdapter {
     if(!config.key||!config.modelId||!config.slotVersion)throw Error("GATEWAY_CONFIG_REQUIRED");
     if(config.provider==="gemini"){
       if(!["gemini-3.8-flash","gemini-4-hydrogen","gemini-4-carbon"].includes(config.modelId))throw Error("GATEWAY_CONFIG_REQUIRED");
-      url.pathname=url.pathname.replace(/\/$/,"").replace(/\/v1beta$/,"")+"/v1beta/models/"+config.modelId+":generateContent";
+      url.pathname=url.pathname.replace(/\/$/,"").replace(/\/v1(?:beta)?$/,"")+"/v1beta/models/"+config.modelId+":generateContent";
     }else url.pathname=url.pathname.replace(/\/$/,"").replace(/\/v1$/,"")+"/v1/chat/completions";
     this.endpoint=url;
   }

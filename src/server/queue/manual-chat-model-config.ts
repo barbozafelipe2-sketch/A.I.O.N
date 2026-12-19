@@ -4,13 +4,22 @@ import { platformOpenAiGatewayUrl } from "./platform-executor-config.js";
 
 type Env=Record<string,string|undefined>;
 const integer=(value:string|undefined)=>value&&/^\d+$/.test(value)&&Number.isSafeInteger(Number(value))&&Number(value)>0?Number(value):0;
-function geminiGatewayUrl(env:Env){
+function secureGateway(value:string|undefined){
   try{
-    const candidate=env.GOOGLE_GEMINI_BASE_URL;
-    const url=new URL(candidate??""),authority=new URL(env.NETLIFY_AI_GATEWAY_URL??"");
-    if(url.protocol!=="https:"||url.origin!==authority.origin||url.username||url.password||url.search||url.hash)return null;
-    return candidate??null;
+    const url=new URL(value??"");
+    return url.protocol==="https:"&&!url.username&&!url.password&&!url.search&&!url.hash?url:null;
   }catch{return null;}
+}
+function geminiGatewayPair(env:Env){
+  const candidate=env.GOOGLE_GEMINI_BASE_URL;
+  const authority=secureGateway(env.NETLIFY_AI_GATEWAY_URL);
+  const provider=secureGateway(candidate);
+  if(!authority||(candidate!==undefined&&provider?.origin!==authority.origin))return null;
+  if(candidate&&env.GEMINI_API_KEY)return {baseUrl:candidate,key:env.GEMINI_API_KEY};
+  // Use Netlify's injected pair together; never send a provider-specific key
+  // to a fallback URL or silently switch away from the selected Gemini model.
+  return env.NETLIFY_AI_GATEWAY_URL&&env.NETLIFY_AI_GATEWAY_KEY?
+    {baseUrl:env.NETLIFY_AI_GATEWAY_URL,key:env.NETLIFY_AI_GATEWAY_KEY}:null;
 }
 export function readManualChatModelConfig(model: PinnedChatModel, env:Env=process.env) {
   const pin=readPinnedChatModel(model);
@@ -22,8 +31,9 @@ export function readManualChatModelConfig(model: PinnedChatModel, env:Env=proces
   const inputPerMillionMicros=integer(env[prefix+"INPUT_PRICE_MICROS"]),outputPerMillionMicros=integer(env[prefix+"OUTPUT_PRICE_MICROS"]);
   const outputBudget=integer(env[prefix+"OUTPUT_BUDGET"]);
   if(!inputPerMillionMicros||!outputPerMillionMicros||maxInputTokens<8192||maxInputTokens>200000||!outputBudget||outputBudget>maxOutputTokens)return null;
-  const baseUrl=pin.provider==="gemini"?geminiGatewayUrl(env):platformOpenAiGatewayUrl(env);
-  const key=pin.provider==="gemini"?env.GEMINI_API_KEY:env.NETLIFY_AI_GATEWAY_KEY;
+  const pair=pin.provider==="gemini"?geminiGatewayPair(env):
+    {baseUrl:platformOpenAiGatewayUrl(env),key:env.NETLIFY_AI_GATEWAY_KEY};
+  const baseUrl=pair?.baseUrl,key=pair?.key;
   if(!baseUrl||!key||/[\r\n]/.test(key))return null;
   const price={version:pin.mode+":"+version,maxInputTokens,maxOutputTokens,inputPerMillionMicros,outputPerMillionMicros};
   const slotVersion=pin.modelId+":"+createHash("sha256").update(JSON.stringify([pin.provider,baseUrl,price,outputBudget])).digest("hex");

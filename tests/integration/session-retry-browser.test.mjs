@@ -39,12 +39,18 @@ test("workspace keeps the send control round and visible across screen sizes",as
     await page.route("**/api/**",route=>{
       const url=route.request().url();
       const data=url.endsWith("/api/session")?{user:{id:"fixture"},csrfToken:"fixture"}:
-        url.includes("/chat/messages")?{messages:[],admissionEnabled:true,admissionState:"READY",nextCursor:null}:
+        url.includes("/chat/messages")?{messages:[],admissionEnabled:true,admissionState:"READY",nextCursor:null,manualModelModes:["chat","work","code","codex"]}:
         {items:[],workerEnabled:false,entries:[],nextCursor:null};
       return route.fulfill({json:{data}});
     });
     await page.goto("http://127.0.0.1:"+server.httpServer.address().port);
     await page.locator(".launch").waitFor();
+    const modes=page.getByRole("combobox",{name:"Modelo"});
+    await modes.waitFor();
+    assert.equal(await modes.inputValue(),"chat");
+    assert.equal(await modes.locator('option[value=""]').count(),0);
+    await modes.selectOption("work");
+    assert.equal(await modes.inputValue(),"work");
     await page.evaluate(()=>globalThis.document.fonts.ready);
     for(const [width,height] of [[320,640],[390,844],[768,1024],[1024,768],[1440,900]]){
       await page.setViewportSize({width,height});
@@ -57,6 +63,10 @@ test("workspace keeps the send control round and visible across screen sizes",as
         assert.ok(box.x>=0&&box.x+box.width<=width&&box.y>=0&&box.y+box.height<=height);
         assert.equal(await button.evaluate(el=>globalThis.getComputedStyle(el).borderRadius),"50%");
         assert.ok(await page.locator(".conversation").evaluate(el=>el.scrollWidth<=el.clientWidth));
+        const composer=await page.locator(".aion-composer").boundingBox();
+        const field=await page.getByTestId("aion-message").boundingBox();
+        assert.ok(field.width>composer.width-32&&field.y+field.height<=box.y+2);
+        assert.ok(composer.height<155);
       }
     }
   }finally{

@@ -163,8 +163,8 @@ export function PersistentChat({active=true,runnerSettings,home=0,navigate,userI
   const [cursor,setCursor]=useState<string|null>(null);
   const [publicPageEnabled,setPublicPageEnabled]=useState(false);
   const [manualModes,setManualModes]=useState<ChatModelMode[]|null>(null);
-  const [modelMode,setModelMode]=useState<ChatModelMode|null>(null);
-  const needsModel=manualModes!==null&&(!modelMode||!manualModes.includes(modelMode));
+  const [modelMode,setModelMode]=useState<ChatModelMode>("chat");
+  const needsModel=manualModes!==null&&!manualModes.includes(modelMode);
   const [composerFilesEnabled,setComposerFilesEnabled]=useState(false);
   const [composerFiles,setComposerFiles]=useState<ComposerFile[]>([]);
   const [fileTransferBusy,setFileTransferBusy]=useState(false);
@@ -443,7 +443,7 @@ export function PersistentChat({active=true,runnerSettings,home=0,navigate,userI
     if(fileTransferBusy){setError("Aguarde a verificação do arquivo antes de enviar a pergunta.");return;}
     const attachmentIds=composerFiles.map(file=>file.id);
     if(!enabled)return;
-    if(needsModel){setError("Escolha um modelo antes de enviar.");return;}
+    if(needsModel){setError("O modo atual está indisponível.");return;}
     if(pending.current.some(receipt=>receipt.text===draft&&JSON.stringify(receipt.attachmentIds??[])===JSON.stringify(attachmentIds))){
       setError("Já existe um envio não confirmado com esse texto. Use o botão de tentar o mesmo envio na lista abaixo.");return;
     }
@@ -536,7 +536,7 @@ export function PersistentChat({active=true,runnerSettings,home=0,navigate,userI
   }
   async function sendStored(artifactId:string){
     if(!enabled||!storedEnabled||flight.current)return;
-    if(needsModel){setError("Escolha um modelo antes de enviar.");return;}
+    if(needsModel){setError("O modo atual está indisponível.");return;}
     const key="aion.stored."+userId+"."+artifactId+(manualModes&&modelMode?"."+modelMode:"");
     let clientMessageId=storedIds.current.get(key);
     try{clientMessageId=sessionStorage.getItem(key)??clientMessageId;}catch{/* keep the ID in this tab */}
@@ -565,7 +565,7 @@ export function PersistentChat({active=true,runnerSettings,home=0,navigate,userI
   }
   async function revise(m:{id:string;version:number},action:"revisions"|"regenerate",text?:string){
     if(!enabled||flight.current)return;
-    if(needsModel){setError("Escolha um modelo antes de revisar.");return;}
+    if(needsModel){setError("O modo atual está indisponível.");return;}
     const revisionMode=manualModes?modelMode:null;
     const key=JSON.stringify([m.id,m.version,action,text??null,...(revisionMode?[revisionMode]:[])]);
     // Store only a stable request ID and digest, not another plaintext copy.
@@ -916,7 +916,7 @@ export function PersistentChat({active=true,runnerSettings,home=0,navigate,userI
     {stopNotice&&!reauthRequired&&<p role="status" className="text-sm text-amber-200">{stopNotice}</p>}
     {!projectId&&!reauthRequired&&runnerSettings?.runnerEnabled&&<ChatRunnerControl plan={runnerSettings.runnerPlan} csrfToken={csrfToken}/>}
     {!projectId&&!reauthRequired&&!composerFiles.length&&<ReadSource draft={draft} key={sourceKey} busy={busy} form={messageFieldId+"-form"}/>}
-    <form id={messageFieldId+"-form"} onSubmit={e=>{dismiss(home);void submit(e);}} className="grid gap-2">
+    <form id={messageFieldId+"-form"} onSubmit={e=>{dismiss(home);void submit(e);}} className="aion-composer">
       <div className="attachment-trigger" onKeyDown={e=>{if(e.key==="Escape"&&clipOpen){setClipOpen(false);clipTrigger.current?.focus();}}}>
         <button ref={clipTrigger} type="button" disabled={reauthRequired||!!projectId||uploadBusy} aria-label="Anexar arquivo" aria-expanded={clipOpen}
           onClick={()=>setClipOpen(open=>!open)}><Icon name="plus"/></button>
@@ -932,22 +932,19 @@ export function PersistentChat({active=true,runnerSettings,home=0,navigate,userI
           <span>{file.name}</span>{" "}<button type="button" disabled={busy} onClick={()=>setComposerFiles(files=>files.filter(item=>item.id!==file.id))}>Remover<span className="sr-only"> {file.name}</span></button>
         </li>)}
       </ul>}
-      {manualModes!==null&&!reauthRequired&&<label className="flex items-center gap-2 text-sm">
-        Modelo
-        <select value={modelMode??""} disabled={busy} onChange={e=>setModelMode(parseChatModelMode(e.target.value))} className="rounded-lg border border-slate-600 bg-slate-900 p-2">
-          <option value="">Selecione</option>
-          {(Object.keys(CHAT_MODEL_CATALOG) as ChatModelMode[]).map(mode=><option key={mode} value={mode} disabled={!manualModes.includes(mode)}>
-            {CHAT_MODEL_CATALOG[mode].label} · {CHAT_MODEL_CATALOG[mode].modelId}
-          </option>)}
-        </select>
-      </label>}
       <label className="sr-only" htmlFor={messageFieldId}>Mensagem</label>
-      <textarea data-testid="aion-message" id={messageFieldId} aria-describedby={!enabled?draftStatusId:undefined} placeholder={enabled?(latestCancellable?"Digite ou use “para”":"Sua mensagem…"):"Escreva um rascunho…"} rows={1} value={draft} disabled={busy} onChange={e=>setDraft(e.target.value)} className="aion-message-input rounded-lg border border-slate-600 bg-slate-900 p-3"/>
-      <div className="flex gap-2">
+      <textarea data-testid="aion-message" id={messageFieldId} aria-describedby={!enabled?draftStatusId:undefined} placeholder={enabled?(latestCancellable?"Digite ou use “para”":"Sua mensagem…"):"Escreva um rascunho…"} rows={1} value={draft} disabled={busy} onChange={e=>setDraft(e.target.value)} className="aion-message-input"/>
+      <div className="aion-composer-tools">
+      {manualModes!==null&&!reauthRequired&&
+        <select aria-label="Modelo" value={modelMode} disabled={busy} onChange={e=>{const next=parseChatModelMode(e.target.value);if(next&&manualModes.includes(next)){setModelMode(next);setError("");}}} className="aion-model-select">
+          {(Object.keys(CHAT_MODEL_CATALOG) as ChatModelMode[]).map(mode=><option key={mode} value={mode} disabled={!manualModes.includes(mode)}>
+            {CHAT_MODEL_CATALOG[mode].label}{manualModes.includes(mode)?"":" (indisponível)"}
+          </option>)}
+        </select>}
       {!projectId&&<><button className="direct-photo" type="button" disabled={reauthRequired||uploadBusy} aria-label="Escolher foto" onClick={()=>chooseAttachment("photos")}><Icon name="photo"/></button>
       <button className="direct-file" type="button" disabled={reauthRequired||uploadBusy} aria-label="Escolher arquivo" onClick={()=>chooseAttachment("files")}><Icon name="clip"/></button></>}
       <button type="button" disabled={!enabled||busy||!sttSupported} aria-pressed={listening} onClick={toggleMic} title={sttSupported?"O navegador ou sistema pode processar o áudio fora deste dispositivo. O AION recebe só o texto quando você enviar.":"Voz indisponível neste navegador — digite a mensagem"} className="rounded-lg border border-slate-600 p-2 disabled:opacity-50" aria-label={listening?"Parar gravação":"Falar"}><Icon name="mic"/></button>
-      <button type="submit" disabled={busy||!draft.trim()||reauthRequired||(stopDraft?stoppingChat!==null:!enabled||fileTransferBusy||outbox.length>=outboxLimit)} className="chat-send" aria-label={busy?"Enviando…":stopDraft?"Enviar comando de parada":"Enviar"}>{busy?"…":<Icon name="send"/>}</button>
+      <button type="submit" disabled={busy||!draft.trim()||reauthRequired||(stopDraft?stoppingChat!==null:!enabled||needsModel||fileTransferBusy||outbox.length>=outboxLimit)} className="chat-send" aria-label={busy?"Enviando…":stopDraft?"Enviar comando de parada":"Enviar"}>{busy?"…":<Icon name="send"/>}</button>
       </div>
     </form>
   </section>;
