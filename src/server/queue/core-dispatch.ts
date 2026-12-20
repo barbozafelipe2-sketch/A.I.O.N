@@ -23,13 +23,7 @@ function combineWake(a:WakeResult,b:WakeResult):WakeResult{
 const maxRounds=4;
 const maxCandidates=16;
 
-/** This is a rollout switch, not authorization for an effect. Exclude the
- * isolated pilot even if its site has the production app environment name. */
-export function sharedCoreDispatchEnabled(appEnv:string,env:Env){
-  return appEnv==="production"&&env.AION_SHARED_CORE_DISPATCH_ENABLED==="1"&&
-    env.SITE_NAME!=="aion-f04-pilot"&&env.AION_F04_PRIVATE_PILOT_ENABLED===undefined&&
-    env.AION_F04_PILOT_SITE_ID===undefined&&env.AION_F04_PILOT_DATABASE_NAME===undefined;
-}
+export {sharedCoreDispatchEnabled} from "./shared-queue-config.js";
 
 /** Pick from the authoritative task/outbox tables. This advisory queue
  * projection is not a claim: each exact-ID handler rechecks all of the

@@ -1,16 +1,35 @@
 import {describe,expect,it} from "vitest";
 import type {AuthPool} from "../../src/server/auth/identity.js";
 import {dispatchCoreTurn,sharedCoreDispatchEnabled} from "../../src/server/queue/core-dispatch.js";
+import {missionSweepEnabled} from "../../src/server/queue/shared-queue-config.js";
 
 const on={AION_SHARED_CORE_DISPATCH_ENABLED:"1"};
 
 describe("shared core dispatch rollout gate",()=>{
-  it("opens only for production with the explicit flag",()=>{
+  it("preserves explicit production rollout and rejects an unconfigured default",()=>{
     expect(sharedCoreDispatchEnabled("production",on)).toBe(true);
     expect(sharedCoreDispatchEnabled("production",{...on,SITE_NAME:"aion-agent"})).toBe(true);
     expect(sharedCoreDispatchEnabled("staging",on)).toBe(false);
     expect(sharedCoreDispatchEnabled("production",{})).toBe(false);
     expect(sharedCoreDispatchEnabled("production",{AION_SHARED_CORE_DISPATCH_ENABLED:"0"})).toBe(false);
+  });
+  it("defaults the configured native mission queue without enabling the full sweep",()=>{
+    const env={APP_ENV:"production",AION_COGNITIVE_MISSIONS_ENABLED:"1",
+      AION_NATIVE_CHAT_BACKGROUND_ENABLED:"1",AION_NATIVE_CHAT_BACKGROUND_KEY:"a".repeat(64),
+      AION_HOSTED_CHAT_RECOVERY_ENABLED:"1"};
+    expect(sharedCoreDispatchEnabled("production",env)).toBe(true);
+    expect(missionSweepEnabled("production",env)).toBe(true);
+    for(const override of [
+      {AION_SHARED_CORE_DISPATCH_ENABLED:"0"},{AION_SHARED_CORE_DISPATCH_ENABLED:"invalid"},
+      {AION_ROUTINE_SWEEP_ENABLED:"0"},{AION_ROUTINE_SWEEP_ENABLED:"invalid"},
+      {AION_NATIVE_CHAT_BACKGROUND_KEY:""},{AION_HOSTED_CHAT_RECOVERY_ENABLED:"0"},
+      {AION_COGNITIVE_MISSIONS_ENABLED:"0"},{SITE_NAME:"aion-f04-pilot"},
+    ]){
+      expect(sharedCoreDispatchEnabled("production",{...env,...override})).toBe(false);
+      expect(missionSweepEnabled("production",{...env,...override})).toBe(false);
+    }
+    expect(sharedCoreDispatchEnabled("staging",env)).toBe(false);
+    expect(missionSweepEnabled("staging",env)).toBe(false);
   });
   it("never opens on the isolated pilot, even under the production name",()=>{
     expect(sharedCoreDispatchEnabled("production",{...on,SITE_NAME:"aion-f04-pilot"})).toBe(false);

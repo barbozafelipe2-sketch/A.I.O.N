@@ -1,11 +1,12 @@
 import {productionFeature} from "../config/production-feature.js";
 import {libraryEnabled} from "../artifacts/flags.js";
+import {missionSweepEnabled,sharedCoreDispatchEnabled} from "../queue/shared-queue-config.js";
 
 export function chatMissionRoutingEnabled(){
   const env=process.env;
   return productionFeature(env,"AION_CHAT_COGNITIVE_MISSIONS_ENABLED")&&
-    env.AION_SHARED_CORE_DISPATCH_ENABLED==="1"&&
-    env.AION_ROUTINE_SWEEP_ENABLED==="1"&&env.AION_HOSTED_CHAT_RECOVERY_ENABLED==="1";
+    sharedCoreDispatchEnabled(env.APP_ENV??"",env)&&
+    missionSweepEnabled(env.APP_ENV??"",env)&&env.AION_HOSTED_CHAT_RECOVERY_ENABLED==="1";
 }
 
 export function chatMissionArtifactsEnabled(){

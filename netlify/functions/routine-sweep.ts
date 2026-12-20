@@ -1,6 +1,7 @@
 import {nativeChatTransportReady} from "../../src/server/queue/native-chat-transport.js";
 import {GOOGLE_ISSUER} from "../../src/server/auth/oidc.js";
 import {sharedCoreDispatchEnabled} from "../../src/server/queue/core-dispatch.js";
+import {missionSweepEnabled} from "../../src/server/queue/shared-queue-config.js";
 import {runMaintenanceLanes,type MaintenanceLane} from "../../src/server/queue/maintenance-lanes.js";
 import {deliverDailyBriefing} from "../../src/server/operations/daily-briefing-delivery.js";
 import {privateRoutinePilotReady} from "../../src/server/routines/private-pilot.js";
@@ -59,7 +60,8 @@ export default async function routineSweep(){
   if(!fullSweep){
     const recoverNativeChat=async()=>{
       const {recoverHostedChat}=await import("../../src/server/queue/hosted-queue.js");
-      if(await recoverHostedChat(rt,process.env,true,true)==="RECOVERY_PARTIAL")
+      const accountOnly=!missionSweepEnabled(config.appEnv,process.env);
+      if(await recoverHostedChat(rt,process.env,true,accountOnly)==="RECOVERY_PARTIAL")
         throw Error("HOSTED_CHAT_RECOVERY_PARTIAL");
     };
     if(!artifactProduction){await recoverNativeChat();return;}

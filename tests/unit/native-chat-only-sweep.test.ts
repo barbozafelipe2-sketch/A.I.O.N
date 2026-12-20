@@ -34,6 +34,17 @@ describe("native chat can recover without activating other scheduled work",()=>{
     expect(f.legacyExport).not.toHaveBeenCalled();
     expect(f.local).not.toHaveBeenCalled();
   });
+  it("recovers shared missions with the production native queue but does not run general maintenance",async()=>{
+    flags();
+    vi.stubEnv("APP_ENV","production");
+    vi.stubEnv("AION_ROUTINE_SWEEP_ENABLED",undefined);
+    vi.stubEnv("AION_SHARED_CORE_DISPATCH_ENABLED",undefined);
+    vi.stubEnv("AION_COGNITIVE_MISSIONS_ENABLED","1");
+    await routineSweep();
+    expect(f.recover).toHaveBeenCalledExactlyOnceWith(f.runtime,process.env,true,false);
+    expect(f.local).not.toHaveBeenCalled();
+    expect(f.legacyExport).not.toHaveBeenCalled();
+  });
   it("does not run without native transport readiness",async()=>{
     flags();
     vi.stubEnv("AION_HOSTED_CHAT_RECOVERY_ENABLED","0");

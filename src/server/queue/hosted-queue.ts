@@ -16,6 +16,7 @@ import {recoverExpiredChat,type Wake} from "./outbox.js";
 import {resumePreEffect} from "./pre-effect-recovery.js";
 import {wakeSchema} from "./chat-executor.js";
 import {dispatchCoreTurn,sharedCoreDispatchEnabled} from "./core-dispatch.js";
+import {missionSweepEnabled} from "./shared-queue-config.js";
 
 /** Re-open only the same version of a queued event after its transport
  * acknowledgement has aged out. A duplicate delivered event remains fenced. */
@@ -371,7 +372,7 @@ export async function handleHostedEvent(name:string,data:unknown,env:Record<stri
   if(host==="awl"&&!await acceptsLegacyChatWake(s.pool,s.ownerId,wake.data))return "STALE";
   const outcome=await s.executor.consume(wake.data);
   if(outcome==="COMPLETED"||outcome==="PARTIAL"||outcome==="BLOCKED"||outcome==="CONTINUE_QUEUED"||outcome==="WAITING_BUDGET"||outcome==="CANCELLED"){
-    const accountOnly=host==="native"&&env.AION_ROUTINE_SWEEP_ENABLED!=="1";
+    const accountOnly=host==="native"&&!missionSweepEnabled(rt.config.appEnv,env);
     const next=accountOnly?await publishChatWake(rt,s.ownerId,env,undefined,true):await publishHostedQueue(rt,s.ownerId,env);
     if(!accountOnly&&next==="EMPTY"&&cognitiveMissionEnabled(env))await publishHostedQueue(rt,s.ownerId,env);
   }

@@ -18,6 +18,7 @@ import {isRunnerEnabled} from "../../src/server/settings/settings-service.js";
 import {paidExecutionEnabled} from "../../src/server/queue/platform-executor.js";
 import {publishHostedQueue} from "../../src/server/queue/hosted-queue.js";
 import {sharedCoreDispatchEnabled} from "../../src/server/queue/core-dispatch.js";
+import {missionSweepEnabled} from "../../src/server/queue/shared-queue-config.js";
 function approvalNonce(secret:string,user:string,session:string,task:string,step:string,paramsHash:string,expiresAt:number){
   return createHmac("sha256",secret).update(JSON.stringify(["AION_MISSION_APPROVAL_V1",user,session,task,step,paramsHash,expiresAt])).digest("hex");
 }
@@ -55,7 +56,7 @@ export default safeHandler(base,async req=>{
   if(!paidExecutionEnabled())queueBlockers.push("PAID_EXECUTOR");
   if(!sharedCoreDispatchEnabled(rt.config.appEnv,process.env))queueBlockers.push("SHARED_QUEUE");
   if(process.env.AION_HOSTED_CHAT_RECOVERY_ENABLED!=="1")queueBlockers.push("CHAT_RECOVERY");
-  if(process.env.AION_ROUTINE_SWEEP_ENABLED!=="1")queueBlockers.push("ROUTINE_SWEEP");
+  if(!missionSweepEnabled(rt.config.appEnv,process.env))queueBlockers.push("ROUTINE_SWEEP");
   const canQueue=queueBlockers.length===0;
   const toolsEnabled=missionToolsEnabled();
   const transport=createNetlifyWorkerTransport()??undefined;
