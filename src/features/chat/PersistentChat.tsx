@@ -991,7 +991,7 @@ export function PersistentChat({active=true,runnerSettings,home=0,navigate,userI
       <textarea data-testid="aion-message" id={messageFieldId} aria-describedby={!enabled?draftStatusId:undefined} placeholder={enabled?(latestCancellable?"Digite ou use “para”":"Sua mensagem…"):"Escreva um rascunho…"} rows={1} value={draft} disabled={busy} onChange={e=>setDraft(e.target.value)} className="aion-message-input"/>
       <div className="aion-composer-tools">
       {manualModes!==null&&!reauthRequired&&
-        <div className="grid gap-1">
+        <div className="grid min-w-0">
           <select aria-label="Provedor" value={providerChoice??""} disabled={busy} onChange={e=>{
             setProviderChoice(parseChatProvider(e.target.value));setModelMode(null);setError("");
           }} className="aion-model-select">

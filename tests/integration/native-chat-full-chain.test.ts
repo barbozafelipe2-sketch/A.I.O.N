@@ -46,7 +46,7 @@ describe.runIf(enabled)("isolated authenticated native chat chain",()=>{
     const pageUrl="https://docs.openai.com/reference";
     fixture.readPage.mockReset().mockImplementation(async url=>{
       expect(url).toBe(pageUrl);
-      return {url,mediaType:"text/html",excerpt:"Synthetic page facts",coverage:"EXCERPT_ONLY"};
+      return {url,mediaType:"text/html",excerpt:rendered?"Loading…":"Synthetic page facts",coverage:"EXCERPT_ONLY"};
     });
     const ownerSub=randomUUID(),owner=randomUUID(),secret="synthetic-session-secret-never-hosted-123456";
     const flags={APP_ENV:"production",APP_ORIGIN:"https://fixture.invalid",AION_AUTH_DB_ENABLED:"1",
@@ -381,7 +381,7 @@ describe.runIf(enabled)("isolated authenticated native chat chain",()=>{
         }
         await background(original.clone());
         expect(browserReads).toBe(1);
-        expect(fixture.readPage).not.toHaveBeenCalled();
+        expect(fixture.readPage).toHaveBeenCalledTimes(1);
         expect(calls).toBe(3);
         expect(inputs[2]?.some(text=>text.includes("Synthetic rendered page")&&text.includes("RENDERED_EXCERPT"))).toBe(true);
         expect(await (await http(request("/api/v1/tasks/"+taskId,"GET"))).json()).toMatchObject({data:{status:"COMPLETED"}});

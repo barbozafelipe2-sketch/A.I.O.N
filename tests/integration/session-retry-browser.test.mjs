@@ -39,18 +39,26 @@ test("workspace keeps the send control round and visible across screen sizes",as
     await page.route("**/api/**",route=>{
       const url=route.request().url();
       const data=url.endsWith("/api/session")?{user:{id:"fixture"},csrfToken:"fixture"}:
-        url.includes("/chat/messages")?{messages:[],admissionEnabled:true,admissionState:"READY",nextCursor:null,manualModelModes:["chat","work","code","codex"]}:
+        url.includes("/chat/messages")?{messages:[],admissionEnabled:true,admissionState:"READY",nextCursor:null,manualModelModes:["chat","code","codex","sonnet55"]}:
         {items:[],workerEnabled:false,entries:[],nextCursor:null};
       return route.fulfill({json:{data}});
     });
     await page.goto("http://127.0.0.1:"+server.httpServer.address().port);
     await page.locator(".launch").waitFor();
-    const modes=page.getByRole("combobox",{name:"Modelo"});
-    await modes.waitFor();
+    const provider=page.getByRole("combobox",{name:"Provedor"});
+    const modes=page.getByRole("combobox",{name:"Nível e modelo"});
+    await provider.waitFor();
+    assert.equal(await provider.inputValue(),"");
+    assert.equal(await modes.inputValue(),"");
+    assert.equal(await modes.isDisabled(),true);
+    await provider.selectOption("anthropic");
+    assert.equal(await modes.locator('option[value="haiku55"]').isDisabled(),true);
+    await modes.selectOption("sonnet55");
+    assert.equal(await modes.inputValue(),"sonnet55");
+    await provider.selectOption("gemini");
+    assert.equal(await modes.inputValue(),"");
+    await modes.selectOption("chat");
     assert.equal(await modes.inputValue(),"chat");
-    assert.equal(await modes.locator('option[value=""]').count(),0);
-    await modes.selectOption("work");
-    assert.equal(await modes.inputValue(),"work");
     await page.evaluate(()=>globalThis.document.fonts.ready);
     for(const [width,height] of [[320,640],[390,844],[768,1024],[1024,768],[1440,900]]){
       await page.setViewportSize({width,height});
