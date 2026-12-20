@@ -3,6 +3,9 @@ import {createRequire} from "node:module";
 import {afterAll,beforeAll,describe,expect,it} from "vitest";
 import type {AuthPool} from "../../src/server/auth/identity.js";
 import {BlobJournal} from "../../src/server/journal/blob-journal.js";
+import {capabilityDiagnostics} from "../../src/server/capabilities/diagnostics.js";
+import {getNativeContract} from "../../src/server/skills/native-contracts.js";
+import {changeContract,contractIdentity} from "../../src/server/skills/native-contracts-runtime.js";
 import {ChatExecutor} from "../../src/server/queue/chat-executor.js";
 import {ChatOutbox} from "../../src/server/queue/outbox.js";
 import {resumePreEffect} from "../../src/server/queue/pre-effect-recovery.js";
@@ -78,6 +81,9 @@ describe.runIf(enabled)("Durable chat executor: no provider network",()=>{
       expect(late?.metadata).toMatchObject({uncertainReceiptHash:uncertain.hash,reservationId:held!.reservation_id,actualMicrousd:20});
       const {rows:[r]}=await db.query<{status:string;n:number;cost:string}>("SELECT t.status,(SELECT count(*)::int FROM messages WHERE user_id=t.user_id AND reply_to_id=t.source_message_id) AS n,(SELECT sum(amount_microusd) FROM cost_ledger WHERE user_id=t.user_id) AS cost FROM tasks t WHERE t.id=$1",[taskId]);
       expect(r?.status).toBe("COMPLETED");expect(r?.n).toBe(1);expect(Number(r?.cost)).toBe(20);
+      const diagnostics=await capabilityDiagnostics(db,owner,"fixture",{});
+      expect(diagnostics.find(cap=>cap.id==="chat.runtime")).toMatchObject({runtimeEvidence:"PERSISTED_HISTORY",lastSuccess:{recordedChargeMicrousd:20}});
+
     }finally{await restarted.end();}
   });
   it("continues a length-limited reply in the same generation without repeating committed text",async()=>{
@@ -355,4 +361,45 @@ describe.runIf(enabled)("Durable chat executor: no provider network",()=>{
     expect(settled?.pricing_version).toBe(selectedPrice.version);
     expect([searches,selectedCalls,legacyCalls]).toEqual(mode==="code"?[0,1,0]:[1,2,0]);
   });
+  it("converges across distinct authorized semantic skills, with one answer and no duplicate wake",async()=>{
+    failReceipt=false;
+    const contract=getNativeContract("find-skills")!,identity=contractIdentity(contract)!;
+    expect(await changeContract(db,owner,contract,{action:"APPROVE",expectedVersion:0,reviewed:true,
+      sourceSha256:identity.sourceSha256,sourceRef:identity.sourceRef,handlerVersion:identity.handlerVersion})).toMatchObject({approved:true});
+    const accept=makeChatAdmission({pool:db,authenticate:async()=>({userId:owner,csrfValid:true})});
+    const response=await accept(new Request("https://fixture.invalid/api/v1/chat/messages",{method:"POST",headers:{"content-type":"application/json"},
+      body:JSON.stringify({clientMessageId:randomUUID(),text:"Quais skills existem para memória e orçamento?"})}));
+    expect(response.status).toBe(202);
+    const {taskId}=await response.json() as {taskId:string};
+    let decisions=0;
+    const a=new ChatExecutor(db,journal,{...cfg,decisionLimit:3,internalReadTools:true,nativeSkills:true,contextBytes:24000,
+      limits:{dailyLimitMicrousd:10000,monthlyLimitMicrousd:10000,missionLimitMicrousd:10000}},permit=>({
+      getCapabilities:async()=>({supportsCancellation:false,supportedEfforts:[]}),
+      estimateMaxCost:async()=>({currency:"USD",maximumMicros:100}),normalizeUsage:()=>undefined,cancel:async()=>"UNSUPPORTED",
+      generateStep:async input=>{
+        expect(await permit({operationId:input.operationId,maxCostMicrousd:100,pricingVersion:price.version})).toBe(true);
+        decisions++;
+        const common={operationId:input.operationId,status:"COMPLETE",contentSegments:[],proposals:[],startedAt:new Date().toISOString(),usage:{input:10,output:5}};
+        if(decisions<3){
+          expect(input.tools.some(t=>t.toolId==="aion_skill_use")).toBe(true);
+          if(decisions===2)expect(input.inputMessages.some(m=>m.role==="TOOL"&&m.text.includes("memória"))).toBe(true);
+          return parseBrainStepResult(input.operationId,{...common,finishReason:"TOOL_PROPOSAL",toolCalls:[{toolId:"aion_skill_use",schemaVersion:"1",args:{skill:"aion_skill_catalog_search",query:decisions===1?"memória":"orçamento"}}]});
+        }
+        expect(input.tools).toEqual([]);
+        expect(input.inputMessages.filter(m=>m.role==="TOOL")).toHaveLength(2);
+        return parseBrainStepResult(input.operationId,{...common,finishReason:"STOP",toolCalls:[],proposals:[{kind:"RESPONSE",text:"Catálogo consultado.",complete:true}],contentSegments:[{text:"Catálogo consultado."}]});
+      }
+    }));
+    const outbox=new ChatOutbox(db,"test");
+    for(let i=0;i<3;i++){
+      const claim=await outbox.claim(owner);expect(claim?.wake.taskId).toBe(taskId);
+      expect(await a.consume(claim!.wake)).toBe(i===2?"COMPLETED":"CONTINUE_QUEUED");
+      expect(await a.consume(claim!.wake)).toBe("STALE");
+    }
+    expect(decisions).toBe(3);
+    const {rows:[done]}=await db.query<{status:string;active_plan_version:number;n:number}>(`SELECT t.status,t.active_plan_version,
+      (SELECT count(*)::int FROM messages m WHERE m.user_id=t.user_id AND m.reply_to_id=t.source_message_id) AS n
+      FROM tasks t WHERE t.user_id=$1 AND t.id=$2`,[owner,taskId]);
+    expect(done).toEqual({status:"COMPLETED",active_plan_version:3,n:1});
+  },30000);
 });

@@ -13,7 +13,7 @@ const proposal=z.object({
 }).strict();
 export type ChatMissionProposal=z.infer<typeof proposal>;
 export function chatMissionTool(formats:readonly MissionFormat[]):BrainStepInput["tools"][number]{
-  return {toolId:missionProposalId,schemaVersion:version,schema:{
+  return {toolId:missionProposalId,schemaVersion:version,description:"Propose a durable mission for requested work needing multiple steps, checkpoints or a verified deliverable.",schema:{
     type:"object",additionalProperties:false,required:["title","criteria","deliverables"],properties:{
       title:{type:"string",minLength:1,maxLength:160},
       criteria:{type:"array",minItems:1,maxItems:8,items:{type:"string",minLength:1,maxLength:500}},

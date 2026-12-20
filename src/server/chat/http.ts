@@ -1,3 +1,5 @@
+import {toolManifestSummary} from "../tools/manifest.js";
+import {capabilityDiagnostics} from "../capabilities/diagnostics.js";
 import type {PinnedChatModel} from "../../shared/contracts/chat-model-selection.js";
 import {manualChatReadyModes,readManualChatModelConfig} from "../queue/manual-chat-model-config.js";
 import {accountChatNativeConfigIssue} from "../queue/platform-executor-config.js";
@@ -155,7 +157,7 @@ export async function chatHttp(req: Request, waitUntil?: (work:Promise<unknown>)
     // the model or worker actually completed a live request.
     return ok({database:"REACHABLE",admission:admission.state,diagnostic:admission.issue??null,
       executionMode:paidExecutionEnabled()?"FULL":pilot?"OWNER_PILOT":"DISABLED",
-      runtimeEvidence:"NOT_PROBED",chatQueue:queue.rows[0]},requestId);
+      runtimeEvidence:"NOT_PROBED",capabilities:await capabilityDiagnostics(pool,userId,rt.config.modelBrainId),toolCatalog:toolManifestSummary(),chatQueue:queue.rows[0]},requestId);
   }
   if (path === "/api/v1/chat/messages") {
     const cursorKey = createHmac("sha256",rt.config.sessionSecret).update("aion:chat-cursor:v1").digest();

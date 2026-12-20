@@ -11,9 +11,16 @@ const labels:Readonly<Record<string,string>>={
   RETRY_SCHEDULED:"Nova tentativa agendada",BLOCKED:"Bloqueada",PAUSED:"Pausada",
   COMPLETED:"Concluída",PARTIAL:"Resultado parcial",FAILED:"Falhou",CANCELLED:"Cancelada"
 };
+const observation=z.object({observedAt:z.string(),reason:z.string().nullable(),executionLatencyMs:z.number().nullable(),recordedChargeMicrousd:z.number().nullable()});
+const capability=z.object({id:z.enum(["chat.runtime","web.search","google.read","code.runner"]),state:z.string(),reason:z.string(),
+  runtimeEvidence:z.enum(["NOT_PROBED","PERSISTED_HISTORY"]),lastSuccess:observation.nullable(),lastFailure:observation.nullable(),
+  configuredModelId:z.string().nullable(),deployCommit:z.string().nullable()});
+const capabilityNames={"chat.runtime":"Chat","web.search":"Pesquisa web","google.read":"Google Workspace","code.runner":"Runner"};
+const capabilityStates:Record<string,string>={NOT_CONFIGURED:"Não configurado",CONFIGURED:"Configurado",AUTHORIZED:"Autorizado",CONNECTED:"Conectado",OPERATIONAL:"Operacional",DEGRADED:"Degradado",BLOCKED:"Bloqueado"};
 const chat=z.object({data:z.object({
   database:z.literal("REACHABLE"),admission:z.string().max(64),diagnostic:z.string().max(64).nullable(),
   executionMode:z.enum(["FULL","OWNER_PILOT","DISABLED"]),runtimeEvidence:z.literal("NOT_PROBED"),
+  capabilities:z.array(capability).optional(),
   chatQueue:z.object({queued:z.boolean(),running:z.boolean(),review:z.boolean(),budget:z.boolean(),
     expiredLease:z.boolean().optional(),confirmedReply:z.boolean().optional(),staleWake:z.boolean().optional()})
 })});
@@ -64,6 +71,18 @@ export function DiagnosticsPane({online,goMissions}:{online:boolean;goMissions:(
               {chatReport.chatQueue.staleWake&&<li>Há mensagem na fila aguardando recuperação.</li>}
               {chatReport.chatQueue.confirmedReply&&<li>Existe pelo menos uma resposta concluída no histórico.</li>}
             </ul>
+            {chatReport.capabilities?.length?<details><summary>Disponibilidade das capacidades</summary>
+              <ul>{chatReport.capabilities.map(item=><li key={item.id}>
+                <strong>{capabilityNames[item.id]}: {capabilityStates[item.state]??item.state}</strong>
+                <p>{item.reason}</p>
+                <p>{item.runtimeEvidence==="PERSISTED_HISTORY"?"Histórico registrado, não uma sondagem atual.":"Sem evidência nesta consulta."}</p>
+                {item.lastSuccess&&<p>Último sucesso: {new Date(item.lastSuccess.observedAt).toLocaleString("pt-BR")}.
+                  {item.lastSuccess.executionLatencyMs!==null?" Duração: "+item.lastSuccess.executionLatencyMs+" ms.":""}
+                  {item.lastSuccess.recordedChargeMicrousd!==null?" Cobrança registrada: US$ "+(item.lastSuccess.recordedChargeMicrousd/1_000_000).toFixed(6)+".":""}</p>}
+                {item.lastFailure&&<p>Último impedimento: {new Date(item.lastFailure.observedAt).toLocaleString("pt-BR")}{item.lastFailure.reason?" — "+item.lastFailure.reason:""}.</p>}
+                {item.configuredModelId&&<p>Modelo-base: {item.configuredModelId}</p>}
+                {item.deployCommit&&<p>Commit do deploy: {item.deployCommit.slice(0,12)}</p>}
+              </li>)}</ul></details>:null}
           </section>:<p>{snapshot.chat?"O diagnóstico privado do chat não está disponível.":"Consultando a fila de chat…"}</p>}
           {!snapshot.missions?<p>Consultando o estado das missões…</p>:
             !missionItems?<p>Não consegui consultar o estado das missões.</p>:

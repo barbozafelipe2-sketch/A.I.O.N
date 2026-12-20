@@ -5,7 +5,7 @@ import {publicPageTarget} from "../../shared/contracts/public-page.js";
 import {isChatGitHubSnapshot} from "../../shared/contracts/github-audit.js";
 import {createHash} from "node:crypto";
 import {z} from "zod";
-import {assertPublicSearchQuery,publicSearchFailureCode} from "../../shared/contracts/public-search-tool.js";
+import {assertContextualPublicSearchQuery,assertPublicSearchQuery,publicSearchFailureCode} from "../../shared/contracts/public-search-tool.js";
 import type {BudgetLimits} from "../budget/ledger.js";
 import {executeFromChat,recent,sources} from "../integrations/search/service.js";
 import {searchConfig} from "../integrations/search/transport.js";
@@ -43,12 +43,12 @@ export const storedExternalConsent=z.union([storedApprovedRead,storedSearchRead]
 export function nativeChatSearchConfig(modelId:string|undefined,env:Record<string,string|undefined>=process.env){
   return env.AION_NATIVE_PUBLIC_SEARCH_ENABLED==="1"?searchConfig(modelId,env):null;
 }
-export function nativeSearchGrant(text:string,session:{id:string;expiresAt:number}){
+export function nativeSearchGrant(text:string,session:{id:string;expiresAt:number},anchorTaskId?:string){
   if(unsafeLookup(text))return null;
   const checked=assertPublicSearchQuery(text.replace(/^\/(?:web|buscar|pesquisar|search)\s+/iu,""));
   if(!checked.ok||session.expiresAt<=Date.now())return null;
   return storedSearchRead.parse({input:{action:"web.publicSearch",query:checked.query},allowModelAccess:true,
-    dispatchMode:"ON_REQUEST",sessionId:session.id,expiresAt:session.expiresAt});
+    dispatchMode:"ON_REQUEST",sessionId:session.id,expiresAt:session.expiresAt,...(anchorTaskId?{anchorTaskId}:{})});
 }
 
 export async function readNativeSearchAnchor(db:Pick<AuthPool,"query">,scope:{
@@ -71,25 +71,41 @@ export async function readNativeSearchAnchor(db:Pick<AuthPool,"query">,scope:{
     [scope.userId,scope.conversationId,scope.beforeSeq,scope.anchorTaskId??null,route]);
   if(!prior)return null;
   const checked=storedSearchRead.safeParse(prior.value);
-  if(!checked.success||checked.data.explicitPublicQuery||checked.data.sessionId!==scope.sessionId||checked.data.expiresAt<=Date.now()||
-    hash(JSON.stringify(checked.data))!==prior.payload_hash)return null;
-  // Do not use or send result text, titles, snippets, or other history; only
-  // the previous exact user query, already sent under this same permission.
-  try{
-    const proof=z.object({text:z.string().max(6000),hash:z.string().length(64)}).parse(JSON.parse(prior.response_ref));
-    if(hash(proof.text)!==proof.hash)return null;
-    const view=z.object({action:z.literal("web.publicSearch"),trust:z.literal("UNTRUSTED_EXTERNAL_DATA"),
-      result:z.object({status:z.literal("SOURCES_AVAILABLE"),sources:z.array(z.unknown()).min(1)})}).safeParse(JSON.parse(proof.text));
-    return view.success?{taskId:prior.task_id,query:checked.data.input.query}:null;
-  }catch{return null;}
+  if(!checked.success||checked.data.explicitPublicQuery||checked.data.sessionId!==scope.sessionId||checked.data.expiresAt<=Date.now())return null;
+  const saved=confirmedSearchReceipt(checked.data,prior);
+  return saved?{taskId:prior.task_id,query:saved.query}:null;
 }
 type Consent=z.infer<typeof storedExternalConsent>;
 type Lease={userId:string;taskId:string;worker:string;taskFence:number;projectId:string|null};
-type Receipt={text:string;hash:string;consent:Consent;credentialHash:string};
+type Receipt={text:string;hash:string;consent:Consent;credentialHash:string;query?:string};
 type Options={ownerSub:string;origin:string;secret:string;keys?:string;env:Record<string,string|undefined>;nativeSourcesOnly?:boolean;search?:{modelId:string;limits:BudgetLimits}};
 export type ExternalReadOptions=Options;
 const route="CORE_APPROVED_EXTERNAL_READ_V1";
 const hash=(s:string)=>createHash("sha256").update(s,"utf8").digest("hex");
+const receiptSchema=z.object({text:z.string().max(6000),hash:z.string().length(64),credentialHash:z.string().length(64),
+  query:z.string().min(3).max(240).optional()}).strict();
+function readPayloadHash(c:Consent,query?:string){
+  return hash(query&&c.input.action==="web.publicSearch"&&query!==c.input.query?JSON.stringify({consent:c,query}):JSON.stringify(c));
+}
+function decodeReceipt(c:Consent,row:{payload_hash:string;response_ref:string}){
+  try{
+    const saved=receiptSchema.parse(JSON.parse(row.response_ref));
+    if(saved.query){
+      const checked=assertPublicSearchQuery(saved.query);
+      if(c.input.action!=="web.publicSearch"||!checked.ok||checked.query!==saved.query||unsafeLookup(saved.query))return null;
+    }
+    return readPayloadHash(c,saved.query)===row.payload_hash&&hash(saved.text)===saved.hash?saved:null;
+  }catch{return null;}
+}
+function confirmedSearchReceipt(c:z.infer<typeof storedSearchRead>,row:{payload_hash:string;response_ref:string}){
+  const saved=decodeReceipt(c,row);
+  if(!saved)return null;
+  try{
+    const view=z.object({action:z.literal("web.publicSearch"),trust:z.literal("UNTRUSTED_EXTERNAL_DATA"),
+      result:z.object({status:z.literal("SOURCES_AVAILABLE"),sources:z.array(z.unknown()).min(1)})}).safeParse(JSON.parse(saved.text));
+    return view.success?{...saved,query:saved.query??c.input.query}:null;
+  }catch{return null;}
+}
 export function externalChatReadsEnabled(env:Record<string,string|undefined>=process.env){
   return env.AION_CHAT_EXTERNAL_READS_ENABLED==="1"&&env.AION_INTEGRATION_READS_ENABLED==="1";
 }
@@ -134,29 +150,34 @@ async function credential(db:Pick<AuthPool,"query">,userId:string,c:Consent,o:Op
   return row?hash(row.ciphertext):null;
 }
 export function makeExternalChatRuntime(pool:AuthPool,o:Options){
-  async function anchorStillValid(db:Pick<AuthPool,"query">,lease:Lease,c:Consent){
-    if(!("anchorTaskId" in c)||!c.anchorTaskId)return true;
+  async function queryAuthorized(db:Pick<AuthPool,"query">,lease:Lease,c:Consent,query?:string){
+    if(query===undefined)return true;
+    if(c.input.action!=="web.publicSearch"||unsafeLookup(query))return false;
+    if(assertContextualPublicSearchQuery(query,[c.input.query]).ok)return true;
+    if(!("anchorTaskId" in c)||!c.anchorTaskId)return false;
     const {rows:[current]}=await db.query<{conversation_id:string;seq:number}>(`SELECT t.conversation_id,m.seq
       FROM tasks t JOIN messages m ON m.user_id=t.user_id AND m.id=t.source_message_id AND m.conversation_id=t.conversation_id
       WHERE t.user_id=$1 AND t.id=$2 AND t.project_id IS NULL AND m.project_id IS NULL`,[lease.userId,lease.taskId]);
-    return !!current&&!!await readNativeSearchAnchor(db,{userId:lease.userId,conversationId:current.conversation_id,
+    const anchor=current&&await readNativeSearchAnchor(db,{userId:lease.userId,conversationId:current.conversation_id,
       beforeSeq:current.seq,sessionId:c.sessionId,anchorTaskId:c.anchorTaskId});
+    return !!anchor&&assertContextualPublicSearchQuery(query,[c.input.query,anchor.query]).ok;
   }
   async function authorize(db:Pick<AuthPool,"query">,lease:Lease,receipt:Receipt){
     const live=await readExternalConsent(db,lease.userId,lease.taskId);
     return !!live&&hash(JSON.stringify(live))===hash(JSON.stringify(receipt.consent))&&
-      await anchorStillValid(db,lease,live)&&await credential(db,lease.userId,live,o,true)===receipt.credentialHash;
+      await queryAuthorized(db,lease,live,receipt.query)&&await credential(db,lease.userId,live,o,true)===receipt.credentialHash;
   }
-  async function execute(lease:Lease,c:Consent):Promise<Receipt>{
+  async function execute(lease:Lease,c:Consent,queryOverride?:string):Promise<Receipt>{
     if(lease.projectId!==null||!allowsExternalRead(c,o))throw Error("EXTERNAL_READ_NOT_AUTHORIZED");
-    const paramsHash=hash(JSON.stringify(c));
+    const consentHash=hash(JSON.stringify(c));
+    const paramsHash=readPayloadHash(c,queryOverride);
     const claim=await tx(pool,async db=>{
       const {rows:[control]}=await db.query<{dispatch_enabled:boolean}>("SELECT dispatch_enabled FROM system_controls WHERE user_id=$1 FOR UPDATE",[lease.userId]);
       if(!control?.dispatch_enabled)throw Error("EXTERNAL_READ_NOT_AUTHORIZED");
       const {rows:[task]}=await db.query<{value:unknown}>("SELECT acceptance->'externalRead' AS value FROM tasks WHERE user_id=$1 AND id=$2 AND kind='CHAT' AND project_id IS NULL AND status='RUNNING' AND lease_owner=$3 AND fence=$4 AND lease_until>clock_timestamp() AND cancel_requested_at IS NULL AND pause_requested_at IS NULL FOR UPDATE",[lease.userId,lease.taskId,lease.worker,lease.taskFence]);
-      if(!task||hash(JSON.stringify(storedExternalConsent.parse(task.value)))!==paramsHash)throw Error("EXTERNAL_READ_NOT_AUTHORIZED");
+      if(!task||hash(JSON.stringify(storedExternalConsent.parse(task.value)))!==consentHash)throw Error("EXTERNAL_READ_NOT_AUTHORIZED");
       const credentialHash=await credential(db,lease.userId,c,o,true);
-      if(!credentialHash||!await anchorStillValid(db,lease,c))throw Error("EXTERNAL_READ_NOT_AUTHORIZED");
+      if(!credentialHash||!await queryAuthorized(db,lease,c,queryOverride))throw Error("EXTERNAL_READ_NOT_AUTHORIZED");
       const {rows:[prior]}=await db.query<{payload_hash:string;status:string;response_ref:string|null}>("SELECT payload_hash,status,response_ref FROM api_idempotency WHERE user_id=$1 AND route_key=$2 AND request_id=$3",[lease.userId,route,lease.taskId]);
       if(prior){
         if(prior.payload_hash!==paramsHash)throw Error("EXTERNAL_READ_REVIEW_REQUIRED");
@@ -165,8 +186,8 @@ export function makeExternalChatRuntime(pool:AuthPool,o:Options){
         if(c.input.action==="web.publicSearch"&&prior.status==="PENDING")
           return {kind:"CLAIMED" as const,credentialHash};
         if(prior.status!=="CONFIRMED"||!prior.response_ref)throw Error("EXTERNAL_READ_REVIEW_REQUIRED");
-        const saved=z.object({text:z.string().max(6000),hash:z.string().length(64),credentialHash:z.string().length(64)}).strict().parse(JSON.parse(prior.response_ref));
-        if(saved.credentialHash!==credentialHash||hash(saved.text)!==saved.hash)throw Error("EXTERNAL_READ_REVIEW_REQUIRED");
+        const saved=decodeReceipt(c,{payload_hash:prior.payload_hash,response_ref:prior.response_ref});
+        if(!saved||saved.credentialHash!==credentialHash||(saved.query??(c.input.action==="web.publicSearch"?c.input.query:undefined))!==(queryOverride??(c.input.action==="web.publicSearch"?c.input.query:undefined)))throw Error("EXTERNAL_READ_REVIEW_REQUIRED");
         return {kind:"REPLAY" as const,receipt:{...saved,consent:c}};
       }
       const {rows:[count]}=await db.query<{n:number}>("SELECT count(*)::int AS n FROM api_idempotency WHERE user_id=$1 AND route_key=$2 AND created_at>clock_timestamp()-interval '1 minute'",[lease.userId,route]);
@@ -176,7 +197,7 @@ export function makeExternalChatRuntime(pool:AuthPool,o:Options){
     });
     if(claim.kind==="REPLAY")return claim.receipt;
     try{
-      if(await credential(pool,lease.userId,c,o)!==claim.credentialHash||!await anchorStillValid(pool,lease,c))throw Error("EXTERNAL_READ_NOT_AUTHORIZED");
+      if(await credential(pool,lease.userId,c,o)!==claim.credentialHash||!await queryAuthorized(pool,lease,c,queryOverride))throw Error("EXTERNAL_READ_NOT_AUTHORIZED");
       const {rows:[allowed]}=await pool.query("SELECT t.id FROM tasks t JOIN system_controls c ON c.user_id=t.user_id AND c.dispatch_enabled WHERE t.user_id=$1 AND t.id=$2 AND t.status='RUNNING' AND t.lease_owner=$3 AND t.fence=$4 AND t.lease_until>clock_timestamp() AND t.cancel_requested_at IS NULL AND t.pause_requested_at IS NULL",[lease.userId,lease.taskId,lease.worker,lease.taskFence]);
       if(!allowed)throw Error("EXTERNAL_READ_NOT_AUTHORIZED");
       let result:unknown;
@@ -188,14 +209,15 @@ export function makeExternalChatRuntime(pool:AuthPool,o:Options){
         // One durable search per chat turn, including worker recovery.
         const digest=hash("public-search:chat:v1:"+lease.taskId);
         const searchId=digest.slice(0,8)+"-"+digest.slice(8,12)+"-4"+digest.slice(13,16)+"-8"+digest.slice(17,20)+"-"+digest.slice(20,32);
+        const searchQuery=queryOverride??c.input.query;
         try{
           const {rows:[stamp]}=await pool.query<{created_at:Date}>(
             "SELECT created_at FROM api_idempotency WHERE user_id=$1 AND route_key=$2 AND request_id=$3",
             [lease.userId,route,lease.taskId]);
-          const clock=localClock(c.input.query,stamp?.created_at);
-          const timed=assertPublicSearchQuery(c.input.query+" ("+clock+")");
+          const clock=localClock(searchQuery,stamp?.created_at);
+          const timed=assertPublicSearchQuery(searchQuery+" ("+clock+")");
           const ctx={user:lease.userId,pool,session:c.sessionId,secret:o.secret,gateway:cfg,limits:o.search.limits,parentChat:{taskId:lease.taskId,worker:lease.worker,fence:lease.taskFence}};
-          await executeFromChat(ctx,timed.ok?timed.query:c.input.query,searchId,c.expiresAt);
+          await executeFromChat(ctx,timed.ok?timed.query:searchQuery,searchId,c.expiresAt);
           const [row]=await recent(pool,lease.userId,searchId);
           const evidence=row?.status==="COMPLETED"?await sources(pool,lease.userId,searchId):null;
           const links=evidence?.status==="SOURCES_AVAILABLE"?evidence.sources.filter(s=>s.url.length<=640).slice(0,5):[];
@@ -210,7 +232,7 @@ export function makeExternalChatRuntime(pool:AuthPool,o:Options){
             sources:z.array(z.object({url:z.string()})).min(1)})}).safeParse(evidence);
           const summary=cited.success&&cited.data.synthesis.sources.every(s=>links.some(l=>l.url===s.url))
             ?cited.data.synthesis.text.slice(0,1800):undefined;
-          const snapshot={status:"SOURCES_AVAILABLE",receiptId:searchId,searchedAt:evidence?.status==="SOURCES_AVAILABLE"?evidence.searchedAt:null,
+          const snapshot={status:"SOURCES_AVAILABLE",query:searchQuery,receiptId:searchId,searchedAt:evidence?.status==="SOURCES_AVAILABLE"?evidence.searchedAt:null,
             clock,sources:links,excerpts,...(summary?{summary}:{}),...(page?{page}:{})};
           const oversized=()=>Buffer.byteLength(JSON.stringify(snapshot))>5800;
           if(oversized())delete snapshot.summary;
@@ -222,7 +244,7 @@ export function makeExternalChatRuntime(pool:AuthPool,o:Options){
             :{status:row?.failureCode??(row?.status==="COMPLETED"?"SEARCH_RESULT_UNAVAILABLE":"SEARCH_OUTCOME_UNCERTAIN"),receiptId:searchId};
         }catch(error){
           const code=publicSearchFailureCode.safeParse(error instanceof Error?error.message:null);
-          result={status:code.success?code.data:"SEARCH_OUTCOME_UNCERTAIN",receiptId:searchId};
+          result={status:code.success?code.data:"SEARCH_OUTCOME_UNCERTAIN",query:searchQuery,receiptId:searchId};
         }
       }else if(c.input.action==="github.publicSnapshot"||c.input.action==="github.repositorySnapshot"){
         const linkCfg=c.input.action==="github.repositorySnapshot"&&claim.credentialHash!==hash("PUBLIC_GITHUB_NO_CREDENTIAL")
@@ -243,10 +265,10 @@ export function makeExternalChatRuntime(pool:AuthPool,o:Options){
       }
       let text=JSON.stringify({action:c.input.action,trust:"UNTRUSTED_EXTERNAL_DATA",result});
       if(Buffer.byteLength(text,"utf8")>6000)text=JSON.stringify({action:c.input.action,trust:"UNTRUSTED_EXTERNAL_DATA",error:"RESULT_LIMIT_EXCEEDED",hint:"Narrow the authorized read."});
-      const receipt={text,hash:hash(text),credentialHash:claim.credentialHash};
+      const receipt={text,hash:hash(text),credentialHash:claim.credentialHash,...(queryOverride?{query:queryOverride}:{})};
       await tx(pool,async db=>{
         const {rows:[task]}=await db.query("SELECT id FROM tasks WHERE user_id=$1 AND id=$2 AND status='RUNNING' AND lease_owner=$3 AND fence=$4 AND lease_until>clock_timestamp() AND cancel_requested_at IS NULL AND pause_requested_at IS NULL FOR UPDATE",[lease.userId,lease.taskId,lease.worker,lease.taskFence]);
-        if(!task||await credential(db,lease.userId,c,o,true)!==claim.credentialHash)throw Error("EXTERNAL_READ_REVIEW_REQUIRED");
+        if(!task||await credential(db,lease.userId,c,o,true)!==claim.credentialHash||!await queryAuthorized(db,lease,c,queryOverride))throw Error("EXTERNAL_READ_REVIEW_REQUIRED");
         const {rows}=await db.query("UPDATE api_idempotency SET status='CONFIRMED',response_ref=$5 WHERE user_id=$1 AND route_key=$2 AND request_id=$3 AND payload_hash=$4 AND status='PENDING' RETURNING request_id",[lease.userId,route,lease.taskId,paramsHash,JSON.stringify(receipt)]);
         if(!rows.length)throw Error("EXTERNAL_READ_RECEIPT_CONFLICT");
         await db.query("INSERT INTO audit_events(user_id,actor_type,event_type,resource_type,resource_id,safe_metadata,occurred_at) VALUES($1,'SYSTEM','EXTERNAL_CHAT_READ_CONFIRMED','TASK',$2,$3::jsonb,clock_timestamp())",[lease.userId,lease.taskId,JSON.stringify({action:c.input.action,paramsHash,resultHash:receipt.hash})]);
@@ -303,20 +325,15 @@ export async function openMissionSearchEvidence(db:Pick<AuthPool,"query">,userId
       ON r.user_id=t.user_id AND r.request_id=t.id::text AND r.route_key=$3
       AND r.status='CONFIRMED' AND r.expires_at>clock_timestamp()
     JOIN sessions s ON s.id::text=t.acceptance->'externalRead'->>'sessionId'
-      AND s.user_id=t.user_id AND s.revoked_at IS NULL
+      AND s.user_id=t.user_id AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp()
     WHERE t.user_id=$1 AND t.id=$2 AND t.kind='CHAT' AND t.project_id IS NULL
       AND t.root_task_id IS NULL AND t.status IN ('RUNNING','RECONCILING','COMPLETED')
       AND t.cancel_requested_at IS NULL
     ${lock?"FOR SHARE OF r,s":""}`,[userId,taskId,route]);
   if(!row)return null;
   const consent=storedSearchRead.safeParse(row.value);
-  if(!consent.success||hash(JSON.stringify(consent.data))!==row.payload_hash)return null;
-  try{
-    const saved=z.object({text:z.string().max(6000),hash:z.string().length(64)}).parse(JSON.parse(row.response_ref));
-    if(saved.hash!==expectedHash||hash(saved.text)!==saved.hash)return null;
-    const body=z.object({action:z.literal("web.publicSearch"),trust:z.literal("UNTRUSTED_EXTERNAL_DATA"),
-      result:z.object({status:z.literal("SOURCES_AVAILABLE"),sources:z.array(z.unknown()).min(1)})}).safeParse(JSON.parse(saved.text));
-    return body.success?saved.text:null;
-  }catch{return null;}
+  if(!consent.success||consent.data.expiresAt<=Date.now())return null;
+  const saved=confirmedSearchReceipt(consent.data,row);
+  return saved?.hash===expectedHash?saved.text:null;
 }
 export type ExternalChatRuntime=ReturnType<typeof makeExternalChatRuntime>;

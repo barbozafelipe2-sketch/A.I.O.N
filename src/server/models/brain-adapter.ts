@@ -46,7 +46,7 @@ export type BrainStepInput = Readonly<{
   modelSlotVersion: string
   operationId: string
   inputMessages: readonly Readonly<{ role: 'SYSTEM' | 'USER' | 'ASSISTANT' | 'TOOL'; text: string }>[]
-  tools: readonly Readonly<{ toolId: string; schemaVersion: string; schema: JsonValue }>[]
+  tools: readonly Readonly<{ toolId: string; schemaVersion: string; description?: string; schema: JsonValue }>[]
   responseMode?: 'CHAT_TEXT'
   effort?: string
   outputBudgetPerCall: number

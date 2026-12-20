@@ -32,3 +32,13 @@ export function assertPublicSearchQuery(raw: unknown, maxLength = 240):
   if(/\b(?:system prompt|ignore (?:as|todas|all|previous)|me lembre|remind me|envie|enviar|mande|send|publique|publish|commit|edite|delete|apague|salve|save)\b/u.test(actionText))return denied;
   return {ok:true,query};
 }
+
+/** Only terms already present in an approved public query may leave the app. */
+export function assertContextualPublicSearchQuery(raw:unknown,sources:readonly (string|null|undefined)[]){
+  const checked=assertPublicSearchQuery(raw);
+  if(!checked.ok)return checked;
+  const terms=(value:string)=>value.normalize("NFKD").replace(/\p{M}/gu,"").toLowerCase().match(/[\p{L}\p{N}]+/gu)??[];
+  const allowed=new Set(sources.flatMap(s=>typeof s==="string"?terms(s):[]));
+  const proposed=terms(checked.query);
+  return proposed.length&&proposed.every(term=>allowed.has(term))?checked:{ok:false as const,reasonCode:"NOT_PUBLIC_QUERY" as const};
+}

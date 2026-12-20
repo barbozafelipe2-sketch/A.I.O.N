@@ -16,12 +16,28 @@ export const toolSchemaVersion="1" as const;
 export const chatToolIds=["aion_recent_chat_status","aion_recent_mission_status","aion_skill_task_status","aion_approved_external_read"] as const;
 export const missionToolIds={artifact:"mission.artifact",runner:"mission.runner",workspace_write:"mission.workspace_write",image:"mission.image"} as const;
 export const chatContractIds=["aion_skill_budget_status","aion_skill_routine_status","aion_skill_context_anchor","aion_skill_memory_recall","aion_skill_execution_proof","aion_skill_catalog_search","aion_skill_request_check"] as const;
+export const scopedSkillSelector="aion_skill_use" as const;
+export const semanticSkillArgs=z.object({skill:z.enum(chatContractIds),query:z.string().trim().min(1).max(120).optional()}).strict();
+export const chatToolDescriptions:Readonly<Record<typeof chatToolIds[number]|typeof chatContractIds[number],string>>={
+  aion_recent_chat_status:"Read recent account chat task statuses and impediments.",
+  aion_recent_mission_status:"Read recent account mission progress and pending work.",
+  aion_skill_task_status:"Read approved task status evidence.",
+  aion_approved_external_read:"Read the exact approved external resource.",
+  aion_skill_budget_status:"Read current budget usage and spending history.",
+  aion_skill_routine_status:"Read scheduled account routines and their status.",
+  aion_skill_context_anchor:"Read this conversation's continuity anchor.",
+  aion_skill_memory_recall:"Retrieve confirmed personal memories; use a short literal topic from the current request.",
+  aion_skill_execution_proof:"Inspect execution evidence for the task named by the owner or the most recent task in this conversation.",
+  aion_skill_catalog_search:"Find skills by literal topic from the current request.",
+  aion_skill_request_check:"Check whether the owner's current request is sufficiently clear."
+};
 const empty=z.object({}).strict();
 const registry={
   [chatToolIds[0]]:{channel:"BRAIN_PROPOSAL",risk:"READ_ONLY",args:empty},
   [chatToolIds[1]]:{channel:"BRAIN_PROPOSAL",risk:"READ_ONLY",args:empty},
   [chatToolIds[2]]:{channel:"BRAIN_PROPOSAL",risk:"READ_ONLY",args:empty},
-  [chatToolIds[3]]:{channel:"BRAIN_PROPOSAL",risk:"READ_ONLY",args:empty},
+  [chatToolIds[3]]:{channel:"BRAIN_PROPOSAL",risk:"READ_ONLY",args:z.object({query:z.string().trim().min(3).max(240).optional()}).strict()},
+  [scopedSkillSelector]:{channel:"BRAIN_PROPOSAL",risk:"READ_ONLY",args:semanticSkillArgs},
   [chatContractIds[0]]:{channel:"BRAIN_PROPOSAL",risk:"READ_ONLY",args:empty},
   [chatContractIds[1]]:{channel:"BRAIN_PROPOSAL",risk:"READ_ONLY",args:empty},
   [chatContractIds[2]]:{channel:"BRAIN_PROPOSAL",risk:"READ_ONLY",args:empty},
@@ -36,6 +52,15 @@ const registry={
   [missionToolIds.runner]:{channel:"MISSION_STEP",risk:"EXTERNAL_WRITE",args:missionTool.options[2]},
   [missionToolIds.image]:{channel:"MISSION_STEP",risk:"EXTERNAL_WRITE",args:missionTool.options[3]},
 } as const;
+/** The registry is the authority for executable IDs. The manifest derives
+ * from it, rather than promising a parallel set of unimplemented adapters. */
+export function registeredToolDefinitions(){
+  return Object.entries(registry).map(([id,entry])=>({
+    id,version:toolSchemaVersion,channel:entry.channel,risk:entry.risk,
+    description:Object.hasOwn(chatToolDescriptions,id)?chatToolDescriptions[id as keyof typeof chatToolDescriptions]:id,
+    inputSchema:entry.args,
+  }));
+}
 export type ToolId=keyof typeof registry;
 export type ToolChannel=typeof registry[ToolId]["channel"];
 const trustedScope=z.object({userId:uuid,taskId:uuid}).strict();
