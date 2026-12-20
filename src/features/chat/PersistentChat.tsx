@@ -193,7 +193,7 @@ export function PersistentChat({active=true,runnerSettings,home=0,navigate,userI
   const [reauthRequired,setReauthRequired]=useState(false);
   const [greetingVisible]=useState(()=>{try{return shouldShowGreeting(sessionStorage,userId);}catch{return true;}});
   useEffect(()=>{if(greetingVisible){try{markGreetingShown(sessionStorage,userId);}catch{/* sessionStorage indisponível: a saudação pode reaparecer, sem quebrar o chat */}}},[greetingVisible,userId]);
-  const {state:narration, stop:stopNarration, toggle:toggleNarration}=useNarration({userId,projectId,csrfToken});
+  const {state:narration, stop:stopNarration, toggle:toggleNarration, next:nextNarration}=useNarration({userId,projectId,csrfToken});
   const [listening,setListening]=useState(false);
   const speechSession=useRef<SpeechSession|null>(null);
   const sttSupported=isSpeechRecognitionSupported();
@@ -533,10 +533,16 @@ export function PersistentChat({active=true,runnerSettings,home=0,navigate,userI
     speechSession.current=createSpeechSession({lang:locale,onFinal:text=>setDraft(current=>appendTranscript(current,text)),onError:()=>{setListening(false);setError("Não consegui captar o áudio. Você pode digitar a mensagem.");},onEnd:()=>setListening(false)});
     if(speechSession.current.start())setListening(true);else setError("Voz indisponível neste navegador. Você pode digitar a mensagem.");
   }
-  async function sendStored(artifactId:string){
+  async function sendStored(artifactId:string,question?:string){
     if(!enabled||!storedEnabled||flight.current)return;
     if(needsModel){setError("O modo atual está indisponível.");return;}
-    const key="aion.stored."+userId+"."+artifactId+(manualModes&&modelMode?"."+modelMode:"");
+    let questionKey="";
+    if(question){
+      try{questionKey="."+Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(question))),n=>n.toString(16).padStart(2,"0")).join("");}
+      catch{setError(requestIdUnavailable);return;}
+      if(!mounted.current||flight.current)return;
+    }
+    const key="aion.stored."+userId+"."+artifactId+(manualModes&&modelMode?"."+modelMode:"")+questionKey;
     let clientMessageId=storedIds.current.get(key);
     try{clientMessageId=sessionStorage.getItem(key)??clientMessageId;}catch{/* keep the ID in this tab */}
     clientMessageId=clientMessageId??secureRequestId()??undefined;
@@ -544,7 +550,7 @@ export function PersistentChat({active=true,runnerSettings,home=0,navigate,userI
     try{sessionStorage.setItem(key,clientMessageId);}catch{/* keep the ID in this tab */}
     storedIds.current.set(key,clientMessageId);
     flight.current=true;setBusy(true);setError("");
-    try{await api("/api/v1/chat/messages",{method:"POST",headers:{"content-type":"application/json","x-csrf-token":csrfToken},body:JSON.stringify({clientMessageId,contentRef:artifactId,...(manualModes&&modelMode?{modelMode}:{})})});await refreshAfterAcceptance("O texto foi registrado.");}
+    try{await api("/api/v1/chat/messages",{method:"POST",headers:{"content-type":"application/json","x-csrf-token":csrfToken},body:JSON.stringify({clientMessageId,contentRef:artifactId,...(question?{storedTextQuestion:question}:{}),...(manualModes&&modelMode?{modelMode}:{})})});await refreshAfterAcceptance("O texto foi registrado.");}
     catch{setError("Envio do texto não confirmado. Retome pelo mesmo arquivo.");}
     finally{flight.current=false;if(mounted.current)setBusy(false);}
   }
@@ -834,8 +840,12 @@ export function PersistentChat({active=true,runnerSettings,home=0,navigate,userI
           <button type="button" className="chat-inline-action" title="Voz de IA da ElevenLabs" onClick={()=>void toggleNarration(m)}>
             <Icon name="sound"/>{narration?.id===m.id&&narration.phase==="playing"?"Parar leitura":
               narration?.id===m.id&&narration.phase==="loading"?"Cancelar espera":
-              narration?.id===m.id&&narration.phase==="ready"?"Tocar áudio":"Ouvir resposta"}
+              narration?.id===m.id&&narration.phase==="ready"?"Tocar áudio":
+              narration?.id===m.id&&narration.phase==="finished"?"Repetir áudio":"Ouvir resposta"}
           </button>
+          {narration?.id===m.id&&narration.version===m.version&&narration.parts>1&&<small>Parte {narration.part} de {narration.parts}</small>}
+          {narration?.id===m.id&&narration.version===m.version&&narration.phase==="finished"&&narration.part<narration.parts&&
+            <button type="button" className="chat-inline-action" onClick={()=>void nextNarration(m)}>Ouvir próxima parte</button>}
           {narration?.id===m.id&&narration.phase==="loading"&&<p role="status" className="text-xs text-slate-300">Preparando áudio…</p>}
           {narration?.id===m.id&&narration.phase==="error"&&<p role="status" className="text-sm text-amber-200">{narration.message}</p>}
         </div>}

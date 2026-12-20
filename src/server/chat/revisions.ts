@@ -1,3 +1,4 @@
+import {validStoredTextQuestion} from "../../shared/contracts/chat-text-sources.js";
 import {pinChatModel,type PinnedChatModel} from "../../shared/contracts/chat-model-selection.js";
 import {accountChatTransportVersion} from "../queue/chat-wake-routing.js";
 import {chatReferences} from "./references.js";
@@ -91,10 +92,13 @@ export function makeChatRevision(deps:{pool:AuthPool;nativeAccountChat?:boolean;
         if(newPrompt)throw new RevisionError(409,"SOURCE_SUPERSEDED");
         const {rows:[active]}=await db.query("SELECT id FROM tasks WHERE user_id=$1 AND conversation_id=$2 AND source_message_id=$3 AND kind='CHAT' AND project_id IS NOT DISTINCT FROM $4 AND status NOT IN "+terminal+" LIMIT 1",[userId,conversationId,source.id,projectId]);
         if(active)throw new RevisionError(409,"SOURCE_TASK_ACTIVE");
-        const {rows:[original]}=await db.query<{history_before:number|null;references:unknown}>("SELECT (acceptance->>'historyBeforeSeq')::int AS history_before,acceptance->'chatReferences' AS references FROM tasks WHERE user_id=$1 AND conversation_id=$2 AND source_message_id=$3 AND kind='CHAT' AND project_id IS NOT DISTINCT FROM $4 ORDER BY created_at,id LIMIT 1",[userId,conversationId,source.id,projectId]);
+        const {rows:[original]}=await db.query<{history_before:number|null;references:unknown;stored_text_question?:string|null}>("SELECT (acceptance->>'historyBeforeSeq')::int AS history_before,acceptance->'chatReferences' AS references,acceptance->>'storedTextQuestion' AS stored_text_question FROM tasks WHERE user_id=$1 AND conversation_id=$2 AND source_message_id=$3 AND kind='CHAT' AND project_id IS NOT DISTINCT FROM $4 ORDER BY created_at,id LIMIT 1",[userId,conversationId,source.id,projectId]);
         if(!original)throw new RevisionError(409,"SOURCE_TASK_MISSING");
         const references=original.references==null?null:chatReferences.safeParse(original.references);
         if(references&&(!references.success||!deps.allowStoredText||data.contentRef))throw new RevisionError(422,"REFERENCES_NOT_SUPPORTED");
+        const storedTextQuestion=action==="REGENERATE"?original.stored_text_question:null;
+        if(storedTextQuestion!=null&&(!source.content_ref||projectId||!validStoredTextQuestion(storedTextQuestion)))
+          throw new RevisionError(409,"INVALID_STORED_TEXT_QUESTION");
         const historyBeforeSeq=original.history_before??source.seq;
         if(!Number.isSafeInteger(historyBeforeSeq)||historyBeforeSeq<1||historyBeforeSeq>source.seq)throw Error("REVISION_SCOPE_INVALID");
         let messageId=source.id,seq=source.seq;
@@ -121,7 +125,7 @@ export function makeChatRevision(deps:{pool:AuthPool;nativeAccountChat?:boolean;
           await invalidateSummariesForMessage(db,userId,targetId);
           await appendConversationEvent(db,{userId,conversationId,eventType:"MESSAGE_RECEIVED",entityId:messageId,entityVersion:1});
         }else if(source.content_ref&&!deps.allowStoredText)throw new RevisionError(422,"REFERENCES_NOT_SUPPORTED");
-        const snapshot={schemaVersion:1,conversationId,throughSeq:seq,historyBeforeSeq,revisionAction:action,revisionTargetId:targetId,
+        const snapshot={schemaVersion:1,...(storedTextQuestion?{storedTextQuestion}:{}),conversationId,throughSeq:seq,historyBeforeSeq,revisionAction:action,revisionTargetId:targetId,
           ...(model?{selectedModel:model,modelRouteVersion}:{}),          ...(projectId?{projectId}:{}),...(deps.nativeAccountChat&&!projectId?{chatWakeTransport:accountChatTransportVersion}:{}),...(references?.data?{chatReferences:references.data}:{}),
           ...(action==="REGENERATE"?{revisionOfResponseId:targetId}:{})};
         const {rows:[task]}=await db.query<{id:string;created_at:Date}>("INSERT INTO tasks(user_id,conversation_id,project_id,kind,title,objective,acceptance,authorized_scope,status,source_message_id,request_hash) VALUES($1,$2,$3,'CHAT',$4,'Answer accepted revision',$5::jsonb,$6::jsonb,'QUEUED',$7,$8) RETURNING id,created_at",[userId,conversationId,projectId,action==="EDIT"?"Edited prompt response":"Regenerate response",JSON.stringify(snapshot),projectId?JSON.stringify({kind:"AION_PROJECT_CHAT_V1",projectId}):null,messageId,hash]);

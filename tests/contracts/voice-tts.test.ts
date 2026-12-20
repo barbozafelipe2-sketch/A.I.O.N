@@ -3,7 +3,7 @@ import {describe, expect, it, vi} from "vitest";
 import {createNarrationHttp} from "../../netlify/functions/chat-narration.js";
 import {issueCsrfToken} from "../../src/server/auth/session.js";
 import {type AuthedRequest} from "../../src/server/http/handler.js";
-import {defaultNarrationVoice, loadNarrationText} from "../../src/server/voice/narration.js";
+import {defaultNarrationVoice, loadNarrationText, narrationParts} from "../../src/server/voice/narration.js";
 
 const scope = {
   userId: "5df9a1d9-1985-45ba-825a-766fefea8546", messageId: "5df9a1d9-1985-45ba-825a-766fefea8547",
@@ -128,4 +128,29 @@ describe("narração sob demanda", () => {
     expect(await loadNarrationText({query}, scope)).toEqual({kind: "NARRATION_TOO_LONG"});
     expect(await loadNarrationText({query}, scope)).toEqual({kind: "NARRATION_TEXT_UNAVAILABLE"});
   });
+  it("separa respostas longas sem cortar Unicode nem perder texto; limites permanecem finitos",()=>{
+    const text=("Palavra 🦉 ").repeat(3000).trim(), parts=narrationParts(text);
+    expect(parts.length).toBeGreaterThan(1);
+    expect(parts.join("")).toBe(text);
+    expect(parts.every(p=>Array.from(p).length<=6000)).toBe(true);
+    expect(narrationParts("a".repeat(48001))).toEqual([]);
+  });
+
+  it("gera somente a parte solicitada, devolve contagem e reusa o cache",async()=>{
+    const f=fixture();
+    f.readText.mockResolvedValue({kind:"TEXT",text:"segunda parte",part:2,parts:3});
+    expect((await f.call({part:0})).status).toBe(400);
+    expect((await f.call({part:11})).status).toBe(400);
+    const response=await f.call({part:2});
+    expect(response.headers.get("x-aion-narration-part")).toBe("2");
+    expect(response.headers.get("x-aion-narration-parts")).toBe("3");
+    expect(f.readText).toHaveBeenCalledWith(expect.anything(),{...scope,part:2});
+    expect((await f.call({part:2})).status).toBe(200);
+    expect(f.request).toHaveBeenCalledTimes(1);
+    const text=("a".repeat(6000)+"🦉fim");
+    const query=vi.fn().mockResolvedValue({rows:[{version:1,content_ref:null,content_text:text,generation_id:null}]});
+    expect(await loadNarrationText({query},{...scope,part:2})).toEqual({kind:"TEXT",text:"🦉fim",part:2,parts:2});
+    expect(await loadNarrationText({query},{...scope,part:3})).toEqual({kind:"NARRATION_PART_NOT_FOUND"});
+  });
+
 });

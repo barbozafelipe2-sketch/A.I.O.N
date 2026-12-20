@@ -1,9 +1,10 @@
 import {useCallback, useEffect, useRef, useState} from "react";
 
-type State = {id: string; phase: "loading" | "ready" | "playing" | "error"; message?: string} | null;
-type Playback = {id: string; abort: AbortController; audio?: HTMLAudioElement; url?: string};
+type State = {id: string; version: number; part: number; parts: number; phase: "loading" | "ready" | "playing" | "finished" | "error"; message?: string} | null;
+type Playback = {id: string; version: number; part: number; parts: number; abort: AbortController; audio?: HTMLAudioElement; url?: string};
 const errors: Record<string, string> = {
-  NARRATION_TOO_LONG: "Esta resposta é longa demais para narrar de uma vez.",
+  NARRATION_TOO_LONG: "Esta resposta excede o limite de narração em partes.",
+  NARRATION_PART_NOT_FOUND: "Esta parte da resposta não está disponível.",
   NARRATION_PENDING: "Este áudio já está sendo gerado. Aguarde um pouco e toque em Ouvir de novo.",
   NARRATION_UNCERTAIN: "Não consegui confirmar a geração deste áudio. Não vou cobrar uma nova tentativa automaticamente.",
   NARRATION_REJECTED: "O serviço de voz recusou a geração. Confira a chave ou a cota da ElevenLabs.",
@@ -35,6 +36,9 @@ export function useNarration(scope: {userId: string; projectId?: string; csrfTok
     return dispose;
   }, [userId, projectId, dispose]);
 
+  function setPlaybackState(item: Playback, phase: NonNullable<State>["phase"], message?: string) {
+    setState({id: item.id, version: item.version, part: item.part, parts: item.parts, phase, message});
+  }
   async function play(item: Playback) {
     const audio = item.audio;
     if (!audio || current.current !== item) return;
@@ -43,30 +47,42 @@ export function useNarration(scope: {userId: string; projectId?: string; csrfTok
     } catch (error) {
       if (current.current !== item) return;
       if (error instanceof DOMException && error.name === "NotAllowedError") {
-        setState({id: item.id, phase: "ready"});
+        setPlaybackState(item, "ready");
       } else {
         dispose();
-        setState({id: item.id, phase: "error", message: "Não consegui tocar este áudio."});
+        setPlaybackState(item, "error", "Não consegui tocar este áudio.");
       }
     }
   }
   async function toggle(message: {id: string; version: number}) {
     const active = current.current;
-    if (active?.id === message.id) {
-      if (state?.phase === "ready") void play(active);
-      else stop();
+    if (active?.id === message.id && active.version === message.version) {
+      if (state?.phase === "ready" || state?.phase === "finished") {
+        if (state.phase === "finished" && active.audio) active.audio.currentTime = 0;
+        void play(active);
+      } else stop();
       return;
     }
+    const part = state?.id === message.id && state.version === message.version && state.phase === "error" ? state.part : 1;
+    await loadPart(message, part);
+  }
+  async function next(message: {id: string; version: number}) {
+    const active = current.current;
+    if (!active || active.id !== message.id || active.version !== message.version ||
+      state?.phase !== "finished" || active.part >= active.parts) return;
+    await loadPart(message, active.part + 1);
+  }
+  async function loadPart(message: {id: string; version: number}, part: number) {
     dispose();
-    const item: Playback = {id: message.id, abort: new AbortController()};
+    const item: Playback = {id: message.id, version: message.version, part, parts: part, abort: new AbortController()};
     current.current = item;
-    setState({id: message.id, phase: "loading"});
+    setPlaybackState(item, "loading");
     const timeout = window.setTimeout(() => item.abort.abort(), 38_000);
     try {
       const response = await fetch("/api/v1/chat/narration", {
         method: "POST", credentials: "same-origin", cache: "no-store", signal: item.abort.signal,
         headers: {"content-type": "application/json", "x-csrf-token": csrfToken},
-        body: JSON.stringify({messageId: message.id, version: message.version, projectId: projectId ?? null}),
+        body: JSON.stringify({messageId: message.id, version: message.version, projectId: projectId ?? null, part}),
       });
       if (!response.ok) {
         const payload = await response.json().catch(() => null) as {error?: {code?: string}} | null;
@@ -74,18 +90,23 @@ export function useNarration(scope: {userId: string; projectId?: string; csrfTok
         throw new Error(errors[code] ?? (response.status === 429 ?
           "Muitas leituras seguidas. Tente daqui a um minuto." : "Narração indisponível no momento."));
       }
+      const returnedPart = Number(response.headers.get("x-aion-narration-part"));
+      const parts = Number(response.headers.get("x-aion-narration-parts"));
+      if (returnedPart !== part || !Number.isSafeInteger(parts) || parts < part || parts > 10)
+        throw new Error("O serviço não confirmou a parte solicitada.");
+      item.parts = parts;
       const blob = await response.blob();
       if (current.current !== item) return;
       if (blob.type !== "audio/mpeg" || !blob.size) throw new Error("O serviço não retornou um áudio válido.");
       item.url = URL.createObjectURL(blob);
       item.audio = new Audio(item.url);
       item.audio.onplaying = () => {
-        if (current.current === item) setState({id: message.id, phase: "playing"});
+        if (current.current === item) setPlaybackState(item, "playing");
       };
-      item.audio.onended = () => {if (current.current === item) stop();};
+      item.audio.onended = () => {if (current.current === item) setPlaybackState(item, "finished");};
       item.audio.onerror = () => {
         if (current.current !== item) return;
-        dispose(); setState({id: message.id, phase: "error", message: "Não consegui tocar este áudio."});
+        dispose(); setPlaybackState(item, "error", "Não consegui tocar este áudio.");
       };
       // If Safari rejects async autoplay, keep the same audio ready for a direct tap.
       void play(item);
@@ -93,8 +114,8 @@ export function useNarration(scope: {userId: string; projectId?: string; csrfTok
       if (current.current !== item) return;
       const messageText = item.abort.signal.aborted ? "A narração demorou. Tente ouvir de novo daqui a pouco." :
         error instanceof Error && error.name === "Error" ? error.message : "Narração indisponível no momento.";
-      dispose(); setState({id: message.id, phase: "error", message: messageText});
+      dispose(); setPlaybackState(item, "error", messageText);
     } finally {window.clearTimeout(timeout);}
   }
-  return {state, stop, toggle};
+  return {state, stop, toggle, next};
 }

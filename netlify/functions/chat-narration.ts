@@ -4,11 +4,11 @@ import {z} from "zod";
 import {lookupOwner} from "../../src/server/auth/identity.js";
 import {verifyCsrfToken} from "../../src/server/auth/session.js";
 import {fail, newRequestId, requireSession, safeHandler} from "../../src/server/http/handler.js";
-import {defaultNarrationVoice, generateNarration, loadNarrationText, synthesizeNarration} from "../../src/server/voice/narration.js";
+import {defaultNarrationVoice, generateNarration, loadNarrationText, maxNarrationParts, synthesizeNarration} from "../../src/server/voice/narration.js";
 
 const path = "/api/v1/chat/narration";
 const schema = z.object({
-  messageId: z.string().uuid(), version: z.number().int().positive().max(2_147_483_647), projectId: z.string().uuid().nullable(),
+  messageId: z.string().uuid(), version: z.number().int().positive().max(2_147_483_647), projectId: z.string().uuid().nullable(), part: z.number().int().positive().max(maxNarrationParts).optional(),
 }).strict();
 
 export function createNarrationHttp(deployContext: string, {
@@ -48,7 +48,7 @@ export function createNarrationHttp(deployContext: string, {
     const scope = {userId: principal.userId, ...body.data};
     const text = await readText(authPool, scope);
     if (text.kind !== "TEXT")
-      return refuse(text.kind === "NOT_FOUND" ? 404 : text.kind === "NARRATION_TOO_LONG" ? 422 : 409, text.kind);
+      return refuse((text.kind === "NOT_FOUND" || text.kind === "NARRATION_PART_NOT_FOUND") ? 404 : text.kind === "NARRATION_TOO_LONG" ? 422 : 409, text.kind);
     const voiceId = voice();
     if (!/^[A-Za-z0-9]{20}$/.test(voiceId)) return refuse(503, "NARRATION_UNAVAILABLE");
     const secret = apiKey();
@@ -60,6 +60,7 @@ export function createNarrationHttp(deployContext: string, {
     }
     return new Response(result.bytes, {headers: {
       "content-type": "audio/mpeg", "content-length": String(result.bytes.byteLength), "cache-control": "private, no-store",
+      "x-aion-narration-part": String(text.part ?? 1), "x-aion-narration-parts": String(text.parts ?? 1),
       "x-content-type-options": "nosniff", "content-security-policy": "default-src 'none'; sandbox",
     }});
   });

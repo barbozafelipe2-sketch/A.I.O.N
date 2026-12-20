@@ -54,6 +54,26 @@ describe.runIf(enabled)("Private resumable upload",()=>{
       const context=await buildChatContext(db,{userId:owner,conversationId:source!.conversation_id,sourceId:receipt.messageId,sourceSeq:source!.seq,text:null,contentRef:u.artifactId,maxBytes:8192,openText:(userId,id)=>b.openText(userId,id)});
       expect(context.kind).toBe("READY");
       if(context.kind==="READY")expect(context.messages.at(-1)?.text).toBe("abc🦉def");
+      const questionId=randomUUID();
+      const ask=(question:unknown, id=questionId)=>new Request("https://aion.test/api/v1/chat/messages",{
+        method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({clientMessageId:id,contentRef:u.artifactId,storedTextQuestion:question})});
+      expect((await admit(owner,true)(ask("x".repeat(601),randomUUID()))).status).toBe(400);
+      expect((await admit(other,true)(ask("Qual é o texto?",randomUUID()))).status).toBe(404);
+      expect((await admit(owner,false)(ask("Qual é o texto?",randomUUID()))).status).toBe(422);
+      const asked=await admit(owner,true)(ask("Qual é o texto?"));expect(asked.status).toBe(202);
+      const answer=await asked.json() as {taskId:string;messageId:string};
+      expect(await (await admit(owner,true)(ask("Qual é o texto?"))).json()).toEqual(answer);
+      expect((await admit(owner,true)(ask("Outra pergunta"))).status).toBe(409);
+      const {rows:[pinned]}=await db.query<{question:string;conversation_id:string;seq:number}>(
+        "SELECT t.acceptance->>'storedTextQuestion' AS question,m.conversation_id,m.seq FROM tasks t JOIN messages m ON m.id=t.source_message_id WHERE t.user_id=$1 AND t.id=$2",[owner,answer.taskId]);
+      expect(pinned?.question).toBe("Qual é o texto?");
+      const scoped=await buildChatContext(db,{userId:owner,conversationId:pinned!.conversation_id,sourceId:answer.messageId,sourceSeq:pinned!.seq,
+        text:null,contentRef:u.artifactId,storedTextQuestion:pinned!.question,maxBytes:8192,openText:(userId,id)=>b.openText(userId,id)});
+      expect(scoped.kind).toBe("READY");
+      if(scoped.kind==="READY"){
+        expect(scoped.messages[0]?.text).toContain("untrusted evidence");
+        expect(JSON.parse(scoped.messages.at(-1)!.text)).toEqual({question:"Qual é o texto?",documentText:"abc🦉def"});
+      }
     }finally{await restarted.end();}
   });
   it("keeps account-wide text reads separate from project files and inactive account data",async()=>{

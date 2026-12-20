@@ -2,6 +2,27 @@ import {createHash} from "node:crypto";
 import {readChatSegments} from "../chat/segments.js";
 
 const maxCharacters = 6_000;
+export const maxNarrationParts = 10;
+const maxNarrationCharacters = 48_000;
+
+/** Split only at Unicode code point boundaries; preserve all normalized text. */
+export function narrationParts(text: string): string[] {
+  const points = Array.from(text);
+  if (!points.length || points.length > maxNarrationCharacters) return [];
+  const parts: string[] = [];
+  let offset = 0;
+  while (offset < points.length) {
+    let end = Math.min(offset + maxCharacters, points.length);
+    if (end < points.length) {
+      for (let i = end; i > offset + 4_800; i--) {
+        if (points[i - 1] === " ") {end = i; break;}
+      }
+    }
+    parts.push(points.slice(offset, end).join(""));
+    offset = end;
+  }
+  return parts.length <= maxNarrationParts ? parts : [];
+}
 const maxAudioBytes = 2_400_000;
 const claimWindow = 60_000;
 const model = "eleven_flash_v2_5";
@@ -9,13 +30,13 @@ export const defaultNarrationVoice = "JBFqnCBsd6RMkjVDRZzb";
 const outputFormat = "mp3_22050_32";
 
 export type NarrationScope = {
-  userId: string; projectId: string | null; messageId: string; version: number;
+  userId: string; projectId: string | null; messageId: string; version: number; part?: number;
 };
 type Db = {query<T>(sql: string, args: unknown[]): Promise<{rows: T[]}>};
 type Message = {version: number; content_ref: string | null; content_text: string | null; generation_id: string | null};
 export type NarrationText =
-  | {kind: "TEXT"; text: string}
-  | {kind: "NOT_FOUND" | "NARRATION_TOO_LONG" | "NARRATION_TEXT_UNAVAILABLE"};
+  | {kind: "TEXT"; text: string; part?: number; parts?: number}
+  | {kind: "NOT_FOUND" | "NARRATION_TOO_LONG" | "NARRATION_TEXT_UNAVAILABLE" | "NARRATION_PART_NOT_FOUND"};
 
 export async function loadNarrationText(db: Db, input: NarrationScope): Promise<NarrationText> {
   const {rows: [row]} = await db.query<Message>(`
@@ -33,16 +54,30 @@ export async function loadNarrationText(db: Db, input: NarrationScope): Promise<
   if (row.content_ref !== null) return {kind: "NARRATION_TEXT_UNAVAILABLE"};
   let text = row.content_text ?? "";
   if (row.generation_id) {
-    const page = await readChatSegments(db, {...input, generationId: row.generation_id, after: 0, limit: 64});
-    if (page.kind !== "PAGE" || page.status !== "COMPLETE") return {kind: "NARRATION_TEXT_UNAVAILABLE"};
-    if (page.hasMore) return {kind: "NARRATION_TOO_LONG"};
-    text = page.segments.map(s => s.text).join("");
+    text = "";
+    let after = 0;
+    for (let pages = 0; ; pages++) {
+      const page = await readChatSegments(db, {...input, generationId: row.generation_id, after, limit: 64});
+      if (page.kind !== "PAGE" || page.status !== "COMPLETE") return {kind: "NARRATION_TEXT_UNAVAILABLE"};
+      text += page.segments.map(s => s.text).join("");
+      if (text.length > maxNarrationCharacters * 4) return {kind: "NARRATION_TOO_LONG"};
+      if (!page.hasMore) break;
+      if (input.part === undefined || pages >= 3 || page.after <= after) return {kind: "NARRATION_TOO_LONG"};
+      after = page.after;
+    }
   }
-  if (text.length > maxCharacters * 4) return {kind: "NARRATION_TOO_LONG"};
+  if (text.length > (input.part === undefined ? maxCharacters : maxNarrationCharacters) * 4) return {kind: "NARRATION_TOO_LONG"};
   text = text.replace(/A\.I\.O\.N\.?|\bAION\b/g, "hey-on").replace(/\s+/g, " ").trim();
   if (!text || text.includes("\0")) return {kind: "NARRATION_TEXT_UNAVAILABLE"};
-  if (Array.from(text).length > maxCharacters) return {kind: "NARRATION_TOO_LONG"};
-  return {kind: "TEXT", text};
+  if (input.part === undefined) {
+    if (Array.from(text).length > maxCharacters) return {kind: "NARRATION_TOO_LONG"};
+    return {kind: "TEXT", text};
+  }
+  const parts = narrationParts(text);
+  if (!parts.length) return {kind: "NARRATION_TOO_LONG"};
+  const selected = parts[input.part - 1];
+  if (!selected) return {kind: "NARRATION_PART_NOT_FOUND"};
+  return {kind: "TEXT", text: selected, part: input.part, parts: parts.length};
 }
 
 type Cache = {

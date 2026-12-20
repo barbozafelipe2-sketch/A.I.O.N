@@ -1,3 +1,4 @@
+import {validStoredTextQuestion} from "../../shared/contracts/chat-text-sources.js";
 import {assertContextualPublicSearchQuery} from "../../shared/contracts/public-search-tool.js";
 import {canContinueChatDecision,chatNoProgressLimit} from "./chat-turn-limits.js";
 import {turnCapabilityContext} from "./turn-capability-context.js";
@@ -48,7 +49,7 @@ type SelectedRuntime={slotVersion:string;outputBudget:number;contextBytes:number
 type Config={selectedRuntime?:(pin:PinnedChatModel)=>SelectedRuntime|null;cognitiveMissions?:boolean;publicWebSearch?:()=>boolean;externalReads?:ExternalChatRuntime;environment:Wake["environment"];ownerId:string;slotVersion:string;outputBudget:number;timeoutMs:number;
   price:Price;limits:BudgetLimits;homologated:boolean;allowDispatch?:()=>boolean;contextBytes?:number;decisionLimit?:number;autoContinue?:boolean;autoChunk?:boolean;internalReadTools?:boolean;nativeSkills?:boolean;projectChat?:boolean;personalRecall?:boolean;linkedPersonalRecall?:boolean;summaryRecall?:boolean;openText?:OpenText;openRange?:OpenRange;openProjectText?:(userId:string,projectId:string,id:string)=>ReturnType<OpenText>;openProjectRange?:(userId:string,projectId:string,id:string,offset:number,length:number,hash:string)=>Promise<Uint8Array>};
 type Claim={selected?:SelectedRuntime;modelUnavailable?:true;plainChat:boolean;rootTaskId:string|null;userId:string;conversationId:string;projectId:string|null;taskId:string;sourceId:string;stepId:string;planId:string;
-  operationId:string;taskFence:number;stepFence:number;worker:string;eventKey:string;text:string|null;contentRef:string|null;sourceSeq:number;historyBeforeSeq:number;planVersion:number;resultRef:string|null;documentMission?:boolean;hasToolReceipt:boolean;references:unknown;epoch:number};
+  operationId:string;taskFence:number;stepFence:number;worker:string;eventKey:string;text:string|null;contentRef:string|null;storedTextQuestion?:string|null;sourceSeq:number;historyBeforeSeq:number;planVersion:number;resultRef:string|null;documentMission?:boolean;hasToolReceipt:boolean;references:unknown;epoch:number};
 type Ref={userId:string;operationId:string;attemptNo:number;reservationId:string};
 const sha=(s:string)=>createHash("sha256").update(s,"utf8").digest("hex");
 const missionOffer=z.object({formats:z.array(missionFormats).max(missionFormats.options.length),sourceHash:z.string().regex(/^[a-f0-9]{64}$/),file:chatMissionFilePin.optional(),publicSearchHash:z.string().regex(/^[a-f0-9]{64}$/).optional()}).strict();
@@ -86,8 +87,8 @@ export class ChatExecutor{
       const {rows:[scope]}=await db.query<{conversation_id:string;project_id:string|null;root_task_id:string|null;plain_chat:boolean}>(
         `SELECT conversation_id,project_id,root_task_id,${isPlainChatSql()} AS plain_chat FROM tasks t WHERE user_id=$1 AND id=$2 AND kind='CHAT' AND (project_id IS NULL OR $3::boolean) AND (root_task_id IS NULL OR $4::boolean)`,[userId,wake.taskId,this.cfg.projectChat===true,this.cfg.cognitiveMissions===true]);
       if(!scope?.conversation_id||!await lockConversation(db,userId,scope.conversation_id))return null;
-      const {rows:[task]}=await db.query<{id:string;source_message_id:string;content_text:string|null;content_ref:string|null;seq:number;history_before:number;event_key:string;active_plan_version:number|null;result_ref:string|null;document_mission:boolean;tool_result:boolean;chat_references:unknown;model_selected?:boolean;selected_model?:unknown;model_route_version?:string|null}>(`
-        SELECT t.id,t.source_message_id,m.content_text,m.content_ref,m.seq,COALESCE((t.acceptance->>'historyBeforeSeq')::int,m.seq) AS history_before,o.event_key,t.active_plan_version,t.result_ref,
+      const {rows:[task]}=await db.query<{id:string;source_message_id:string;content_text:string|null;content_ref:string|null;stored_text_question?:string|null;seq:number;history_before:number;event_key:string;active_plan_version:number|null;result_ref:string|null;document_mission:boolean;tool_result:boolean;chat_references:unknown;model_selected?:boolean;selected_model?:unknown;model_route_version?:string|null}>(`
+        SELECT t.id,t.source_message_id,m.content_text,m.content_ref,t.acceptance->>'storedTextQuestion' AS stored_text_question,m.seq,COALESCE((t.acceptance->>'historyBeforeSeq')::int,m.seq) AS history_before,o.event_key,t.active_plan_version,t.result_ref,
            COALESCE(t.acceptance->'chatReadToolResult'='true'::jsonb,false) AS tool_result,t.acceptance->>'documentMissionV1'='pdf' AS document_mission,t.acceptance->'chatReferences' AS chat_references, t.acceptance ? 'selectedModel' AS model_selected,t.acceptance->'selectedModel' AS selected_model,t.acceptance->>'modelRouteVersion' AS model_route_version FROM tasks t
         JOIN messages m ON m.id=t.source_message_id AND m.user_id=t.user_id AND m.conversation_id=t.conversation_id
         JOIN outbox o ON o.aggregate_id=t.id AND o.user_id=t.user_id
@@ -147,7 +148,7 @@ export class ChatExecutor{
         const {rows:[t]}=await db.query<{fence:number;version:number}>("UPDATE tasks SET status='RUNNING',reason_code=NULL,last_served_at=clock_timestamp(),lease_owner=$3,lease_until=clock_timestamp()+make_interval(secs => $4::int),fence=fence+1,version=version+1 WHERE user_id=$1 AND id=$2 RETURNING fence,version",[userId,task.id,worker,leaseSeconds]);
         if(!s||!t)throw Error("RESUME_CLAIM_FAILED");
         await appendConversationEvent(db,{userId,conversationId:scope.conversation_id,eventType:"TASK_RUNNING",entityId:task.id,entityVersion:t.version});
-        return {...selection,plainChat:scope.plain_chat,rootTaskId:scope.root_task_id,userId,conversationId:scope.conversation_id,projectId:scope.project_id,taskId:task.id,sourceId:task.source_message_id,stepId:resume.step_id,planId:resume.plan_id,operationId:resume.operation_id,taskFence:t.fence,stepFence:s.fence,worker,eventKey:task.event_key,text:task.content_text,contentRef:task.content_ref,sourceSeq:task.seq,historyBeforeSeq:task.history_before,planVersion:resume.version_no,resultRef:task.result_ref,documentMission:task.document_mission,hasToolReceipt:task.tool_result===true,references:task.chat_references,epoch:control.control_epoch};
+        return {...selection,plainChat:scope.plain_chat,rootTaskId:scope.root_task_id,userId,conversationId:scope.conversation_id,projectId:scope.project_id,taskId:task.id,sourceId:task.source_message_id,stepId:resume.step_id,planId:resume.plan_id,operationId:resume.operation_id,taskFence:t.fence,stepFence:s.fence,worker,eventKey:task.event_key,text:task.content_text,contentRef:task.content_ref,storedTextQuestion:task.stored_text_question,sourceSeq:task.seq,historyBeforeSeq:task.history_before,planVersion:resume.version_no,resultRef:task.result_ref,documentMission:task.document_mission,hasToolReceipt:task.tool_result===true,references:task.chat_references,epoch:control.control_epoch};
       }
       const planVersion=(task.active_plan_version??0)+1;
       const {rows:[p]}=await db.query<{id:string}>(`
@@ -165,7 +166,7 @@ export class ChatExecutor{
       const {rows:[op]}=await db.query<{id:string}>(`
         INSERT INTO operations(user_id,task_id,step_id,tool_id,tool_version,params_hash,risk,status,correlation_key)
         VALUES($1,$2,$3,'brain.generate',1,$4,'LOW','PREPARED',$5) RETURNING id
-      `,[userId,task.id,s.id,sha(JSON.stringify([task.content_text,task.content_ref,selected?.slotVersion??this.cfg.slotVersion,selected?.outputBudget??this.cfg.outputBudget])),"chat:"+task.id+":"+planVersion]);
+      `,[userId,task.id,s.id,sha(JSON.stringify([task.content_text,task.content_ref,selected?.slotVersion??this.cfg.slotVersion,selected?.outputBudget??this.cfg.outputBudget,...(task.stored_text_question?[{storedTextQuestion:task.stored_text_question}]:[])])),"chat:"+task.id+":"+planVersion]);
       if(!op)throw Error("OPERATION_MISSING");
       const {rows:[t]}=await db.query<{fence:number;version:number}>(`
         UPDATE tasks SET status='RUNNING',active_plan_version=$4,last_served_at=clock_timestamp(),lease_owner=$3,lease_until=clock_timestamp()+make_interval(secs => $5::int),
@@ -174,7 +175,7 @@ export class ChatExecutor{
       if(!t)throw Error("TASK_MISSING");
       await appendConversationEvent(db,{userId,conversationId:scope.conversation_id,eventType:"TASK_RUNNING",entityId:task.id,entityVersion:t.version});
       return {...selection,plainChat:scope.plain_chat,rootTaskId:scope.root_task_id,userId,conversationId:scope.conversation_id,projectId:scope.project_id,taskId:task.id,sourceId:task.source_message_id,stepId:s.id,planId:p.id,
-        operationId:op.id,taskFence:t.fence,stepFence:s.fence,worker,eventKey:task.event_key,text:task.content_text,contentRef:task.content_ref,sourceSeq:task.seq,historyBeforeSeq:task.history_before,planVersion,resultRef:task.result_ref,documentMission:task.document_mission,hasToolReceipt:task.tool_result===true,references:task.chat_references,epoch:control.control_epoch};
+        operationId:op.id,taskFence:t.fence,stepFence:s.fence,worker,eventKey:task.event_key,text:task.content_text,contentRef:task.content_ref,storedTextQuestion:task.stored_text_question,sourceSeq:task.seq,historyBeforeSeq:task.history_before,planVersion,resultRef:task.result_ref,documentMission:task.document_mission,hasToolReceipt:task.tool_result===true,references:task.chat_references,epoch:control.control_epoch};
     });
   }
   private async stage(c:Claim,ref:Ref,result:BrainStepOutput,actualMicrousd:number){
@@ -229,6 +230,7 @@ export class ChatExecutor{
       const projectId=c.projectId;
       const openProjectText:OpenText|undefined=projectId&&this.cfg.openProjectText?(user,id)=>this.cfg.openProjectText!(user,projectId,id):undefined;
       const openRange:OpenRange|undefined=projectId?(this.cfg.openProjectRange?(user,id,offset,length,hash)=>this.cfg.openProjectRange!(user,projectId,id,offset,length,hash):undefined):this.cfg.openRange;
+      if(c.storedTextQuestion!=null&&(!c.contentRef||c.projectId||!validStoredTextQuestion(c.storedTextQuestion))){await this.block(c,"INVALID_STORED_TEXT_QUESTION");return "BLOCKED" as const;}
       if(c.modelUnavailable){await this.block(c,"CHAT_MODEL_UNAVAILABLE");return "BLOCKED" as const;}
       const activePrice=c.selected?.price??this.cfg.price;
       const contextLimit=c.selected?.contextBytes??this.cfg.contextBytes??24000;
@@ -280,7 +282,7 @@ export class ChatExecutor{
       // The catalogue is finite: each registered reader can run at most once
       // per task. Prior results are replayed from settled receipts, not fetched again.
       const noProgress=chatNoProgressLimit(receipts.map(r=>r.toolId===approvedExternalTool&&external?{text:external.text}:r));
-      const canOffer=!noProgress&&canContinueChatDecision(c.planVersion,this.cfg.decisionLimit)&&!c.rootTaskId&&c.projectId===null&&(this.cfg.internalReadTools===true||!!(requestedRead&&this.cfg.externalReads))&&c.resultRef===null&&context.kind==="READY"&&
+      const canOffer=!c.storedTextQuestion&&!noProgress&&canContinueChatDecision(c.planVersion,this.cfg.decisionLimit)&&!c.rootTaskId&&c.projectId===null&&(this.cfg.internalReadTools===true||!!(requestedRead&&this.cfg.externalReads))&&c.resultRef===null&&context.kind==="READY"&&
         (c.planVersion===1||c.hasToolReceipt)&&!readInternalNode(JSON.stringify(context.inputRef));
       const skillApproval=canOffer&&this.cfg.internalReadTools===true&&this.cfg.nativeSkills===true?await approvedTaskSkill(this.pool,c.userId):null;
       const scopedApprovals=canOffer&&this.cfg.internalReadTools===true&&this.cfg.nativeSkills===true?
@@ -299,7 +301,7 @@ export class ChatExecutor{
       const segmentAnswer=contextNode?.kind==="ANSWER"&&!externalConsent&&!receipts.length;
       const routeEligible=c.planVersion===1?(!externalConsent||externalConsent.input.action==="web.publicSearch"&&requestedRead):
         !!publicSearchHash||segmentAnswer||c.hasToolReceipt&&(!externalConsent||externalConsent.input.action==="web.publicSearch"&&!requestReceipt&&!eager);
-      const usableRoute=!noProgress&&chatMissionRoutingEnabled()&&this.cfg.cognitiveMissions===true&&!c.rootTaskId&&!c.resultRef&&
+      const usableRoute=!c.storedTextQuestion&&!noProgress&&chatMissionRoutingEnabled()&&this.cfg.cognitiveMissions===true&&!c.rootTaskId&&!c.resultRef&&
         !c.documentMission&&routeEligible&&context.kind==="READY"&&(!contextNode||segmentAnswer);
       // Do not expose a primary file on an external search route. The pin must
       // agree with the exact bytes that produced the current context or digest.

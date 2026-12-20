@@ -1,3 +1,4 @@
+import {validStoredTextQuestion} from "../../shared/contracts/chat-text-sources.js";
 import {unsafeLookup} from "./public-context.js";
 import {documentMissionEnabled,requestsDocument} from "./document-mission.js";
 import {contextualDocumentAdmissionEnabled} from "./mission-capabilities.js";
@@ -48,7 +49,7 @@ interface Receipt {
 
 const route = "POST /api/v1/chat/messages";
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const allowed = new Set(["text", "clientMessageId", "attachmentIds", "contentRef", "projectId", "replyToId", "externalRead", "publicSearch", "modelMode"]);
+const allowed = new Set(["text", "clientMessageId", "attachmentIds", "contentRef", "projectId", "replyToId", "externalRead", "publicSearch", "modelMode", "storedTextQuestion"]);
 
 class AdmissionError extends Error {
   constructor(readonly status: number, readonly code: string) { super(code); }
@@ -117,6 +118,9 @@ async function readRequest(request: Request, urlProject?:string|null) {
   if (contentRef ? value.text !== undefined : (typeof value.text !== "string" || !value.text.trim() || value.text.includes(String.fromCharCode(0)))) {
     throw new AdmissionError(400, "INVALID_MESSAGE");
   }
+  const storedTextQuestion=value.storedTextQuestion===undefined?null:value.storedTextQuestion;
+  if(value.storedTextQuestion!==undefined&&(!contentRef||projectId||!validStoredTextQuestion(storedTextQuestion)))
+    throw new AdmissionError(400,"INVALID_STORED_TEXT_QUESTION");
   const external=value.externalRead===undefined?null:externalReadConsent.safeParse(value.externalRead);
   if(external&&(!external.success||!approvedReadChain(external.data)))throw new AdmissionError(400,"INVALID_EXTERNAL_READ");
   if(external&&(projectId||contentRef||files.length||replyToId))throw new AdmissionError(422,"EXTERNAL_READ_MAIN_ONLY");
@@ -134,7 +138,7 @@ async function readRequest(request: Request, urlProject?:string|null) {
       throw new AdmissionError(422,"PUBLIC_SEARCH_REFERENCE_SCOPE_UNSUPPORTED");
     publicSearchQuery=checked.query;
   }
-  return { clientMessageId: value.clientMessageId.toLowerCase(), text: typeof value.text === "string" ? value.text : null, contentRef, projectId,files,replyToId,externalRead:external?.data??null,publicSearchQuery,model };
+  return { clientMessageId: value.clientMessageId.toLowerCase(), text: typeof value.text === "string" ? value.text : null, contentRef, projectId,files,replyToId,externalRead:external?.data??null,publicSearchQuery,model,storedTextQuestion:typeof storedTextQuestion==="string"?storedTextQuestion:null };
 }
 
 async function accept(client: DbClient, userId: string, input: Awaited<ReturnType<typeof readRequest>>, deps:AdmissionDependencies): Promise<{receipt:Receipt;replayed:boolean}> {
@@ -142,7 +146,7 @@ async function accept(client: DbClient, userId: string, input: Awaited<ReturnTyp
   const { clientMessageId, text, contentRef, projectId } = input;
   // The projectId occupies the fourth hash slot: for Main Chat it is null,
   // so Main payload hashes are identical to the pre-project contract.
-  const hash = createHash("sha256").update(JSON.stringify([text,input.files,contentRef,projectId,input.externalRead,...(input.replyToId?[input.replyToId]:[]),...(input.publicSearchQuery?[{publicSearchQuery:input.publicSearchQuery}]:[]),...(input.model?[{selectedModel:input.model}]:[])])).digest("hex");
+  const hash = createHash("sha256").update(JSON.stringify([text,input.files,contentRef,projectId,input.externalRead,...(input.replyToId?[input.replyToId]:[]),...(input.publicSearchQuery?[{publicSearchQuery:input.publicSearchQuery}]:[]),...(input.model?[{selectedModel:input.model}]:[]),...(input.storedTextQuestion?[{storedTextQuestion:input.storedTextQuestion}]:[])])).digest("hex");
   await client.query("BEGIN");
   try {
     await client.query(`
@@ -229,7 +233,7 @@ async function accept(client: DbClient, userId: string, input: Awaited<ReturnTyp
       externalSession.expiresAt>Date.now()&&!unsafeLookup(text)?publicPageFromMessage(text):null;
     const pageGrant=pageUrl&&externalSession?storedExternalConsent.parse({input:{action:"web.publicPage",url:pageUrl},
       sessionId:externalSession.id,expiresAt:externalSession.expiresAt,dispatchMode:"ON_REQUEST",allowModelAccess:true}):null;
-    const snapshot = { schemaVersion: 1, ...(documentMission?{documentMissionV1:"pdf"}:{}), conversationId: conversation.id, throughSeq: message.seq,
+    const snapshot = { schemaVersion: 1, ...(input.storedTextQuestion?{storedTextQuestion:input.storedTextQuestion}:{}), ...(documentMission?{documentMissionV1:"pdf"}:{}), conversationId: conversation.id, throughSeq: message.seq,
       ...(deps.nativeAccountChat&&!projectId?{chatWakeTransport:accountChatTransportVersion}:{}),
       ...(deps.chatMissionSession?{chatMissionSession:deps.chatMissionSession}:{}),
       ...(deps.plainChatLane&&!projectId&&!contentRef&&(!references||(deps.allowFileSources&&!references.reply&&references.files.length>0))&&(!input.externalRead||chatReadIsNativeSource(externalInput?.action))?{chatLaneVersion:plainChatLaneVersion}:{}),

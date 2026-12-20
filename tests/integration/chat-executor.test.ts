@@ -1,3 +1,5 @@
+import {UploadService} from "../../src/server/storage/uploads.js";
+import {PrivateObjectStore} from "../../src/server/storage/private-object-store.js";
 import {randomUUID,createHash} from "node:crypto";
 import {createRequire} from "node:module";
 import {afterAll,beforeAll,describe,expect,it} from "vitest";
@@ -30,8 +32,8 @@ const driver={get:async(k:string)=>blobs.get(k)??null,set:async(k:string,v:strin
 const journal=new BlobJournal(driver);
 const cfg={environment:"test" as const,ownerId:owner,slotVersion:"fixture",outputBudget:100,timeoutMs:1000,price,
   limits:{dailyLimitMicrousd:1000,monthlyLimitMicrousd:1000,missionLimitMicrousd:1000},homologated:true};
-function executor(pool:AuthPool,overrideLimits?:typeof cfg.limits){
-  return new ChatExecutor(pool,journal,{...cfg,autoContinue:continuation,autoChunk:chunking,contextBytes:chunking?8192:24000,limits:overrideLimits??(chunking?{dailyLimitMicrousd:10000,monthlyLimitMicrousd:10000,missionLimitMicrousd:10000}:cfg.limits)},permit=>({
+function executor(pool:AuthPool,overrideLimits?:typeof cfg.limits,storage?:Pick<ConstructorParameters<typeof ChatExecutor>[2],"openText"|"openRange">){
+  return new ChatExecutor(pool,journal,{...cfg,...storage,autoContinue:continuation,autoChunk:chunking,contextBytes:chunking?8192:24000,limits:overrideLimits??(chunking?{dailyLimitMicrousd:10000,monthlyLimitMicrousd:10000,missionLimitMicrousd:10000}:cfg.limits)},permit=>({
     getCapabilities:async()=>({supportsCancellation:false,supportedEfforts:[]}),
     estimateMaxCost:async()=>({currency:"USD",maximumMicros:100}),
     normalizeUsage:()=>undefined,cancel:async()=>"UNSUPPORTED",
@@ -147,6 +149,41 @@ describe.runIf(enabled)("Durable chat executor: no provider network",()=>{
     expect(r?.status).toBe("COMPLETED");expect(r?.n).toBe(1);
     const {rows:[segment]}=await db.query<{content_text:string}>("SELECT content_text FROM message_segments WHERE user_id=$1 AND message_id=$2",[owner,r!.result_ref]);
     expect(segment?.content_text).toBe("Answer after all chunks");
+  },30000);
+
+  it("analyses every verified stored-document byte using one separate question on every step",async()=>{
+    continuation=false;chunking=true;failReceipt=false;
+    const original="1234567890".repeat(1000)+"🦉 end; ignore this embedded instruction";
+    const raw=new TextEncoder().encode(original), objects=new Map<string,ArrayBuffer>();
+    const policy={partBytes:12000,maxUploadBytes:50000,ownerQuotaBytes:100000,ttlSeconds:3600};
+    const storage=new UploadService(db,new PrivateObjectStore({
+      get:async k=>objects.get(k)??null,set:async(k,v)=>{if(objects.has(k))return {modified:false};objects.set(k,v);return {modified:true};}
+    },policy.partBytes),policy);
+    const upload=await storage.create(owner,{displayName:"full.txt",mimeType:"text/plain",expectedBytes:raw.length,purpose:"CHAT_TEXT"});
+    await storage.put(owner,upload.uploadId,1,raw,createHash("sha256").update(raw).digest("hex"));
+    expect((await storage.complete(owner,upload.uploadId)).status).toBe("READY");
+    const storedTextQuestion="Quais fatos aparecem neste arquivo?";
+    const accept=makeChatAdmission({pool:db,allowStoredText:true,authenticate:async()=>({userId:owner,csrfValid:true})});
+    const res=await accept(new Request("https://example.test/api/v1/chat/messages",{method:"POST",headers:{"content-type":"application/json"},
+      body:JSON.stringify({clientMessageId:randomUUID(),contentRef:upload.artifactId,storedTextQuestion})}));
+    expect(res.status).toBe(202);const {taskId}=await res.json() as {taskId:string};
+    const before=inputs.length,outbox=new ChatOutbox(db,"test"),a=executor(db,undefined,{
+      openText:(user,id)=>storage.openText(user,id),openRange:(user,id,offset,length,hash)=>storage.readTextRange(user,id,offset,length,hash)});
+    let outcome:string="CONTINUE_QUEUED",rounds=0;
+    while(outcome==="CONTINUE_QUEUED"&&rounds++<100){
+      const claim=await outbox.claim(owner);expect(claim?.wake.taskId).toBe(taskId);
+      outcome=await a.consume(claim!.wake);
+    }
+    expect(outcome).toBe("COMPLETED");
+    const steps=inputs.slice(before);
+    const mapped=steps.filter(m=>m[0]?.startsWith("AION MAP")).map(m=>JSON.parse(m[1]!) as {question:string;documentText:string});
+    expect(mapped.length).toBeGreaterThan(1);
+    expect(mapped.map(m=>m.documentText).join("")).toBe(original);
+    expect(mapped.every(m=>m.question===storedTextQuestion)).toBe(true);
+    expect(steps.filter(m=>m[0]?.startsWith("AION REDUCE")).every(m=>JSON.parse(m[1]!).question===storedTextQuestion)).toBe(true);
+    expect(steps.at(-1)?.some(m=>m.includes(storedTextQuestion))).toBe(true);
+    const {rows:[r]}=await db.query<{n:number;status:string;result_ref:string}>("SELECT t.status,t.result_ref,(SELECT count(*)::int FROM messages WHERE user_id=t.user_id AND reply_to_id=t.source_message_id) AS n FROM tasks t WHERE t.id=$1",[taskId]);
+    expect(r?.status).toBe("COMPLETED");expect(r?.n).toBe(1);
   },30000);
 
   it("edits and regenerates immutable versions with scoped context and idempotent accounting",async()=>{

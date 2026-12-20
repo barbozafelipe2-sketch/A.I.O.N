@@ -12,3 +12,11 @@ export function canonicalChatAttachmentIds(input:unknown):string[]|null{
   }
   return ids;
 }
+
+/** A separate current instruction for read-only analysis of a stored document.
+ * Bound by encoded bytes to leave room in every MAP/REDUCE/ANSWER context. */
+export const maxStoredTextQuestionBytes=600;
+export function validStoredTextQuestion(input:unknown):input is string {
+  return typeof input==="string"&&!!input.trim()&&!input.includes("\0")&&
+    new TextEncoder().encode(input).byteLength<=maxStoredTextQuestionBytes;
+}

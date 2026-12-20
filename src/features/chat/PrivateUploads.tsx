@@ -1,5 +1,5 @@
 import {documentOutputBytes,documentSections,previewKind} from "../../shared/contracts/document-preview.js";
-import {maxChatReferenceBytes} from "../../shared/contracts/chat-text-sources.js";
+import {maxChatReferenceBytes,validStoredTextQuestion} from "../../shared/contracts/chat-text-sources.js";
 import {useEffect,useRef,useState} from "react";
 import {pdfPreviewInputBytes} from "../../shared/contracts/pdf-preview.js";
 
@@ -36,7 +36,7 @@ function readComparisonReceipt(key:string):ComparisonReceipt|null{
   return null;
 }
 export type ComposerFile={id:string;name:string;bytes:number};
-export function PrivateUploads({remainingBytes=maxChatReferenceBytes,userId,csrfToken,onSend,onUploadBusy,onComparisonAccepted,onAttach,onFileTransfer}:{remainingBytes?:number;userId:string;csrfToken:string;onSend?:(artifactId:string)=>Promise<void>;onUploadBusy?:(busy:boolean)=>void;onComparisonAccepted?:()=>Promise<void>;onAttach?:(file:ComposerFile)=>void;onFileTransfer?:(busy:boolean)=>void}){
+export function PrivateUploads({remainingBytes=maxChatReferenceBytes,userId,csrfToken,onSend,onUploadBusy,onComparisonAccepted,onAttach,onFileTransfer}:{remainingBytes?:number;userId:string;csrfToken:string;onSend?:(artifactId:string,question?:string)=>Promise<void>;onUploadBusy?:(busy:boolean)=>void;onComparisonAccepted?:()=>Promise<void>;onAttach?:(file:ComposerFile)=>void;onFileTransfer?:(busy:boolean)=>void}){
   const key="aion.upload."+userId;
   const [id,setId]=useState(()=>{try{return sessionStorage.getItem(key)??"";}catch{return "";}});
   const [file,setFile]=useState<File|null>(null);
@@ -52,6 +52,7 @@ export function PrivateUploads({remainingBytes=maxChatReferenceBytes,userId,csrf
   const [selected,setSelected]=useState<{id:string;name:string}[]>(()=>
     restoredComparison?.attachmentIds.map((id,i)=>({id,name:"Texto privado "+(i+1)}))??[]);
   const [question,setQuestion]=useState("");
+  const [storedQuestion,setStoredQuestion]=useState("");
   const [textReady,setTextReady]=useState(false);
   const [pdfPreview,setPdfPreview]=useState<{artifactId:string;text:string}|null>(null);
   const [review,setReview]=useState<{source:string;parts:string[];index:number;copies:Record<number,ComposerFile>}|null>(null);
@@ -78,6 +79,15 @@ export function PrivateUploads({remainingBytes=maxChatReferenceBytes,userId,csrf
         code==="SOURCE_CHANGED"?"O arquivo não corresponde à versão verificada. Selecione novamente o original.":
         "Não consegui extrair texto verificável. Arquivos digitalizados podem exigir OCR. Nada foi anexado.");
     }finally{running.current=false;setBusy(false);}
+  }
+  function prepareFullText(){
+    if(!review||running.current||id.trim())return;
+    // The reviewed previews have already been checked against the source digest.
+    // Rejoin every section rather than a visible excerpt. Do not send it yet.
+    const copy=new File(review.parts, "texto-integral-"+review.source.slice(0,8)+".txt",{type:"text/plain"});
+    if(copy.size>documentOutputBytes){setStatus("O texto integral excede o limite de 512 KiB.");return;}
+    setFile(copy);setPurpose("CHAT_TEXT");
+    void upload(copy,"CHAT_TEXT","",false,false);
   }
   function attachPart(){
     if(!review||!onAttach||running.current||id.trim())return;
@@ -248,22 +258,31 @@ export function PrivateUploads({remainingBytes=maxChatReferenceBytes,userId,csrf
       {ready&&pdfPreview?.artifactId===ready.artifactId&&<label>Texto extraído para revisão. Copie só o que você quiser enviar.
         <textarea readOnly rows={8} value={pdfPreview.text} className="w-full rounded border border-slate-600 bg-slate-900"/>
       </label>}
-      {ready&&onAttach&&!review&&ready.sha256&&((previewKind(ready.actualMime)&&ready.expectedBytes<=pdfPreviewInputBytes)||
+      {ready&&(onAttach||onSend)&&!review&&ready.sha256&&((previewKind(ready.actualMime)&&ready.expectedBytes<=pdfPreviewInputBytes)||
         (textReady&&ready.expectedBytes>maxChatReferenceBytes&&ready.expectedBytes<=documentOutputBytes))&&
         <button type="button" disabled={busy||!!id} onClick={()=>void reviewDocument(ready)}>Revisar texto e escolher partes para o chat</button>}
       {ready&&textReady&&ready.expectedBytes>documentOutputBytes&&<p>Acima de 512 KiB a seleção de trechos não está disponível.</p>}
-      {review&&onAttach&&<section className="grid gap-2" aria-label="Trechos do documento">
+      {review&&(onAttach||onSend)&&<section className="grid gap-2" aria-label="Trechos do documento">
         <p>Parte {review.index+1} de {review.parts.length} · texto extraído, sem imagens. Cada parte anexada cria uma cópia privada que permanece mesmo se você apagar o original. Só as partes escolhidas acompanham sua pergunta.</p>
         <textarea aria-label="Texto da parte selecionada" readOnly rows={8} key={review.index} value={review.parts[review.index]} className="w-full rounded border border-slate-600 bg-slate-900"/>
         <div className="flex gap-3">
           <button type="button" disabled={busy||review.index===0} onClick={()=>setReview({...review,index:review.index-1})}>Anterior</button>
           <button type="button" disabled={busy||review.index+1>=review.parts.length} onClick={()=>setReview({...review,index:review.index+1})}>Próxima</button>
         </div>
-        <button type="button" disabled={busy||!!id||!review.parts[review.index]?.trim()} onClick={attachPart}>Anexar parte {review.index+1} ao próximo pedido</button>
+        {onAttach&&<button type="button" disabled={busy||!!id||!review.parts[review.index]?.trim()} onClick={attachPart}>Anexar parte {review.index+1} ao próximo pedido</button>}
+        {onSend&&ready?.purpose!=="CHAT_TEXT"&&<button type="button" disabled={busy||!!id} onClick={prepareFullText}>Preparar texto integral para análise</button>}
         <button type="button" disabled={busy} onClick={()=>setReview(null)}>Fechar revisão</button>
       </section>}
       {ready&&onAttach&&textReady&&!review&&ready.expectedBytes<=maxChatReferenceBytes&&<button type="button" disabled={busy} onClick={()=>attachReady(ready,file)}>Anexar ao próximo pedido</button>}
-      {ready&&onSend&&!review&&textReady&&<button type="button" disabled={busy} onClick={()=>void onSend(ready.artifactId)}>Enviar texto como mensagem ao AION</button>}
+      {ready&&onSend&&!review&&textReady&&<section className="grid gap-2" aria-label="Analisar texto integral">
+        <label>Pergunta sobre o texto integral
+          <textarea value={storedQuestion} maxLength={600} rows={2} disabled={busy} onChange={e=>setStoredQuestion(e.target.value)} placeholder="Ex.: Resuma os pontos principais"/>
+        </label>
+        {storedQuestion.trim()&&!validStoredTextQuestion(storedQuestion)&&<p role="status">Use uma pergunta de até 600 bytes.</p>}
+        <button type="button" disabled={busy||!!storedQuestion.trim()&&!validStoredTextQuestion(storedQuestion)}
+          onClick={()=>void onSend(ready.artifactId,storedQuestion.trim()||undefined)}>{storedQuestion.trim()?"Analisar texto integral":"Enviar texto como mensagem ao AION"}</button>
+        <p className="text-sm text-slate-400">O texto integral será enviado ao modelo escolhido; documentos grandes podem ser processados em etapas, com custo conforme o orçamento. A análise com pergunta não oferece ferramentas de execução externa.</p>
+      </section>}
       {ready&&(onSend||comparisonPending)&&!review&&textReady&&ready.expectedBytes<=maxChatReferenceBytes&&<button type="button" disabled={busy||comparisonPending||selected.length>=4||selected.some(x=>x.id===ready.artifactId)}
         onClick={()=>setSelected(s=>[...s,{id:ready.artifactId,name:file?.name??"Texto privado"}])}>Adicionar à comparação</button>}
       {(selected.length>0||comparisonPending)&&<section className="grid gap-2" aria-label="Comparar textos privados">
