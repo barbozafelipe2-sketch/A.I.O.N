@@ -1,6 +1,6 @@
 import {createCipheriv,createDecipheriv,randomBytes,randomUUID} from "node:crypto";
 import {z} from "zod";
-import {commitApprovedMain,describeMainCommit,type MainCommitRequest} from "./direct-main-commit.js";
+import {commitApprovedMain,describeMainCommit,reconcileMainCommit,type MainCommitRequest} from "./direct-main-commit.js";
 import {linkedMainWriteAllowed} from "./linked-main-permission.js";
 import type {AuthPool,AuthClient} from "../../auth/identity.js";
 import {PostgresAuthFlowStore} from "../../auth/postgres.js";
@@ -172,7 +172,23 @@ export function linkedGitHub(pool:AuthPool,user:string,session:string,secret:str
     if(await activeGitHubGrant(pool,user,c)!==grantId)throw Error("GITHUB_RECONNECT");
     return {grantId,files};
   }
-  return {begin,finish,status,access,disconnect,commitMain,reviewMain};
+  async function confirmMain(request:MainCommitRequest,scope:Parameters<typeof describeMainCommit>[1],grantId:string){
+    if(await activeGitHubGrant(pool,user,c)!==grantId)return null;
+    const token=await access();
+    const root="/repos/"+request.repository.split("/").map(encodeURIComponent).join("/");
+    const result=await reconcileMainCommit(request,scope,{
+      recentMain:async()=>z.array(z.object({sha,parents:z.array(z.object({sha})),commit:z.object({message:z.string()})})).max(30)
+        .parse(await githubJson(token,root+"/commits?sha=main&per_page=30",limit(512))),
+      changedFiles:async commit=>z.object({files:z.array(z.object({filename:gitPath,status:z.string()}))})
+        .parse(await githubJson(token,root+"/commits/"+commit,limit(512))).files,
+      readText:async (commit,path)=>{
+        const file=await readLinkedRepo(token,{action:"file",repo:request.repository,commit,path});
+        return "text" in file&&typeof file.text==="string"?file.text:null;
+      },
+    });
+    return await activeGitHubGrant(pool,user,c)===grantId?result:null;
+  }
+  return {begin,finish,status,access,disconnect,commitMain,reviewMain,confirmMain};
 }
 const repos=z.object({repositories:z.array(z.object({full_name:repoName,default_branch:z.string().max(250),
   private:z.boolean()})).max(100)});

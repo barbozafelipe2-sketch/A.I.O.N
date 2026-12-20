@@ -854,7 +854,7 @@ export function PersistentChat({active=true,runnerSettings,home=0,navigate,userI
         <div className="chat-message-text">{loaded?.text||m.contentText||m.preview||""}</div>
         {assistant&&m.status==="STREAMING"&&m.replyToId&&checkingReceiptIds.has(m.replyToId)&&
           <small className="block text-xs text-amber-200">Resposta parcial. Confirmação pendente.</small>}
-        {commitProposal&&<GitHubMainCommit key={m.id+":"+m.version} proposal={commitProposal} csrfToken={csrfToken}/>}
+        {commitProposal&&<GitHubMainCommit key={m.id+":"+m.version} proposal={commitProposal} csrfToken={csrfToken} messageKey={m.id+":"+m.version}/>}
         {m.searchStatus&&<small role="status">{m.searchStatus}</small>}
         {reasonText&&<small className="block text-xs text-amber-200">{reasonText}</small>}
         {file&&<a className="chat-inline-action" href={file.url} download><Icon name="download"/>Baixar arquivo</a>}

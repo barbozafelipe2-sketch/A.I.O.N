@@ -98,3 +98,52 @@ test("mobile composer waits for verified text and retries using the same file id
     if(server.listening)await new Promise(resolve=>server.close(resolve));
   }
 });
+
+test("GitHub commit card recovers after a lost response and reload without re-sending", {skip:!enabled,timeout:35_000}, async()=>{
+  const {chromium}=require(process.env.AION_TEST_PLAYWRIGHT_PACKAGE??"playwright");
+  const operation="f3be9132-508b-4cff-9b2f-c50cb5e673ac";
+  const sha="b".repeat(40);
+  const proposal={repository:"example/project",expectedHead:"a".repeat(40),message:"Update fixture",
+    edits:[{path:"src/demo.ts",text:"export const newValue = true;"}]};
+  const bundle=await build({stdin:{resolveDir:process.cwd(),contents:[
+    'import {createElement} from "react";',
+    'import {createRoot} from "react-dom/client";',
+    'import {GitHubMainCommit} from "./src/features/chat/GitHubMainCommit.tsx";',
+    'createRoot(document.getElementById("root")).render(createElement(GitHubMainCommit,'+
+      JSON.stringify({proposal,csrfToken:"fixture",messageKey:"fixture:1"})+'));',
+  ].join("\n")},bundle:true,jsx:"automatic",write:false,define:{"process.env.NODE_ENV":'"production"'}});
+  const commands=[];
+  const server=createServer(async(req,res)=>{
+    if(req.url==="/"){res.setHeader("content-type","text/html; charset=utf-8");res.end('<!doctype html><html lang="pt-BR"><meta charset="utf-8"><div id="root"></div><script src="/preview.js"></script></html>');return;}
+    if(req.url==="/preview.js"){res.setHeader("content-type","text/javascript");res.end(bundle.outputFiles[0].contents);return;}
+    if(req.method==="POST"&&req.url==="/api/v1/integrations/github/main-commit"){
+      const chunks=[];for await(const chunk of req)chunks.push(chunk);
+      const command=JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      commands.push(command);
+      if(command.action==="commit"){res.destroy();return;}
+      const data=command.action==="review"?{operation,files:[{path:"src/demo.ts",before:"",after:proposal.edits[0].text}]}:{state:"COMMITTED",sha};
+      res.setHeader("content-type","application/json");res.end(JSON.stringify({data}));return;
+    }
+    res.writeHead(404).end();
+  });
+  let browser;
+  try{
+    await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
+    browser=await chromium.launch({executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,args:["--no-sandbox"]});
+    const page=await browser.newPage({viewport:{width:390,height:844}});
+    await page.goto("http://127.0.0.1:"+server.address().port);
+    await page.getByRole("button",{name:"Revisar proposta de commit"}).click();
+    await page.getByRole("button",{name:"Aprovar e gravar na main"}).click();
+    await page.getByText("Não consegui confirmar o resultado.",{exact:false}).waitFor();
+    await page.reload();
+    assert.equal(await page.getByRole("button",{name:"Aprovar e gravar na main"}).count(),0);
+    await page.getByRole("button",{name:"Conferir resultado sem reenviar"}).click();
+    const link=page.getByRole("link",{name:"Ver commit gravado na main"});
+    await link.waitFor();
+    assert.equal(await link.getAttribute("href"),"https://github.com/example/project/commit/"+sha);
+    assert.deepEqual(commands,[{action:"review",proposal},{action:"commit",proposal,operation},{action:"status",proposal,operation}]);
+  }finally{
+    await browser?.close();
+    if(server.listening)await new Promise(resolve=>server.close(resolve));
+  }
+});

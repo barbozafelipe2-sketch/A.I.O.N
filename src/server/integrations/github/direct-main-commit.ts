@@ -28,6 +28,8 @@ function validPath(path: string) {
     part !== "." && part !== ".." && part.toLowerCase() !== ".git");
 }
 
+function operationTrailer(operation: string) { return "AION-Operation: " + operation; }
+
 function prepare(req: MainCommitRequest, scope: Scope) {
   if (!uuid.test(req.operation) || !repoName.test(req.repository) || req.repository.toLowerCase() !== scope.repository.toLowerCase() ||
     !oid.test(req.expectedHead) || !req.message.trim() || req.message.length > 140 ||
@@ -47,7 +49,7 @@ function prepare(req: MainCommitRequest, scope: Scope) {
   }
   additions.sort((a,b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
   const input = { branch: { repositoryNameWithOwner: scope.repository, refName: "refs/heads/main" },
-    expectedHeadOid: req.expectedHead, fileChanges: { additions }, message: { headline: req.message },
+    expectedHeadOid: req.expectedHead, fileChanges: { additions }, message: { headline: req.message, body: operationTrailer(req.operation) },
     clientMutationId: req.operation };
   const binding = { operation: req.operation, repository: scope.repository, expectedHead: req.expectedHead,
     intentHash: createHash("sha256").update(JSON.stringify([1, input])).digest("hex") } as const;
@@ -58,6 +60,26 @@ function prepare(req: MainCommitRequest, scope: Scope) {
  * check checked-out file types, review policy, and authenticate the approver. */
 export function describeMainCommit(req: MainCommitRequest, scope: Scope): ApprovedCommit | null {
   return prepare(req, scope)?.binding ?? null;
+}
+
+/** A status check can confirm an accepted push even when its response timed out.
+ * It cannot classify an absent commit as failed, and has no write dependency. */
+export async function reconcileMainCommit(req: MainCommitRequest, scope: Scope, deps: {
+  readonly recentMain: () => Promise<readonly { sha: string; parents: readonly { sha: string }[]; commit: { message: string } }[]>;
+  readonly changedFiles: (sha: string) => Promise<readonly { filename: string; status: string }[]>;
+  readonly readText: (sha: string, path: string) => Promise<string | null>;
+}): Promise<string | null> {
+  if (!prepare(req, scope)) return null;
+  const message = req.message + "\n\n" + operationTrailer(req.operation);
+  const matches = (await deps.recentMain()).filter(c => oid.test(c.sha) && c.sha !== req.expectedHead &&
+    c.parents.length === 1 && c.parents[0]?.sha === req.expectedHead && c.commit.message.trimEnd() === message);
+  if (matches.length !== 1) return null;
+  const sha = matches[0]!.sha;
+  const files = await deps.changedFiles(sha);
+  if (files.length !== req.edits.length || !req.edits.every(edit =>
+    files.some(file => file.filename === edit.path && file.status === "modified"))) return null;
+  const checks = await Promise.all(req.edits.map(async edit => (await deps.readText(sha, edit.path)) === edit.text));
+  return checks.every(Boolean) ? sha : null;
 }
 
 async function readResponse(response: Response): Promise<unknown> {

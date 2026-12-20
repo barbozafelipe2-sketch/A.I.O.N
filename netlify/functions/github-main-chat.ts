@@ -14,7 +14,7 @@ const uuid=z.string().uuid();
 const commands=z.discriminatedUnion("action",[
   z.object({action:z.literal("review"),proposal:mainCommitProposal}).strict(),
   z.object({action:z.literal("commit"),proposal:mainCommitProposal,operation:uuid}).strict(),
-  z.object({action:z.literal("status"),operation:uuid}).strict(),
+  z.object({action:z.literal("status"),proposal:mainCommitProposal,operation:uuid}).strict(),
 ]);
 const marker=z.object({state:z.enum(["REVIEW","DISPATCHING","COMMITTED","UNCERTAIN"]),
   grant:uuid,session:uuid,sha:z.string().regex(/^[a-f0-9]{40}$/).optional()}).strict();
@@ -47,15 +47,24 @@ export default safeHandler(mainCommitChatPath,async req=>{
   };
   const show=(value:z.infer<typeof marker>)=>ok({state:value.state==="DISPATCHING"?"UNCERTAIN":value.state,sha:value.sha},rid,headers);
   try{
-    if(cmd.action==="status"){
-      const saved=await get(cmd.operation);
-      return saved?show(saved.value):deny(404,"GITHUB_REVIEW_NOT_FOUND");
-    }
     const operation=cmd.action==="review"?randomUUID():cmd.operation;
     const request={...cmd.proposal,operation};
     const scope={repository:request.repository,allowedFiles:new Set(request.edits.map(x=>x.path))};
     const binding=describeMainCommit(request,scope);
     if(!binding)return deny(400,"INVALID_COMMIT");
+    if(cmd.action==="status"){
+      const saved=await get(operation);
+      if(!saved||saved.row.payload_hash!==binding.intentHash)return deny(404,"GITHUB_REVIEW_NOT_FOUND");
+      if(saved.value.state!=="DISPATCHING"&&saved.value.state!=="UNCERTAIN")return show(saved.value);
+      const sha=await link.confirmMain(request,scope,saved.value.grant).catch(()=>null);
+      if(!sha)return show((await get(operation))?.value??saved.value);
+      const confirmed={...saved.value,state:"COMMITTED",sha} as const;
+      const updated=await pool.query(
+        "UPDATE api_idempotency SET response_ref=$5,status='CONFIRMED' WHERE user_id=$1 AND route_key=$2 AND request_id=$3 AND payload_hash=$4 AND response_ref=$6 AND expires_at>clock_timestamp() RETURNING request_id",
+        [user,route,operation,binding.intentHash,JSON.stringify(confirmed),saved.row.response_ref]);
+      if(updated.rows.length===1)return show(confirmed);
+      return show((await get(operation))?.value??saved.value);
+    }
     if(cmd.action==="review"){
       const reviewed=await link.reviewMain(request);
       const entry={state:"REVIEW",grant:reviewed.grantId,session:session.id} as const;
@@ -81,9 +90,9 @@ export default safeHandler(mainCommitChatPath,async req=>{
       return deny(403,result.reason);
     }
     const final={...saved.value,state:result.state,...(result.state==="COMMITTED"?{sha:result.sha}:{})};
-    await pool.query("UPDATE api_idempotency SET response_ref=$5,status='CONFIRMED' WHERE user_id=$1 AND route_key=$2 AND request_id=$3 AND response_ref=$4",
+    const updated=await pool.query("UPDATE api_idempotency SET response_ref=$5,status='CONFIRMED' WHERE user_id=$1 AND route_key=$2 AND request_id=$3 AND response_ref=$4 RETURNING request_id",
       [user,route,operation,JSON.stringify(dispatched),JSON.stringify(final)]);
-    return show(final);
+    return show(updated.rows.length===1?final:(await get(operation))?.value??final);
   }catch(e){
     const code=e instanceof Error&&known.has(e.message)?e.message:"GITHUB_WRITE_UNAVAILABLE";
     return deny(code==="GITHUB_MAIN_MOVED"?409:code==="GITHUB_WRITE_UNAVAILABLE"?503:422,code);
