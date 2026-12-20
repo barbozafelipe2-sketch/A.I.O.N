@@ -24,8 +24,10 @@ export function nativeChatTransportReady(env: Env) {
     configuredKey(env) !== undefined;
 }
 
-export function makeNativeChatSender(origin: string, env: Env, request: typeof fetch = fetch) {
-  return async (wake: Wake) => {
+export const nativeMissionToolEvent = "aion.mission.tool.v1" as const;
+
+function makeNativeBackgroundSender<Payload>(origin: string, env: Env, request: typeof fetch) {
+  return async (wake: Payload) => {
     const key = configuredKey(env);
     if (!key || !nativeChatTransportReady(env)) return { accepted: false };
     const url = new URL(nativeChatPath, origin);
@@ -37,6 +39,23 @@ export function makeNativeChatSender(origin: string, env: Env, request: typeof f
     void res.body?.cancel().catch(() => undefined);
     return { accepted: res.status === 202 };
   };
+}
+
+export function makeNativeChatSender(origin: string, env: Env, request: typeof fetch = fetch) {
+  return makeNativeBackgroundSender<Wake>(origin, env, request);
+}
+
+export function makeNativeMissionToolSender(origin: string, env: Env, request: typeof fetch = fetch) {
+  const send = makeNativeBackgroundSender<{event: typeof nativeMissionToolEvent; data: unknown}>(origin, env, request);
+  return (data: unknown) => send({event: nativeMissionToolEvent, data});
+}
+
+export function unpackNativeBackgroundWake(wake: unknown) {
+  if (wake && typeof wake === "object" && "event" in wake && "data" in wake &&
+      Object.keys(wake).length === 2 && wake.event === nativeMissionToolEvent) {
+    return {event: nativeMissionToolEvent, data: wake.data};
+  }
+  return {event: "aion.chat.wake.v1" as const, data: wake};
 }
 
 export async function readNativeChatWake(req: Request, env: Env): Promise<unknown> {

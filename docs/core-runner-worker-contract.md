@@ -21,6 +21,31 @@ Nothing here changes a flag or a default. With
 `AION_RUNNER_HOMOLOGATED` off, or without a bound transport, runner
 requests keep failing closed with `NETLIFY_AGENT_RUNNER_UNAVAILABLE`.
 
+## In-project mission dispatch versus code execution
+
+A configured native production worker in `aion-agent` can receive the
+mission-tool wake through the existing authenticated Background Function.
+The wake carries only task, step and operation IDs. PostgreSQL remains
+the source of truth and checks ownership, approval and the exact
+operation before execution. A 202 means scheduled, not completed.
+AWL remains a legacy transport where native dispatch is not enabled;
+an uncertain native send never immediately falls back to AWL.
+
+This does not run repository code inside the app Function. The current
+adapter still needs an isolated executor and still returns PR evidence;
+it cannot directly integrate changes into `main`. GitHub installation
+access, background queue availability and code execution are separate
+requirements. Do not grant the execution environment access to
+production secrets or give it a credential that can write to `main`.
+
+For direct-to-main delivery, use a separate trusted GitHub writer with an
+installation scoped to the authorized repository. Verify the exact tested
+candidate, allowed paths and expected base; only fast-forward the authorized
+ref while the base still matches. A rejected update remains pending rather
+than forcing the branch, bypassing rules or rerunning the executor. Publishing
+is a separate operation. This direct-to-main delivery is not implemented by
+the wake transport change.
+
 ## Roles and scope
 
 - One operation only: `code_review` — a runner job whose request

@@ -1,5 +1,5 @@
 import {cognitiveMissionEnabled} from "../missions/cognitive-mission.js";
-import {nativeChatTransportReady} from "./native-chat-transport.js";
+import {makeNativeMissionToolSender,nativeChatTransportReady,nativeMissionToolEvent} from "./native-chat-transport.js";
 import {acceptsLegacyChatWake} from "./chat-wake-routing.js";
 import {chatReadySql,brainLockSql,legacyBrainLockSql} from "./plain-chat-lane.js";
 import {netlifyIndependentJournal} from "../journal/blob-journal.js";
@@ -172,13 +172,28 @@ async function publishChatWake(rt:Runtime,ownerId:string,env:Record<string,strin
   }
   return services.outbox.publishOne(ownerId,services.send,taskId,services.probe,accountOnly);
 }
+function nativeMissionDispatchReady(appEnv:string,env:Record<string,string|undefined>){
+  return nativeChatTransportReady(env)&&sharedCoreDispatchEnabled(appEnv,env)&&missionSweepEnabled(appEnv,env);
+}
 async function publishToolWake(rt:Runtime,user:string,env:Record<string,string|undefined>,task:string){
-  if(!missionToolsEnabled(env)||!paidExecutionEnabled(env)||!awlTransportOperational(env)||!rt.authPool||!env.AWL_API_KEY)return "DISABLED" as const;
+  if(!missionToolsEnabled(env)||!paidExecutionEnabled(env)||!rt.authPool)return "DISABLED" as const;
+  const native=nativeMissionDispatchReady(rt.config.appEnv,env);
+  const awlKey=awlTransportOperational(env)?env.AWL_API_KEY:undefined;
+  if(!native&&!awlKey)return "DISABLED" as const;
   const {rows:[row]}=await rt.authPool.query<{step_id:string;operation_id:string}>(`SELECT s.id AS step_id,s.input_ref::jsonb->'prepared'->>'operationId' AS operation_id FROM tasks t JOIN plan_versions p ON p.user_id=t.user_id AND p.task_id=t.id AND p.version_no=t.active_plan_version JOIN steps s ON s.user_id=t.user_id AND s.task_id=t.id AND s.plan_version_id=p.id WHERE t.user_id=$1 AND t.id=$2 AND t.kind='MISSION' AND t.status='QUEUED' AND t.cancel_requested_at IS NULL AND t.pause_requested_at IS NULL AND s.kind='TOOL' AND s.status='WAITING' AND s.input_ref::jsonb ? 'prepared' LIMIT 1`,[user,task]);
   if(!row)return "EMPTY" as const;
   const data=missionToolWake.parse({schemaVersion:1,taskId:task,stepId:row.step_id,operationId:row.operation_id});
-  const client=new AsyncWorkloadsClient({baseUrl:rt.config.appOrigin,apiKey:env.AWL_API_KEY});
-  const sent=await client.send("aion.mission.tool.v1",{data});
+  if(native){
+    // 202 acknowledges scheduling only. Never fall through to AWL if the
+    // request may have arrived: recovery uses the same durable operation.
+    try{
+      const sent=await makeNativeMissionToolSender(rt.config.appOrigin,env)(data);
+      return sent.accepted?"PUBLISHED" as const:"REDELIVERY_POSSIBLE" as const;
+    }catch{return "REDELIVERY_POSSIBLE" as const;}
+  }
+  if(!awlKey)return "DISABLED" as const;
+  const client=new AsyncWorkloadsClient({baseUrl:rt.config.appOrigin,apiKey:awlKey});
+  const sent=await client.send(nativeMissionToolEvent,{data});
   return sent.sendStatus==="succeeded"?"PUBLISHED" as const:"REDELIVERY_POSSIBLE" as const;
 }
 export async function publishHostedQueue(rt:Runtime,ownerId:string,env:Record<string,string|undefined>=process.env,freshPersonal=false){
@@ -338,9 +353,10 @@ export async function recoverHostedChat(rt:Runtime,env:Record<string,string|unde
 export async function handleHostedEvent(name:string,data:unknown,env:Record<string,string|undefined>=process.env,host:"native"|"awl"="awl"){
   if(!platformExecutorEnabled(env)&&!ownerChatPilotEnabled(env))return "DISABLED";
   const isWake=name==="aion.chat.wake.v1",isSweep=name==="aion.chat.recover.v1";
-  const isTool=name==="aion.mission.tool.v1";
+  const isTool=name===nativeMissionToolEvent;
   if(!isWake&&!isSweep&&!isTool)return "INVALID_EVENT";
-  if(isTool&&(!paidExecutionEnabled(env)||!awlTransportOperational(env)))return "DISABLED";
+  if(isTool&&(!paidExecutionEnabled(env)||
+    !(host==="native"?nativeMissionDispatchReady(env.APP_ENV??"",env):awlTransportOperational(env))))return "DISABLED";
   const wake=wakeSchema.safeParse(data);
   if(isWake&&(!wake.success||wake.data.environment!=="production"))return "INVALID_EVENT";
   if(isSweep&&!wake.success&&data!==null&&data!==undefined&&(typeof data!=="object"||Array.isArray(data)||Object.keys(data).length!==0))return "INVALID_EVENT";
