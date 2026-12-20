@@ -22,7 +22,7 @@
 
 import { execFile } from "node:child_process";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
-import { existsSync, fsyncSync, mkdirSync, openSync, closeSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, fsyncSync, mkdirSync, openSync, closeSync, readFileSync, writeFileSync, realpathSync } from "node:fs";
 import { createServer } from "node:http";
 import { pathToFileURL } from "node:url";
 import { join } from "node:path";
@@ -46,7 +46,7 @@ function configFromEnv(env) {
   const fail = (name) => { throw Error("WORKER_CONFIG_" + name); };
   const url = env.AION_WORKER_BIND_URL; // informational only; bind uses host/port below
   const host = env.AION_WORKER_HOST || "127.0.0.1";
-  const port = Number(env.AION_WORKER_PORT || "8791");
+  const port = Number(env.AION_WORKER_PORT || env.PORT || "8791");
   if (!Number.isInteger(port) || port < 1 || port > 65535) fail("PORT");
   const secret = env.AION_WORKER_SHARED_SECRET || "";
   if (secret.length < 32) fail("SHARED_SECRET");
@@ -103,11 +103,25 @@ function operationDir(cfg, operation) {
 
 // ------------------------------------------------------------ fixed argv
 
-function runFixed(command, args, { cwd, timeout, maxBuffer = 4 * 1024 * 1024, binary = false } = {}) {
+function runFixed(command, args, { cwd, timeout, maxBuffer = 4 * 1024 * 1024, binary = false, githubReadToken } = {}) {
   const names=command==="netlify"?["PATH","HOME","USERPROFILE","TMPDIR","TMP","TEMP","NETLIFY_AUTH_TOKEN"]:
     command==="git"?["PATH","HOME","USERPROFILE","TMPDIR","TMP","TEMP","SSH_AUTH_SOCK"]:[];
   const childEnv=Object.fromEntries(names.flatMap(name=>typeof process.env[name]==="string"?[[name,process.env[name]]]:[]));
-  if(command==="git"){childEnv.GIT_TERMINAL_PROMPT="0";childEnv.GIT_NO_REPLACE_OBJECTS="1";}
+  if(command==="git"){
+    childEnv.GIT_TERMINAL_PROMPT="0";
+    childEnv.GIT_NO_REPLACE_OBJECTS="1";
+    if(githubReadToken){
+      // Scope the read credential to GitHub HTTPS. Never put it in an URL,
+      // command argument, local config, log, or the Netlify CLI environment.
+      childEnv.GIT_CONFIG_COUNT="3";
+      childEnv.GIT_CONFIG_KEY_0="http.https://github.com/.extraHeader";
+      childEnv.GIT_CONFIG_VALUE_0="Authorization: Basic "+Buffer.from("x-access-token:"+githubReadToken).toString("base64");
+      childEnv.GIT_CONFIG_KEY_1="http.followRedirects";
+      childEnv.GIT_CONFIG_VALUE_1="false";
+      childEnv.GIT_CONFIG_KEY_2="credential.helper";
+      childEnv.GIT_CONFIG_VALUE_2="";
+    }
+  }
   return new Promise((resolve, reject) => {
     execFile(command, args, {
       cwd, timeout, maxBuffer, shell: false, encoding: binary ? undefined : "utf8",
@@ -125,7 +139,7 @@ function runFixed(command, args, { cwd, timeout, maxBuffer = 4 * 1024 * 1024, bi
 const cli = (cfg, args) => runFixed("netlify", args, { timeout: 90000 });
 const git = (cfg, args, binary = false) => runFixed("git",
   ["--no-replace-objects", "-c", "core.hooksPath=/dev/null", ...args],
-  { cwd: cfg.cloneDir, timeout: 120000, maxBuffer: 16 * 1024 * 1024, binary });
+  { cwd: cfg.cloneDir, timeout: 120000, maxBuffer: 16 * 1024 * 1024, binary, githubReadToken:cfg.githubReadToken });
 
 // ------------------------------------------------------- provider (CLI)
 
@@ -577,6 +591,19 @@ function verifyRequest(cfg, req, rawBody) {
 async function main() {
   const cfg = configFromEnv(process.env);
   mkdirSync(cfg.dataDir, { recursive: true, mode: 0o700 });
+  // Container starts must explicitly mount a journal volume. A container
+  // filesystem or a temporary directory cannot be the durable journal.
+  if(process.env.AION_WORKER_REQUIRE_DATA_MOUNT==="1"){
+    const mount="/data", data=realpathSync(cfg.dataDir);
+    const mounts=readFileSync("/proc/self/mountinfo","utf8").split("\n").map(line=>line.split(" ")[4]);
+    if(!data.startsWith(mount+"/")||!mounts.includes(mount))throw Error("WORKER_PERSISTENT_MOUNT_REQUIRED");
+  }
+  if(process.env.AION_WORKER_BOOTSTRAP_CLONE==="1"&&!process.env.NETLIFY_AUTH_TOKEN)throw Error("WORKER_NETLIFY_AUTH_REQUIRED");
+  if (!existsSync(join(cfg.cloneDir, ".git"))&&process.env.AION_WORKER_BOOTSTRAP_CLONE==="1"){
+    if(existsSync(cfg.cloneDir))throw Error("WORKER_CLONE_DIRECTORY_NOT_EMPTY");
+    await runFixed("git",["-c","core.hooksPath=/dev/null","clone","--no-checkout","--no-tags","--",
+      "https://github.com/"+cfg.repository+".git",cfg.cloneDir],{timeout:120000,githubReadToken:cfg.githubReadToken});
+  }
   if (!existsSync(join(cfg.cloneDir, ".git"))) throw Error("WORKER_CLONE_MISSING");
   await checkCloneOrigin(cfg);
   await runFixed("netlify", ["--version"], { timeout: 15000 }); // fail closed without the official CLI
@@ -588,6 +615,13 @@ async function main() {
 
 export function workerServer(cfg) {
   return createServer((req, res) => {
+    // Liveness only: this never claims provider authorization, CI, billing
+    // or a successful Runner operation.
+    if(req.method==="GET"&&req.url==="/healthz"){
+      res.writeHead(200,{"content-type":"application/json","cache-control":"no-store"});
+      res.end(JSON.stringify({status:"ready",scope:"worker_process"}));
+      return;
+    }
     const chunks = [];
     let size = 0;
     req.on("data", (chunk) => { size += chunk.length; if (size <= 65536) chunks.push(chunk); });

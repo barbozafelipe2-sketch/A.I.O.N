@@ -15,12 +15,11 @@ where the CLI is installed and authenticated.
 
 1. Node.js ≥ 20.
 2. The official Netlify CLI, installed by the operator
-   (`npm install -g netlify-cli`) and authenticated for the worker's OS
+   (`npm install -g netlify-cli@27.17.0`) and authenticated for the worker's OS
    user (`netlify login`, or a `NETLIFY_AUTH_TOKEN` held only in the
    host's environment). The worker refuses to boot if `netlify` is not
    on `PATH`.
-3. An **isolated** Netlify project linked to the authorized repository
-   (`barbozafelipe2-sketch/A.I.O.N`) — not the production app project.
+3. An **isolated** Netlify project linked to the single configured, authorized repository — not the production app project.
    Confirm the project ↔ repository link in the Netlify dashboard and
    take the project's immutable ID (UUID) from there. Nothing in this
    repository proves that such a project exists yet; creating and
@@ -41,7 +40,7 @@ where the CLI is installed and authenticated.
 | `AION_RUNNER_MODEL` | Explicitly selected, provider-supported Claude Sonnet/Opus or GPT (Codex) model identifier for `agents:create` (same value as the app's). The worker chooses only the matching CLI agent family; it never substitutes models. |
 | `AION_WORKER_REPOSITORY` | The single authorized repository, `owner/name`. Create requests for any other repository are refused. |
 | `AION_WORKER_ALLOWED_FILES` | JSON array with the authorized file scope; a job file outside it is refused before any intent is recorded. |
-| `AION_RUNNER_GITHUB_READ_TOKEN` | Worker-only credential with read access to pull requests in the single authorized repository. Used only for the GitHub REST lookup, not passed to subprocesses. |
+| `AION_RUNNER_GITHUB_READ_TOKEN` | Worker-only, repository-scoped credential with Contents, Pull Requests and Actions read access. Used for evidence REST lookups and Git HTTPS reads only, never passed to the Netlify CLI. |
 | `AION_WORKER_DATA_DIR` | Absolute path of the dispatch journal (intents, accepted jobs, billing evidence). |
 | `AION_WORKER_CLONE_DIR` | Absolute path of the evidence clone (prerequisite 4). |
 
@@ -54,6 +53,33 @@ npm start
 The worker fails closed at boot on any missing/invalid configuration,
 a missing clone, a clone whose origin is not the authorized repository,
 or a missing CLI.
+
+## Container host (persistent, one replica)
+
+Build from `workers/netlify-agent-runner` with the included Dockerfile.
+Use a private Linux container host with a TLS ingress, **one replica**, and
+an explicitly attached durable named volume mounted at `/data` writable by
+UID 1000. The container refuses to start without this mount. A mount's
+presence alone does not prove persistence across deploys: the operator
+must verify it survives replacement. Do not use the container writable layer,
+Netlify Functions' temporary disk, a static Netlify site, or anonymous storage.
+
+Provide the variables above as host secrets/configuration, plus:
+- `NETLIFY_AUTH_TOKEN`: CLI credential authorized for the isolated project.
+- `AION_WORKER_REQUIRED_WORKFLOW_ID`: immutable Actions workflow numeric ID.
+- `AION_WORKER_REQUIRED_JOBS`: JSON array of required workflow job names.
+
+The image binds on `0.0.0.0` and uses the platform `PORT` or 8791.
+It bootstraps a no-checkout Git evidence clone using the read-only GitHub
+credential; the clone is disposable while the journal must remain durable.
+`GET /healthz` is process liveness only, not provider or job homologation.
+Other endpoints require signed requests. Configure ingress to allow only
+the application where possible; never give public callers the shared secret.
+
+After a real HTTPS endpoint exists, set the A.I.O.N. app's
+`AION_RUNNER_WORKER_URL` and matching `AION_RUNNER_WORKER_SECRET` in the
+server environment, not client-side. Do not set a dummy URL or declare
+provider availability based only on the health endpoint.
 
 ## Billing evidence (operator step)
 
