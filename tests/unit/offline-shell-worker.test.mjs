@@ -1,6 +1,9 @@
 import {readFileSync} from "node:fs";
+import {URL} from "node:url";
 import {runInNewContext} from "node:vm";
 import {describe,expect,it} from "vitest";
+
+const {Request,Response}=globalThis;
 
 const src=readFileSync(new URL("../../public/sw.js",import.meta.url),"utf8").replace("/*__AION_BUNDLE_PRECACHE__*/ []",JSON.stringify(["/assets/main-abc.js","/assets/main-abc.css"]));
 const base="https://fixture.invalid";
