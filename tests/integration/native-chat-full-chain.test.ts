@@ -40,8 +40,9 @@ vi.mock("../../src/server/queue/platform-executor.js",async load=>{
 });
 
 describe.runIf(enabled)("isolated authenticated native chat chain",()=>{
-  it.each(["plain","reset","receipt-isolated","legacy-receipt-isolated","pdf","repo-selected","repo-declined","page-selected","page-declined","file-verified","file-revoked","file-public-search","old-awl","native-only-rollback"] as const)("accepts and terminally completes %s through native chat",async mode=>{
-    const file=mode.startsWith("file"),page=mode.startsWith("page"),linked=page||mode.startsWith("repo"),select=mode==="repo-selected"||mode==="page-selected";
+  it.each(["plain","reset","receipt-isolated","legacy-receipt-isolated","pdf","repo-selected","repo-declined","page-selected","page-rendered","page-declined","file-verified","file-revoked","file-public-search","old-awl","native-only-rollback"] as const)("accepts and terminally completes %s through native chat",async mode=>{
+    const file=mode.startsWith("file"),page=mode.startsWith("page"),linked=page||mode.startsWith("repo"),select=mode==="repo-selected"||mode==="page-selected"||mode==="page-rendered";
+    const rendered=mode==="page-rendered";
     const pageUrl="https://docs.openai.com/reference";
     fixture.readPage.mockReset().mockImplementation(async url=>{
       expect(url).toBe(pageUrl);
@@ -67,10 +68,23 @@ describe.runIf(enabled)("isolated authenticated native chat chain",()=>{
         maxInitialInputTokens:5000,maxInputTokensPerToolCall:2000,maxOutputTokens:100,maxToolCalls:1,
         inputMicrousdPerMillion:1000,outputMicrousdPerMillion:10000,toolFeeMicrousdPerCall:50,
       })});
+    if(rendered)Object.assign(flags,{AION_BROWSER_HOMOLOGATED:"1",AION_BROWSER_ENDPOINT:"https://browser.fixture.invalid/render",AION_BROWSER_TOKEN:"synthetic-browser-key"});
     for(const [key,value] of Object.entries(flags))vi.stubEnv(key,value);
-    let reads=0;
+    let reads=0,browserReads=0;
+    let enteredBrowser!:()=>void, releaseBrowser!:()=>void;
+    const browserStart=new Promise<void>(resolve=>{enteredBrowser=resolve;});
+    const browserRelease=new Promise<void>(resolve=>{releaseBrowser=resolve;});
     const commit="a".repeat(40),tree="b".repeat(40);
     vi.stubGlobal("fetch",async (url:URL,init:RequestInit)=>{
+      if(rendered&&url.href==="https://browser.fixture.invalid/render"){
+        browserReads++;
+        expect(new Headers(init.headers).get("authorization")).toBe("Bearer synthetic-browser-key");
+        expect(new Headers(init.headers).has("cookie")).toBe(false);
+        expect(JSON.parse(String(init.body))).toMatchObject({url:pageUrl,session:"EPHEMERAL",forms:false,downloads:false,maxCostMicros:0});
+        enteredBrowser();
+        await browserRelease;
+        return Response.json({status:"OK",finalUrl:pageUrl,excerpt:"Synthetic rendered page",costMicros:0,isolated:true});
+      }
       if(!select||page||url.origin!=="https://api.github.com"||!url.pathname.startsWith("/repos/example/aion")||new Headers(init.headers).has("authorization"))
         throw Error("FIXTURE_NETWORK_FORBIDDEN");
       reads++;
@@ -341,6 +355,38 @@ describe.runIf(enabled)("isolated authenticated native chat chain",()=>{
         expect(calls).toBe(1);
         const proof=await pool.query("SELECT status,(SELECT count(*)::int FROM cost_ledger l JOIN operations o ON o.id=l.operation_id AND o.user_id=l.user_id WHERE o.task_id=t.id) AS charges FROM tasks t WHERE t.id=$1",[taskId]);
         expect(proof.rows).toEqual([{status:"COMPLETED",charges:1}]);
+        return;
+      }
+      if(rendered){
+        await background(inbox[0]!.clone());
+        expect(inbox).toHaveLength(2);
+        const original=inbox[1]!.clone();
+        const pending=background(original.clone());
+        try{
+          await Promise.race([browserStart,pending.then(()=>{throw Error("FIXTURE_BROWSER_NOT_STARTED");})]);
+          const snapshot=await (await http(request(path,"GET"))).json();
+          expect(snapshot).toMatchObject({data:{messages:[expect.objectContaining({searchStatus:expect.stringContaining("Usando o navegador")})]}});
+          const next=await http(new Request(flags.APP_ORIGIN+path,{method:"POST",headers:request(path,"POST").headers,
+            body:JSON.stringify({clientMessageId:randomUUID(),text:"A different question while browsing"})}));
+          expect(next.status).toBe(202);
+          const {data:{taskId:nextTask}}=await next.json() as {data:{taskId:string}};
+          await Promise.all(waits);
+          expect(inbox).toHaveLength(3);
+          await background(inbox[2]!.clone());
+          expect(await (await http(request("/api/v1/tasks/"+nextTask,"GET"))).json()).toMatchObject({data:{status:"COMPLETED"}});
+          expect(calls).toBe(2);
+        }finally{
+          releaseBrowser();
+          await pending;
+        }
+        await background(original.clone());
+        expect(browserReads).toBe(1);
+        expect(fixture.readPage).not.toHaveBeenCalled();
+        expect(calls).toBe(3);
+        expect(inputs[2]?.some(text=>text.includes("Synthetic rendered page")&&text.includes("RENDERED_EXCERPT"))).toBe(true);
+        expect(await (await http(request("/api/v1/tasks/"+taskId,"GET"))).json()).toMatchObject({data:{status:"COMPLETED"}});
+        const {rows:[done]}=await pool.query<{phase:string|null}>("SELECT acceptance->>'chatBrowserActive' AS phase FROM tasks WHERE id=$1",[taskId]);
+        expect(done?.phase).toBeNull();
         return;
       }
       const second=await http(request(path,"POST"));

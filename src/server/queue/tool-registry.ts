@@ -1,3 +1,4 @@
+import {researchMode} from "../chat/research-intent.js";
 import {z} from "zod";
 import {job} from "../artifacts/capabilities.js";
 import {workspaceWriteInput} from "../integrations/workspace/hosted-write.js";
@@ -36,7 +37,7 @@ const registry={
   [chatToolIds[0]]:{channel:"BRAIN_PROPOSAL",risk:"READ_ONLY",args:empty},
   [chatToolIds[1]]:{channel:"BRAIN_PROPOSAL",risk:"READ_ONLY",args:empty},
   [chatToolIds[2]]:{channel:"BRAIN_PROPOSAL",risk:"READ_ONLY",args:empty},
-  [chatToolIds[3]]:{channel:"BRAIN_PROPOSAL",risk:"READ_ONLY",args:z.object({query:z.string().trim().min(3).max(240).optional()}).strict()},
+  [chatToolIds[3]]:{channel:"BRAIN_PROPOSAL",risk:"READ_ONLY",args:z.object({query:z.string().trim().min(3).max(240).optional(),researchMode:researchMode.optional()}).strict()},
   [scopedSkillSelector]:{channel:"BRAIN_PROPOSAL",risk:"READ_ONLY",args:semanticSkillArgs},
   [chatContractIds[0]]:{channel:"BRAIN_PROPOSAL",risk:"READ_ONLY",args:empty},
   [chatContractIds[1]]:{channel:"BRAIN_PROPOSAL",risk:"READ_ONLY",args:empty},

@@ -1,5 +1,5 @@
 import {suggestMission} from "../../shared/contracts/automatic-tools";
-import {listSchema} from "../../shared/contracts/mission-catalog.js";
+import {listSchema,missionQueueLabels,missionRunnerLabels} from "../../shared/contracts/mission-catalog.js";
 import {MissionFilters} from "./MissionFilters.js";
 import {missionInGroup,missionPlanProgress,type MissionGroup} from "./mission-progress.js";
 import {MissionBudgetPanel} from "./MissionBudgetPanel.js";
@@ -220,12 +220,17 @@ export function CognitiveMissionDesk({csrfToken}:{csrfToken:string}){
     {availability==="off"&&<p role="status" className="text-amber-300">Missões por objetivo não estão habilitadas neste ambiente.</p>}
     {notice&&<p role="status" className="text-amber-200">{notice}</p>}
     <button className={control} type="button" disabled={busy} onClick={()=>{setNotice("");refresh(n=>n+1);}}>Atualizar missões por objetivo</button>
-    {catalog&&!catalog.canQueue&&<p role="status" className="text-amber-300">Execução desativada neste ambiente. Apenas consulta e controles permitidos estão disponíveis.</p>}
-    {catalog?.runner?.state==="BLOCKED"&&<div className="rounded-lg border border-blue-900 bg-slate-900 p-3 text-sm">
+    {catalog&&!catalog.canQueue&&<p role="status" className="text-amber-300">{catalog.queueBlockers?.length?
+      catalog.queueBlockers.map(reason=>missionQueueLabels[reason]).join(" · ")+". Você ainda pode consultar suas missões.":
+      "Novas missões indisponíveis. Você ainda pode consultar suas missões."}</p>}
+    {!!catalog?.runnerBlockers?.length&&<div className="rounded-lg border border-blue-900 bg-slate-900 p-3 text-sm" role="status">
+      {catalog.runnerBlockers.map(reason=><p key={reason}>{missionRunnerLabels[reason]}</p>)}
+    </div>}
+    {!catalog?.runnerBlockers?.length&&catalog?.runner?.state==="BLOCKED"&&<div className="rounded-lg border border-blue-900 bg-slate-900 p-3 text-sm">
       {catalog.runner.reason==="RUNNER_PROVIDER_CAP_UNAVAILABLE"&&<p role="status">O provedor não garante o teto de gasto por execução. Novos trabalhos automáticos estão bloqueados.</p>}
       {catalog.runner.reason==="NETLIFY_AGENT_RUNNER_UNAVAILABLE"&&<p role="status">O Runner automático está indisponível neste ambiente.</p>}
     </div>}
-    {catalog&&!catalog.recentReauth&&<p className="text-sm text-slate-300">Para iniciar uma missão ou decidir uma aprovação pendente, <a className="text-blue-300 underline" href="/api/auth/google/start">entre novamente com o Google</a>.</p>}
+    {catalog&&!catalog.recentReauth&&<p className="text-sm text-slate-300">{catalog.canQueue?"Para iniciar uma missão ou decidir uma aprovação pendente, ":"Para aprovações que exigem confirmar sua identidade, "}<a className="text-blue-300 underline" href="/api/auth/google/start">entre novamente com o Google</a>.</p>}
     {catalog?.canQueue&&<form className="space-y-2" onChange={()=>{requestId.current=undefined;}} onSubmit={create}>
       <fieldset disabled={busy||!catalog.recentReauth} className="space-y-2">
         <legend className="font-medium">Nova missão</legend>

@@ -20,6 +20,13 @@ export function brainLockSql(t: "t"|"scope"|"held" = "t") {
   return `CASE WHEN ${isPlainChatSql(t)} THEN 'chat-turn:'||${t}.id::text ELSE 'brain' END`;
 }
 
+function browserReadSql(alias:"earlier"|"held"){
+  return `COALESCE(${alias}.acceptance->>'chatBrowserActive' IN ('PAGE_REQUESTED','SEARCH_INSUFFICIENT'),false)
+    AND ${alias}.status='RUNNING' AND ${alias}.lease_until>clock_timestamp()
+    AND ${alias}.project_id IS NULL AND ${alias}.root_task_id IS NULL
+    AND COALESCE(${alias}.acceptance->>'chatLaneVersion'='${plainChatLaneVersion}',false)`;
+}
+
 /** Check the oldest live user request in this specific personal thread. Plain
  * turns must not overtake pre-rollout turns in the same history; see also
  * claim's transaction lock. Project histories and mission children differ. */
@@ -41,6 +48,7 @@ export const plainChatOrderSql = `(NOT (${isPlainChatSql()} OR
         AND (earlier.lease_until IS NULL OR earlier.lease_until<=clock_timestamp())
         AND NOT EXISTS(SELECT 1 FROM steps active WHERE active.user_id=earlier.user_id
           AND active.task_id=earlier.id AND active.lease_until>clock_timestamp()))
+      AND NOT (${isPlainChatSql()} AND ${browserReadSql("earlier")})
       AND source.seq<current.seq AND source.seq>${generationSql()}
   ))`;
 
@@ -55,6 +63,7 @@ export const chatReadySql = `(t.project_id IS NOT NULL OR t.root_task_id IS NOT 
 ) AND NOT EXISTS(
   SELECT 1 FROM tasks held WHERE held.user_id=t.user_id AND held.id<>t.id AND held.kind='CHAT'
     AND held.status='RUNNING' AND held.lease_until>clock_timestamp()
+    AND NOT (${isPlainChatSql()} AND ${browserReadSql("held")})
     AND ((${brainLockSql("held")})=(${brainLockSql()}) OR
       (${isPlainChatSql()} AND held.conversation_id=t.conversation_id
         AND ${generationSql("held")}=${generationSql()}))

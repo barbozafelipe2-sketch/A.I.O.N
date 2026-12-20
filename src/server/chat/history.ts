@@ -79,14 +79,16 @@ export function makeChatHistory(deps: ReadDependencies) {
           mission.updated_at AS mission_updated_at,progress.planned AS mission_planned_steps,
           progress.completed AS mission_completed_steps,
           CASE WHEN m.role='USER' AND latest.root_task_id IS NULL THEN latest.id ELSE NULL END AS chat_task_id,
-          lookup.response_ref AS search_receipt,COALESCE(lookup.status::text,CASE WHEN latest.explicit_search AND latest.status IN ('BLOCKED','PARTIAL','COMPLETED')
-            THEN 'NOT_EXECUTED' END) AS search_state,
+          lookup.response_ref AS search_receipt,CASE WHEN latest.browser_phase IS NOT NULL THEN latest.browser_phase
+            ELSE COALESCE(lookup.status::text,CASE WHEN latest.explicit_search AND latest.status IN ('BLOCKED','PARTIAL','COMPLETED')
+            THEN 'NOT_EXECUTED' END) END AS search_state,
           latest.cancel_requested_at IS NOT NULL AS chat_stop_requested,
           (EXISTS(SELECT 1 FROM messages n WHERE n.user_id=m.user_id AND n.conversation_id=m.conversation_id AND n.project_id IS NOT DISTINCT FROM m.project_id AND n.revision_of_id=m.id) OR EXISTS(SELECT 1 FROM messages n WHERE n.user_id=m.user_id AND n.conversation_id=m.conversation_id AND n.project_id IS NOT DISTINCT FROM m.project_id AND n.role='USER' AND n.revision_of_id=m.reply_to_id)) AS superseded
         FROM messages m
         LEFT JOIN LATERAL (
           SELECT t.id,t.status,t.active_plan_version,t.reason_code,t.root_task_id,t.cancel_requested_at,t.acceptance->>'documentMissionV1'='pdf' AS document_mission,
             t.acceptance->'externalRead'->'input'->>'action' AS read_kind,
+            CASE WHEN t.status='RUNNING' AND t.lease_until>clock_timestamp() THEN t.acceptance->>'chatBrowserActive' END AS browser_phase,
             t.acceptance->'externalRead'->>'explicitPublicQuery'='true' AS explicit_search,
             t.acceptance->>'chatMissionTaskId' AS linked_mission_id
           FROM tasks t WHERE t.user_id=m.user_id AND t.source_message_id=m.id AND t.kind='CHAT'
@@ -151,6 +153,8 @@ export function makeChatHistory(deps: ReadDependencies) {
 
 
 export function searchStatus(state:string,receipt:string|null,task:string|null){
+  if(state==="PAGE_REQUESTED")return "Usando o navegador para conferir a página atual. Pode continuar conversando.";
+  if(state==="SEARCH_INSUFFICIENT")return "A busca não confirmou o que falta. Estou conferindo no navegador; pode continuar conversando.";
   if(state==="NOT_EXECUTED")return "Busca não executada. Verifique a disponibilidade e renove a autorização.";
   if(state==="PENDING"&&task==="RUNNING")return "Pesquisando…";
   if(state==="CONFIRMED"&&receipt){
@@ -160,6 +164,9 @@ export function searchStatus(state:string,receipt:string|null,task:string|null){
         if(result.status==="SOURCES_AVAILABLE"&&result.sources?.length)return "Fontes encontradas na segunda busca";
         if(result.status==="NO_RESULTS")return "Nenhuma fonte confirmou após duas buscas";
       }
+      if(result?.page?.coverage==="RENDERED_EXCERPT")return "Página consultada no navegador";
+      if(result?.page?.status==="LOGIN_REQUIRED")return "A página pediu login; não foi possível verificar.";
+      if(result?.page?.status==="UNAVAILABLE")return "Não foi possível confirmar a página no navegador.";
       if(result?.status==="SOURCES_AVAILABLE"&&result.sources?.length)return "Fontes encontradas";
       if(result?.status==="NO_RESULTS"||result?.status==="NO_USABLE_SOURCES")return "Nenhuma fonte confirmou";
       if(result?.status==="INSUFFICIENT_BUDGET")return "Busca não iniciada: orçamento indisponível.";

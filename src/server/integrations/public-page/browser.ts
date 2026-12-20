@@ -8,14 +8,21 @@ const result=z.object({status:z.enum(["OK","LOGIN_REQUIRED","UNAVAILABLE"]),fina
 const login=/^(?:please sign in|sign in to continue|login required|faça login|inicie sess[aã]o)/i;
 const shell=/^(?:please enable javascript|you need to enable javascript|enable javascript|loading[.… ]*$|carregando[.… ]*$)/i;
 
+export function publicRendererEndpoint(env:Env){
+  if(env.AION_BROWSER_HOMOLOGATED!=="1"||!env.AION_BROWSER_ENDPOINT||!env.AION_BROWSER_TOKEN)return null;
+  try{
+    const url=new URL(env.AION_BROWSER_ENDPOINT);
+    return url.protocol==="https:"&&!url.username&&!url.password&&!url.search&&!url.hash?url:null;
+  }catch{return null;}
+}
+
 // Only a separately approved, zero-marginal-cost renderer. No chat/session credentials.
 export async function renderPublicPage(raw:string,env:Env,send:typeof fetch=fetch){
   const target=publicPageTarget(raw);
   const unavailable={status:"UNAVAILABLE" as const};
-  if(!target||env.AION_BROWSER_HOMOLOGATED!=="1"||!env.AION_BROWSER_ENDPOINT||!env.AION_BROWSER_TOKEN)return unavailable;
+  const endpoint=publicRendererEndpoint(env);
+  if(!target||!endpoint)return unavailable;
   try{
-    const endpoint=new URL(env.AION_BROWSER_ENDPOINT);
-    if(endpoint.protocol!=="https:"||endpoint.username||endpoint.password||endpoint.search||endpoint.hash)return unavailable;
     const response=await send(endpoint,{method:"POST",redirect:"error",credentials:"omit",signal:AbortSignal.timeout(5000),
       headers:{"content-type":"application/json",authorization:"Bearer "+env.AION_BROWSER_TOKEN},
       body:JSON.stringify({url:target.href,session:"EPHEMERAL",policy:"PUBLIC_HTTPS_SAME_ORIGIN_GET_ONLY",

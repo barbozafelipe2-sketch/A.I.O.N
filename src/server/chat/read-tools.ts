@@ -1,3 +1,4 @@
+import {researchMode,type ResearchMode} from "./research-intent.js";
 import {z} from "zod";
 import {getNativeContract,readBudgetStatus,readRoutineStatus,readContextAnchor,readExecutionProof} from "../skills/native-contracts.js";
 import {approvedContract,nativeContractQuota,runApprovedContract} from "../skills/native-contracts-runtime.js";
@@ -134,7 +135,7 @@ const taskStatus=z.string().regex(/^[A-Z_]{1,32}$/);
 const receipt=z.object({
   version:z.literal(1),toolId:name,taskId:z.string().uuid(),conversationId:z.string().uuid(),
   rows:z.array(z.object({status:taskStatus,reason:z.string().regex(/^[A-Z_]{1,64}$/).nullable()}).strict()).max(5),
-  consentHash:z.string().regex(/^[a-f0-9]{64}$/).optional(),query:z.string().min(3).max(240).optional(),skillGrant:scopedSkillGrant.optional(),skillQuery:z.string().max(120).optional(),skillRequest:z.string().trim().min(1).max(120).optional(),skillFailure:z.literal("SKILL_RESULT_UNAVAILABLE").optional(),skillResult:z.unknown().optional()
+  consentHash:z.string().regex(/^[a-f0-9]{64}$/).optional(),query:z.string().min(3).max(240).optional(),researchMode:researchMode.optional(),skillGrant:scopedSkillGrant.optional(),skillQuery:z.string().max(120).optional(),skillRequest:z.string().trim().min(1).max(120).optional(),skillFailure:z.literal("SKILL_RESULT_UNAVAILABLE").optional(),skillResult:z.unknown().optional()
 }).strict();
 
 function scopedSkillFailure(taskId:string,conversationId:string,toolId:ScopedSkillId,query?:string){
@@ -157,12 +158,12 @@ export function selectChatReadInvocation(result:BrainStepOutput,catalogVersion:n
       if(catalogVersion!==semanticChatCatalogVersion||!parsed.success)return null;
       const {skill,query}=parsed.data;
       if(query!==undefined&&skill!==chatContractIds[3]&&skill!==chatContractIds[5])return null;
-      return {toolId:skill,offeredId:scopedSkillSelector,args:{...(query?{query}:{})},semantic:true};
+      return {toolId:skill,offeredId:scopedSkillSelector,args:{...(query?{query}:{})} as {query?:string;researchMode?:ResearchMode},semantic:true};
     }
     const parsed=name.safeParse(call.toolId);
     if(!parsed.success)return null;
-    const id=parsed.data,args=call.args as {query?:string};
-    if(args.query!==undefined&&(id!==approvedExternalTool||catalogVersion!==semanticChatCatalogVersion))return null;
+    const id=parsed.data,args=call.args as {query?:string;researchMode?:ResearchMode};
+    if((args.query!==undefined||args.researchMode!==undefined)&&(id!==approvedExternalTool||catalogVersion!==semanticChatCatalogVersion))return null;
     if(isScopedChatSkill(id)&&catalogVersion!==scopedSkillCatalogVersion)return null;
     if(catalogVersion===1&&id!==names[0])return null;
     if(catalogVersion===chatReadCatalogVersion&&(id===taskSkillTool||id===approvedExternalTool))return null;
@@ -216,18 +217,18 @@ export async function readChatToolContexts(pool:Pick<AuthPool,"query">,userId:st
   const seen=new Set<string>();
   return Promise.all(rows.map(async(row,index)=>{
     if(row.version_no!==index+1||Buffer.byteLength(row.output_ref,"utf8")>4096)throw Error("CHAT_TOOL_PROOF_INVALID");
-    const {rows:results,toolId:registered,consentHash,query,skillResult,skillGrant,skillQuery,skillFailure,skillRequest,...scope}=receipt.parse(JSON.parse(row.output_ref.slice(prefix.length)));
+    const {rows:results,toolId:registered,consentHash,query,researchMode,skillResult,skillGrant,skillQuery,skillFailure,skillRequest,...scope}=receipt.parse(JSON.parse(row.output_ref.slice(prefix.length)));
     if((registered===approvedExternalTool)!==Boolean(consentHash)||(registered===approvedExternalTool&&results.length))throw Error("CHAT_TOOL_PROOF_INVALID");
     const key=chatToolInvocationKey(registered,skillRequest);
     if(skillRequest&&!repeatableChatSkill(registered))throw Error("CHAT_TOOL_PROOF_INVALID");
     if(scope.taskId!==taskId||scope.conversationId!==conversationId||seen.has(key)||key!==registered&&seen.has(registered))throw Error("CHAT_TOOL_SCOPE_CHANGED");
     seen.add(key);
-    if(registered!==approvedExternalTool&&query!==undefined)throw Error("CHAT_TOOL_PROOF_INVALID");
+    if(registered!==approvedExternalTool&&(query!==undefined||researchMode!==undefined))throw Error("CHAT_TOOL_PROOF_INVALID");
     if(isScopedChatSkill(registered)){
       if(consentHash||results.length)throw Error("CHAT_TOOL_PROOF_INVALID");
       if(skillFailure){
         if(skillResult!==undefined||skillGrant||skillQuery)throw Error("CHAT_TOOL_PROOF_INVALID");
-        return {toolId:registered,key,consentHash:undefined,query:undefined,text:JSON.stringify({tool:registered,status:skillFailure})};
+        return {toolId:registered,key,consentHash:undefined,query:undefined,researchMode:undefined,text:JSON.stringify({tool:registered,status:skillFailure})};
       }
       if(skillResult===undefined)throw Error("CHAT_TOOL_PROOF_INVALID");
       const parsed=contractByTool[registered as ScopedSkillId].outputSchema.parse(skillResult);
@@ -240,10 +241,10 @@ export async function readChatToolContexts(pool:Pick<AuthPool,"query">,userId:st
           if(JSON.stringify(current)!==JSON.stringify(parsed))throw Error("CHAT_SKILL_APPROVAL_CHANGED");
         }
       }
-      return {toolId:registered,key,consentHash:undefined,query:undefined,text:JSON.stringify({tool:registered,...(skillRequest?{query:skillRequest}:{}),result:parsed})};
+      return {toolId:registered,key,consentHash:undefined,query:undefined,researchMode:undefined,text:JSON.stringify({tool:registered,...(skillRequest?{query:skillRequest}:{}),result:parsed})};
     }
     if(skillResult!==undefined||skillGrant||skillQuery||skillFailure)throw Error("CHAT_TOOL_PROOF_INVALID");
-    return {toolId:registered,key,...(consentHash?{consentHash}:{}),query,text:JSON.stringify(registered===approvedExternalTool?{tool:registered,requestRecorded:true}:{tool:registered,statuses:results})};
+    return {toolId:registered,key,...(consentHash?{consentHash}:{}),query,researchMode,text:JSON.stringify(registered===approvedExternalTool?{tool:registered,requestRecorded:true}:{tool:registered,statuses:results})};
   }));
 }
 /** Compatibility for callers expecting the original first receipt. */
@@ -252,9 +253,9 @@ export async function readChatToolContext(pool:AuthPool,userId:string,taskId:str
 }
 
 /** Only a request receipt; it is not evidence that the external call occurred. */
-export function externalRequestReceipt(userTaskId:string,conversationId:string,consentHash:string,query?:string){
-  return prefix+JSON.stringify(receipt.parse({version:1,toolId:approvedExternalTool,taskId:userTaskId,conversationId,rows:[],consentHash,...(query?{query}:{})}));
+export function externalRequestReceipt(userTaskId:string,conversationId:string,consentHash:string,query?:string,mode?:ResearchMode){
+  return prefix+JSON.stringify(receipt.parse({version:1,toolId:approvedExternalTool,taskId:userTaskId,conversationId,rows:[],consentHash,...(query?{query}:{}),...(mode?{researchMode:mode}:{})}));
 }
 export const externalReadTool:BrainStepInput["tools"][number]={toolId:approvedExternalTool,schemaVersion,description:chatToolDescriptions[approvedExternalTool],schema:{type:"object",properties:{},required:[],additionalProperties:false}};
 
-export const publicSearchReadTool:BrainStepInput["tools"][number]={toolId:approvedExternalTool,schemaVersion,description:"Search public facts and return evidence using approved public terms only.",schema:{type:"object",properties:{query:{type:"string",minLength:3,maxLength:240}},required:[],additionalProperties:false}};
+export const publicSearchReadTool:BrainStepInput["tools"][number]={toolId:approvedExternalTool,schemaVersion,description:"Look up current public facts; choose an evidence mode based on what the user needs.",schema:{type:"object",properties:{query:{type:"string",minLength:3,maxLength:240},researchMode:{type:"string",enum:researchMode.options,description:"INSPECT_PAGE when the current page itself matters; VERIFY_DETAILS when an exact detail needs corroboration. Otherwise omit."}},required:[],additionalProperties:false}};

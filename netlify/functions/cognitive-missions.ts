@@ -1,9 +1,10 @@
+import type {missionQueueBlockers,missionRunnerBlockers} from "../../src/shared/contracts/mission-catalog.js";
 import {artifactFeatureEnabled} from "../../src/server/artifacts/flags.js";
 import {missionApprovalCeiling,missionImageQuote} from "../../src/server/missions/mission-tool-contract.js";
 import {prepareRunnerOperatorPlan,readRunnerOperatorTarget} from "../../src/server/coding/operator-plan.js";
 import {createHmac,timingSafeEqual} from "node:crypto";
 import {cognitiveCancelStates,cognitiveMissionHoldTransition} from "../../src/shared/mission-controls.js";
-import {runnerDispatchAvailability,netlifyRunnerCapability,netlifyRunnerUnavailable} from "../../src/server/coding/netlify-runner.js";
+import {runnerDispatchAvailability,netlifyRunnerCapability,netlifyRunnerUnavailable,runnerScopeConfigured} from "../../src/server/coding/netlify-runner.js";
 import {createNetlifyWorkerTransport} from "../../src/server/coding/netlify-worker-transport.js";
 import {approveMissionTool,missionToolsEnabled} from "../../src/server/missions/mission-tool-runtime.js";
 import type {Config} from "@netlify/functions";
@@ -50,10 +51,15 @@ export default safeHandler(base,async req=>{
     return ok({items},rid,{"cache-control":"private, no-store"});
   }
   const operator=readRunnerOperatorTarget();
-  const canQueue=paidExecutionEnabled()&&sharedCoreDispatchEnabled(rt.config.appEnv,process.env)&&
-    process.env.AION_HOSTED_CHAT_RECOVERY_ENABLED==="1"&&process.env.AION_ROUTINE_SWEEP_ENABLED==="1";
-  const runnerTransport=canQueue&&missionToolsEnabled()
-    ?createNetlifyWorkerTransport()??undefined:undefined;
+  const queueBlockers:z.infer<typeof missionQueueBlockers>[]=[];
+  if(!paidExecutionEnabled())queueBlockers.push("PAID_EXECUTOR");
+  if(!sharedCoreDispatchEnabled(rt.config.appEnv,process.env))queueBlockers.push("SHARED_QUEUE");
+  if(process.env.AION_HOSTED_CHAT_RECOVERY_ENABLED!=="1")queueBlockers.push("CHAT_RECOVERY");
+  if(process.env.AION_ROUTINE_SWEEP_ENABLED!=="1")queueBlockers.push("ROUTINE_SWEEP");
+  const canQueue=queueBlockers.length===0;
+  const toolsEnabled=missionToolsEnabled();
+  const transport=createNetlifyWorkerTransport()??undefined;
+  const runnerTransport=canQueue&&toolsEnabled?transport:undefined;
   const runnerDispatch=runnerDispatchAvailability(rt,process.env,runnerTransport);
   const runner=runnerDispatch.runner;
   const match=/^\/api\/v1\/missions\/cognitive\/([0-9a-f-]{36})(\/cancel|\/approve-tool|\/pause|\/resume)?$/i.exec(url.pathname);
@@ -63,11 +69,18 @@ export default safeHandler(base,async req=>{
     const {rows:items}=await pool.query<{id:string;title:string;status:string}>(`SELECT id,title,status FROM tasks
       WHERE user_id=$1 AND kind='MISSION' AND authorized_scope=$2::jsonb ORDER BY updated_at DESC,id DESC LIMIT 20`,
       [user,JSON.stringify(cognitiveMissionScope)]);
-    const toolGate=canQueue&&missionToolsEnabled();
+    const toolGate=canQueue&&toolsEnabled;
+    const preference=await isRunnerEnabled(pool,user);
+    const runnerBlockers:z.infer<typeof missionRunnerBlockers>[]=[];
+    if(!canQueue)runnerBlockers.push("MISSION_QUEUE");
+    if(!toolsEnabled)runnerBlockers.push("MISSION_TOOLS");
+    if(!transport?.readRunCost||!transport.readRunResult)runnerBlockers.push("WORKER_TRANSPORT");
+    if(!runnerScopeConfigured(process.env))runnerBlockers.push("RUNNER_SCOPE");
+    if(!preference)runnerBlockers.push("RUNNER_PREFERENCE");
     const workspaceWrites=toolGate&&process.env.AION_INTEGRATION_WRITES_ENABLED==="1"&&process.env.AION_MISSION_WORKSPACE_ZERO_COST_HOMOLOGATED==="1";
     const imageQuote=toolGate?missionImageQuote(process.env,rt.config.modelImageId??undefined):null;
-    return ok({items,canQueue,runner:runner?undefined:{...netlifyRunnerCapability,reason:runnerDispatch.reason},
-      runnerInApp:runner&&await isRunnerEnabled(pool,user)?{repo:runner.repository,allowedFiles:[...runner.allowedFiles],maxCeiling:rt.config.budget.missionLimitMicrousd}:null,recentReauth:hasRecentReauth(session,Date.now()),
+    return ok({items,canQueue,queueBlockers,runnerBlockers,runner:runner?undefined:{...netlifyRunnerCapability,reason:runnerDispatch.reason},
+      runnerInApp:runner&&preference?{repo:runner.repository,allowedFiles:[...runner.allowedFiles],maxCeiling:rt.config.budget.missionLimitMicrousd}:null,recentReauth:hasRecentReauth(session,Date.now()),
       tools:{image:imageQuote&&imageQuote.ceiling<=rt.config.budget.missionLimitMicrousd?imageQuote:null,artifact:toolGate&&artifactFeatureEnabled(),
         docs:workspaceWrites,
         drive:workspaceWrites,
@@ -187,7 +200,7 @@ export default safeHandler(base,async req=>{
     }catch(e){await db.query("ROLLBACK").catch(()=>undefined);throw e;}finally{db.release();}
   }
   if(url.pathname!==base)return deny(404,"NOT_FOUND");
-  if(!paidExecutionEnabled()||!sharedCoreDispatchEnabled(rt.config.appEnv,process.env)||(process.env.AION_HOSTED_CHAT_RECOVERY_ENABLED!=="1"||process.env.AION_ROUTINE_SWEEP_ENABLED!=="1"))return deny(503,"MISSION_EXECUTOR_DISABLED");
+  if(!canQueue)return deny(503,"MISSION_EXECUTOR_DISABLED");
   if(!hasRecentReauth(session,Date.now()))return deny(403,"REAUTH_REQUIRED");
   let raw:unknown;try{raw=await readProjectJson(req,393216);}catch{return deny(400,"INVALID_MISSION");}
   const data=freeMissionRequest.safeParse(raw);if(!data.success)return deny(400,"INVALID_MISSION");
