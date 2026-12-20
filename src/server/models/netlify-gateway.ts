@@ -4,7 +4,7 @@ import {projectGeminiGenerateContent} from "./gemini-generate-content-wire.js";
 import {BrainUsage,CognitiveOutput,parseBrainStepResult,type BrainAdapter,type BrainStepInput,type BrainStepOutput} from "./brain-adapter.js";
 
 type Price={version:string;inputPerMillionMicros:number;outputPerMillionMicros:number;maxInputTokens:number;maxOutputTokens:number};
-type Config={provider?:"openai"|"gemini";baseUrl:string;key:string;modelId:string;slotVersion:string;price:Price;homologated:boolean;mode?:"OWNER_PILOT"|"HOMOLOGATED"};
+type Config={provider?:"openai"|"gemini"|"anthropic";baseUrl:string;key:string;modelId:string;slotVersion:string;price:Price;homologated:boolean;mode?:"OWNER_PILOT"|"HOMOLOGATED"};
 type Permit=(input:{operationId:string;maxCostMicrousd:number;pricingVersion:string})=>Promise<boolean>;
 const int=z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const usageSchema=z.object({prompt_tokens:int.optional(),completion_tokens:int.optional(),
@@ -15,6 +15,39 @@ const wireCall=z.object({type:z.literal("function"),function:z.object({name:wire
 const resultSchema=z.object({id:z.string().max(160).optional(),choices:z.array(z.object({
   message:z.object({content:z.string().nullable().optional(),tool_calls:z.array(wireCall).max(8).optional()}).passthrough(),finish_reason:z.string().nullable().optional()
 })).min(1),usage:z.unknown().optional()}).passthrough();
+const anthropicMessage=z.object({
+  id:z.string().max(160),
+  role:z.literal("assistant"),
+  content:z.array(z.object({type:z.string()}).passthrough()).max(32),
+  stop_reason:z.enum(["end_turn","stop_sequence","max_tokens","tool_use","refusal","pause_turn","model_context_window_exceeded"]).nullable(),
+  usage:z.object({input_tokens:int,output_tokens:int,cache_creation_input_tokens:int.nullish(),cache_read_input_tokens:int.nullish()}),
+});
+function projectAnthropicMessage(raw:unknown,inputLimit:number,outputLimit:number){
+  const parsed=anthropicMessage.safeParse(raw);
+  if(!parsed.success)return null;
+  const {id,content,stop_reason,usage}=parsed.data;
+  // This path never sends cache-control writes. Unexpected cache creation
+  // would need its own pricing; retain uncertainty instead of underbilling.
+  const input=usage.input_tokens+(usage.cache_read_input_tokens??0);
+  if((usage.cache_creation_input_tokens??0)>0||input>inputLimit||usage.output_tokens>outputLimit)return null;
+  const billed={prompt_tokens:input,completion_tokens:usage.output_tokens};
+  const filtered={id,choices:[{message:{content:null},finish_reason:"content_filter"}],usage:billed};
+  if(stop_reason==="refusal")return filtered;
+  const text:string[]=[],calls:unknown[]=[];
+  for(const block of content){
+    if(block.type==="text"&&typeof block.text==="string")text.push(block.text);
+    else if(block.type==="tool_use"&&wireToolName.safeParse(block.name).success){
+      const args=z.record(z.string(),z.unknown()).safeParse(block.input);
+      if(!args.success)return null;
+      calls.push({type:"function",function:{name:block.name,arguments:JSON.stringify(args.data)}});
+    }else return null; // Do not project provider-side tools or unknown blocks.
+  }
+  if((stop_reason==="tool_use")!==Boolean(calls.length))return null;
+  const finish=stop_reason==="end_turn"||stop_reason==="stop_sequence"?"stop":
+    stop_reason==="max_tokens"||stop_reason==="model_context_window_exceeded"?"length":
+    stop_reason==="tool_use"?"tool_calls":stop_reason==="pause_turn"?"paused":null;
+  return {id,choices:[{message:{content:text.join("\n")||null,...(calls.length?{tool_calls:calls}:{})},finish_reason:finish}],usage:billed};
+}
 const proposals=z.object({proposals:z.array(CognitiveOutput).max(32)}).strict();
 // Completion content is capped below by 32 × 16,000 UTF-16 units.
 // Allow the JSON escape expansion plus the provider metadata, while never
@@ -54,8 +87,11 @@ export class NetlifyGatewayBrain implements BrainAdapter {
     if(url.protocol!=="https:"||url.username||url.password||url.search||url.hash)throw Error("GATEWAY_URL_INVALID");
     if(!config.key||!config.modelId||!config.slotVersion)throw Error("GATEWAY_CONFIG_REQUIRED");
     if(config.provider==="gemini"){
-      if(!["gemini-3.8-flash","gemini-4-hydrogen","gemini-4-carbon"].includes(config.modelId))throw Error("GATEWAY_CONFIG_REQUIRED");
+      if(!["gemini-3.8-flash","gemini-4-hydrogen","gemini-4-carbon","gemini-helium","gemini-4-neon"].includes(config.modelId))throw Error("GATEWAY_CONFIG_REQUIRED");
       url.pathname=url.pathname.replace(/\/$/,"").replace(/\/v1(?:beta)?$/,"")+"/v1beta/models/"+config.modelId+":generateContent";
+    }else if(config.provider==="anthropic"){
+      if(!["claude-haiku-5-5","claude-sonnet-5-5","claude-opus-5-5","claude-fable-5-2"].includes(config.modelId))throw Error("GATEWAY_CONFIG_REQUIRED");
+      url.pathname=url.pathname.replace(/\/$/,"").replace(/\/v1$/,"")+"/v1/messages";
     }else url.pathname=url.pathname.replace(/\/$/,"").replace(/\/v1$/,"")+"/v1/chat/completions";
     this.endpoint=url;
   }
@@ -94,6 +130,12 @@ export class NetlifyGatewayBrain implements BrainAdapter {
       generationConfig:{candidateCount:1,maxOutputTokens:input.outputBudgetPerCall,...(!plain&&!tools.length?{responseMimeType:"application/json"}:{})},
       ...(tools.length?{tools:[{functionDeclarations:input.tools.map(t=>({name:t.toolId,...(t.description?{description:t.description}:{}),parametersJsonSchema:t.schema}))}],
         toolConfig:{functionCallingConfig:{mode:"AUTO"}}}:{}),
+    }:this.config.provider==="anthropic"?{
+      model:this.config.modelId,max_tokens:input.outputBudgetPerCall,
+      system:messages.filter(m=>m.role==="system").map(m=>m.content).join("\n"),
+      messages:messages.filter(m=>m.role!=="system").map(m=>({role:m.role==="assistant"?"assistant":"user",content:m.content})),
+      ...(tools.length?{tools:input.tools.map(t=>({name:t.toolId,...(t.description?{description:t.description}:{}),input_schema:t.schema})),
+        tool_choice:{type:"auto",disable_parallel_tool_use:true}}:{}),
     }:{model:this.config.modelId,messages,max_completion_tokens:input.outputBudgetPerCall,
       ...(tools.length?{tools,tool_choice:"auto",parallel_tool_calls:false}:plain?{}:{response_format:{type:"json_object"}})});
     // Size the actual wire envelope. Bytes plus overhead are a conservative
@@ -118,7 +160,8 @@ export class NetlifyGatewayBrain implements BrainAdapter {
     const interruption=()=>timeout.aborted?"PROVIDER_TIMEOUT_UNCERTAIN":input.signal?.aborted?"PROVIDER_ABORT_UNCERTAIN":null;
     try{
       const response=await this.request(this.endpoint,{method:"POST",redirect:"error",signal,headers:{"content-type":"application/json",
-        ...(this.config.provider==="gemini"?{"x-goog-api-key":this.config.key}:{authorization:"Bearer "+this.config.key})},
+        ...(this.config.provider==="gemini"?{"x-goog-api-key":this.config.key}:
+          this.config.provider==="anthropic"?{"x-api-key":this.config.key,"anthropic-version":"2023-06-01"}:{authorization:"Bearer "+this.config.key})},
         body:spec.body});
       // Any post-dispatch failure is conservative: reconcile; never automatically retry.
       if(!response.ok){
@@ -134,7 +177,8 @@ export class NetlifyGatewayBrain implements BrainAdapter {
         return failure(interruption()??(error instanceof Error&&error.message==="GATEWAY_RESPONSE_LIMIT"?
           "PROVIDER_RESPONSE_LIMIT":"PROVIDER_RESPONSE_INVALID"),"UNCERTAIN");
       }
-      const raw=resultSchema.safeParse(this.config.provider==="gemini"?projectGeminiGenerateContent(payload,this.config.price.maxInputTokens,input.outputBudgetPerCall):payload);
+      const raw=resultSchema.safeParse(this.config.provider==="gemini"?projectGeminiGenerateContent(payload,this.config.price.maxInputTokens,input.outputBudgetPerCall):
+        this.config.provider==="anthropic"?projectAnthropicMessage(payload,this.config.price.maxInputTokens,input.outputBudgetPerCall):payload);
       if(!raw.success)return failure("PROVIDER_RESPONSE_INVALID","UNCERTAIN");
       const first=raw.data.choices[0]!;
       const usage=this.normalizeUsage(raw.data.usage);

@@ -80,3 +80,24 @@ describe("manual chat model gateway",()=>{
     expect(network).toHaveBeenCalledTimes(1);
   });
 });
+
+it("routes the selected Sonnet slot through native Messages and preserves usage",async()=>{
+  const config={...env,ANTHROPIC_BASE_URL:base+"/anthropic"};
+  for(const key of ["PRICE_VERSION","MAX_INPUT_TOKENS","MAX_OUTPUT_TOKENS","INPUT_PRICE_MICROS","OUTPUT_PRICE_MICROS","OUTPUT_BUDGET"]){
+    Object.assign(config,{["AION_CHAT_SONNET55_"+key]:env["AION_CHAT_CHAT_"+key]});
+  }
+  const pin=pinChatModel("sonnet55")!;
+  expect(readManualChatModelConfig(pin,{...config,ANTHROPIC_BASE_URL:"https://other.example"})).toBeNull();
+  const selected=readManualChatModelConfig(pin,config)!;
+  const fetcher=vi.fn<typeof fetch>(async()=>Response.json({id:"msg_fixture",role:"assistant",stop_reason:"end_turn",
+    content:[{type:"text",text:"Resposta"}],usage:{input_tokens:20,output_tokens:6}}));
+  const brain=new NetlifyGatewayBrain({...selected,homologated:true},async()=>true,fetcher);
+  expect(await brain.generateStep(inputs(selected.slotVersion))).toMatchObject({
+    status:"COMPLETE",contentSegments:[{text:"Resposta"}],usage:{input:20,output:6},
+  });
+  const [url,init]=fetcher.mock.calls[0]!;
+  expect(String(url)).toBe(base+"/anthropic/v1/messages");
+  expect(new Headers(init?.headers).get("x-api-key")).toBe("openai-test");
+  expect(JSON.parse(String(init?.body))).toMatchObject({model:"claude-sonnet-5-5",max_tokens:100,
+    messages:[{role:"user",content:"sample"}]});
+});

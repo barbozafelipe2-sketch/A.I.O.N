@@ -21,6 +21,12 @@ function geminiGatewayPair(env:Env){
   return env.NETLIFY_AI_GATEWAY_URL&&env.NETLIFY_AI_GATEWAY_KEY?
     {baseUrl:env.NETLIFY_AI_GATEWAY_URL,key:env.NETLIFY_AI_GATEWAY_KEY}:null;
 }
+function anthropicGatewayPair(env:Env){
+  const authority=secureGateway(env.NETLIFY_AI_GATEWAY_URL);
+  const provider=secureGateway(env.ANTHROPIC_BASE_URL);
+  if(!authority||!provider||provider.origin!==authority.origin)return null;
+  return {baseUrl:provider.toString(),key:env.NETLIFY_AI_GATEWAY_KEY};
+}
 export function readManualChatModelConfig(model: PinnedChatModel, env:Env=process.env) {
   const pin=readPinnedChatModel(model);
   if(!pin||env.AION_MANUAL_CHAT_MODELS_ENABLED!=="1")return null;
@@ -32,6 +38,7 @@ export function readManualChatModelConfig(model: PinnedChatModel, env:Env=proces
   const outputBudget=integer(env[prefix+"OUTPUT_BUDGET"]);
   if(!inputPerMillionMicros||!outputPerMillionMicros||maxInputTokens<8192||maxInputTokens>200000||!outputBudget||outputBudget>maxOutputTokens)return null;
   const pair=pin.provider==="gemini"?geminiGatewayPair(env):
+    pin.provider==="anthropic"?anthropicGatewayPair(env):
     {baseUrl:platformOpenAiGatewayUrl(env),key:env.NETLIFY_AI_GATEWAY_KEY};
   const baseUrl=pair?.baseUrl,key=pair?.key;
   if(!baseUrl||!key||/[\r\n]/.test(key))return null;

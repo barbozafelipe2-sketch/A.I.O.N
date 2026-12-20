@@ -1,7 +1,7 @@
 import {mergeOfflineIntoComposer} from "./device-draft.js";
 import {ReadSource} from "./ReadSource";
 import {readInput,readSelection,type Selection} from "../../shared/contracts/chat-source";
-import {CHAT_MODEL_CATALOG,parseChatModelMode,type ChatModelMode} from "../../shared/contracts/chat-model-selection.js";
+import {CHAT_PROVIDER_LEVELS,parseChatProvider,parseChatModelMode,type ChatProvider,type ChatModelMode} from "../../shared/contracts/chat-model-selection.js";
 import {ChatExport} from "./ChatExport.js";
 import {canonicalChatAttachmentIds,maxChatReferenceBytes,maxChatReferenceFiles} from "../../shared/contracts/chat-text-sources.js";
 import {publicPageFromMessage} from "../../shared/contracts/public-page.js";
@@ -163,8 +163,9 @@ export function PersistentChat({active=true,runnerSettings,home=0,navigate,userI
   const [cursor,setCursor]=useState<string|null>(null);
   const [publicPageEnabled,setPublicPageEnabled]=useState(false);
   const [manualModes,setManualModes]=useState<ChatModelMode[]|null>(null);
-  const [modelMode,setModelMode]=useState<ChatModelMode>("chat");
-  const needsModel=manualModes!==null&&!manualModes.includes(modelMode);
+  const [providerChoice,setProviderChoice]=useState<ChatProvider|null>(null);
+  const [modelMode,setModelMode]=useState<ChatModelMode|null>(null);
+  const needsModel=manualModes!==null&&(!modelMode||!manualModes.includes(modelMode));
   const [composerFilesEnabled,setComposerFilesEnabled]=useState(false);
   const [privateUploadsEnabled,setPrivateUploadsEnabled]=useState(false);
   const [composerFiles,setComposerFiles]=useState<ComposerFile[]>([]);
@@ -990,11 +991,27 @@ export function PersistentChat({active=true,runnerSettings,home=0,navigate,userI
       <textarea data-testid="aion-message" id={messageFieldId} aria-describedby={!enabled?draftStatusId:undefined} placeholder={enabled?(latestCancellable?"Digite ou use “para”":"Sua mensagem…"):"Escreva um rascunho…"} rows={1} value={draft} disabled={busy} onChange={e=>setDraft(e.target.value)} className="aion-message-input"/>
       <div className="aion-composer-tools">
       {manualModes!==null&&!reauthRequired&&
-        <select aria-label="Modelo" value={modelMode} disabled={busy} onChange={e=>{const next=parseChatModelMode(e.target.value);if(next&&manualModes.includes(next)){setModelMode(next);setError("");}}} className="aion-model-select">
-          {(Object.keys(CHAT_MODEL_CATALOG) as ChatModelMode[]).map(mode=><option key={mode} value={mode} disabled={!manualModes.includes(mode)}>
-            {CHAT_MODEL_CATALOG[mode].label}{manualModes.includes(mode)?"":" (indisponível)"}
-          </option>)}
-        </select>}
+        <div className="grid gap-1">
+          <select aria-label="Provedor" value={providerChoice??""} disabled={busy} onChange={e=>{
+            setProviderChoice(parseChatProvider(e.target.value));setModelMode(null);setError("");
+          }} className="aion-model-select">
+            <option value="">Escolher provedor</option>
+            <option value="gemini">Google</option>
+            <option value="anthropic">Anthropic</option>
+            <option value="openai">OpenAI</option>
+          </select>
+          <select aria-label="Nível e modelo" value={modelMode??""} disabled={busy||!providerChoice} onChange={e=>{
+            const next=parseChatModelMode(e.target.value);
+            if(next&&manualModes.includes(next)&&providerChoice&&CHAT_PROVIDER_LEVELS[providerChoice].some(([, ,mode])=>mode===next)){
+              setModelMode(next);setError("");
+            }
+          }} className="aion-model-select">
+            <option value="">Escolher nível</option>
+            {providerChoice&&CHAT_PROVIDER_LEVELS[providerChoice].map(([level,label,mode])=><option key={mode} value={mode} disabled={!manualModes.includes(mode)}>
+              {level} · {label}{manualModes.includes(mode)?"":" (indisponível)"}
+            </option>)}
+          </select>
+        </div>}
       {!projectId&&<><button className="direct-photo" type="button" disabled={reauthRequired||uploadBusy||!privateUploadsEnabled} aria-label="Escolher foto" title="Guardar foto como arquivo privado; não é uma análise visual" onClick={()=>chooseAttachment("photos")}><Icon name="photo"/></button>
       <button className="direct-file" type="button" disabled={reauthRequired||uploadBusy||!privateUploadsEnabled} aria-label="Escolher arquivo" onClick={()=>chooseAttachment("files")}><Icon name="clip"/></button></>}
       <button type="button" disabled={!enabled||busy||!sttSupported} aria-pressed={listening} onClick={toggleMic} title={sttSupported?"O navegador ou sistema pode processar o áudio fora deste dispositivo. O AION recebe só o texto quando você enviar.":"Voz indisponível neste navegador — digite a mensagem"} className="rounded-lg border border-slate-600 p-2 disabled:opacity-50" aria-label={listening?"Parar gravação":"Falar"}><Icon name="mic"/></button>

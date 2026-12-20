@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CHAT_MODEL_CATALOG, pinChatModel, readPinnedChatModel } from "../../src/shared/contracts/chat-model-selection.js";
+import { CHAT_MODEL_CATALOG, CHAT_PROVIDER_LEVELS, pinChatModel, readPinnedChatModel } from "../../src/shared/contracts/chat-model-selection.js";
 
 describe("manually selected chat model", () => {
   it.each([
@@ -27,4 +27,13 @@ describe("manually selected chat model", () => {
     ]) expect(readPinnedChatModel(changed)).toBeNull();
     expect(Object.isFrozen(CHAT_MODEL_CATALOG.code)).toBe(true);
   });
+});
+
+it("shows twelve explicit provider/tier choices and retires Work only from the menu",()=>{
+  const slots=Object.values(CHAT_PROVIDER_LEVELS).flatMap(rows=>rows.map(([, ,mode])=>String(mode)));
+  expect(slots).toHaveLength(12);
+  expect(new Set(slots).size).toBe(12);
+  expect(slots).not.toContain("work");
+  expect(readPinnedChatModel(pinChatModel("work"))?.modelId).toBe("gemini-4-hydrogen");
+  expect(pinChatModel(CHAT_PROVIDER_LEVELS.anthropic[1][2])?.modelId).toBe("claude-sonnet-5-5");
 });

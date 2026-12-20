@@ -4,9 +4,28 @@ export const CHAT_MODEL_CATALOG = Object.freeze({
   work: Object.freeze({ label: "Work", modelId: "gemini-4-hydrogen", provider: "gemini" }),
   code: Object.freeze({ label: "Code", modelId: "gemini-4-carbon", provider: "gemini" }),
   codex: Object.freeze({ label: "Codex", modelId: "gpt-6.3-astra", provider: "openai" }),
+  helium: Object.freeze({ label: "Helium", modelId: "gemini-helium", provider: "gemini" }),
+  neon: Object.freeze({ label: "Neon", modelId: "gemini-4-neon", provider: "gemini" }),
+  haiku55: Object.freeze({ label: "Haiku", modelId: "claude-haiku-5-5", provider: "anthropic" }),
+  sonnet55: Object.freeze({ label: "Sonnet", modelId: "claude-sonnet-5-5", provider: "anthropic" }),
+  opus55: Object.freeze({ label: "Opus", modelId: "claude-opus-5-5", provider: "anthropic" }),
+  fable52: Object.freeze({ label: "Fable", modelId: "claude-fable-5-2", provider: "anthropic" }),
+  luna6: Object.freeze({ label: "Luna", modelId: "gpt-6-luna", provider: "openai" }),
+  terra61: Object.freeze({ label: "Terra", modelId: "gpt-6.1-terra", provider: "openai" }),
+  sol62: Object.freeze({ label: "Sol", modelId: "gpt-6.2-sol", provider: "openai" }),
 } as const);
 
 export type ChatModelMode = keyof typeof CHAT_MODEL_CATALOG;
+
+export const CHAT_PROVIDER_LEVELS = Object.freeze({
+  gemini: Object.freeze([["Low","Flash","chat"],["Med","Helium","helium"],["High","Neon","neon"],["Max","Carbon","code"]] as const),
+  anthropic: Object.freeze([["Low","Haiku","haiku55"],["Med","Sonnet","sonnet55"],["High","Opus","opus55"],["Max","Fable","fable52"]] as const),
+  openai: Object.freeze([["Low","Luna","luna6"],["Med","Terra","terra61"],["High","Sol","sol62"],["Max","Astra","codex"]] as const),
+} satisfies Record<string, readonly (readonly [string,string,ChatModelMode])[]>);
+export type ChatProvider = keyof typeof CHAT_PROVIDER_LEVELS;
+export function parseChatProvider(value: unknown): ChatProvider | null {
+  return typeof value==="string"&&Object.hasOwn(CHAT_PROVIDER_LEVELS,value)?value as ChatProvider:null;
+}
 
 export function parseChatModelMode(value: unknown): ChatModelMode | null {
   return typeof value === "string" && Object.hasOwn(CHAT_MODEL_CATALOG, value)
