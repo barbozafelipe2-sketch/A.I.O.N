@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { AuthPool } from "../auth/identity.js";
+import {invalidateMemorySourceSummaries} from "./automatic-message-policy.js";
 import {recordMemoryRevocation,type MemoryRevocationJournal} from "./revocation-journal.js";
 
 /**
@@ -140,7 +141,7 @@ export async function proposePersonalMemory(
       const { rows: [prior] } = await db.query<{ id: string }>(
         `SELECT id FROM memories
          WHERE user_id = $1 AND project_id IS NULL AND canonical_key = $2
-           AND status = 'ACTIVE'
+           AND category IN ('PERSONAL','EXPERIENCE') AND status = 'ACTIVE'
          ORDER BY created_at DESC LIMIT 1`,
         [userId, canonicalKey]);
       supersedesId = prior?.id ?? null;
@@ -182,10 +183,10 @@ export async function confirmPersonalMemory(
     await db.query("BEGIN");
     await lockPersonalMemoryWrites(db,userId);
     const { rows: [memory] } = await db.query<{
-      status: string; version: number; supersedes_id: string | null;
+      status: string; version: number; supersedes_id: string | null; canonical_key:string|null;
       source_id: string; source_version: string;
     }>(
-      `SELECT mem.status, mem.version, mem.supersedes_id,
+      `SELECT mem.status, mem.version, mem.supersedes_id, mem.canonical_key,
               src.source_id, src.source_version
        FROM memories mem
        JOIN memory_sources src ON src.user_id = mem.user_id AND src.memory_id = mem.id
@@ -206,11 +207,23 @@ export async function confirmPersonalMemory(
       await db.query("ROLLBACK");
       return null;
     }
+    // Compare against the current canonical value while holding the scope lock.
+    // Competing candidates must be proposed anew after another owner decision.
+    if(memory.canonical_key){
+      const {rows:active}=await db.query<{id:string}>(`
+        SELECT id FROM memories WHERE user_id=$1 AND project_id IS NULL
+          AND category IN ('PERSONAL','EXPERIENCE') AND canonical_key=$2
+          AND status='ACTIVE' FOR UPDATE`,[userId,memory.canonical_key]);
+      if(active.length>1||(active[0]?.id??null)!==memory.supersedes_id){
+        await db.query("ROLLBACK");return null;
+      }
+    }
     if (memory.supersedes_id) {
       await db.query(
         `UPDATE memories SET status = 'SUPERSEDED', version = version + 1, updated_at = clock_timestamp()
          WHERE user_id = $1 AND id = $2 AND status = 'ACTIVE'`,
         [userId, memory.supersedes_id]);
+      await invalidateMemorySourceSummaries(db,userId,null,memory.supersedes_id);
     }
     const { rows: [updated] } = await db.query<MemoryRow>(
       `UPDATE memories mem
@@ -267,20 +280,9 @@ export async function changePersonalMemory(
       correcting
         ? [userId, input.memoryId, input.expectedVersion, content]
         : [userId, input.memoryId, input.expectedVersion]);
-    if(updated&&!correcting){
-      if(journal)await recordMemoryRevocation(db,journal,userId,null,input.memoryId);
-      // Suppress existing derived summaries, without erasing the conversation.
-      await db.query(`
-        UPDATE context_summaries cs SET valid=false,content=''
-        WHERE cs.user_id=$1 AND cs.project_id IS NULL
-          AND EXISTS (SELECT 1 FROM memory_sources src
-            WHERE src.user_id=$1 AND src.memory_id=$2 AND src.source_type='MESSAGE'
-              AND ((cs.source_manifest->'messageIds') ? src.source_id OR EXISTS (
-                SELECT 1 FROM messages reply WHERE reply.user_id=cs.user_id
-                  AND reply.conversation_id=cs.conversation_id AND reply.project_id IS NULL
-                  AND reply.reply_to_id::text=src.source_id
-                  AND (cs.source_manifest->'messageIds') ? reply.id::text)))
-      `,[userId,input.memoryId]);
+    if(updated){
+      if(!correcting&&journal)await recordMemoryRevocation(db,journal,userId,null,input.memoryId);
+      await invalidateMemorySourceSummaries(db,userId,null,input.memoryId);
     }
     await db.query("COMMIT");
     return updated ? mapRow(updated) : null;
@@ -303,7 +305,7 @@ export async function readPersonalRecall(
   const terms=input.pinnedIds||input.lock?[]:[...new Set((input.queryText??"").slice(0,2000)
     .toLowerCase().match(/[\p{L}\p{N}]{4,40}/gu)??[])].slice(0,12);
   const ranked=terms.length>0;
-  const select=`SELECT ${memoryColumns}${ranked?",mem.created_at":""}
+  const sql=`SELECT ${memoryColumns}
      FROM memories mem
      JOIN memory_sources src ON src.user_id = mem.user_id AND src.memory_id = mem.id
      JOIN messages msg ON msg.user_id = mem.user_id AND msg.id::text = src.source_id
@@ -333,14 +335,10 @@ export async function readPersonalRecall(
          WHERE l.user_id=mem.user_id AND l.project_id=$3 AND l.entity_type='MEMORY'
            AND l.relation='SHARED_CONTEXT' AND l.entity_id=mem.id))
      ${input.pinnedIds?"AND mem.id=ANY($4::uuid[])":""}
-     ORDER BY mem.last_confirmed_at DESC, mem.created_at DESC, mem.id DESC
-     LIMIT ${ranked?"512":"$2"} ${input.lock?"FOR SHARE OF mem,src,msg":""}`;
-  // Rank only eligible rows. Dispatch reopens the selected IDs, never a new top-N.
-  const sql=ranked?`WITH shortlist AS MATERIALIZED (${select})
-    SELECT * FROM shortlist m
-    ORDER BY (SELECT count(*) FROM unnest($4::text[]) AS terms(term)
-      WHERE strpos(lower(m.content),terms.term)>0) DESC,
-      m.last_confirmed_at DESC,m.created_at DESC,m.id DESC LIMIT $2`:select;
+     ORDER BY ${ranked?"(SELECT count(*) FROM unnest($4::text[]) AS terms(term) WHERE strpos(lower(mem.content),terms.term)>0) DESC,":""}
+       mem.last_confirmed_at DESC,mem.created_at DESC,mem.id DESC
+     LIMIT $2 ${input.lock?"FOR SHARE OF mem,src,msg":""}`;
+  // Rank before limiting, so an older confirmed decision is not discarded.
   const {rows}=await pool.query<MemoryRow>(sql,[userId,limit,input.linkedToProject??null,
     ...(input.pinnedIds?[input.pinnedIds]:ranked?[terms]:[])]);
   return rows.map(mapRow);

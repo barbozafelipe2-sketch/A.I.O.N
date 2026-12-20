@@ -9,7 +9,7 @@ import {buildChatContext} from "../../src/server/chat/context.js";
 import {makeChatRevision} from "../../src/server/chat/revisions.js";
 import {consolidateConversation} from "../../src/server/memory/consolidation.js";
 import {selectSummaryRecall,verifySummaryRecall} from "../../src/server/memory/summary-recall.js";
-import {readProjectRecall,verifyProjectRecall} from "../../src/server/memory/project-recall.js";
+import {changeProjectMemory,readProjectRecall,verifyProjectRecall} from "../../src/server/memory/project-recall.js";
 import {projectRepository} from "../../src/server/projects/repository.js";
 
 const enabled=process.env.AION_AUTH_DB_TEST==="1";
@@ -66,6 +66,31 @@ describe.runIf(enabled)("memory correction: actual composed chat context",()=>{
       expect(await verifyProjectRecall(db,a.userId,other.id,context.memorySources)).toBe(false);
       await db.query("UPDATE memories SET status='REVOKED' WHERE user_id=$1 AND id=$2",[a.userId,old]);
       expect(await verifyProjectRecall(db,a.userId,p.id,context.memorySources)).toBe(false);
+    }finally{vi.unstubAllEnvs();await db.end();}
+  });
+  it("uses the corrected project value without replaying its original or derived summary",async()=>{
+    const db=new Pg({connectionString:disposable});
+    vi.stubEnv("AION_PROJECTS_ENABLED","1");vi.stubEnv("AION_PROJECT_MEMORY_ENABLED","1");
+    try{
+      const a=await owner(db),project=(await projectRepository(db,a.userId).create({slug:"corrected-project",name:"Corrected project"}))!;
+      const scope={...a,projectId:project.id};
+      const src=await message(db,a,project.id,1,OLD);
+      const reply=randomUUID(),mem=randomUUID();
+      await db.query("INSERT INTO messages(id,user_id,conversation_id,project_id,reply_to_id,role,status,seq,content_text) VALUES($1,$2,$3,$4,$5,'ASSISTANT','COMPLETE',2,$6)",[reply,a.userId,a.conversationId,project.id,src,OLD]);
+      await db.query("INSERT INTO memories(id,user_id,project_id,category,type,status,content,source_kind,sensitivity,valid_from,last_confirmed_at) VALUES($1,$2,$3,'WORK','DECISION','ACTIVE',$4,'MESSAGE','NORMAL',now(),now())",[mem,a.userId,project.id,OLD]);
+      await db.query("INSERT INTO memory_sources(user_id,memory_id,source_type,source_id,source_version) VALUES($1,$2,'MESSAGE',$3,'1')",[a.userId,mem,src]);
+      const summary=await consolidateConversation(db,a.userId,{conversationId:a.conversationId,projectId:project.id});
+      const latest=await message(db,a,project.id,3,"What is the current decision?");
+      const request={...scope,sourceId:latest,sourceSeq:3,text:"What is the current decision?",contentRef:null,maxBytes:12000};
+      expect(await verifyAutomaticMessageSources(db,scope,[src,reply])).toBe(true);
+      expect(await changeProjectMemory(db,a.userId,{projectId:project.id,memoryId:mem,expectedVersion:1,content:CURRENT})).toMatchObject({status:"ACTIVE",version:2});
+      expect(await verifyAutomaticMessageSources(db,scope,[src,reply])).toBe(false);
+      const context=await buildChatContext(db,request);
+      expect(context).toMatchObject({kind:"READY",historyIds:[],memorySources:expect.arrayContaining([expect.objectContaining({id:mem,version:2})])});
+      expect(JSON.stringify(context)).toContain(CURRENT);
+      expect(JSON.stringify(context)).not.toContain(OLD);
+      expect((await db.query("SELECT valid,content FROM context_summaries WHERE user_id=$1 AND id=$2",[a.userId,summary.id])).rows).toEqual([{valid:false,content:""}]);
+      expect((await db.query("SELECT id FROM messages WHERE user_id=$1 AND id=ANY($2::uuid[])",[a.userId,[src,reply]])).rows).toHaveLength(2);
     }finally{vi.unstubAllEnvs();await db.end();}
   });
   it("suppresses a forgotten source and a direct reply but retains visible rows",async()=>{
@@ -157,15 +182,15 @@ describe.runIf(enabled)("memory correction: actual composed chat context",()=>{
 });
 
 describe.runIf(enabled)("personal retrieval in chat and approved skill reads",()=>{
-  it("recovers an older decision outside the most recent 50 and invalidates its exact proof after forgetting",async()=>{
+  it("recovers an older decision outside the former 512-row shortlist and invalidates its exact proof after forgetting",async()=>{
     const db=new Pg({connectionString:disposable});
     try{
       const a=await owner(db),other=await owner(db);
       const src=await message(db,a,null,1,"Chicago venue");
-      const ids=Array.from({length:55},()=>randomUUID());
+      const ids=Array.from({length:520},()=>randomUUID());
       await db.query(`INSERT INTO memories(id,user_id,category,type,status,content,source_kind,sensitivity,valid_from,last_confirmed_at)
         SELECT id,$1,'PERSONAL','PREFERENCE','ACTIVE',CASE WHEN ord=1 THEN 'Chicago venue' ELSE 'Other fixture' END,
-          'OWNER_MESSAGE','NORMAL',now()-interval '100 days',now()-((60-ord)::int*interval '1 day')
+          'OWNER_MESSAGE','NORMAL',now()-interval '700 days',now()-((600-ord)::int*interval '1 day')
         FROM unnest($2::uuid[]) WITH ORDINALITY AS x(id,ord)`,[a.userId,ids]);
       await db.query(`INSERT INTO memory_sources(user_id,memory_id,source_type,source_id,source_version)
         SELECT $1,id,'MESSAGE',$3,'1' FROM unnest($2::uuid[]) AS x(id)`,[a.userId,ids,src]);

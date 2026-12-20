@@ -316,7 +316,19 @@ export async function advanceCognitiveMission(pool:AuthPool,ownerSub:string,task
     for(const prior of h.pause_requested_at?[]:steps.filter(s=>s.kind==="DETERMINISTIC"&&s.status==="DONE")){
       try{await stepText(db,h,prior);}catch{return finish("BLOCKED","MISSION_NATIVE_SKILL_RECEIPT_INVALID");}
     }
-    if(!h.pause_requested_at&&steps.some(s=>s.kind==="TOOL"&&s.status==="WAITING"))return false; // shared dispatcher owns prepared effects
+    const expired=!!h.deadline_at&&h.deadline_at.getTime()<=Date.now();
+    const waitingTool=steps.find(s=>s.kind==="TOOL"&&s.status==="WAITING");
+    if(!h.pause_requested_at&&waitingTool){
+      if(!expired)return false; // shared dispatcher owns prepared effects
+      // Only abandon a preparation that never acquired an operation. Any
+      // uncertain effect stays under the existing reconciliation protocol.
+      const {rows:[abandoned]}=await db.query(`
+        UPDATE steps s SET status='FAILED',version=version+1
+        WHERE s.user_id=$1 AND s.task_id=$2 AND s.id=$3 AND s.status='WAITING'
+          AND NOT EXISTS(SELECT 1 FROM operations o WHERE o.user_id=s.user_id AND o.task_id=s.task_id AND o.step_id=s.id)
+        RETURNING s.id`,[h.user_id,h.id,waitingTool.id]);
+      return abandoned?finish("PARTIAL","MISSION_DEADLINE_REACHED"):false;
+    }
     const running=steps.filter(s=>s.status==="RUNNING");
     if(running.length>1)throw Error("MISSION_CONCURRENT_STEPS");
     if(running[0]){
@@ -325,6 +337,22 @@ export async function advanceCognitiveMission(pool:AuthPool,ownerSub:string,task
       if(!input.childId)throw Error("MISSION_CHILD_MISSING");
       const {rows:[child]}=await db.query<{status:string;result_ref:string|null}>("SELECT status,result_ref FROM tasks WHERE user_id=$1 AND id=$2 AND root_task_id=$3 AND parent_task_id=$3 AND kind='CHAT' AND authorized_scope=jsonb_build_object('kind','COGNITIVE_MISSION_STEP_V1','missionId',$3::text,'stepId',$4::text)",[h.user_id,input.childId,h.id,s.id]);
       if(!child)throw Error("MISSION_CHILD_SCOPE");
+      if(expired&&!h.pause_requested_at&&child.status==="QUEUED"){
+        // A queued child with no recorded operation is safe to cancel.
+        // The conversation/root locks serialize this with child admission.
+        const {rows:[stopped]}=await db.query<{version:number}>(`
+          UPDATE tasks t SET status='CANCELLED',reason_code='MISSION_DEADLINE_BEFORE_DISPATCH',
+            version=version+1,fence=fence+1,updated_at=clock_timestamp()
+          WHERE t.user_id=$1 AND t.id=$2 AND t.root_task_id=$3 AND t.parent_task_id=$3
+            AND t.status='QUEUED' AND t.lease_owner IS NULL
+            AND NOT EXISTS(SELECT 1 FROM operations o WHERE o.user_id=t.user_id AND o.task_id=t.id)
+          RETURNING t.version`,[h.user_id,input.childId,h.id]);
+        if(!stopped)return false;
+        await event(db,h.user_id,input.childId,"QUEUED","CANCELLED","MISSION_DEADLINE_BEFORE_DISPATCH",null);
+        await appendConversationEvent(db,{userId:h.user_id,conversationId:h.conversation_id,eventType:"TASK_RECOVERED",entityId:input.childId,entityVersion:stopped.version});
+        await db.query("UPDATE steps SET status='FAILED',version=version+1 WHERE user_id=$1 AND id=$2",[h.user_id,s.id]);
+        return finish("PARTIAL","MISSION_DEADLINE_REACHED");
+      }
       if(!["COMPLETED","PARTIAL","BLOCKED","FAILED","CANCELLED"].includes(child.status))return false;
       if(child.status!=="COMPLETED"||!child.result_ref){
         if(h.pause_requested_at)return pauseIfDrained(child.result_ref);
@@ -722,7 +750,7 @@ async function projectChatMissionResult(db:AuthClient,h:Head,origin:ChatOrigin,r
     entityId:msg.id,entityVersion:saved.version});
 }
 export async function cognitiveMissionView(pool:AuthPool,userId:string,id:string){
-  const {rows:[h]}=await pool.query<{id:string;title:string;status:string;reason_code:string|null;active_plan_version:number;result_ref:string|null}>("SELECT id,title,status,reason_code,active_plan_version,result_ref FROM tasks WHERE user_id=$1 AND id=$2 AND kind='MISSION' AND authorized_scope=$3::jsonb",[userId,id,scope]);if(!h)return null;
+  const {rows:[h]}=await pool.query<{id:string;title:string;status:string;reason_code:string|null;active_plan_version:number;result_ref:string|null;deadline_at:Date|null;priority:number}>("SELECT id,title,status,reason_code,active_plan_version,result_ref,deadline_at,priority FROM tasks WHERE user_id=$1 AND id=$2 AND kind='MISSION' AND authorized_scope=$3::jsonb",[userId,id,scope]);if(!h)return null;
   const {rows:steps}=await pool.query<{id:string;step_key:string;kind:string;status:string;output_ref:string|null;input_ref:string;
     runner_wait:"PROVIDER_RESULT_OR_COST"|"ACCEPTANCE_UNKNOWN"|null}>(`
     SELECT s.id,s.step_key,s.kind,s.status,s.output_ref,s.input_ref,

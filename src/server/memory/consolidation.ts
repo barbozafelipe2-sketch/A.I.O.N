@@ -1,3 +1,4 @@
+import {staleAutomaticMemorySql,verifyAutomaticMessageSources,liveAutomaticMessageSql} from "./automatic-message-policy.js";
 import { createHash, randomUUID } from "node:crypto";
 import {lockConversation} from "../chat/events.js";
 import type { AuthPool } from "../auth/identity.js";
@@ -71,7 +72,7 @@ const intactSourcesSql = `
       SELECT 1 FROM memories blocked JOIN memory_sources src
         ON src.user_id=blocked.user_id AND src.memory_id=blocked.id
       WHERE blocked.user_id=m.user_id AND blocked.project_id IS NOT DISTINCT FROM m.project_id
-        AND blocked.status IN ('DELETED','REVOKED') AND src.source_type='MESSAGE'
+        AND ${staleAutomaticMemorySql} AND src.source_type='MESSAGE'
         AND src.source_id IN (m.id::text,m.reply_to_id::text))
   ORDER BY m.seq ASC LIMIT 1001`;
 
@@ -252,6 +253,8 @@ export async function confirmSemanticConsolidation(pool:AuthPool,userId:string,i
     const manifest=base.source_manifest as {messageIds?:unknown};
     if(!Array.isArray(manifest?.messageIds)||!manifest.messageIds.length||manifest.messageIds.length>1000||
       manifest.messageIds.some(x=>typeof x!=="string"))throw new ConsolidationError(409,"BASE_SUMMARY_CHANGED");
+    if(!await verifyAutomaticMessageSources(db,{userId,conversationId:input.conversationId,projectId},manifest.messageIds as string[]))
+      throw new ConsolidationError(409,"BASE_SUMMARY_CHANGED");
     const expected=contentHash(JSON.stringify([base.content,base.source_seq_start,base.source_seq_end]));
     const {rows:[answer]}=await db.query<{id:string;reply_to_id:string;input_ref:string}>(`
       SELECT m.id,m.reply_to_id,s.input_ref FROM messages m JOIN tasks t ON t.user_id=m.user_id AND t.result_ref=m.id::text
@@ -265,6 +268,7 @@ export async function confirmSemanticConsolidation(pool:AuthPool,userId:string,i
       WHERE m.user_id=$1 AND m.conversation_id=$2 AND m.project_id IS NOT DISTINCT FROM $3::uuid
         AND m.id=$4 AND m.role='ASSISTANT' AND m.status='COMPLETE' AND m.generation_id IS NOT NULL
         AND m.seq>$5 AND t.kind='CHAT' AND t.status='COMPLETED'
+        AND ${liveAutomaticMessageSql}
         AND NOT EXISTS(SELECT 1 FROM messages n WHERE n.user_id=m.user_id AND n.conversation_id=m.conversation_id
           AND n.project_id IS NOT DISTINCT FROM m.project_id AND n.revision_of_id IN (m.id,m.reply_to_id))
       LIMIT 1

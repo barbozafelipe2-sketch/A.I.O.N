@@ -68,6 +68,26 @@ describe.runIf(enabled)("local offline rehearsal, no hosted scheduler",()=>{
       expect(rows).toEqual([{slots:1,jobs:1,completions:3,charges:0,operations:0}]);
     }finally{await reader.end();}
   },20000);
+  it("closes an expired mission with an undispatched child without a wake or a charge",async()=>{
+    const owner=randomUUID(),db=new Pool({connectionString});
+    try{
+      await db.query("INSERT INTO users(id,google_issuer,google_sub,display_name,status) VALUES($1,'https://accounts.google.com',$2,'Deadline fixture','ACTIVE')",[owner,owner]);
+      await db.query("INSERT INTO system_controls(user_id,dispatch_enabled,changed_by) VALUES($1,true,'fixture')",[owner]);
+      const mission=await createCognitiveMission(db,owner,{clientRequestId:randomUUID(),title:"Deadline fixture",objective:"Write a short plan",criteria:["Return a plan"],approve:true,deadlineAt:new Date(Date.now()+60000).toISOString()});
+      if(!mission)throw Error("MISSION_MISSING");
+      const calls:string[]=[];
+      const turn=()=>dispatchCoreTurn({pool:db,ownerSub:owner,env:{AION_COGNITIVE_MISSIONS_ENABLED:"1"},publishChat:async id=>{calls.push(id);return "PUBLISHED" as const;}});
+      expect(await turn()).toMatchObject({advanced:1,failed:0});
+      await db.query("UPDATE tasks SET deadline_at=clock_timestamp()-interval '1 second' WHERE user_id=$1 AND id=$2",[owner,mission]);
+      expect(await turn()).toMatchObject({advanced:1,failed:0});
+      expect(await turn()).toMatchObject({advanced:0,failed:0});
+      expect(calls).toEqual([]);
+      const {rows}=await db.query("SELECT kind,status,reason_code FROM tasks WHERE user_id=$1 AND (id=$2 OR root_task_id=$2) ORDER BY kind",[owner,mission]);
+      expect(rows).toEqual([{kind:"CHAT",status:"CANCELLED",reason_code:"MISSION_DEADLINE_BEFORE_DISPATCH"},{kind:"MISSION",status:"PARTIAL",reason_code:"MISSION_DEADLINE_REACHED"}]);
+      expect((await db.query("SELECT id FROM operations WHERE user_id=$1",[owner])).rows).toEqual([]);
+      expect((await db.query("SELECT id FROM cost_ledger WHERE user_id=$1",[owner])).rows).toEqual([]);
+    }finally{await db.end();}
+  },20000);
   it("wakes an authorized cognitive mission child in its active project",async()=>{
     const owner=randomUUID(),db=new Pool({connectionString});
     try{

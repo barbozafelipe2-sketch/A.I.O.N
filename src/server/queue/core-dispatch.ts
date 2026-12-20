@@ -54,6 +54,7 @@ export async function dispatchCoreTurn(input:{
     AND parent.project_id IS NOT DISTINCT FROM t.project_id
     AND parent.authorized_scope='{"objectiveExecutor":"COGNITIVE_MISSION_V1","effect":"NONE"}'::jsonb
     AND parent.status='QUEUED' AND parent.pause_requested_at IS NULL AND parent.cancel_requested_at IS NULL
+    AND (parent.deadline_at IS NULL OR parent.deadline_at>statement_timestamp())
     AND ms.status='RUNNING' AND t.authorized_scope=jsonb_build_object('kind','COGNITIVE_MISSION_STEP_V1','missionId',parent.id::text,'stepId',ms.id::text)
     AND ms.input_ref::jsonb->>'childId'=t.id::text)))
             AND ${chatReadySql}
@@ -74,7 +75,10 @@ export async function dispatchCoreTurn(input:{
           WHEN $11 AND t.kind='MISSION' AND t.status='QUEUED' AND t.lease_owner IS NULL
             AND t.authorized_scope=$12::jsonb AND t.conversation_id IS NOT NULL
             AND NOT EXISTS(SELECT 1 FROM tasks child WHERE child.user_id=t.user_id AND child.root_task_id=t.id
-              AND child.status NOT IN ('COMPLETED','PARTIAL','BLOCKED','FAILED','CANCELLED'))
+              AND child.status NOT IN ('COMPLETED','PARTIAL','BLOCKED','FAILED','CANCELLED')
+              AND NOT (t.deadline_at IS NOT NULL AND t.deadline_at<=statement_timestamp()
+                AND child.status='QUEUED' AND child.lease_owner IS NULL
+                AND NOT EXISTS(SELECT 1 FROM operations o WHERE o.user_id=child.user_id AND o.task_id=child.id)))
             THEN 'COGNITIVE_MISSION'
           WHEN $5 AND t.kind='MISSION' AND t.status IN ('QUEUED','RUNNING') AND t.lease_owner IS NULL
             AND t.objective=ANY($8::text[])

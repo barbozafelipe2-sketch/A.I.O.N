@@ -1,3 +1,4 @@
+import {staleAutomaticMemorySql} from "./automatic-message-policy.js";
 import {createHash} from "node:crypto";
 import type {AuthSql} from "../auth/postgres.js";
 
@@ -16,7 +17,7 @@ const allowedScope=`
       SELECT 1 FROM memories blocked JOIN memory_sources src
         ON src.user_id=blocked.user_id AND src.memory_id=blocked.id
       WHERE blocked.user_id=cs.user_id AND blocked.project_id IS NOT DISTINCT FROM cs.project_id
-        AND blocked.status IN ('DELETED','REVOKED') AND src.source_type='MESSAGE'
+        AND ${staleAutomaticMemorySql} AND src.source_type='MESSAGE'
         AND ((cs.source_manifest->'messageIds') ? src.source_id OR EXISTS (
           SELECT 1 FROM messages reply WHERE reply.user_id=cs.user_id
             AND reply.conversation_id=cs.conversation_id
@@ -56,7 +57,7 @@ const exactSourceScope=`
     AND NOT EXISTS (SELECT 1 FROM memories blocked JOIN memory_sources ms
       ON ms.user_id=blocked.user_id AND ms.memory_id=blocked.id
       WHERE blocked.user_id=m.user_id AND blocked.project_id IS NOT DISTINCT FROM m.project_id
-        AND blocked.status IN ('DELETED','REVOKED') AND ms.source_type='MESSAGE'
+        AND ${staleAutomaticMemorySql} AND ms.source_type='MESSAGE'
         AND ms.source_id IN (m.id::text,m.reply_to_id::text))
 `;
 function matchingExcerpt(content:string,terms:readonly string[]){

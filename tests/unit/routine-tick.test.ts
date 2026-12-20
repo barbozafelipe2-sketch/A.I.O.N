@@ -29,6 +29,26 @@ describe("local tick composition",()=>{
     expect(advanceHistoryMission).toHaveBeenCalledTimes(3);
     expect(sweepLocalConditions).not.toHaveBeenCalled();
   });
+  it("continues independent sublanes after admission and VIGIA throw",async()=>{
+    sweepDue.mockRejectedValueOnce(Error("private fixture detail"));
+    runVigia.mockRejectedValueOnce(Error("private fixture detail"));
+    await expect(runLocalTick(pool,owner,{routines:true,missions:true,localConditions:true}))
+      .rejects.toThrow("ROUTINE_TICK_PARTIAL:ADMISSION,VIGIA");
+    expect(advanceHistoryMission).toHaveBeenCalledTimes(1);
+    expect(sweepLocalConditions).toHaveBeenCalledTimes(1);
+    expect(sweepDue).toHaveBeenCalledTimes(1);
+    expect(runVigia).toHaveBeenCalledTimes(1);
+  });
+  it("does not immediately reclaim a coalesced effect after a failed finish",async()=>{
+    claimCoalescedHistory.mockResolvedValue({task:"t",fence:1,token:"vigia:x",next:"RUNNING"});
+    finishCoalescedHistory.mockRejectedValueOnce(Error("lost connection"));
+    await expect(runLocalTick(pool,owner,{routines:true,missions:true,localCoalescing:true}))
+      .rejects.toThrow("ROUTINE_TICK_PARTIAL:COALESCED");
+    expect(claimCoalescedHistory).toHaveBeenCalledTimes(1);
+    expect(finishCoalescedHistory).toHaveBeenCalledTimes(1);
+    expect(runVigia).toHaveBeenCalledTimes(1);
+    expect(advanceHistoryMission).toHaveBeenCalledTimes(1);
+  });
   it("still admits due routines when both workers are disabled",async()=>{
     await runLocalTick(pool,owner,{routines:false,missions:false});
     expect(sweepDue).toHaveBeenCalledTimes(1);

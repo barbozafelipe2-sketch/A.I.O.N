@@ -34,3 +34,14 @@ A mission can re-open a settled public search snapshot only while the source pro
 - An inline Main Chat message with a selected text file or quote can send a **separate** user-edited and visibly confirmed outbound query as `publicSearch: { query, confirmPublic: true }` alongside the existing message, IDs, and CSRF token. The server checks the active owner session and exact query and pins references independently. Do not derive or fill the outbound query from the attachment, quote, or private chat history. No confirmation means no grant; the private message and references can still be sent.
 - Keep the same confirmed query and `clientMessageId` for retry. A query change or removing approval changes the payload and is not a retry. Do not silently fall back to legacy search when the combined request is rejected. This contract does not allow combined search for projects, revisions or primary stored text.
 - Interface acceptance: normal and confirmed mixed turns each use one receipt; file-only and declined confirmation send nothing to a search provider; reload/retry uses the same receipt; review confirms that only the exact approved public query leaves the private context. The interface change is not part of this backend commit.
+
+
+### Deadline and recovery (convergence lot 4)
+
+An explicit owner deadline is optional; no new implicit expiry is introduced. The mission desk exposes the deadline and priority (1 urgent, 5 low). When the deadline is reached, an undispatched queued child with no operation or lease is cancelled atomically with the root's partial outcome. An unexecuted waiting tool preparation may also end as partial. Dispatched, uncertain or leased work remains with its original recovery protocol. No provider effect is retried by the deadline path.
+
+### Memory and VIGIA convergence
+
+A competing personal memory candidate must still reference the current active canonical value when confirmed. Corrected/superseded memory provenance is excluded from automatic history and summary recall (the visible conversation remains intact). Related stored summaries are invalidated; exact paid-permit proofs are still checked. Lexical recall ranks eligible scope rows before limiting the result, not only the newest 512. This is not embedding-based semantic search.
+
+The local tick reports sublane failures after giving independent enabled lanes their turn within the existing budget; it does not retry ambiguous claims. The hosted conditional/coalesced pilot remains opt-in. PostgreSQL CI is a rehearsal, not proof of hosted offline execution or restoration.

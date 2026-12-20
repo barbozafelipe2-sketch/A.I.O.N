@@ -40,6 +40,25 @@ async function seedMessage(db:Pool,owner:string,conversation:string,seq:number,t
 }
 
 describe.runIf(enabled)("personal memory lifecycle (Fases 02-03)",()=>{
+  it("allows only one concurrent confirmation for a canonical key",async()=>{
+    const db=new Pg({connectionString:uri});
+    try{
+      const {id:owner,conversation}=await seedUser(db);
+      async function propose(seq:number){
+        const sourceMessageId=await seedMessage(db,owner,conversation,seq,"Decision "+seq);
+        return proposePersonalMemory(db,owner,{category:"PERSONAL",type:"DECISION",canonicalKey:"decision",content:"Decision "+seq,sourceMessageId});
+      }
+      const confirm=(memory:{id:string})=>confirmPersonalMemory(db,owner,{memoryId:memory.id,expectedVersion:1});
+      const first=[await propose(1),await propose(2)];
+      expect((await Promise.all(first.map(confirm))).filter(Boolean)).toHaveLength(1);
+      const replacement=[await propose(3),await propose(4)];
+      expect((await Promise.all(replacement.map(confirm))).filter(Boolean)).toHaveLength(1);
+      const {rows}=await db.query<{id:string}>("SELECT id FROM memories WHERE user_id=$1 AND canonical_key='decision' AND status='ACTIVE'",[owner]);
+      expect(rows).toHaveLength(1);
+      expect(replacement.map(x=>x.id)).toContain(rows[0]?.id);
+      expect((await readPersonalRecall(db,owner)).map(m=>m.id)).toEqual([rows[0]?.id]);
+    }finally{await db.end();}
+  });
   it("proposes from intact sources only, confirms, corrects, supersedes and forgets",async()=>{
     const db=new Pg({connectionString:uri});
     try{

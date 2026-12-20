@@ -1,5 +1,6 @@
 import {z} from "zod";
 import type {AuthPool} from "../auth/identity.js";
+import {invalidateMemorySourceSummaries} from "./automatic-message-policy.js";
 import {recordMemoryRevocation,type MemoryRevocationJournal} from "./revocation-journal.js";
 
 const input=z.object({projectId:z.string().uuid(),limit:z.number().int().min(1).max(20).default(8)}).strict();
@@ -17,11 +18,11 @@ const intactOwnerMessage=`msg.project_id=p.id AND msg.role='USER' AND msg.status
  * returned; this module does not inject text into a model. */
 export async function readProjectRecall(pool:Pick<AuthPool,"query">,ownerId:string,raw:unknown,pinnedIds?:readonly string[],queryText?:string,lock=false){
   const owner=z.string().uuid().parse(ownerId),{projectId,limit}=input.parse(raw);
-  const terms=pinnedIds?[]:[...new Set((queryText??"").slice(0,2000).toLowerCase()
+  const terms=pinnedIds||lock?[]:[...new Set((queryText??"").slice(0,2000).toLowerCase()
     .match(/[\p{L}\p{N}]{4,40}/gu)??[])].slice(0,12);
   const ranked=terms.length>0;
-  const select=`
-    SELECT m.id,m.type,m.content,m.version,source.source_id,source.source_version${ranked?",m.last_confirmed_at":""}
+  const sql=`
+    SELECT m.id,m.type,m.content,m.version,source.source_id,source.source_version
     FROM projects p JOIN users u ON u.id=p.user_id AND u.status='ACTIVE'
     JOIN memories m ON m.user_id=p.user_id AND m.project_id=p.id
     JOIN LATERAL (
@@ -45,16 +46,9 @@ export async function readProjectRecall(pool:Pick<AuthPool,"query">,ownerId:stri
         AND successor.project_id=m.project_id AND successor.supersedes_id=m.id AND successor.status IN ('ACTIVE','REVOKED'))
       AND octet_length(m.content)<=4000
       ${pinnedIds?"AND m.id=ANY($4::uuid[])":""}
-    ORDER BY m.last_confirmed_at DESC,m.id LIMIT ${ranked?"512":"$3"} ${lock?"FOR SHARE OF p,m":""}
+    ORDER BY ${ranked?"(SELECT count(*) FROM unnest($4::text[]) AS terms(term) WHERE strpos(lower(m.content),terms.term)>0) DESC,":""}
+      m.last_confirmed_at DESC,m.id LIMIT $3 ${lock?"FOR SHARE OF p,m":""}
   `;
-  // Preserve the original query for no terms and pinned proof reads. Scoring
-  // inspects at most 512 eligible project memories; older outliers outside
-  // this recency window are intentionally not recovered by lexical ranking.
-  const sql=ranked?`WITH shortlist AS MATERIALIZED (${select})
-    SELECT m.id,m.type,m.content,m.version,m.source_id,m.source_version FROM shortlist m
-    ORDER BY (SELECT count(*) FROM unnest($4::text[]) AS terms(term)
-      WHERE strpos(lower(m.content),terms.term)>0) DESC,
-      m.last_confirmed_at DESC,m.id LIMIT $3`:select;
   const {rows}=await pool.query<{id:string;type:string;content:string;version:number;source_id:string;source_version:string}>(
     sql,[owner,projectId,limit,...(pinnedIds?[pinnedIds]:ranked?[terms]:[])]);
   return rows;
@@ -129,19 +123,9 @@ export async function changeProjectMemory(pool:AuthPool,ownerId:string,raw:unkno
           WHERE ms.user_id=m.user_id AND ms.memory_id=m.id AND ms.source_type='MESSAGE' AND ${intactOwnerMessage})))
     RETURNING m.id,m.version,m.status
   `,[owner,x.projectId,x.memoryId,x.expectedVersion,x.content??null]);
-  if(row?.status==="REVOKED"){
-    if(journal)await recordMemoryRevocation(db,journal,owner,x.projectId,x.memoryId);
-    await db.query(`
-      UPDATE context_summaries cs SET valid=false,content=''
-      WHERE cs.user_id=$1 AND cs.project_id=$2
-        AND EXISTS (SELECT 1 FROM memory_sources src
-          WHERE src.user_id=$1 AND src.memory_id=$3 AND src.source_type='MESSAGE'
-            AND ((cs.source_manifest->'messageIds') ? src.source_id OR EXISTS (
-              SELECT 1 FROM messages reply WHERE reply.user_id=cs.user_id
-                AND reply.conversation_id=cs.conversation_id AND reply.project_id=cs.project_id
-                AND reply.reply_to_id::text=src.source_id
-                AND (cs.source_manifest->'messageIds') ? reply.id::text)))
-    `,[owner,x.projectId,x.memoryId]);
+  if(row){
+    if(row.status==="REVOKED"&&journal)await recordMemoryRevocation(db,journal,owner,x.projectId,x.memoryId);
+    await invalidateMemorySourceSummaries(db,owner,x.projectId,x.memoryId);
   }
   return row??null;
   });

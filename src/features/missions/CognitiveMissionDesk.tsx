@@ -14,6 +14,7 @@ const id=z.string().uuid(),digest=z.string().regex(/^[a-f0-9]{64}$/);
 const common=z.object({required:z.boolean(),input:z.unknown(),paramsHash:digest,id:id.optional(),nonce:digest.optional(),
   version:z.literal(1).optional(),expiresAt:z.number().optional(),maxCostMicrousd:z.number().nonnegative().optional()});
 const detailSchema=z.object({id,title:z.string(),status:z.string(),reason_code:z.string().nullable(),
+  deadline_at:z.string().datetime().nullable().optional(),priority:z.number().int().min(1).max(5).optional(),
   active_plan_version:z.number(),result_ref:z.string().nullable(),steps:z.array(z.object({
     id,step_key:z.string(),kind:z.string(),status:z.string(),output_ref:z.string().nullable(),approval:common.optional(),
     runner_wait:z.enum(["PROVIDER_RESULT_OR_COST","ACCEPTANCE_UNKNOWN"]).nullish()
@@ -201,7 +202,13 @@ export function CognitiveMissionDesk({csrfToken}:{csrfToken:string}){
       tools.push({kind:"runner",request:{repo:target.repo,branch,baseSha,files,objective,actions:["edit","open-pr"],ceiling}});
     }
     requestId.current??=crypto.randomUUID();
-    void send(base,{clientRequestId:requestId.current,title,objective,criteria,approve:true,...(tools.length?{tools,...(form.get("requiredTool")==="on"?{requiredToolIndexes:[0]}:{})}:{})},data=>{
+    const deadline=String(form.get("deadline")??"");
+    const deadlineDate=deadline?new Date(deadline):null;
+    if(deadlineDate&&(!Number.isFinite(deadlineDate.getTime())||deadlineDate.getTime()<=Date.now())){
+      setNotice("Informe um prazo futuro ou deixe em branco.");return;
+    }
+    const priority=Number(form.get("priority")??3);
+    void send(base,{priority,...(deadlineDate?{deadlineAt:deadlineDate.toISOString()}:{}),clientRequestId:requestId.current,title,objective,criteria,approve:true,...(tools.length?{tools,...(form.get("requiredTool")==="on"?{requiredToolIndexes:[0]}:{})}:{})},data=>{
       const taskId=z.object({taskId:id}).parse(data).taskId;
       open(taskId);requestId.current=undefined;setNotice("Missão registrada. Acompanhe o estado abaixo.");
     });
@@ -227,6 +234,13 @@ export function CognitiveMissionDesk({csrfToken}:{csrfToken:string}){
         <label className="block">Inserir texto de um TXT ou Markdown<input className={field} type="file" accept=".txt,.md,text/plain,text/markdown" disabled={busy} onChange={e=>{const chosen=e.target.files?.[0];e.target.value="";void importObjective(chosen)}}/></label>
         <small>Até 256 KiB de texto. O arquivo vira rascunho editável, sem envio automático.</small>
         <label className="block">Critérios de entrega, um por linha<textarea className={field} rows={3} maxLength={8016} name="criteria" required/></label>
+        <div className="grid gap-2 sm:grid-cols-2">
+          <label className="block">Prazo (opcional)<input type="datetime-local" name="deadline" className={field}/></label>
+          <label className="block">Prioridade<select className={field} name="priority" defaultValue="3">
+            <option value="1">Urgente</option><option value="2">Alta</option><option value="3">Normal</option><option value="4">Baixa</option><option value="5">Muito baixa</option>
+          </select></label>
+        </div>
+        <p className="text-sm text-slate-300">Sem prazo, a missão respeita os limites de orçamento e as decisões de pausa ou cancelamento.</p>
         {(suggested||catalog.tools.artifact||catalog.tools.drive||catalog.tools.sheets||catalog.tools.docs||catalog.tools.gmail||catalog.tools.calendar||catalog.tools.github||catalog.tools.image||catalog.runnerInApp)&&<label className="block">Capacidade opcional<select className={field} value={choice} onChange={e=>setTool(e.target.value)}>
           <option value="auto">Automática{suggested?" · "+suggested+(available?"":" (indisponível)"):""}</option><option value="none">Apenas texto e análise</option>{catalog.tools.artifact&&<option value="artifact">Gerar arquivo privado</option>}{catalog.tools.drive&&<option value="drive">Criar arquivo de texto no Drive</option>}{catalog.tools.sheets&&<option value="sheets">Acrescentar linhas no Sheets</option>}{catalog.tools.docs&&<option value="docs">Acrescentar texto a um Google Doc</option>}{catalog.tools.gmail&&<option value="gmail">Enviar e-mail</option>}{catalog.tools.calendar&&<option value="calendar">Criar evento privado</option>}{catalog.tools.github&&<option value="github">Criar issue no GitHub</option>}{catalog.tools.image&&<option value="image">Gerar ou editar imagem privada</option>}{catalog.runnerInApp&&<option value="runner">Solicitar revisão de código no Runner</option>}
         </select></label>}
@@ -284,6 +298,7 @@ export function CognitiveMissionDesk({csrfToken}:{csrfToken:string}){
     {active&&<section aria-label="Detalhes da missão por objetivo" className="space-y-3">
       <div aria-live="polite"><h4 className="font-semibold">{active.title}</h4>
         <p>{active.status==="RUNNING"&&active.steps.some(step=>step.kind==="TOOL"&&step.status==="RUNNING")?"Ferramenta em execução":label(active.status)} · Plano {active.active_plan_version}</p>
+        {active.deadline_at!==undefined&&<p className="text-sm">{active.deadline_at?"Prazo: "+new Date(active.deadline_at).toLocaleString():"Sem prazo definido"}{active.priority?" · Prioridade "+active.priority+"/5":""}</p>}
         {progress.total>0?<p>{progress.recorded} de {progress.total} etapas registradas no plano vigente.</p>:<p>Este plano ainda não tem etapas para contar.</p>}
         <MissionBudgetPanel key={active.id} missionId={active.id} csrfToken={csrfToken}/>
         {active.status==="WAITING_BUDGET"&&<p className="text-amber-200">Aguardando saldo. A recuperação verifica o orçamento antes de retomar.</p>}
