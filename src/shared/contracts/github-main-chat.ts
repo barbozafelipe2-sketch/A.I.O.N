@@ -8,7 +8,7 @@ const path=z.string().min(1).max(160).refine(p=>p.split("/").every(part=>
 export const mainCommitProposal=z.object({
   repository:z.string().regex(/^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,38}\/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}$/),
   expectedHead:z.string().regex(/^[a-f0-9]{40}$/),
-  message:z.string().trim().min(1).max(120).refine(s=>!/[\r\n\x00]/.test(s)),
+  message:z.string().trim().min(1).max(120).refine(s=>!["\r","\n","\0"].some(c=>s.includes(c))),
   edits:z.array(z.object({path,text:z.string().max(12000).refine(s=>!s.includes("\0"))}).strict()).min(1).max(4),
 }).strict().refine(v=>new Set(v.edits.map(e=>e.path.toLowerCase())).size===v.edits.length);
 export type MainCommitProposal=z.infer<typeof mainCommitProposal>;
