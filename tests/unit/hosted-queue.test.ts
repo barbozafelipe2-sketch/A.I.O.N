@@ -6,10 +6,10 @@ describe("Hosted executor activation gates",()=>{
     expect(platformExecutorEnabled({})).toBe(false);
     expect(await handleHostedEvent("aion.chat.wake.v1",{ownerId:"untrusted"},{})).toBe("DISABLED");
   });
-  it("requires every explicit gate and a production environment",async()=>{
+  it("defaults to admission for the configured production executor and preserves explicit pauses",async()=>{
     const env={APP_ENV:"production",AION_EXECUTOR_ENABLED:"1",AION_GATEWAY_HOMOLOGATED:"1",AION_JOURNAL_HOMOLOGATED:"1",AION_AWL_HOMOLOGATED:"1",AION_AWL_DEPENDENCIES_REVIEWED:"1"};
     expect(platformExecutorEnabled(env)).toBe(true);
-    expect(paidExecutionEnabled(env)).toBe(false);
+    expect(paidExecutionEnabled(env)).toBe(true);
     const paid={...env,AION_PAID_DISPATCH_HOMOLOGATED:"1",AION_CHAT_ADMISSION_ENABLED:"1"};
     expect(paidExecutionEnabled(paid)).toBe(true);
     expect(paidExecutionEnabled({...paid,AION_PAID_DISPATCH_HOMOLOGATED:"0"})).toBe(false);
