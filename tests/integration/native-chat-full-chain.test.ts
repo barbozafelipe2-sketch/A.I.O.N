@@ -68,7 +68,7 @@ describe.runIf(enabled)("isolated authenticated native chat chain",()=>{
         maxInitialInputTokens:5000,maxInputTokensPerToolCall:2000,maxOutputTokens:100,maxToolCalls:1,
         inputMicrousdPerMillion:1000,outputMicrousdPerMillion:10000,toolFeeMicrousdPerCall:50,
       })});
-    if(rendered)Object.assign(flags,{AION_BROWSER_HOMOLOGATED:"1",AION_BROWSER_ENDPOINT:"https://browser.fixture.invalid/render",AION_BROWSER_TOKEN:"synthetic-browser-key"});
+    if(rendered)Object.assign(flags,{AION_BROWSER_HOMOLOGATED:"1",AION_BROWSER_ENDPOINT:"https://browser.fixture.invalid/render",AION_BROWSER_TOKEN:"fixture-browser-key"});
     for(const [key,value] of Object.entries(flags))vi.stubEnv(key,value);
     let reads=0,browserReads=0;
     let enteredBrowser!:()=>void, releaseBrowser!:()=>void;
@@ -78,7 +78,7 @@ describe.runIf(enabled)("isolated authenticated native chat chain",()=>{
     vi.stubGlobal("fetch",async (url:URL,init:RequestInit)=>{
       if(rendered&&url.href==="https://browser.fixture.invalid/render"){
         browserReads++;
-        expect(new Headers(init.headers).get("authorization")).toBe("Bearer synthetic-browser-key");
+        expect(new Headers(init.headers).get("authorization")).toBe("Bearer fixture-browser-key");
         expect(new Headers(init.headers).has("cookie")).toBe(false);
         expect(JSON.parse(String(init.body))).toMatchObject({url:pageUrl,session:"EPHEMERAL",forms:false,downloads:false,maxCostMicros:0});
         enteredBrowser();
