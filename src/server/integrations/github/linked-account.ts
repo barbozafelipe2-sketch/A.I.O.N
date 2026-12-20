@@ -149,7 +149,30 @@ export function linkedGitHub(pool:AuthPool,user:string,session:string,secret:str
     return commitApprovedMain(request,scope,{token,consumeApproval:async binding=>
       (await activeGitHubGrant(pool,user,c))===grantId&&await consume({...binding,grantId})});
   }
-  return {begin,finish,status,access,disconnect,commitMain};
+  async function reviewMain(request:MainCommitRequest){
+    const grantId=await activeGitHubGrant(pool,user,c);
+    if(!grantId)throw Error("GITHUB_RECONNECT");
+    const token=await access();
+    if(!await linkedMainWriteAllowed(request.repository,c.slug,path=>githubJson(token,path)))
+      throw Error("GITHUB_CONTENTS_WRITE_REQUIRED");
+    const root="/repos/"+request.repository.split("/").map(encodeURIComponent).join("/");
+    const head=z.object({sha,commit:z.object({tree:z.object({sha})})}).parse(await githubJson(token,root+"/commits/main"));
+    if(head.sha!==request.expectedHead)throw Error("GITHUB_MAIN_MOVED");
+    const tree=z.object({truncated:z.boolean(),tree:z.array(z.object({path:gitPath,mode:z.string(),type:z.string()}))}).parse(
+      await githubJson(token,root+"/git/trees/"+head.commit.tree.sha+"?recursive=1",limit(2048)));
+    if(tree.truncated)throw Error("GITHUB_RESULT_LIMIT");
+    const files=[];
+    for(const edit of request.edits){
+      // Do not follow symlinks, modify executable files or pass binary data.
+      if(!tree.tree.some(f=>f.path===edit.path&&f.mode==="100644"&&f.type==="blob"))throw Error("GITHUB_FILE_BLOCKED");
+      const before=await readLinkedRepo(token,{action:"file",repo:request.repository,commit:head.sha,path:edit.path});
+      if(!("text" in before)||typeof before.text!=="string"||before.text===edit.text)throw Error("GITHUB_FILE_BLOCKED");
+      files.push({path:edit.path,before:before.text,after:edit.text});
+    }
+    if(await activeGitHubGrant(pool,user,c)!==grantId)throw Error("GITHUB_RECONNECT");
+    return {grantId,files};
+  }
+  return {begin,finish,status,access,disconnect,commitMain,reviewMain};
 }
 const repos=z.object({repositories:z.array(z.object({full_name:repoName,default_branch:z.string().max(250),
   private:z.boolean()})).max(100)});

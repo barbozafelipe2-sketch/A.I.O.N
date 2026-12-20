@@ -1,3 +1,5 @@
+import {GitHubMainCommit} from "./GitHubMainCommit.js";
+import {parseMainCommitProposal} from "../../shared/contracts/github-main-chat.js";
 import {mergeOfflineIntoComposer} from "./device-draft.js";
 import {ReadSource} from "./ReadSource";
 import {readInput,readSelection,type Selection} from "../../shared/contracts/chat-source";
@@ -829,7 +831,8 @@ export function PersistentChat({active=true,runnerSettings,home=0,navigate,userI
         <button aria-expanded={more} onClick={()=>setMore(!more)}><Icon name="more"/>Outras<br/>ações</button>
       </div>
       {more&&<div className="launch-more"><button onClick={()=>navigate?.("memory")}>Memória</button><button onClick={()=>navigate?.("routines")}>Rotinas</button>
-        <button onClick={()=>navigate?.("settings")}>Configurações</button></div>}
+        <button onClick={()=>navigate?.("settings")}>Configurações</button>
+        {!projectId&&<button type="button" onClick={()=>suggest("Prepare uma proposta de alteração para o GitHub, sem gravar nada. Leia primeiro a main do repositório e os arquivos indicados. Na resposta, inclua um único bloco aion-commit em Markdown com JSON contendo repository (dono/repo), expectedHead (SHA inteiro verificado), message e edits (lista de path e text com o conteúdo completo de cada arquivo). Não invente o SHA. Repositório e alteração: ")}>Preparar commit no GitHub</button>}</div>}
       {(messages.length>0)&&<button className="resume-chat" onClick={()=>{dismiss(home);requestAnimationFrame(jumpToLatest);}}>Voltar à conversa</button>}
     </section>}
     <div className="chat-toolbar flex gap-4"><div className="chat-state"><AionOrb state={orbState} size="compact" locale={locale} label={orbLabel}/></div><button type="button" onClick={()=>void load().catch(()=>setError("Histórico indisponível."))}>Atualizar</button>
@@ -841,6 +844,9 @@ export function PersistentChat({active=true,runnerSettings,home=0,navigate,userI
       {messages.flatMap(m=>{const reasonText=chatTaskReasonText(m.taskStatus??m.status,m.taskReason);const shortStatus=mobileChatStatus(m.taskStatus??m.status,m.chatStopRequested===true,m.taskReason);const assistant=m.role==="ASSISTANT", loaded=segments[m.id]?.generationId===m.generationId?segments[m.id]:undefined;
         const file=deferredFiles[m.id]?.version===m.version?deferredFiles[m.id]:undefined;
         const readFailed=readFailures[m.id]===m.version;
+        const commitProposal=assistant&&m.status==="COMPLETE"&&!m.superseded&&!projectId&&!reauthRequired&&
+          (!m.contentDeferred||!!loaded?.text&&!loaded.hasMore)
+          ?parseMainCommitProposal(loaded?.text??m.contentText):null;
         return [<li key={m.id} data-chat-message="1" data-reply-id={assistant?m.id:undefined} className={"chat-message-row flex gap-2 "+(m.role==="USER"?"flex-row-reverse":"flex-row")} >
         {assistant?<i aria-hidden="true" className="halo chat-mark"/>:<Avatar name={preferredName||"Barboza"}/>}
         <div className={"chat-message "+(assistant?"chat-response":"chat-prompt")}>
@@ -848,6 +854,7 @@ export function PersistentChat({active=true,runnerSettings,home=0,navigate,userI
         <div className="chat-message-text">{loaded?.text||m.contentText||m.preview||""}</div>
         {assistant&&m.status==="STREAMING"&&m.replyToId&&checkingReceiptIds.has(m.replyToId)&&
           <small className="block text-xs text-amber-200">Resposta parcial. Confirmação pendente.</small>}
+        {commitProposal&&<GitHubMainCommit key={m.id+":"+m.version} proposal={commitProposal} csrfToken={csrfToken}/>}
         {m.searchStatus&&<small role="status">{m.searchStatus}</small>}
         {reasonText&&<small className="block text-xs text-amber-200">{reasonText}</small>}
         {file&&<a className="chat-inline-action" href={file.url} download><Icon name="download"/>Baixar arquivo</a>}
