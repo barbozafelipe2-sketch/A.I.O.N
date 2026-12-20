@@ -113,6 +113,7 @@ test("GitHub commit card recovers after a lost response and reload without re-se
       JSON.stringify({proposal,csrfToken:"fixture",messageKey:"fixture:1"})+'));',
   ].join("\n")},bundle:true,jsx:"automatic",write:false,define:{"process.env.NODE_ENV":'"production"'}});
   const commands=[];
+  const writes=new Set();
   const server=createServer(async(req,res)=>{
     if(req.url==="/"){res.setHeader("content-type","text/html; charset=utf-8");res.end('<!doctype html><html lang="pt-BR"><meta charset="utf-8"><div id="root"></div><script src="/preview.js"></script></html>');return;}
     if(req.url==="/preview.js"){res.setHeader("content-type","text/javascript");res.end(bundle.outputFiles[0].contents);return;}
@@ -120,7 +121,12 @@ test("GitHub commit card recovers after a lost response and reload without re-se
       const chunks=[];for await(const chunk of req)chunks.push(chunk);
       const command=JSON.parse(Buffer.concat(chunks).toString("utf8"));
       commands.push(command);
-      if(command.action==="commit"){res.destroy();return;}
+      if(command.action==="commit"){
+        // A socket reset can cause Chromium to retransmit the HTTP request.
+        // Model the server's single-use operation: one GitHub write per ID.
+        writes.add(command.operation);
+        res.destroy();return;
+      }
       const data=command.action==="review"?{operation,files:[{path:"src/demo.ts",before:"",after:proposal.edits[0].text}]}:{state:"COMMITTED",sha};
       res.setHeader("content-type","application/json");res.end(JSON.stringify({data}));return;
     }
@@ -135,13 +141,20 @@ test("GitHub commit card recovers after a lost response and reload without re-se
     await page.getByRole("button",{name:"Revisar proposta de commit"}).click();
     await page.getByRole("button",{name:"Aprovar e gravar na main"}).click();
     await page.getByText("Não consegui confirmar o resultado.",{exact:false}).waitFor();
+    assert.deepEqual([...writes],[operation]);
+    assert.deepEqual(commands[0],{action:"review",proposal});
+    const commitRequests=commands.slice(1);
+    assert.ok(commitRequests.length>=1);
+    for(const command of commitRequests)assert.deepEqual(command,{action:"commit",proposal,operation});
+    const beforeReload=commands.length;
     await page.reload();
     assert.equal(await page.getByRole("button",{name:"Aprovar e gravar na main"}).count(),0);
     await page.getByRole("button",{name:"Conferir resultado sem reenviar"}).click();
     const link=page.getByRole("link",{name:"Ver commit gravado na main"});
     await link.waitFor();
     assert.equal(await link.getAttribute("href"),"https://github.com/example/project/commit/"+sha);
-    assert.deepEqual(commands,[{action:"review",proposal},{action:"commit",proposal,operation},{action:"status",proposal,operation}]);
+    assert.deepEqual(commands.slice(beforeReload),[{action:"status",proposal,operation}]);
+    assert.deepEqual([...writes],[operation]);
   }finally{
     await browser?.close();
     if(server.listening)await new Promise(resolve=>server.close(resolve));
