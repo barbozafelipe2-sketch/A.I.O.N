@@ -1,3 +1,5 @@
+import {accountResetCutoffSql} from "../chat/account-chat-reset.js";
+
 /** SQL fragments for trusted internal aliases only. The server stamps new
  * ordinary requests; historical holds always keep their original lock. */
 export const plainChatLaneVersion = "plain-chat-v1";
@@ -5,8 +7,11 @@ export function isPlainChatSql(t: "t"|"scope"|"held" = "t") {
   return `(${t}.kind='CHAT' AND ${t}.project_id IS NULL AND ${t}.root_task_id IS NULL
     AND ${t}.conversation_id IS NOT NULL AND COALESCE(${t}.acceptance->>'chatLaneVersion'='${plainChatLaneVersion}',false))`;
 }
+function generationSql(t:"t"|"scope"|"held"="t"){
+  return `COALESCE((${t}.acceptance->>'accountChatResetAfter')::int,0)`;
+}
 export function brainLockSql(t: "t"|"scope"|"held" = "t") {
-  return `CASE WHEN ${isPlainChatSql(t)} THEN 'chat:'||${t}.conversation_id::text ELSE 'brain' END`;
+  return `CASE WHEN ${isPlainChatSql(t)} THEN 'chat:'||${t}.conversation_id::text||CASE WHEN ${generationSql(t)}>0 THEN ':'||${generationSql(t)}::text ELSE '' END ELSE 'brain' END`;
 }
 
 /** Check the oldest live user request in this specific personal thread. Plain
@@ -23,12 +28,13 @@ export const plainChatOrderSql = `(NOT (${isPlainChatSql()} OR
     WHERE earlier.user_id=t.user_id AND earlier.conversation_id=t.conversation_id AND earlier.id<>t.id
       AND earlier.kind='CHAT' AND earlier.project_id IS NULL AND earlier.root_task_id IS NULL
       AND earlier.status IN ('QUEUED','RUNNING','RECONCILING','WAITING_BUDGET','WAITING_APPROVAL','WAITING_EXTERNAL','PAUSED')
-      AND source.seq<current.seq
+      AND source.seq<current.seq AND source.seq>${generationSql()}
   ))`;
 
 /** Legacy scheduling remains selective; ordinary chat's reserve and ledger
  * still share the same owner budget, not a second database or queue. */
-export const chatReadySql = `(
+export const chatReadySql = `(t.project_id IS NOT NULL OR t.root_task_id IS NOT NULL OR
+  ${generationSql()}=${accountResetCutoffSql("t.user_id","t.conversation_id")}) AND (
   (${isPlainChatSql()} AND NOT EXISTS(SELECT 1 FROM execution_locks l
     WHERE l.lock_name=(${brainLockSql()}) AND l.owner IS NOT NULL))
   OR (NOT ${isPlainChatSql()} AND EXISTS(SELECT 1 FROM execution_locks l

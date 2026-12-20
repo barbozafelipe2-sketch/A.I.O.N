@@ -1,3 +1,4 @@
+import {readAccountChatReset} from "./account-chat-reset.js";
 import {validStoredTextQuestion} from "../../shared/contracts/chat-text-sources.js";
 import {unsafeLookup} from "./public-context.js";
 import {documentMissionEnabled,requestsDocument} from "./document-mission.js";
@@ -214,6 +215,14 @@ async function accept(client: DbClient, userId: string, input: Awaited<ReturnTyp
         : await client.query(accountTextManifestSql, [userId, contentRef]);
       if (!owned) throw new AdmissionError(404, "CONTENT_NOT_FOUND");
     }
+    const resetAfter=projectId?0:await readAccountChatReset(client,userId,conversation.id);
+    if(resetAfter&&input.replyToId){
+      const {rows:[active]}=await client.query(`SELECT 1 FROM messages m WHERE m.user_id=$1
+        AND m.conversation_id=$2 AND m.id=$3 AND m.project_id IS NULL AND m.seq>$4
+        AND NOT EXISTS(SELECT 1 FROM messages src WHERE src.user_id=m.user_id AND src.conversation_id=m.conversation_id
+          AND src.id=m.reply_to_id AND src.seq<=$4)`,[userId,conversation.id,input.replyToId,resetAfter]);
+      if(!active)throw new AdmissionError(404,"MESSAGE_NOT_FOUND");
+    }
     const references=input.files.length||input.replyToId?
       await pinChatReferences(client,{userId,projectId,conversationId:conversation.id},input.files,input.replyToId):null;
     const { rows: [message] } = await client.query<{ id: string; seq: number; created_at: Date }>(`
@@ -226,7 +235,7 @@ async function accept(client: DbClient, userId: string, input: Awaited<ReturnTyp
     const documentMission=!contextualDocumentAdmissionEnabled(deps.chatMissionSession)&&
       !projectId&&!references&&!input.externalRead&&text&&documentMissionEnabled()&&requestsDocument(text);
     const searchAnchor=!explicitGrant&&searchSession&&text&&!unsafeLookup(text)&&!projectId&&!contentRef&&!references&&!input.externalRead&&!documentMission
-      ?await readNativeSearchAnchor(client,{userId,conversationId:conversation.id,beforeSeq:message.seq,sessionId:searchSession.id}):null;
+      ?await readNativeSearchAnchor(client,{userId,conversationId:conversation.id,beforeSeq:message.seq,afterSeq:resetAfter,sessionId:searchSession.id}):null;
     const webGrant=explicitGrant??(searchSession&&text&&!projectId&&!contentRef&&!references&&!input.externalRead&&!documentMission
       ?nativeSearchGrant(text,searchSession,searchAnchor?.taskId):null);
     const pageUrl=text&&!projectId&&!references&&!input.externalRead&&!contentRef&&externalSession?.allowPublicPage&&
@@ -234,6 +243,7 @@ async function accept(client: DbClient, userId: string, input: Awaited<ReturnTyp
     const pageGrant=pageUrl&&externalSession?storedExternalConsent.parse({input:{action:"web.publicPage",url:pageUrl},
       sessionId:externalSession.id,expiresAt:externalSession.expiresAt,dispatchMode:"ON_REQUEST",allowModelAccess:true}):null;
     const snapshot = { schemaVersion: 1, ...(input.storedTextQuestion?{storedTextQuestion:input.storedTextQuestion}:{}), ...(documentMission?{documentMissionV1:"pdf"}:{}), conversationId: conversation.id, throughSeq: message.seq,
+      ...(resetAfter?{accountChatResetAfter:resetAfter}:{}),
       ...(deps.nativeAccountChat&&!projectId?{chatWakeTransport:accountChatTransportVersion}:{}),
       ...(deps.chatMissionSession?{chatMissionSession:deps.chatMissionSession}:{}),
       ...(deps.plainChatLane&&!projectId&&!contentRef&&(!references||(deps.allowFileSources&&!references.reply&&references.files.length>0))&&(!input.externalRead||chatReadIsNativeSource(externalInput?.action))?{chatLaneVersion:plainChatLaneVersion}:{}),

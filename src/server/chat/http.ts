@@ -1,3 +1,4 @@
+import {resetAccountChat} from "./account-chat-reset.js";
 import {chatMissionRoutingEnabled} from "./mission-capabilities.js";
 import {toolManifestSummary} from "../tools/manifest.js";
 import {capabilityDiagnostics} from "../capabilities/diagnostics.js";
@@ -78,6 +79,32 @@ export async function chatHttp(req: Request, waitUntil?: (work:Promise<unknown>)
     return decision;
   }
   if (req.method === "POST") {
+    if(path==="/api/v1/chat/reset"){
+      if(url.search)return fail(400,"INVALID_QUERY","reset is for the account chat only",false,requestId);
+      if(req.headers.get("origin")!==rt.config.appOrigin||
+        !verifyCsrfToken(rt.config.sessionSecret,session.id,req.headers.get("x-csrf-token"))||
+        !rt.config.ownerGoogleSub||!await lookupOwner(pool,userId,rt.config.ownerGoogleSub))
+        return fail(403,"RESET_NOT_AUTHORIZED","owner confirmation required",false,requestId);
+      if(req.headers.get("content-type")?.split(";")[0]!=="application/json")
+        return fail(415,"JSON_REQUIRED","explicit archive confirmation required",false,requestId);
+      // Consume only the bounded confirmation; do not materialize arbitrary request bodies.
+      const reader=req.body?.getReader();
+      let input="",complete=false;
+      if(reader){
+        const decoder=new TextDecoder("utf-8",{fatal:true});
+        let bytes=0;
+        try{while(true){
+          const next=await reader.read();
+          if(next.done){input+=decoder.decode();complete=true;break;}
+          bytes+=next.value.byteLength;
+          if(bytes>64)break;
+          input+=decoder.decode(next.value,{stream:true});
+        }}catch{/* malformed confirmation */}finally{await reader.cancel().catch(()=>undefined);}
+      }
+      if(!complete||input!=='{"confirm":"ARCHIVE_ACCOUNT_CHAT"}')
+        return fail(400,"RESET_CONFIRMATION_REQUIRED","explicit archive confirmation required",false,requestId);
+      return ok(await resetAccountChat(pool,userId),requestId,{"cache-control":"private, no-store"});
+    }
     const stop=path.match(/^\/api\/v1\/chat\/messages\/([^/]+)\/stop$/);
     if(stop){
       const taskId=url.searchParams.get("taskId");

@@ -39,7 +39,7 @@ vi.mock("../../src/server/queue/platform-executor.js",async load=>{
 });
 
 describe.runIf(enabled)("isolated authenticated native chat chain",()=>{
-  it.each(["plain","pdf","repo-selected","repo-declined","page-selected","page-declined","file-verified","file-revoked","file-public-search","old-awl","native-only-rollback"] as const)("accepts and terminally completes %s through native chat",async mode=>{
+  it.each(["plain","reset","pdf","repo-selected","repo-declined","page-selected","page-declined","file-verified","file-revoked","file-public-search","old-awl","native-only-rollback"] as const)("accepts and terminally completes %s through native chat",async mode=>{
     const file=mode.startsWith("file"),page=mode.startsWith("page"),linked=page||mode.startsWith("repo"),select=mode==="repo-selected"||mode==="page-selected";
     const pageUrl="https://docs.openai.com/reference";
     fixture.readPage.mockReset().mockImplementation(async url=>{
@@ -124,6 +124,7 @@ describe.runIf(enabled)("isolated authenticated native chat chain",()=>{
           if(!await permit({operationId:p.operationId,maxCostMicrousd:100,pricingVersion:c.price.version}))throw Error("FIXTURE_DENIED");
           calls++;
           inputs.push(p.inputMessages.map(m=>m.text));
+          if(mode==="reset"&&calls===1)throw Error("FIXTURE_UNCERTAIN_AFTER_PROVIDER_AUTHORIZATION");
           if(calls===1&&file){
             expect(p.tools).toHaveLength(0);
             expect(p.inputMessages.some(m=>m.role==="TOOL"&&m.text.includes("19 e 23"))).toBe(true);
@@ -208,6 +209,41 @@ describe.runIf(enabled)("isolated authenticated native chat chain",()=>{
       const {data:{taskId}}=await accepted.json() as {data:{taskId:string}};
       await Promise.all(waits);
       expect(inbox).toHaveLength(1);
+      if(mode==="reset"){
+        const oldWake=inbox[0]!.clone();
+        await background(oldWake.clone());
+        expect(calls).toBe(1);
+        const pending=(await pool.query<{reservation:string;lock_name:string;operation:string}>(`
+          SELECT r.status AS reservation,l.lock_name,o.id AS operation
+          FROM operations o JOIN budget_reservations r ON r.user_id=o.user_id AND r.operation_id=o.id
+          JOIN execution_locks l ON l.owner=o.id::text WHERE o.user_id=$1 AND o.task_id=$2`,[owner,taskId])).rows;
+        expect(pending).toHaveLength(1);
+        expect(pending[0]?.reservation).toBe("UNCERTAIN");
+        const archived=(csrf:boolean)=>new Request(flags.APP_ORIGIN+"/api/v1/chat/reset",{
+          method:"POST",headers:request(path,"POST",true,csrf).headers,body:'{"confirm":"ARCHIVE_ACCOUNT_CHAT"}'});
+        expect((await http(archived(false))).status).toBe(403);
+        expect(await (await http(archived(true))).json()).toMatchObject({data:{archived:true}});
+        expect(await (await http(archived(true))).json()).toMatchObject({data:{archived:false}});
+        expect(await (await http(request(path,"GET"))).json()).toMatchObject({data:{messages:[]}});
+        const fresh=new Request(flags.APP_ORIGIN+path,{method:"POST",headers:request(path,"POST").headers,
+          body:JSON.stringify({clientMessageId:randomUUID(),text:"Fresh account chat after reset"})});
+        const next=await http(fresh);
+        expect(next.status).toBe(202);
+        const newTask=(await next.json() as {data:{taskId:string}}).data.taskId;
+        await Promise.all(waits);
+        expect(inbox).toHaveLength(2);
+        await background(oldWake.clone());
+        expect(calls).toBe(1);
+        await background(inbox[1]!.clone());
+        await background(inbox[1]!.clone());
+        expect(calls).toBe(2);
+        expect(inputs[1]).not.toContain("Synthetic native admission");
+        const proof=await pool.query(`SELECT t.status,(SELECT count(*)::int FROM cost_ledger l JOIN operations o ON o.id=l.operation_id AND o.user_id=l.user_id WHERE o.task_id=t.id) AS charges FROM tasks t WHERE t.id=$1`,[newTask]);
+        expect(proof.rows).toEqual([{status:"COMPLETED",charges:1}]);
+        expect((await pool.query("SELECT owner FROM execution_locks WHERE lock_name=$1",[pending[0]!.lock_name])).rows).toEqual([{owner:pending[0]!.operation}]);
+        expect((await pool.query("SELECT status FROM budget_reservations WHERE operation_id=$1",[pending[0]!.operation])).rows).toEqual([{status:"UNCERTAIN"}]);
+        return;
+      }
       if(mode==="file-revoked"){
         const {rows:[project]}=await pool.query<{id:string}>("INSERT INTO projects(user_id,name,slug,status) VALUES($1,'Other scope','other-scope','ACTIVE') RETURNING id",[owner]);
         await pool.query("UPDATE artifacts SET project_id=$2 WHERE id=$1",[artifactId,project!.id]);

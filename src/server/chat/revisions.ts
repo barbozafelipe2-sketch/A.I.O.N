@@ -1,3 +1,5 @@
+import {readAccountChatReset} from "./account-chat-reset.js";
+import {plainChatLaneVersion} from "../queue/plain-chat-lane.js";
 import {validStoredTextQuestion} from "../../shared/contracts/chat-text-sources.js";
 import {pinChatModel,type PinnedChatModel} from "../../shared/contracts/chat-model-selection.js";
 import {accountChatTransportVersion} from "../queue/chat-wake-routing.js";
@@ -88,6 +90,8 @@ export function makeChatRevision(deps:{pool:AuthPool;nativeAccountChat?:boolean;
           const {rows:[completed]}=await db.query("SELECT id FROM tasks WHERE user_id=$1 AND conversation_id=$2 AND source_message_id=$3 AND result_ref=$4 AND kind='CHAT' AND project_id IS NOT DISTINCT FROM $5 AND status IN ('COMPLETED','PARTIAL')",[userId,conversationId,source.id,targetId,projectId]);
           if(!completed)throw new RevisionError(409,"RESPONSE_NOT_FINAL");
         }
+        const resetAfter=projectId?0:await readAccountChatReset(db,userId,conversationId);
+        if(resetAfter&&source.seq<=resetAfter)throw new RevisionError(404,"SOURCE_NOT_FOUND");
         const {rows:[newPrompt]}=await db.query("SELECT id FROM messages WHERE user_id=$1 AND conversation_id=$2 AND project_id IS NOT DISTINCT FROM $4 AND revision_of_id=$3 LIMIT 1",[userId,conversationId,source.id,projectId]);
         if(newPrompt)throw new RevisionError(409,"SOURCE_SUPERSEDED");
         const {rows:[active]}=await db.query("SELECT id FROM tasks WHERE user_id=$1 AND conversation_id=$2 AND source_message_id=$3 AND kind='CHAT' AND project_id IS NOT DISTINCT FROM $4 AND status NOT IN "+terminal+" LIMIT 1",[userId,conversationId,source.id,projectId]);
@@ -125,7 +129,7 @@ export function makeChatRevision(deps:{pool:AuthPool;nativeAccountChat?:boolean;
           await invalidateSummariesForMessage(db,userId,targetId);
           await appendConversationEvent(db,{userId,conversationId,eventType:"MESSAGE_RECEIVED",entityId:messageId,entityVersion:1});
         }else if(source.content_ref&&!deps.allowStoredText)throw new RevisionError(422,"REFERENCES_NOT_SUPPORTED");
-        const snapshot={schemaVersion:1,...(storedTextQuestion?{storedTextQuestion}:{}),conversationId,throughSeq:seq,historyBeforeSeq,revisionAction:action,revisionTargetId:targetId,
+        const snapshot={schemaVersion:1,...(storedTextQuestion?{storedTextQuestion}:{}),conversationId,throughSeq:seq,historyBeforeSeq,...(resetAfter?{accountChatResetAfter:resetAfter,...(!source.content_ref&&!data.contentRef?{chatLaneVersion:plainChatLaneVersion}:{})}:{}),revisionAction:action,revisionTargetId:targetId,
           ...(model?{selectedModel:model,modelRouteVersion}:{}),          ...(projectId?{projectId}:{}),...(deps.nativeAccountChat&&!projectId?{chatWakeTransport:accountChatTransportVersion}:{}),...(references?.data?{chatReferences:references.data}:{}),
           ...(action==="REGENERATE"?{revisionOfResponseId:targetId}:{})};
         const {rows:[task]}=await db.query<{id:string;created_at:Date}>("INSERT INTO tasks(user_id,conversation_id,project_id,kind,title,objective,acceptance,authorized_scope,status,source_message_id,request_hash) VALUES($1,$2,$3,'CHAT',$4,'Answer accepted revision',$5::jsonb,$6::jsonb,'QUEUED',$7,$8) RETURNING id,created_at",[userId,conversationId,projectId,action==="EDIT"?"Edited prompt response":"Regenerate response",JSON.stringify(snapshot),projectId?JSON.stringify({kind:"AION_PROJECT_CHAT_V1",projectId}):null,messageId,hash]);

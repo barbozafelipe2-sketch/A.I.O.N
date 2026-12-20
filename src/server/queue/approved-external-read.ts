@@ -54,7 +54,7 @@ export function nativeSearchGrant(text:string,session:{id:string;expiresAt:numbe
 }
 
 export async function readNativeSearchAnchor(db:Pick<AuthPool,"query">,scope:{
-  userId:string;conversationId:string;beforeSeq:number;sessionId:string;anchorTaskId?:string;
+  userId:string;conversationId:string;beforeSeq:number;sessionId:string;anchorTaskId?:string;afterSeq?:number;
 }){
   const {rows:[prior]}=await db.query<{task_id:string;value:unknown;payload_hash:string;response_ref:string}>(
     `SELECT t.id AS task_id,t.acceptance->'externalRead' AS value,p.payload_hash,p.response_ref
@@ -65,12 +65,12 @@ export async function readNativeSearchAnchor(db:Pick<AuthPool,"query">,scope:{
        AND p.status='CONFIRMED' AND p.expires_at>clock_timestamp()
      WHERE m.user_id=$1 AND m.conversation_id=$2 AND m.role='USER' AND m.project_id IS NULL AND m.content_ref IS NULL
        AND m.seq=(SELECT max(n.seq) FROM messages n WHERE n.user_id=$1 AND n.conversation_id=$2
-         AND n.role='USER' AND n.project_id IS NULL AND n.seq<$3)
+         AND n.role='USER' AND n.project_id IS NULL AND n.seq<$3 AND n.seq>$6)
        AND NOT EXISTS (SELECT 1 FROM messages r WHERE r.user_id=$1 AND r.conversation_id=$2
          AND r.project_id IS NULL AND r.revision_of_id=m.id)
        AND ($4::uuid IS NULL OR t.id=$4)
      ORDER BY t.created_at DESC,t.id DESC LIMIT 1`,
-    [scope.userId,scope.conversationId,scope.beforeSeq,scope.anchorTaskId??null,route]);
+    [scope.userId,scope.conversationId,scope.beforeSeq,scope.anchorTaskId??null,route,scope.afterSeq??0]);
   if(!prior)return null;
   const checked=storedSearchRead.safeParse(prior.value);
   if(!checked.success||checked.data.explicitPublicQuery||checked.data.sessionId!==scope.sessionId||checked.data.expiresAt<=Date.now())return null;

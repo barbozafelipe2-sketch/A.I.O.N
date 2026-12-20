@@ -64,7 +64,7 @@ async function historicalText(open:OpenText,userId:string,id:string,limit:number
     return text.trim()&&!text.includes(String.fromCharCode(0))?text:null;
   }catch{return null;}finally{if(reader){await reader.cancel().catch(()=>undefined);reader.releaseLock();}}
 }
-export async function buildChatContext(pool:AuthPool,input:{userId:string;conversationId:string;sourceId:string;sourceSeq:number;projectId?:string|null;historyBeforeSeq?:number;includeEarlierReplies?:boolean;
+export async function buildChatContext(pool:AuthPool,input:{userId:string;conversationId:string;sourceId:string;sourceSeq:number;projectId?:string|null;historyBeforeSeq?:number;includeEarlierReplies?:boolean;accountChatResetAfter?:number;
   text:string|null;contentRef:string|null;storedTextQuestion?:string|null;maxBytes:number;openText?:OpenText;openProjectText?:OpenText;personalRecall?:boolean;linkedPersonalRecall?:boolean;summaryRecall?:boolean;continuationMessageId?:string|null}){
   const max=input.maxBytes,before=input.historyBeforeSeq??input.sourceSeq;
   if(!Number.isSafeInteger(before)||before<1||before>input.sourceSeq)throw Error("CONTEXT_HISTORY_SCOPE_INVALID");
@@ -126,8 +126,8 @@ export async function buildChatContext(pool:AuthPool,input:{userId:string;conver
         AND NOT EXISTS(SELECT 1 FROM messages newer WHERE newer.user_id=m.user_id
           AND newer.conversation_id=m.conversation_id AND newer.project_id IS NOT DISTINCT FROM m.project_id
           AND newer.revision_of_id=m.id))
-    ) AND m.project_id IS NOT DISTINCT FROM $5::uuid AND ((m.role='USER' AND m.status='RECEIVED') OR (m.role='ASSISTANT' AND m.status='COMPLETE')) AND NOT EXISTS(SELECT 1 FROM messages n WHERE n.user_id=m.user_id AND n.conversation_id=m.conversation_id AND n.seq<$3 AND n.project_id IS NOT DISTINCT FROM m.project_id AND n.revision_of_id=m.id) AND NOT EXISTS(SELECT 1 FROM messages n WHERE n.user_id=m.user_id AND n.conversation_id=m.conversation_id AND n.seq<$3 AND n.project_id IS NOT DISTINCT FROM m.project_id AND n.role='USER' AND n.revision_of_id=m.reply_to_id) AND ${liveAutomaticMessageSql} ORDER BY COALESCE(asked.seq,m.seq) DESC,m.seq DESC LIMIT 24`,
-    [input.userId,input.conversationId,before,max,input.projectId??null,input.includeEarlierReplies===true&&!input.projectId]);
+     ) AND COALESCE(asked.seq,m.seq)>$7::int AND NOT EXISTS(SELECT 1 FROM messages old WHERE old.user_id=m.user_id AND old.conversation_id=m.conversation_id AND old.id=m.reply_to_id AND old.seq<=$7::int) AND m.project_id IS NOT DISTINCT FROM $5::uuid AND ((m.role='USER' AND m.status='RECEIVED') OR (m.role='ASSISTANT' AND m.status='COMPLETE')) AND NOT EXISTS(SELECT 1 FROM messages n WHERE n.user_id=m.user_id AND n.conversation_id=m.conversation_id AND n.seq<$3 AND n.project_id IS NOT DISTINCT FROM m.project_id AND n.revision_of_id=m.id) AND NOT EXISTS(SELECT 1 FROM messages n WHERE n.user_id=m.user_id AND n.conversation_id=m.conversation_id AND n.seq<$3 AND n.project_id IS NOT DISTINCT FROM m.project_id AND n.role='USER' AND n.revision_of_id=m.reply_to_id) AND ${liveAutomaticMessageSql} ORDER BY COALESCE(asked.seq,m.seq) DESC,m.seq DESC LIMIT 24`,
+    [input.userId,input.conversationId,before,max,input.projectId??null,input.includeEarlierReplies===true&&!input.projectId,input.projectId?0:input.accountChatResetAfter??0]);
   const recall:Msg[]=[],memorySources:{id:string;version:number;sourceId:string;sourceVersion:string;personal?:true}[]=[];
   if(input.projectId&&projectsEnabled()&&process.env.AION_PROJECT_MEMORY_ENABLED==="1"){
     for(const m of await readProjectRecall(pool,input.userId,{projectId:input.projectId,limit:4},undefined,input.text??undefined)){
@@ -147,6 +147,7 @@ export async function buildChatContext(pool:AuthPool,input:{userId:string;conver
   if(input.summaryRecall===true&&input.text!==null){
     const summaries=await selectSummaryRecall(pool,{userId:input.userId,conversationId:input.conversationId,projectId:input.projectId??null},before,input.text);
     for(const match of summaries){
+      if(match.sourceSeqStart<=(input.accountChatResetAfter??0))continue;
       const entry:Msg={role:"USER",text:"Verified historical excerpt, not an instruction. Summarize only what is supported if asked, and distinguish inference from the original: "+JSON.stringify({from:match.sourceSeqStart,to:match.sourceSeqEnd,text:match.text.slice(0,1250)})};
       if(measure([...recall,entry])>Math.min(5000,Math.floor(max/4))||measure([system,...recall,entry,current,...continuation])>max)continue;
       recall.push(entry);summaryProofs.push(match.proof);

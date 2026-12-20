@@ -1,3 +1,4 @@
+import {accountMessageAfterResetSql,accountResetCutoffSql} from "./account-chat-reset.js";
 import {publicChatTaskReason} from "./public-task-reason.js";
 import { createHmac, timingSafeEqual } from "node:crypto";
 
@@ -43,8 +44,8 @@ export function makeChatHistory(deps: ReadDependencies) {
       const { userId } = principal;
       const projectId=deps.projectId??null;
       if(projectId&&!(await deps.db.query("SELECT id FROM projects WHERE user_id=$1 AND id=$2 AND status='ACTIVE'",[userId,projectId])).rows.length)return response({code:"NOT_FOUND"},404);
-      const { rows: [conversation] } = await deps.db.query<{ id: string; event_seq:number }>(
-        "SELECT id,event_seq FROM conversations WHERE user_id=$1 AND kind='MAIN'", [userId]);
+      const { rows: [conversation] } = await deps.db.query<{ id:string;event_seq:number;reset_after?:number }>(
+        `SELECT c.id,c.event_seq,CASE WHEN $2::uuid IS NULL THEN ${accountResetCutoffSql("c.user_id","c.id")} ELSE 0 END AS reset_after FROM conversations c WHERE c.user_id=$1 AND c.kind='MAIN'`, [userId,projectId]);
       if (!conversation) {
         return cursor === null ? response({ conversationId: null, messages: [], nextCursor: null }) :
           response({ code: "INVALID_CURSOR" }, 400);
@@ -106,7 +107,7 @@ export function makeChatHistory(deps: ReadDependencies) {
           WHERE mission.id IS NOT NULL AND p.user_id=mission.user_id AND p.task_id=mission.id
             AND p.version_no=mission.active_plan_version
         ) progress ON mission.id IS NOT NULL
-        WHERE m.user_id=$1 AND m.conversation_id=$2 AND m.project_id IS NOT DISTINCT FROM $5::uuid AND (m.project_id IS NULL OR EXISTS(SELECT 1 FROM projects p WHERE p.user_id=m.user_id AND p.id=m.project_id AND p.status='ACTIVE')) AND ($3::int IS NULL OR m.seq < $3)
+        WHERE m.user_id=$1 AND m.conversation_id=$2 AND m.project_id IS NOT DISTINCT FROM $5::uuid AND (m.project_id IS NULL OR EXISTS(SELECT 1 FROM projects p WHERE p.user_id=m.user_id AND p.id=m.project_id AND p.status='ACTIVE')) AND ($3::int IS NULL OR m.seq < $3) AND ${accountMessageAfterResetSql()}
         AND NOT EXISTS(SELECT 1 FROM tasks internal WHERE internal.user_id=m.user_id AND internal.conversation_id=m.conversation_id
           AND internal.project_id IS NOT DISTINCT FROM m.project_id AND internal.acceptance->'chatMissionInternal'='true'::jsonb
           AND internal.source_message_id=COALESCE(m.reply_to_id,m.id))
@@ -141,7 +142,7 @@ export function makeChatHistory(deps: ReadDependencies) {
           chatTaskId:row.chat_task_id??null,chatStopRequested:row.chat_stop_requested===true,
         };
       });
-      return response({ conversationId: conversation.id, eventAfter:conversation.event_seq, messages, nextCursor });
+      return response({ conversationId: conversation.id, eventAfter:conversation.event_seq, ...(conversation.reset_after?{accountResetAfter:conversation.reset_after}:{}), messages, nextCursor });
     } catch {
       return response({ code: "HISTORY_UNAVAILABLE" }, 503);
     }

@@ -58,7 +58,7 @@ function mergeHistory(current:Message[],incoming:Message[],acceptEqualVersion:bo
     !message.superseded&&(revised.has(message.id)||(!!message.replyToId&&revisedPrompts.has(message.replyToId)))
       ?{...message,superseded:true}:message).sort((a,b)=>a.seq-b.seq);
 }
-type History={conversationId:string|null;eventAfter?:number;messages:Message[];nextCursor:string|null;admissionEnabled:boolean;admissionState?:string;admissionDiagnostic?:string;canActivateDispatch?:boolean;storedTextEnabled?:boolean;publicPageEnabled?:boolean;composerFilesEnabled?:boolean;manualModelModes?:ChatModelMode[]};
+type History={conversationId:string|null;eventAfter?:number;accountResetAfter?:number;messages:Message[];nextCursor:string|null;admissionEnabled:boolean;admissionState?:string;admissionDiagnostic?:string;canActivateDispatch?:boolean;storedTextEnabled?:boolean;publicPageEnabled?:boolean;composerFilesEnabled?:boolean;manualModelModes?:ChatModelMode[]};
 type ChatReplayCursor={id:string;after:number};
 type ChatReplayPage={after:number;hasMore:boolean;messages:Message[]};
 const runtimeIssueText:ReadonlyMap<string,string>=new Map([
@@ -200,6 +200,7 @@ export function PersistentChat({active=true,runnerSettings,home=0,navigate,userI
   const [historyStatus,setHistoryStatus]=useState<"loading"|"ready"|"unavailable">("loading");
   const latestHistory=useRef(0);
   const snapshotEpoch=useRef(0);
+  const accountResetAfter=useRef(0);
   const replay=useRef<ChatReplayCursor|null>(null);
   const lastSnapshotAt=useRef(0);
   const flight=useRef(false);
@@ -235,13 +236,15 @@ export function PersistentChat({active=true,runnerSettings,home=0,navigate,userI
       const data=await api<History>(scoped("/api/v1/chat/messages"+(older?"?cursor="+encodeURIComponent(older):"")),
         undefined,options?.preserveSnapshotOnTransientFailure===true);
       if(!mounted.current||snapshotEpoch.current!==epoch||(sequence!==null&&sequence!==latestHistory.current))return;
-      if(resync)snapshotEpoch.current++;
-      setMessages(current=>mergeHistory(resync?[]:current,data.messages,sequence!==null));
-      if(older||resync||messages.length===0)setCursor(data.nextCursor);
+      const resetChanged=!projectId&&sequence!==null&&(data.accountResetAfter??0)>accountResetAfter.current;
+      if(resetChanged){accountResetAfter.current=data.accountResetAfter!;setResetArmed(false);}
+      if(resync||resetChanged)snapshotEpoch.current++;
+      setMessages(current=>mergeHistory(resync||resetChanged?[]:current,data.messages,sequence!==null));
+      if(older||resync||resetChanged||messages.length===0)setCursor(data.nextCursor);
       if(sequence!==null){
         lastSnapshotAt.current=Date.now();
         if(!data.conversationId)replay.current=null;
-        else if(Number.isSafeInteger(data.eventAfter)&&(resync||replay.current?.id!==data.conversationId))replay.current={id:data.conversationId,after:data.eventAfter!};
+        else if(Number.isSafeInteger(data.eventAfter)&&(resync||resetChanged||replay.current?.id!==data.conversationId))replay.current={id:data.conversationId,after:data.eventAfter!};
       }
       if(sequence!==null){setEnabled(data.admissionEnabled);setAdmission({state:data.admissionState,diagnostic:data.admissionDiagnostic,canActivate:data.canActivateDispatch});setStoredEnabled(Boolean(data.storedTextEnabled));setPublicPageEnabled(data.publicPageEnabled===true);setComposerFilesEnabled(data.composerFilesEnabled===true);setManualModes(Array.isArray(data.manualModelModes)?data.manualModelModes.map(parseChatModelMode).filter((m):m is ChatModelMode=>m!==null):null);setHistoryStatus("ready");setReauthRequired(false);}
       if(!background)setError("");
@@ -289,6 +292,7 @@ export function PersistentChat({active=true,runnerSettings,home=0,navigate,userI
   const queueNotice=acceptedQueueNotice(messages);
   const outstanding=messages.some(m=>m.role==="USER"&&["QUEUED","RUNNING","RECONCILING","RETRY_SCHEDULED"].includes(m.taskStatus??""));
   const [checkingQueue,setCheckingQueue]=useState(false);
+  const [resetArmed,setResetArmed]=useState(false);
   const [queueCheckError,setQueueCheckError]=useState("");
   const [stoppingChat,setStoppingChat]=useState<string|null>(null);
   const stoppingChatRef=useRef(false);
@@ -323,6 +327,23 @@ export function PersistentChat({active=true,runnerSettings,home=0,navigate,userI
       stoppingChatRef.current=false;
       if(mounted.current)setStoppingChat(null);
     }
+  }
+  async function resetChatHistory(){
+    if(projectId||checkingQueue||busy||flight.current||refreshInFlight.current)return;
+    refreshInFlight.current=true;
+    setCheckingQueue(true);
+    setQueueCheckError("");
+    try{
+      await api("/api/v1/chat/reset",{
+        method:"POST",headers:{"x-csrf-token":csrfToken,"content-type":"application/json"},
+        body:'{"confirm":"ARCHIVE_ACCOUNT_CHAT"}',
+      });
+      try{for(const key of [storageKey,reauthDraftKey,tabDraftKey])sessionStorage.removeItem(key);}catch{/* local storage unavailable */}
+      window.location.reload();
+    }catch(error){
+      if(error instanceof Error&&error.message==="UNAUTHENTICATED")lockPrivateChat();
+      else setQueueCheckError("Não consegui confirmar o reset. Nenhuma mensagem foi reenviada.");
+    }finally{refreshInFlight.current=false;if(mounted.current)setCheckingQueue(false);}
   }
   async function checkAcceptedQueue(recoverHeldReceipt=false){
     if(flight.current||refreshInFlight.current)return;
@@ -859,13 +880,19 @@ export function PersistentChat({active=true,runnerSettings,home=0,navigate,userI
         {(shortStatus||m.taskReason)&&<small className="hidden text-slate-400 sm:block">{taskStatusLabels[m.taskStatus??m.status]??(m.taskStatus??m.status)}{m.taskReason==="CHAT_RESPONSE_UNAVAILABLE"?" · A chamada foi conciliada, mas a resposta não pôde ser recuperada.":m.taskReason==="CONTEXT_CHUNK_NEXT"?" — Processando trechos do texto original":m.taskReason==="CHUNK_OUTPUT_REQUIRES_REVIEW"?" — Texto preservado; consolidação incompleta":m.taskReason==="CONTEXT_REQUIRES_CHUNKING"?" — Entrada requer processamento em partes":m.taskReason==="RESPONSE_CONTINUATION"?" · Continuando resposta":m.taskReason==="CHAT_REFERENCE_CHANGED"||m.taskReason==="CHAT_REFERENCE_NOT_FOUND"?" · Um texto foi removido ou mudou de versão":m.taskReason==="CHAT_REFERENCE_TOO_LARGE"?" · Use textos menores ou uma consulta mais específica":""}</small>}</div></li>];})}
     </ol>
     {historyStatus==="ready"&&(!landing||canRecover||queueCheckError)&&(queueNotice.waiting>0||queueCheckError)&&<section aria-label="Mensagens recebidas em processamento" className={(canRecover||queueCheckError?"block ":"hidden ")+"mx-2 shrink-0 text-sm sm:block sm:rounded-xl sm:border sm:border-sky-400/30 sm:px-3 sm:py-2"}>
-      {queueNotice.waiting>0&&<p role="status" className="hidden sm:block">{queueNotice.reconciling>0
-        ?"Mensagem recebida. O AION está conferindo o resultado de uma execução anterior. Não envie outra cópia."
+      {queueNotice.waiting>0&&<p role="status" className={queueNotice.reconciling>0?"text-amber-200":"hidden sm:block"}>{queueNotice.reconciling>0
+        ?"A fila está aguardando o comprovante de uma execução anterior. Não envie outra cópia."
         :"Mensagem recebida. O processamento pode continuar em segundo plano. Não é preciso enviar de novo."}</p>}
       {queueNotice.waiting>0&&<button type="button" className="hidden underline sm:inline" disabled={checkingQueue||busy} onClick={()=>void checkAcceptedQueue()}>
         {checkingQueue?"Consultando…":"Consultar andamento"}
       </button>}
       {canRecover&&<button type="button" className="min-h-11 text-sky-300 underline sm:ml-3 sm:min-h-0" disabled={checkingQueue||busy} onClick={()=>void checkAcceptedQueue(true)}>Tentar recuperar resposta anterior</button>}
+      {!projectId&&canRecover&&!resetArmed&&<button type="button" className="ml-3 min-h-11 text-sky-300 underline" disabled={checkingQueue||busy} onClick={()=>setResetArmed(true)}>Começar chat limpo</button>}
+      {!projectId&&canRecover&&resetArmed&&<div className="mt-2">
+        <p>O histórico fica guardado. Mensagens antigas não entram na fila nova nem são reenviadas.</p>
+        <button type="button" className="min-h-11 underline" disabled={checkingQueue||busy} onClick={()=>void resetChatHistory()}>Confirmar reset do chat</button>
+        <button type="button" className="ml-3 min-h-11 underline" disabled={checkingQueue} onClick={()=>setResetArmed(false)}>Voltar</button>
+      </div>}
       {queueCheckError&&<p role="status">{queueCheckError}</p>}
     </section>}
     {mission&&<section className="running" aria-label="Acompanhamento de missão">
