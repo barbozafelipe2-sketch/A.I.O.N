@@ -50,13 +50,14 @@ export function createNarrationHttp(deployContext: string, {
     if (text.kind !== "TEXT")
       return refuse((text.kind === "NOT_FOUND" || text.kind === "NARRATION_PART_NOT_FOUND") ? 404 : text.kind === "NARRATION_TOO_LONG" ? 422 : 409, text.kind);
     const voiceId = voice();
-    if (!/^[A-Za-z0-9]{20}$/.test(voiceId)) return refuse(503, "NARRATION_UNAVAILABLE");
+    if (!/^[A-Za-z0-9]{20}$/.test(voiceId)) return refuse(503, "NARRATION_VOICE_INVALID");
     const secret = apiKey();
     const result = await generateNarration({...scope, voice: voiceId, text: text.text}, {
       cache: getCache(), ...(secret ? {synthesize: () => synthesizeNarration(request, secret, voiceId, text.text)} : {}),
     });
     if (result.kind !== "AUDIO") {
-      return refuse(result.kind === "NARRATION_PENDING" ? 409 : 503, result.kind);
+      return refuse(result.kind === "NARRATION_PENDING" ? 409 : 503,
+        result.kind==="NARRATION_UNAVAILABLE"&&!secret?"NARRATION_KEY_MISSING":result.kind);
     }
     return new Response(result.bytes, {headers: {
       "content-type": "audio/mpeg", "content-length": String(result.bytes.byteLength), "cache-control": "private, no-store",

@@ -193,7 +193,8 @@ export async function chatHttp(req: Request, waitUntil?: (work:Promise<unknown>)
     const data = await response.json() as {code?:string};
     if (response.status!==200) return fail(response.status,data.code??"HISTORY_UNAVAILABLE","history unavailable",response.status>=500,requestId);
     const {state:admissionState,issue:admissionDiagnostic}=await readAndReportAdmission();
-    return ok({...data,...(manualModels?{manualModelModes:manualChatReadyModes()}:{}),admissionEnabled:admissionState==="READY",admissionState,...(admissionDiagnostic?{admissionDiagnostic}:{}),canActivateDispatch:!projectId&&admissionState==="DISPATCH_PAUSED"&&hasRecentReauth(session,Date.now()),publicPageEnabled:!projectId&&publicPageEnabled(),composerFilesEnabled:composerFilesRequested&&privateStorageReady(),storedTextEnabled:!projectId&&storedTextRequested&&privateStorageReady()},requestId);
+    const privateUploadsEnabled=!projectId&&privateStorageReady();
+    return ok({...data,privateUploadsEnabled,...(manualModels?{manualModelModes:manualChatReadyModes()}:{}),admissionEnabled:admissionState==="READY",admissionState,...(admissionDiagnostic?{admissionDiagnostic}:{}),canActivateDispatch:!projectId&&admissionState==="DISPATCH_PAUSED"&&hasRecentReauth(session,Date.now()),publicPageEnabled:!projectId&&publicPageEnabled(),composerFilesEnabled:composerFilesRequested&&privateUploadsEnabled,storedTextEnabled:!projectId&&storedTextRequested&&privateUploadsEnabled},requestId);
   }
   if (path === "/api/v1/chat/events") {
     const after=numberParam(url.searchParams,"after",0,0,2147483647);

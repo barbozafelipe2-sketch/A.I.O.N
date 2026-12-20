@@ -22,11 +22,14 @@ function versionPublicWorker(): Plugin {
       // Both the active name and cleanup regex recognize the development token.
       if(parts.length!==3)throw new Error("AION_RELEASE_CACHE_PLACEHOLDER");
       const assets=(await readdir(join(output,"assets"))).sort();
+      const marker="/*__AION_BUNDLE_PRECACHE__*/ []";
+      const precache=assets.filter(name=>/^[\w.-]+\.(?:js|css|woff2?)$/.test(name)).map(name=>"/assets/"+name);
+      if(source.split(marker).length!==2||!precache.some(path=>path.endsWith(".js")))throw new Error("AION_OFFLINE_BUNDLE_PLACEHOLDER");
       const hash=createHash("sha256").update(source).update(await readFile(join(output,"index.html")))
         .update(JSON.stringify(assets)).update(await readFile(join(output,"manifest.webmanifest")))
         .update(await readFile(join(output,"icons","icon.svg"))).digest("hex").slice(0,20);
       // Keep the fallback token in the cleanup regex so production can replace a dev cache safely.
-      await writeFile(path,source.replace(tag,hash),"utf8");
+      await writeFile(path,source.replace(tag,hash).replace(marker,JSON.stringify(precache)),"utf8");
     },
   };
 }

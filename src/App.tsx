@@ -1,3 +1,5 @@
+import {diagnosticDeadline} from "./features/chat/diagnostic-deadline.js";
+import {clearOfflineDraft,readOfflineDraft,saveOfflineDraft} from "./features/chat/device-draft.js";
 import {Icon,Avatar,Mark} from "./Visual.js";
 import {Overview,useOverview,missionLabels,hasMissionWorkInFlight} from "./Overview.js";
 import "./console.css";
@@ -38,7 +40,7 @@ function useMedia(query:string):boolean{
 const pages={chat:"Chat",missions:"Missões",routines:"Rotinas",memory:"Memória",projects:"Projetos",library:"Biblioteca",settings:"Configurações",help:"Ajuda",alerts:"Notificações"};
 type Page=WorkspacePage;
 const mobilePages = ["chat","projects","missions","memory"] as const;
-function Workspace({session}:{session:Extract<SessionState,{kind:"authenticated"}>}){
+function Workspace({session,localDraftOffer,discardLocalDraft}:{session:Extract<SessionState,{kind:"authenticated"}>;localDraftOffer:string;discardLocalDraft:()=>void}){
  const {userId,csrfToken,missionProofEnabled,searchEnabled,exportEnabled,libraryEnabled}=session;
  const [focus,setFocus]=useState<Page>(()=>workspacePage(window.location)),[open,toggle]=useState(false);
  const [projectId,setProjectId]=useState(()=>workspaceProjectId(window.location.pathname));
@@ -201,7 +203,7 @@ function Workspace({session}:{session:Extract<SessionState,{kind:"authenticated"
    <button className="account-card" onClick={()=>go("settings")}><Avatar name={name}/><span>{name}<small><i className={online?"live":"offline"}/>{online?"Online":"Offline"}</small></span></button>
   </nav>
   <div ref={chatArea} tabIndex={-1} inert={menuOpen} hidden={!inChat} className="chatArea">
-   <PersistentChat active={inChat} runnerSettings={preferences} home={home} navigate={go} mission={running?{name:running.title??data.rows?.find(r=>r.id===running.routineId)?.name??"Missão "+running.id.slice(0,6),status:missionLabels[running.status]??running.status,done:running.done,total:running.total,running:running.running,waiting:running.waiting,open:()=>go("missions")}:undefined} userId={userId} csrfToken={csrfToken} preferredName={name} locale={locale} searchEnabled={searchEnabled} exportEnabled={exportEnabled} onUpdateBlockedChange={trackUpdateBlock}/>
+   <PersistentChat active={inChat} runnerSettings={preferences} home={home} navigate={go} mission={running?{name:running.title??data.rows?.find(r=>r.id===running.routineId)?.name??"Missão "+running.id.slice(0,6),status:missionLabels[running.status]??running.status,done:running.done,total:running.total,running:running.running,waiting:running.waiting,open:()=>go("missions")}:undefined} userId={userId} csrfToken={csrfToken} localDraftOffer={localDraftOffer} discardLocalDraft={discardLocalDraft} preferredName={name} locale={locale} searchEnabled={searchEnabled} exportEnabled={exportEnabled} onUpdateBlockedChange={trackUpdateBlock}/>
   </div>
   {activityVisible&&<div className="activity-slot" id="aion-activity"><Overview data={data} go={go} libraryAccount={libraryEnabled?userId:undefined}/></div>}
   {!inChat&&<div ref={desk} tabIndex={-1} inert={menuOpen} className="desk" key={focus}>
@@ -234,6 +236,20 @@ export default function App() {
   const [session, setSession] = useState<SessionState>({ kind: "loading" });
   const [attempt, setAttempt] = useState(0);
   const [offlineDraft,setOfflineDraft]=useState("");
+  const [savedDraft,setSavedDraft]=useState(()=>{try{return readOfflineDraft(sessionStorage);}catch{return "";}});
+  const [draftNotice,setDraftNotice]=useState("");
+  function discardLocalDraft(){
+    setOfflineDraft("");setSavedDraft("");
+    try{clearOfflineDraft(sessionStorage);}catch{/* storage access can be denied */}
+  }
+  function keepLocalDraft(){
+    try{
+      if(saveOfflineDraft(sessionStorage,offlineDraft)){
+        setSavedDraft(offlineDraft);setDraftNotice("Rascunho salvo nesta aba por até 12 horas. Nada foi enviado.");return;
+      }
+    }catch{/* storage access can be denied */}
+    setDraftNotice("Não consegui salvar nesta aba. Copie o rascunho antes de sair.");
+  }
   const [offline,setOffline]=useState(()=>navigator.onLine===false);
   useEffect(()=>{
     const update=()=>setOffline(navigator.onLine===false);
@@ -246,12 +262,10 @@ export default function App() {
     const controller = new AbortController();
     void (async () => {
       try {
-        const res = await fetch("/api/session", {
-          credentials: "same-origin",
-          cache: "no-store",
-          signal: controller.signal,
-        });
-        const next = await readSession(res);
+        const next=await diagnosticDeadline(async signal=>{
+          const res=await fetch("/api/session",{credentials:"same-origin",cache:"no-store",signal});
+          return readSession(res);
+        },controller.signal,10000);
         if (!controller.signal.aborted) setSession(next);
       } catch {
         if (!controller.signal.aborted) setSession({ kind: "unavailable" });
@@ -260,7 +274,7 @@ export default function App() {
     return () => controller.abort();
   }, [attempt]);
 
-  if(session.kind==="authenticated")return <Workspace key={session.userId} session={session}/>;
+  if(session.kind==="authenticated")return <Workspace key={session.userId} session={session} localDraftOffer={offlineDraft||savedDraft} discardLocalDraft={discardLocalDraft}/>;
   return (
     <main className="premium-login mx-auto w-full text-center">
       <div className="premium-login-content">
@@ -278,12 +292,18 @@ export default function App() {
           </a>
         )}
 
-        {(offline||offlineDraft)&&session.kind!=="anonymous"&&<section aria-label="Rascunho offline" className="w-full rounded-xl border border-slate-600 p-3">
+        {(offline||offlineDraft||savedDraft)&&session.kind!=="anonymous"&&<section aria-label="Rascunho offline" className="w-full rounded-xl border border-slate-600 p-3">
           <p>Rascunho desta tela. Sem sessão confirmada, o histórico privado não fica disponível e nada será enviado.</p>
           <label className="block text-left" htmlFor="offline-draft">Rascunho offline</label>
           <textarea id="offline-draft" className="w-full rounded border border-slate-600 bg-slate-900 p-3"
             rows={4} value={offlineDraft} maxLength={12000} onChange={e=>setOfflineDraft(e.target.value)}/>
-          {offlineDraft&&<p>Copie o texto antes de tentar entrar novamente. Ele não é salvo fora desta tela.</p>}
+          {offlineDraft&&<button type="button" className="underline" onClick={keepLocalDraft}>Salvar rascunho nesta aba</button>}
+          {savedDraft&&<div className="flex gap-3">
+            {!offlineDraft&&<button type="button" className="underline" onClick={()=>setOfflineDraft(savedDraft)}>Restaurar rascunho</button>}
+            <button type="button" className="underline" onClick={discardLocalDraft}>Apagar rascunho desta aba</button>
+          </div>}
+          <p>Salve só se confiar neste aparelho. Um rascunho salvo não é enviado nem sincronizado.</p>
+          {draftNotice&&<p role="status">{draftNotice}</p>}
         </section>}
 
         {session.kind === "unavailable" && (

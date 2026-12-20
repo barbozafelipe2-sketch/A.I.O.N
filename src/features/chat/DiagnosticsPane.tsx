@@ -1,9 +1,13 @@
+import {integrationBlockReasons} from "./integration-block-reasons.js";
 import {useEffect,useState} from "react";
 import {z} from "zod";
 import {diagnosticDeadline} from "./diagnostic-deadline.js";
 
 const health=z.object({data:z.object({status:z.literal("ok")})});
 const missions=z.object({data:z.object({items:z.array(z.object({id:z.string().uuid(),status:z.string().max(64)})).max(500)})});
+const integrations=z.object({data:z.object({providers:z.array(z.object({id:z.string(),configured:z.boolean(),blocked:z.string().nullable().optional()})),google:z.array(z.object({service:z.string(),configured:z.boolean(),consent:z.unknown()}))})});
+const integrationNames:Record<string,string>={chatSearch:"Busca no chat",runner:"Runner",narration:"Voz da ElevenLabs",image:"Imagens",missionQueue:"Fila de missões",github:"GitHub"};
+
 const labels:Readonly<Record<string,string>>={
   QUEUED:"Na fila",RUNNING:"Em execução",WAITING_INPUT:"Aguardando sua resposta",
   WAITING_APPROVAL:"Aguardando aprovação",WAITING_BUDGET:"Aguardando orçamento",
@@ -26,7 +30,7 @@ const chat=z.object({data:z.object({
 })});
 const admissionLabels:Record<string,string>={READY:"Disponível para aceitar mensagens",DISPATCH_PAUSED:"Execução pausada",CHAT_RUNTIME_PENDING:"Configuração pendente",CHAT_NOT_HOMOLOGATED:"Envio ainda não liberado"};
 type Probe<T>={value:T|null;checkedAt:Date};
-type Snapshot={service?:Probe<true>;chat?:Probe<z.infer<typeof chat>["data"]>;missions?:Probe<z.infer<typeof missions>["data"]["items"]>};
+type Snapshot={services?:Probe<z.infer<typeof integrations>["data"]>;service?:Probe<true>;chat?:Probe<z.infer<typeof chat>["data"]>;missions?:Probe<z.infer<typeof missions>["data"]["items"]>};
 async function inspect(path:string,signal:AbortSignal){
   const result=await fetch(path,{method:"GET",cache:"no-store",credentials:"same-origin",redirect:"error",signal});
   if(!result.ok)throw new Error("DIAGNOSTIC_UNAVAILABLE");
@@ -48,6 +52,7 @@ export function DiagnosticsPane({online,goMissions}:{online:boolean;goMissions:(
     check("service","/api/v1/health",value=>{health.parse(value);return true;});
     check("missions","/api/v1/missions",value=>missions.parse(value).data.items);
     check("chat","/api/v1/chat/diagnostics",value=>chat.parse(value).data);
+    check("services","/api/v1/integrations/status",value=>integrations.parse(value).data);
     return ()=>controller.abort();
   },[open,online,attempt]);
   const chatReport=snapshot?.chat?.value, missionItems=snapshot?.missions?.value;
@@ -84,6 +89,15 @@ export function DiagnosticsPane({online,goMissions}:{online:boolean;goMissions:(
                 {item.deployCommit&&<p>Commit do deploy: {item.deployCommit.slice(0,12)}</p>}
               </li>)}</ul></details>:null}
           </section>:<p>{snapshot.chat?"O diagnóstico privado do chat não está disponível.":"Consultando a fila de chat…"}</p>}
+          {snapshot.services?.value?<section aria-label="Integrações do AION">
+            <h3>Ferramentas e integrações</h3>
+            <p>Configuração da conta. Nenhuma ferramenta foi executada nesta checagem.</p>
+            <ul>{snapshot.services.value.providers.filter(row=>integrationNames[row.id]).map(row=><li key={row.id}>
+              <strong>{integrationNames[row.id]}: {row.configured?"configurado, não testado":"indisponível"}</strong>
+              {row.blocked&&<p>{integrationBlockReasons[row.blocked]??row.blocked}</p>}
+            </li>)}</ul>
+            <p>Google: {snapshot.services.value.google.filter(row=>row.configured).length} serviço(s) configurado(s); cada operação exige o acesso correto da conta.</p>
+          </section>:snapshot.services?<p>Não consegui verificar a configuração das ferramentas.</p>:<p>Consultando a configuração das ferramentas…</p>}
           {!snapshot.missions?<p>Consultando o estado das missões…</p>:
             !missionItems?<p>Não consegui consultar o estado das missões.</p>:
             !missionItems.length?<p>A consulta não devolveu missões.</p>:

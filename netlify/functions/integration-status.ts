@@ -1,6 +1,8 @@
 import {readRunnerOperatorTarget} from "../../src/server/coding/operator-plan.js";
-import {runnerDispatchAvailability} from "../../src/server/coding/netlify-runner.js";
+import {runnerDispatchAvailability,runnerScopeConfigured} from "../../src/server/coding/netlify-runner.js";
 import {createNetlifyWorkerTransport} from "../../src/server/coding/netlify-worker-transport.js";
+import {isRunnerEnabled} from "../../src/server/settings/settings-service.js";
+import {defaultNarrationVoice} from "../../src/server/voice/narration.js";
 import {missionToolsEnabled} from "../../src/server/missions/mission-tool-runtime.js";
 import {paidExecutionEnabled} from "../../src/server/queue/platform-executor.js";
 import {sharedCoreDispatchEnabled} from "../../src/server/queue/core-dispatch.js";
@@ -46,6 +48,13 @@ export default safeHandler(path,async req=>{
     env.AION_HOSTED_CHAT_RECOVERY_ENABLED==="1"&&env.AION_ROUTINE_SWEEP_ENABLED==="1"&&missionToolsEnabled();
   const transport=canQueue?createNetlifyWorkerTransport(env)??undefined:undefined;
   const dispatch=runnerDispatchAvailability(rt,env,transport);
+  const runnerAllowed=await isRunnerEnabled(pool,user);
+  const runnerBlock=!canQueue?"MISSION_QUEUE_DISABLED":!runnerAllowed?"RUNNER_OFF":
+    !runnerScopeConfigured(env)?"RUNNER_SCOPE_OR_ISOLATION_INCOMPLETE":
+    !transport?.readRunCost||!transport.readRunResult?"RUNNER_TRANSPORT_OR_RECONCILIATION_INCOMPLETE":dispatch.reason;
+  const voiceId=env.ELEVENLABS_VOICE_ID?.trim()||defaultNarrationVoice;
+  const voiceBlock=!env.ELEVENLABS_API_KEY?.trim()?"NARRATION_KEY_MISSING":
+    !/^[A-Za-z0-9]{20}$/.test(voiceId)?"NARRATION_VOICE_INVALID":null;
   const chatIssue=accountChatNativeConfigIssue(env)??platformExecutorConfigIssue(config.modelBrainId,env);
   const localProviders=[
     {id:"gateway",configured:gateway,blocked:chatIssue},
@@ -58,7 +67,8 @@ export default safeHandler(path,async req=>{
     {id:"github",configured:gitLinked||(env.AION_INTEGRATION_READS_ENABLED==="1"&&set(()=>githubReadConfig(env)))},
     {id:"image",configured:env.AION_IMAGE_HOMOLOGATED==="1"&&Boolean(config.modelImageId&&env.NETLIFY_AI_GATEWAY_KEY&&
       env.OPENAI_BASE_URL&&env.OPENAI_BASE_URL===env.AION_HOMOLOGATED_GATEWAY_URL),pending:count("mission.image","capability.image")},
-    {id:"runner",configured:!!dispatch.runner,assisted:!!readRunnerOperatorTarget(),blocked:dispatch.reason,pending:count("mission.runner")},
+    {id:"runner",configured:!!dispatch.runner&&!runnerBlock,assisted:!!readRunnerOperatorTarget(),blocked:runnerBlock,pending:count("mission.runner")},
+    {id:"narration",configured:voiceBlock===null,blocked:voiceBlock},
     {id:"push",configured:set(()=>configuredWebPush(env))},
   ];
   const google=oauthServices.options.map(service=>{

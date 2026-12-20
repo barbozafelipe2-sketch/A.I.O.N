@@ -3,6 +3,8 @@ import {useCallback, useEffect, useRef, useState} from "react";
 type State = {id: string; version: number; part: number; parts: number; phase: "loading" | "ready" | "playing" | "finished" | "error"; message?: string} | null;
 type Playback = {id: string; version: number; part: number; parts: number; abort: AbortController; audio?: HTMLAudioElement; url?: string};
 const errors: Record<string, string> = {
+  NARRATION_KEY_MISSING: "A narração não está configurada neste ambiente. Confira o diagnóstico em Ajuda.",
+  NARRATION_VOICE_INVALID: "A configuração da voz está incompleta. Confira o diagnóstico em Ajuda.",
   NARRATION_TOO_LONG: "Esta resposta excede o limite de narração em partes.",
   NARRATION_PART_NOT_FOUND: "Esta parte da resposta não está disponível.",
   NARRATION_PENDING: "Este áudio já está sendo gerado. Aguarde um pouco e toque em Ouvir de novo.",

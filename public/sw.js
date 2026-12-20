@@ -12,10 +12,27 @@
  */
 const SHELL_CACHE = "aion-shell-release-__AION_RELEASE_CACHE__";
 const SHELL_ASSETS = ["/", "/index.html", "/manifest.webmanifest", "/icons/icon.svg"];
+const BUNDLE_ASSETS = /*__AION_BUNDLE_PRECACHE__*/ [];
+const allowedBundle = new Set(BUNDLE_ASSETS);
+function goodBundleResponse(path, response) {
+  if (!response.ok || response.redirected) return false;
+  const mime = response.headers.get("content-type") || "";
+  if (path.endsWith(".js")) return /^(?:application|text)\/(?:javascript|ecmascript)\b/i.test(mime);
+  if (path.endsWith(".css")) return /^text\/css\b/i.test(mime);
+  return !/^text\/html\b/i.test(mime);
+}
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches.open(SHELL_CACHE).then((cache) => cache.addAll(SHELL_ASSETS.map((url) => new Request(url, {cache:"reload"})))),
+    caches.open(SHELL_CACHE).then(async cache => {
+      const bundle = await Promise.all(BUNDLE_ASSETS.map(async path => {
+        const response = await fetch(new Request(path, {cache:"reload",redirect:"error"}));
+        if (!goodBundleResponse(path,response)) throw new Error("Offline bundle incomplete");
+        return {path,response};
+      }));
+      await cache.addAll(SHELL_ASSETS.map(url => new Request(url, {cache:"reload"})));
+      await Promise.all(bundle.map(({path,response}) => cache.put(path,response)));
+    }),
   );
 });
 
@@ -55,7 +72,7 @@ self.addEventListener("fetch", (event) => {
   }
 
   const isStaticShell =
-    url.pathname.startsWith("/assets/") ||
+    allowedBundle.has(url.pathname) ||
     url.pathname === "/manifest.webmanifest" ||
     url.pathname.startsWith("/icons/");
   if (!isStaticShell) return;
@@ -63,12 +80,14 @@ self.addEventListener("fetch", (event) => {
   event.respondWith(
     caches.open(SHELL_CACHE).then(async (cache) => {
       const cached = await cache.match(request);
+      if(cached&&allowedBundle.has(url.pathname))return cached; // content-hashed, immutable
       const network = fetch(request)
-        .then((response) => {
-          if (response.ok) void cache.put(request, response.clone());
+        .then(async response => {
+          if (allowedBundle.has(url.pathname)?goodBundleResponse(url.pathname,response):response.ok) await cache.put(request,response.clone()).catch(()=>undefined);
           return response;
         })
-        .catch(() => cached);
+        .catch(() => cached ?? Response.error());
+      if(cached)event.waitUntil(network.then(()=>undefined));
       return cached ?? network;
     }),
   );

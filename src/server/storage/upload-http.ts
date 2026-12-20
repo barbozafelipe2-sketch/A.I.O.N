@@ -1,3 +1,4 @@
+import {productionFeature} from "../config/production-feature.js";
 import {documentOutputBytes,previewKind} from "../../shared/contracts/document-preview.js";
 import {z} from "zod";
 import {codec} from "../files/codec.js";
@@ -14,7 +15,8 @@ const uuid=z.string().uuid();
 /** Separate owner-pilot opt-in for verified short text sources only.
  * Private storage still has to be homologated and composed. */
 export function chatFileSourcesEnabled(env:Record<string,string|undefined>=process.env){
-  return env.AION_CHAT_FILE_SOURCES_ENABLED==="1";
+  return env.AION_OWNER_CHAT_PILOT_ENABLED==="1"?env.AION_CHAT_FILE_SOURCES_ENABLED==="1":
+    productionFeature(env,"AION_CHAT_FILE_SOURCES_ENABLED");
 }
 export function uploadService(rt:Runtime,env:Record<string,string|undefined>=process.env){
   if(env.AION_PRIVATE_STORAGE_ENABLED!=="1"||env.AION_BLOBS_HOMOLOGATED!=="1"||!rt.authPool)return null;

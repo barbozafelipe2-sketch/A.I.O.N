@@ -1,3 +1,4 @@
+import {mergeOfflineIntoComposer} from "./device-draft.js";
 import {ReadSource} from "./ReadSource";
 import {readInput,readSelection,type Selection} from "../../shared/contracts/chat-source";
 import {CHAT_MODEL_CATALOG,parseChatModelMode,type ChatModelMode} from "../../shared/contracts/chat-model-selection.js";
@@ -58,7 +59,7 @@ function mergeHistory(current:Message[],incoming:Message[],acceptEqualVersion:bo
     !message.superseded&&(revised.has(message.id)||(!!message.replyToId&&revisedPrompts.has(message.replyToId)))
       ?{...message,superseded:true}:message).sort((a,b)=>a.seq-b.seq);
 }
-type History={conversationId:string|null;eventAfter?:number;accountResetAfter?:number;messages:Message[];nextCursor:string|null;admissionEnabled:boolean;admissionState?:string;admissionDiagnostic?:string;canActivateDispatch?:boolean;storedTextEnabled?:boolean;publicPageEnabled?:boolean;composerFilesEnabled?:boolean;manualModelModes?:ChatModelMode[]};
+type History={conversationId:string|null;eventAfter?:number;accountResetAfter?:number;messages:Message[];nextCursor:string|null;admissionEnabled:boolean;admissionState?:string;admissionDiagnostic?:string;canActivateDispatch?:boolean;storedTextEnabled?:boolean;publicPageEnabled?:boolean;privateUploadsEnabled?:boolean;composerFilesEnabled?:boolean;manualModelModes?:ChatModelMode[]};
 type ChatReplayCursor={id:string;after:number};
 type ChatReplayPage={after:number;hasMore:boolean;messages:Message[]};
 const runtimeIssueText:ReadonlyMap<string,string>=new Map([
@@ -127,7 +128,7 @@ async function api<T>(path:string,init?:RequestInit,classifyFetchNetworkFailure=
   }catch(error){if(controller.signal.aborted)throw Error("BROWSER_REQUEST_TIMEOUT");throw error;}
   finally{window.clearTimeout(timer);upstream?.removeEventListener("abort",abort);}
 }
-export function PersistentChat({active=true,runnerSettings,home=0,navigate,userId,csrfToken,preferredName,locale,exportEnabled,mission,projectId,onUpdateBlockedChange}:{active?:boolean;runnerSettings?:UserSettings|null;home?:number;navigate?:(page:"missions"|"projects"|"routines"|"library"|"memory"|"settings")=>void;onUpdateBlockedChange?:(blocked:boolean)=>void;projectId?:string;mission?:{name:string;status:string;progress?:number;done?:number;total?:number;running?:number;waiting?:number;open:()=>void};searchEnabled?:boolean;exportEnabled?:boolean;userId:string;csrfToken:string;preferredName?:string;locale?:string}){
+export function PersistentChat({active=true,runnerSettings,home=0,navigate,userId,csrfToken,preferredName,locale,exportEnabled,mission,projectId,onUpdateBlockedChange,localDraftOffer,discardLocalDraft}:{localDraftOffer?:string;discardLocalDraft?:()=>void;active?:boolean;runnerSettings?:UserSettings|null;home?:number;navigate?:(page:"missions"|"projects"|"routines"|"library"|"memory"|"settings")=>void;onUpdateBlockedChange?:(blocked:boolean)=>void;projectId?:string;mission?:{name:string;status:string;progress?:number;done?:number;total?:number;running?:number;waiting?:number;open:()=>void};searchEnabled?:boolean;exportEnabled?:boolean;userId:string;csrfToken:string;preferredName?:string;locale?:string}){
   const chatFormId=useId();
   const messageFieldId=chatFormId+"-message",draftStatusId=chatFormId+"-status",editFieldId=chatFormId+"-edit";
   const storageKey="aion.pending."+userId+(projectId?"."+projectId:"");
@@ -165,6 +166,7 @@ export function PersistentChat({active=true,runnerSettings,home=0,navigate,userI
   const [modelMode,setModelMode]=useState<ChatModelMode>("chat");
   const needsModel=manualModes!==null&&!manualModes.includes(modelMode);
   const [composerFilesEnabled,setComposerFilesEnabled]=useState(false);
+  const [privateUploadsEnabled,setPrivateUploadsEnabled]=useState(false);
   const [composerFiles,setComposerFiles]=useState<ComposerFile[]>([]);
   const [fileTransferBusy,setFileTransferBusy]=useState(false);
   const [enabled,setEnabled]=useState(false),[storedEnabled,setStoredEnabled]=useState(false);
@@ -217,7 +219,7 @@ export function PersistentChat({active=true,runnerSettings,home=0,navigate,userI
     replay.current=null;
     setCursor(null);
     setMessages([]);
-    setComposerFiles([]);setComposerFilesEnabled(false);setClipOpen(false);
+    setComposerFiles([]);setComposerFilesEnabled(false);setPrivateUploadsEnabled(false);setClipOpen(false);
     setSegments({});setDeferredFiles({});setReadFailures({});
     setEdit(null);
     stopNarration();
@@ -246,7 +248,7 @@ export function PersistentChat({active=true,runnerSettings,home=0,navigate,userI
         if(!data.conversationId)replay.current=null;
         else if(Number.isSafeInteger(data.eventAfter)&&(resync||resetChanged||replay.current?.id!==data.conversationId))replay.current={id:data.conversationId,after:data.eventAfter!};
       }
-      if(sequence!==null){setEnabled(data.admissionEnabled);setAdmission({state:data.admissionState,diagnostic:data.admissionDiagnostic,canActivate:data.canActivateDispatch});setStoredEnabled(Boolean(data.storedTextEnabled));setPublicPageEnabled(data.publicPageEnabled===true);setComposerFilesEnabled(data.composerFilesEnabled===true);setManualModes(Array.isArray(data.manualModelModes)?data.manualModelModes.map(parseChatModelMode).filter((m):m is ChatModelMode=>m!==null):null);setHistoryStatus("ready");setReauthRequired(false);}
+      if(sequence!==null){setEnabled(data.admissionEnabled);setAdmission({state:data.admissionState,diagnostic:data.admissionDiagnostic,canActivate:data.canActivateDispatch});setStoredEnabled(Boolean(data.storedTextEnabled));setPublicPageEnabled(data.publicPageEnabled===true);setComposerFilesEnabled(data.composerFilesEnabled===true);setPrivateUploadsEnabled(data.privateUploadsEnabled??Boolean(data.composerFilesEnabled||data.storedTextEnabled));setManualModes(Array.isArray(data.manualModelModes)?data.manualModelModes.map(parseChatModelMode).filter((m):m is ChatModelMode=>m!==null):null);setHistoryStatus("ready");setReauthRequired(false);}
       if(!background)setError("");
     }catch(e){
       if(!mounted.current||snapshotEpoch.current!==epoch||(sequence!==null&&sequence!==latestHistory.current))return;
@@ -694,6 +696,7 @@ export function PersistentChat({active=true,runnerSettings,home=0,navigate,userI
   const clipTrigger=useRef<HTMLButtonElement>(null);
   function chooseAttachment(kind:"camera"|"photos"|"files"|"advanced"){
     setClipOpen(false);
+    if(!privateUploadsEnabled||projectId||reauthRequired||uploadBusy)return;
     if(kind==="advanced"){
       const panel=uploads.current?.querySelector<HTMLDetailsElement>("[data-uploads-advanced]");
       if(panel)panel.open=true;
@@ -817,7 +820,8 @@ export function PersistentChat({active=true,runnerSettings,home=0,navigate,userI
         <button onClick={()=>navigate?.("missions")}><Icon name="bolt"/>Executar<br/>uma missão</button>
         <button onClick={()=>suggest("Me ajude a planejar minha semana.")}><Icon name="routines"/>Planejar<br/>minha semana</button>
         <button onClick={()=>navigate?.("projects")}><Icon name="projects"/>Avançar em<br/>um projeto</button>
-        <button disabled={uploadBusy} onClick={()=>chooseAttachment("files")}><Icon name="chart"/>Analisar<br/>um documento</button>
+        {(composerFilesEnabled||storedEnabled)&&privateUploadsEnabled&&
+          <button disabled={uploadBusy} onClick={()=>chooseAttachment("files")}><Icon name="chart"/>Analisar<br/>um documento</button>}
         <button onClick={()=>suggest("Quero desenvolver uma ideia sobre ")}><Icon name="idea"/>Trazer<br/>uma ideia</button>
         <button aria-expanded={more} onClick={()=>setMore(!more)}><Icon name="more"/>Outras<br/>ações</button>
       </div>
@@ -910,7 +914,7 @@ export function PersistentChat({active=true,runnerSettings,home=0,navigate,userI
       <button type="button" disabled={busy} onClick={()=>setEdit(null)}>Cancelar edição</button>
     </div>}
     <div ref={uploads} className="extras">
-    {!reauthRequired&&!projectId&&<PrivateUploads remainingBytes={composerFiles.length>=maxChatReferenceFiles?0:maxChatReferenceBytes-composerFiles.reduce((total,item)=>total+item.bytes,0)} userId={userId} csrfToken={csrfToken} onUploadBusy={setUploadBusy} onFileTransfer={setFileTransferBusy} onAttach={composerFilesEnabled?attachComposerFile:undefined} onComparisonAccepted={()=>refreshAfterAcceptance("O pedido com os textos foi registrado.")} onSend={enabled&&storedEnabled&&!busy?sendStored:undefined}/>}
+    {!reauthRequired&&!projectId&&privateUploadsEnabled&&<PrivateUploads remainingBytes={composerFiles.length>=maxChatReferenceFiles?0:maxChatReferenceBytes-composerFiles.reduce((total,item)=>total+item.bytes,0)} userId={userId} csrfToken={csrfToken} onUploadBusy={setUploadBusy} onFileTransfer={setFileTransferBusy} onAttach={composerFilesEnabled?attachComposerFile:undefined} onComparisonAccepted={()=>refreshAfterAcceptance("O pedido com os textos foi registrado.")} onSend={enabled&&storedEnabled&&!busy?sendStored:undefined}/>}
     </div>
     {historyStatus==="loading"&&<p id={draftStatusId} role="status" className="mx-2 shrink-0">Consultando o histórico privado…</p>}
     {historyStatus==="unavailable"&&<p id={draftStatusId} role="status" className="mx-2 shrink-0 text-amber-200">Não foi possível confirmar o acesso ao histórico agora. O envio está pausado. <button type="button" className="underline" onClick={()=>void load().catch(()=>{})}>Tentar novamente</button></p>}
@@ -951,15 +955,26 @@ export function PersistentChat({active=true,runnerSettings,home=0,navigate,userI
     {stopNotice&&!reauthRequired&&<p role="status" className="text-sm text-amber-200">{stopNotice}</p>}
     {!projectId&&!reauthRequired&&runnerSettings?.runnerEnabled&&<ChatRunnerControl plan={runnerSettings.runnerPlan} csrfToken={csrfToken}/>}
     {!projectId&&!reauthRequired&&!composerFiles.length&&<ReadSource draft={draft} key={sourceKey} busy={busy} form={messageFieldId+"-form"}/>}
+    {!projectId&&!reauthRequired&&localDraftOffer&&<aside aria-label="Rascunho desta aba" className="mx-2 text-sm">
+      <p>Há um rascunho nesta aba. Ele só será enviado se você tocar em Enviar.</p>
+      <button type="button" className="mr-3 underline" disabled={busy} onClick={()=>{
+        const merged=mergeOfflineIntoComposer(draft,localDraftOffer);
+        if(merged===null){setError("O texto não cabe junto com o rascunho atual. Salve ou reduza o texto atual antes de importar.");return;}
+        setDraft(merged);discardLocalDraft?.();document.getElementById(messageFieldId)?.focus();
+      }}>Trazer para o editor</button>
+      <button type="button" className="underline" onClick={discardLocalDraft}>Descartar rascunho desta aba</button>
+    </aside>}
     <form id={messageFieldId+"-form"} onSubmit={e=>{dismiss(home);void submit(e);}} className="aion-composer">
       <div className="attachment-trigger" onKeyDown={e=>{if(e.key==="Escape"&&clipOpen){setClipOpen(false);clipTrigger.current?.focus();}}}>
-        <button ref={clipTrigger} type="button" disabled={reauthRequired||!!projectId||uploadBusy} aria-label="Anexar arquivo" aria-expanded={clipOpen}
+        <button ref={clipTrigger} type="button" disabled={reauthRequired||!!projectId||uploadBusy||!privateUploadsEnabled} aria-label="Anexar arquivo"
+          title={projectId?"Anexos no chat de projeto não estão disponíveis neste fluxo":!privateUploadsEnabled?"Armazenamento privado indisponível":undefined} aria-expanded={clipOpen}
           onClick={()=>setClipOpen(open=>!open)}><Icon name="plus"/></button>
         {clipOpen&&<div role="group" aria-label="Escolher origem do anexo" className="attachment-popover">
           <button type="button" onClick={()=>chooseAttachment("camera")}>Câmera</button>
           <button type="button" onClick={()=>chooseAttachment("photos")}>Fotos</button>
           <button type="button" onClick={()=>chooseAttachment("files")}>Arquivos</button>
           <button type="button" onClick={()=>chooseAttachment("advanced")}>Opções avançadas</button>
+          <p className="text-xs">{composerFilesEnabled?"Fotos e câmera salvam um arquivo privado. Selecione um trecho verificado do documento para usar no chat.":"As opções abaixo guardam arquivos privados; anexar ao modelo está indisponível."}</p>
         </div>}
       </div>
       {!reauthRequired&&composerFiles.length>0&&<ul aria-label="Textos anexados ao próximo pedido" className="flex flex-wrap gap-2">
@@ -976,8 +991,8 @@ export function PersistentChat({active=true,runnerSettings,home=0,navigate,userI
             {CHAT_MODEL_CATALOG[mode].label}{manualModes.includes(mode)?"":" (indisponível)"}
           </option>)}
         </select>}
-      {!projectId&&<><button className="direct-photo" type="button" disabled={reauthRequired||uploadBusy} aria-label="Escolher foto" onClick={()=>chooseAttachment("photos")}><Icon name="photo"/></button>
-      <button className="direct-file" type="button" disabled={reauthRequired||uploadBusy} aria-label="Escolher arquivo" onClick={()=>chooseAttachment("files")}><Icon name="clip"/></button></>}
+      {!projectId&&<><button className="direct-photo" type="button" disabled={reauthRequired||uploadBusy||!privateUploadsEnabled} aria-label="Escolher foto" title="Guardar foto como arquivo privado; não é uma análise visual" onClick={()=>chooseAttachment("photos")}><Icon name="photo"/></button>
+      <button className="direct-file" type="button" disabled={reauthRequired||uploadBusy||!privateUploadsEnabled} aria-label="Escolher arquivo" onClick={()=>chooseAttachment("files")}><Icon name="clip"/></button></>}
       <button type="button" disabled={!enabled||busy||!sttSupported} aria-pressed={listening} onClick={toggleMic} title={sttSupported?"O navegador ou sistema pode processar o áudio fora deste dispositivo. O AION recebe só o texto quando você enviar.":"Voz indisponível neste navegador — digite a mensagem"} className="rounded-lg border border-slate-600 p-2 disabled:opacity-50" aria-label={listening?"Parar gravação":"Falar"}><Icon name="mic"/></button>
       <button type="submit" disabled={busy||!draft.trim()||reauthRequired||(stopDraft?stoppingChat!==null:!enabled||needsModel||fileTransferBusy||outbox.length>=outboxLimit)} className="chat-send" aria-label={busy?"Enviando…":stopDraft?"Enviar comando de parada":"Enviar"}>{busy?"…":<Icon name="send"/>}</button>
       </div>
