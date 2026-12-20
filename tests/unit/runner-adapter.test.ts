@@ -21,7 +21,8 @@ const job = {
 function fakeTransport(overrides: Partial<RunnerTransport> = {}) {
   const calls: string[] = [];
   const transport: RunnerTransport = {
-    createRun: async () => { calls.push("create"); return { jobId: "netlify-job-7", pullRequest: 7 }; },
+    providerSpendCeilingEnforced:true,
+    createRun: async input => { expect(input.ceilingMicrousd).toBe(job.ceiling); calls.push("create"); return { jobId: "netlify-job-7", pullRequest: 7 }; },
     cancelRun: async () => { calls.push("cancel"); },
     inspectPullRequest: async () => ({
       repo: "dono/repo", branch: "aion/corrige-teste", baseSha, merged: false,

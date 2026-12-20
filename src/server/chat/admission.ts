@@ -9,7 +9,7 @@ import {accountTextManifestSql, projectTextManifestSql} from "../storage/uploads
 import { ChatReferenceError, pinChatReferences } from "./references.js";
 import { appendConversationEvent } from "./events.js";
 import { createHash } from "node:crypto";
-import {chatReadIsNativeSource,externalReadConsent,explicitNativeSearchGrant,nativeSearchGrant,readNativeSearchAnchor,storedExternalConsent} from "../queue/approved-external-read.js";
+import {approvedReadChain,chatReadIsNativeSource,externalReadConsent,explicitNativeSearchGrant,nativeSearchGrant,readNativeSearchAnchor,storedExternalConsent} from "../queue/approved-external-read.js";
 import {assertPublicSearchQuery} from "../../shared/contracts/public-search-tool.js";
 
 import { pinChatModel, type PinnedChatModel } from "../../shared/contracts/chat-model-selection.js";
@@ -118,7 +118,7 @@ async function readRequest(request: Request, urlProject?:string|null) {
     throw new AdmissionError(400, "INVALID_MESSAGE");
   }
   const external=value.externalRead===undefined?null:externalReadConsent.safeParse(value.externalRead);
-  if(external&&!external.success)throw new AdmissionError(400,"INVALID_EXTERNAL_READ");
+  if(external&&(!external.success||!approvedReadChain(external.data)))throw new AdmissionError(400,"INVALID_EXTERNAL_READ");
   if(external&&(projectId||contentRef||files.length||replyToId))throw new AdmissionError(422,"EXTERNAL_READ_MAIN_ONLY");
   let publicSearchQuery:string|null=null;
   if(value.publicSearch!==undefined){

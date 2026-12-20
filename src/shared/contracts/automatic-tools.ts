@@ -10,9 +10,10 @@ export function suggestRead(text:string,now=new Date()):Selection|undefined{
   const t=normalize(text);
   if(/\b(nao(?! lidos?\b)|sem consultar|como configurar|como conectar|envie|enviar|crie|criar|agende|adicione|apague|exclua)\b/.test(t))return;
   const matches:Selection[]=[];
-  const add=(action:Selection["action"],first="",second="")=>matches.push({action,first,second});
+  const add=(action:Selection["action"],first="",second="",followUp?:Selection["followUp"])=>matches.push({action,first,second,...(followUp?{followUp}:{})});
   const id=text.match(/\bID\s*[:=]?\s*([a-z0-9_-]+)/i)?.[1];
   const doc=text.match(/docs\.google\.com\/document\/d\/([\w-]+)/i);
+  const named=text.match(/["“]([^"”]{1,120})["”]/)?.[1];
   const sheet=text.match(/docs\.google\.com\/spreadsheets\/d\/([\w-]+)/i);
   const range=text.match(/\b(?:[\w.-]+!)?[A-Z]{1,3}\d+:[A-Z]{1,3}\d+\b/i)?.[0];
   if(/\b(gmail|e-?mails?|caixa de entrada)\b/.test(t)) {
@@ -31,13 +32,18 @@ export function suggestRead(text:string,now=new Date()):Selection|undefined{
     if(person)add("contacts.get",person);else add("contacts.list");
   }
   if(sheet||/\b(planilha|sheets)\b/.test(t))add("sheets.get",sheet?.[1]??id,range);
-  else if(doc||/\bgoogle docs?\b/.test(t))add("docs.get",doc?.[1]??id);
+  else if(doc||/\bgoogle docs?\b/.test(t)){
+    if(!doc&&!id&&named)add("drive.list",named,"","docs.get");else add("docs.get",doc?.[1]??id);
+  }
   else if(/\bdrive\b/.test(t))add("drive.list",text.match(/["“]([^"”]{1,120})["”]/)?.[1]);
   const repo=text.match(/(?:github\.com\/|(?:^|\s))([\w-]+\/[\w.-]+)/i)?.[1]?.replace(/[.]$/,"");
   if(/\bgithub\b/.test(t)||repo){
     const pull=t.match(/\b(?:pr|pull request|pull)\s*[/#]?\s*(\d+)/);
     if(pull)add("github.pull",repo,pull[1]);
-    else if(/\b(checks?|ci)\b/.test(t))add("github.checks",repo,t.match(/\b[a-f0-9]{40}\b/)?.[0]);
+    else if(/\b(checks?|ci)\b/.test(t)){
+      const sha=t.match(/\b[a-f0-9]{40}\b/)?.[0];
+      if(repo&&!sha)add("github.commits",repo,"","github.checks");else add("github.checks",repo,sha);
+    }
     else if(/\bissues?\b/.test(t))add("github.issues",repo);
     else if(/\bcommits?\b/.test(t))add("github.commits",repo);
     else if(/\brepositorios\b/.test(t))add("github.repos");

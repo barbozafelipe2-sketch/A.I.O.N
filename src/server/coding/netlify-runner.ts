@@ -12,7 +12,7 @@ import type { Runner } from "./runner.js";
  * homologated one; tests inject a fake through the same seam. */
 export type RunnerDispatchRequest = {
   repo: string; branch: string; baseSha: string; objective: string;
-  files: readonly string[]; operation: string; signal: AbortSignal;
+  files: readonly string[]; operation: string; ceilingMicrousd?:number; signal: AbortSignal;
 };
 export const terminalRunnerCostSchema=z.object({
   operation:z.string().uuid(),jobId:z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,199}$/),
@@ -95,9 +95,10 @@ export class TransportRunner implements Runner {
   }
 
   async start(request: RunnerJob, signal: AbortSignal) {
+    if(this.transport.providerSpendCeilingEnforced!==true)throw Error("RUNNER_PROVIDER_CAP_UNAVAILABLE");
     const created = await this.transport.createRun({
       repo: request.repo, branch: request.branch, baseSha: request.baseSha,
-      objective: request.objective, files: request.files, operation: request.operation, signal,
+      objective: request.objective, files: request.files, operation: request.operation, ceilingMicrousd:request.ceiling, signal,
     });
     const jobId = z.string().min(1).max(200).parse(created.jobId);
     const pullRequest = created.pullRequest !== undefined
@@ -172,6 +173,7 @@ export function composeCodeRunner(rt: Runtime, env: Record<string,string|undefin
 export function runnerDispatchAvailability(rt:Runtime,env:Record<string,string|undefined>,transport?:RunnerTransport){
   const runner=composeCodeRunner(rt,env,transport);
   if(!runner||!transport?.readRunCost||!transport.readRunResult)return {runner:null,reason:netlifyRunnerUnavailable} as const;
-  // A reservation controls admission. Billing evidence may exceed it.
+  // A reservation controls admission but is not a provider-enforced cap.
+  if(transport.providerSpendCeilingEnforced!==true)return {runner:null,reason:"RUNNER_PROVIDER_CAP_UNAVAILABLE"} as const;
   return {runner,reason:null} as const;
 }

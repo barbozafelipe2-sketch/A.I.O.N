@@ -75,7 +75,7 @@ const reportedCost=1200;
 function fakeTransport(cost:unknown={operation:operationId,pullRequest:7,actualMicrousd:reportedCost}) {
   const calls: string[] = [];
   const transport: RunnerTransport = {
-    providerSpendCeilingEnforced:false,
+    providerSpendCeilingEnforced:true,
     readRunResult:async()=>null,
     createRun: async () => { calls.push("create"); return { jobId: "netlify-job-7", pullRequest: 7 }; },
     cancelRun: async () => { calls.push("cancel"); },
@@ -298,6 +298,17 @@ describe("mission runner dispatch (audit bloco 3/5)", () => {
     expect(calls).toEqual([]);
   });
 
+  it("refuses paid dispatch before reserve when the provider cap is unproven", async () => {
+    effects.journal = new TestJournal();
+    effects.reserve.mockClear();
+    const {pool,state}=fakeDb(),{transport,calls}=fakeTransport();
+    const rt={authPool:pool,config:{}} as unknown as Parameters<typeof executeMissionTool>[0];
+    const done=await executeMissionTool(rt,user,wake,homologatedEnv,{runnerTransport:{...transport,providerSpendCeilingEnforced:false}});
+    expect(done).toBe(false);
+    expect(state.blockReason).toBe("RUNNER_PROVIDER_CAP_UNAVAILABLE");
+    expect(effects.reserve).not.toHaveBeenCalled();
+    expect(calls).toEqual([]);
+  });
   it("flag off: keeps the historical fail-closed block and never touches the transport", async () => {
     effects.journal = new TestJournal();
     effects.reserve.mockClear();

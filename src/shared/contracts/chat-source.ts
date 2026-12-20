@@ -15,7 +15,7 @@ export const sources={
   "github.commits":["GitHub · listar commits","Dono/repositório"],
   "github.checks":["GitHub · verificar commit","Dono/repositório","SHA completo do commit"],
 };
-export const readSelection=z.object({action:z.enum(Object.keys(sources) as [keyof typeof sources,...(keyof typeof sources)[]]),first:z.string().max(256),second:z.string().max(200)}).strict();
+export const readSelection=z.object({action:z.enum(Object.keys(sources) as [keyof typeof sources,...(keyof typeof sources)[]]),first:z.string().max(256),second:z.string().max(200),followUp:z.enum(["docs.get","github.checks"]).optional()}).strict();
 export type Selection=z.infer<typeof readSelection>;
 export function readInput({action,first,second}:Selection){
   switch(action){

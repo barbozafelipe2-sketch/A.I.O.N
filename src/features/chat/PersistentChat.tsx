@@ -461,7 +461,7 @@ export function PersistentChat({active=true,runnerSettings,home=0,navigate,userI
           const raw=String(fields.get(name)??"").trim();
           return action==="calendar.list"?new Date(raw).toISOString():raw;
         };
-        source=readSelection.parse({action,first:value("readFirst"),second:value("readSecond")});
+        source=readSelection.parse({action,first:value("readFirst"),second:value("readSecond"),...(fields.get("readFollowUp")?{followUp:fields.get("readFollowUp")}:{})});
         readInput(source);
       }catch{setError("Confira os parâmetros e as datas da consulta. O período máximo é de 366 dias.");return;}
     }
@@ -472,13 +472,13 @@ export function PersistentChat({active=true,runnerSettings,home=0,navigate,userI
   }
   async function transmit(p:Pending,fromDraft=false){
     if(flight.current||reauthRequired||!mounted.current||(!fromDraft&&!pending.current.some(row=>row.clientMessageId===p.clientMessageId&&row.text===p.text)))return;
-    if(p.source&&(projectId||p.attachmentIds?.length||(!fromDraft&&!window.confirm("Autorizar novamente a consulta "+p.source.action+" "+p.source.first+" "+p.source.second+" e enviar o resultado ao modelo?"))))return;
+    if(p.source&&(projectId||p.attachmentIds?.length||(!fromDraft&&!window.confirm("Autorizar novamente a consulta "+p.source.action+" "+p.source.first+" "+p.source.second+(p.source.followUp?" e "+p.source.followUp:"")+" e enviar o resultado ao modelo?"))))return;
     flight.current=true;setBusy(true);setError("");
     if(fromDraft){saveOutbox([...pending.current,p]);}
     try{
       const repository=projectId||p.attachmentIds?.length?null:chatRepositoryRead(p.text);
       const page=!repository&&!projectId?p.pageSource:null;
-      await api(scoped("/api/v1/chat/messages"),{method:"POST",headers:{"content-type":"application/json","x-csrf-token":csrfToken},body:JSON.stringify({clientMessageId:p.clientMessageId,text:p.text,...(p.modelMode?{modelMode:p.modelMode}:{}),...(p.attachmentIds?.length?{attachmentIds:p.attachmentIds}:{}),...(projectId?{projectId}:{}),...(p.source?{externalRead:{input:readInput(p.source),allowModelAccess:true,dispatchMode:"BEFORE_BRAIN"}}:repository?{
+      await api(scoped("/api/v1/chat/messages"),{method:"POST",headers:{"content-type":"application/json","x-csrf-token":csrfToken},body:JSON.stringify({clientMessageId:p.clientMessageId,text:p.text,...(p.modelMode?{modelMode:p.modelMode}:{}),...(p.attachmentIds?.length?{attachmentIds:p.attachmentIds}:{}),...(projectId?{projectId}:{}),...(p.source?{externalRead:{input:readInput(p.source),allowModelAccess:true,dispatchMode:"BEFORE_BRAIN",...(p.source.followUp?{followUp:p.source.followUp}:{})}}:repository?{
         externalRead:{input:{action:"github.repositorySnapshot",repo:repository.repo},allowModelAccess:true,dispatchMode:repository.dispatchMode}
       }:page?{externalRead:{input:{action:"web.publicPage",url:page},allowModelAccess:true,dispatchMode:"ON_REQUEST"}}:{})})});
       if(!mounted.current)return;

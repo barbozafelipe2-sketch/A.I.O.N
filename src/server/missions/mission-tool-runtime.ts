@@ -660,7 +660,7 @@ export async function recoverMissionTool(rt:Runtime,user:string,task:string,
           const signal=AbortSignal.timeout(15000);
           const marker="runner:pending:"+p.operationId;
           if(row.provider_ref===marker&&transport.recoverAcceptedRun&&p.approval?.approvalId){
-            const accepted=await transport.recoverAcceptedRun({operation:p.operationId,repo,branch,baseSha,objective,files,signal});
+            const accepted=await transport.recoverAcceptedRun({operation:p.operationId,repo,branch,baseSha,objective,files,ceilingMicrousd:p.spec.request.ceiling,signal});
             if(accepted){
               const jobId=z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,199}$/).parse(accepted.jobId);
               const {rows:[saved]}=await pool.query(`UPDATE operations

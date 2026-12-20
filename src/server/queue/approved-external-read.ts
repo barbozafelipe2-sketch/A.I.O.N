@@ -12,6 +12,8 @@ import {searchConfig} from "../integrations/search/transport.js";
 import type {AuthPool,AuthClient} from "../auth/identity.js";
 import {integrationReadInput,executeGoogleRead,executeGitHubRead,githubReadConfig} from "../integrations/hosted-read.js";
 import {activeGitHubGrant,githubLinkConfig,linkedGitHub,permittedGitHubSnapshot,publicGitHubSnapshot} from "../integrations/github/linked-account.js";
+import {readFollowUp,chainCredentialScope,resolveReadFollowUp,boundedChainResult} from "../integrations/read-chain.js";
+import type {IntegrationReadInput} from "../integrations/hosted-read.js";
 import {grant,oauthServices,settings} from "../integrations/workspace/oauth.js";
 
 const publicPageRead=z.object({action:z.literal("web.publicPage"),url:z.string().max(2048).refine(url=>publicPageTarget(url)?.href===url)}).strict();
@@ -21,7 +23,7 @@ export function publicPageEnabled(env:Record<string,string|undefined>=process.en
 export function chatReadIsNativeSource(action:string|undefined){
   return isChatGitHubSnapshot(action)||action==="web.publicPage";
 }
-export const externalReadConsent=z.object({input:z.union([publicPageRead,integrationReadInput]),allowModelAccess:z.literal(true),dispatchMode:z.enum(["BEFORE_BRAIN","ON_REQUEST"]).optional()}).strict();
+export const externalReadConsent=z.object({input:z.union([publicPageRead,integrationReadInput]),allowModelAccess:z.literal(true),dispatchMode:z.enum(["BEFORE_BRAIN","ON_REQUEST"]).optional(),followUp:readFollowUp.optional()}).strict();
 const searchRead=z.object({action:z.literal("web.publicSearch"),query:z.string().max(240)
   .refine(query=>{const checked=assertPublicSearchQuery(query);return checked.ok&&checked.query===query;})}).strict();
 const sessionBinding={sessionId:z.string().uuid(),expiresAt:z.number().int().positive()};
@@ -125,7 +127,7 @@ function allowsExternalRead(c:Consent,o:Options){
   if(isChatGitHubSnapshot(c.input.action))return o.env.AION_CHAT_PUBLIC_GITHUB_ENABLED!=="0";
   return !o.nativeSourcesOnly&&externalChatReadsEnabled(o.env);
 }
-async function credential(db:Pick<AuthPool,"query">,userId:string,c:Consent,o:Options,lock=false){
+async function singleCredential(db:Pick<AuthPool,"query">,userId:string,c:Consent,o:Options,lock=false){
   if(!allowsExternalRead(c,o)||c.expiresAt<=Date.now())return null;
   const {rows:[session]}=await db.query("SELECT id FROM sessions WHERE id=$1 AND user_id=$2 AND revoked_at IS NULL AND expires_at>clock_timestamp()"+(lock?" FOR SHARE":""),[c.sessionId,userId]);
   if(!session)return null;
@@ -149,6 +151,18 @@ async function credential(db:Pick<AuthPool,"query">,userId:string,c:Consent,o:Op
   const {rows:[row]}=await db.query<{ciphertext:string}>("SELECT ciphertext FROM oauth_credentials WHERE user_id=$1 AND provider='google' AND service=$2 AND subject=$3 AND revoked_at IS NULL"+(lock?" FOR SHARE":""),[userId,service,o.ownerSub]);
   return row?hash(row.ciphertext):null;
 }
+export function approvedReadChain(c:{input:{action:string;name?:string;repo?:string;page?:number;pageToken?:string};followUp?:z.infer<typeof readFollowUp>}){
+  return !c.followUp||!!chainCredentialScope(c.input,c.followUp);
+}
+async function credential(db:Pick<AuthPool,"query">,userId:string,c:Consent,o:Options,lock=false){
+  const first=await singleCredential(db,userId,c,o,lock);
+  if(!first||!("followUp" in c)||!c.followUp)return first;
+  const scope=chainCredentialScope(c.input,c.followUp);
+  if(!scope)return null;
+  const next=storedApprovedRead.parse({input:scope,allowModelAccess:true,dispatchMode:c.dispatchMode,sessionId:c.sessionId,expiresAt:c.expiresAt});
+  const second=await singleCredential(db,userId,next,o,lock);
+  return second?hash(JSON.stringify([first,second])):null;
+}
 export function makeExternalChatRuntime(pool:AuthPool,o:Options){
   async function queryAuthorized(db:Pick<AuthPool,"query">,lease:Lease,c:Consent,query?:string){
     if(query===undefined)return true;
@@ -167,6 +181,62 @@ export function makeExternalChatRuntime(pool:AuthPool,o:Options){
     return !!live&&hash(JSON.stringify(live))===hash(JSON.stringify(receipt.consent))&&
       await queryAuthorized(db,lease,live,receipt.query)&&await credential(db,lease.userId,live,o,true)===receipt.credentialHash;
   }
+  async function chainStage<T>(lease:Lease,c:Consent,credentialHash:string,stage:number,input:IntegrationReadInput,
+    work:()=>Promise<T>,parse:(value:unknown)=>T):Promise<T>{
+    const stageRoute=route+"_CHAIN_"+stage;
+    const paramsHash=hash(JSON.stringify([c,input,stage]));
+    const live=async(db:AuthClient)=>{
+      const {rows:[control]}=await db.query<{dispatch_enabled:boolean}>("SELECT dispatch_enabled FROM system_controls WHERE user_id=$1 FOR UPDATE",[lease.userId]);
+      const {rows:[task]}=await db.query<{value:unknown}>("SELECT acceptance->'externalRead' AS value FROM tasks WHERE user_id=$1 AND id=$2 AND kind='CHAT' AND project_id IS NULL AND status='RUNNING' AND lease_owner=$3 AND fence=$4 AND lease_until>clock_timestamp() AND cancel_requested_at IS NULL AND pause_requested_at IS NULL FOR UPDATE",[lease.userId,lease.taskId,lease.worker,lease.taskFence]);
+      if(!control?.dispatch_enabled||!task||hash(JSON.stringify(storedExternalConsent.parse(task.value)))!==hash(JSON.stringify(c))||
+        await credential(db,lease.userId,c,o,true)!==credentialHash)throw Error("EXTERNAL_READ_NOT_AUTHORIZED");
+    };
+    const claim=await tx(pool,async db=>{
+      await live(db);
+      const {rows:[prior]}=await db.query<{payload_hash:string;status:string;response_ref:string|null}>("SELECT payload_hash,status,response_ref FROM api_idempotency WHERE user_id=$1 AND route_key=$2 AND request_id=$3",[lease.userId,stageRoute,lease.taskId]);
+      if(prior){
+        if(prior.status!=="CONFIRMED"||prior.payload_hash!==paramsHash||!prior.response_ref)throw Error("EXTERNAL_READ_REVIEW_REQUIRED");
+        const saved=z.object({value:z.unknown(),hash:z.string().length(64),credentialHash:z.string().length(64)}).strict().parse(JSON.parse(prior.response_ref));
+        if(saved.credentialHash!==credentialHash||hash(JSON.stringify(saved.value))!==saved.hash)throw Error("EXTERNAL_READ_REVIEW_REQUIRED");
+        return {replayed:true as const,value:parse(saved.value)};
+      }
+      await db.query("INSERT INTO api_idempotency(user_id,route_key,request_id,payload_hash,status,expires_at) VALUES($1,$2,$3,$4,'PENDING',to_timestamp($5::float8/1000))",[lease.userId,stageRoute,lease.taskId,paramsHash,c.expiresAt]);
+      return {replayed:false as const};
+    });
+    if(claim.replayed)return claim.value;
+    if(await credential(pool,lease.userId,c,o)!==credentialHash)throw Error("EXTERNAL_READ_NOT_AUTHORIZED");
+    const {rows:[allowed]}=await pool.query("SELECT t.id FROM tasks t JOIN system_controls c ON c.user_id=t.user_id AND c.dispatch_enabled WHERE t.user_id=$1 AND t.id=$2 AND t.status='RUNNING' AND t.lease_owner=$3 AND t.fence=$4 AND t.lease_until>clock_timestamp() AND t.cancel_requested_at IS NULL AND t.pause_requested_at IS NULL",[lease.userId,lease.taskId,lease.worker,lease.taskFence]);
+    if(!allowed)throw Error("EXTERNAL_READ_NOT_AUTHORIZED");
+    const value=await work();
+    const saved={value,hash:hash(JSON.stringify(value)),credentialHash};
+    await tx(pool,async db=>{
+      await live(db);
+      const {rows}=await db.query("UPDATE api_idempotency SET status='CONFIRMED',response_ref=$5 WHERE user_id=$1 AND route_key=$2 AND request_id=$3 AND payload_hash=$4 AND status='PENDING' RETURNING request_id",[lease.userId,stageRoute,lease.taskId,paramsHash,JSON.stringify(saved)]);
+      if(!rows.length)throw Error("EXTERNAL_READ_RECEIPT_CONFLICT");
+    });
+    return value;
+  }
+  async function readIntegration(lease:Lease,c:Consent,input:IntegrationReadInput){
+    if(input.action.startsWith("github.")){
+      const cfg=githubReadConfig(o.env);if(!cfg)throw Error("DISABLED");
+      return executeGitHubRead(input,cfg);
+    }
+    const service=oauthServices.parse(input.action.split(".")[0]),cfg=settings(service,o.origin,o.keys);
+    if(!cfg)throw Error("DISABLED");
+    const oauth=grant(pool,lease.userId,o.ownerSub,c.sessionId,o.secret,cfg);
+    return executeGoogleRead(input,()=>oauth.access());
+  }
+  async function executeChain(lease:Lease,c:z.infer<typeof storedApprovedRead>,credentialHash:string){
+    if(!c.followUp||!approvedReadChain(c)||c.input.action!=="drive.list"&&c.input.action!=="github.commits")throw Error("EXTERNAL_READ_NOT_AUTHORIZED");
+    const input=c.input,followUp=c.followUp;
+    const nextSchema=z.union([z.object({action:z.literal("docs.get"),fileId:z.string().regex(/^[A-Za-z0-9_-]{1,200}$/)}).strict(),
+      z.object({action:z.literal("github.checks"),repo:z.string(),sha:z.string().regex(/^[0-9a-f]{40}$/)}).strict()]).nullable();
+    const next=await chainStage(lease,c,credentialHash,1,input,async()=>resolveReadFollowUp(input,followUp,await readIntegration(lease,c,input)),v=>nextSchema.parse(v));
+    if(!next)return {status:"CHAIN_TARGET_UNRESOLVED",first:input.action,followUp};
+    if(next.action!==followUp||(next.action==="github.checks"&&(input.action!=="github.commits"||next.repo!==input.repo)))throw Error("EXTERNAL_READ_REVIEW_REQUIRED");
+    const result=await chainStage(lease,c,credentialHash,2,next,async()=>boundedChainResult(next,await readIntegration(lease,c,next)),v=>v);
+    return {status:"CHAIN_COMPLETE",first:input.action,followUp:next,result};
+  }
   async function execute(lease:Lease,c:Consent,queryOverride?:string):Promise<Receipt>{
     if(lease.projectId!==null||!allowsExternalRead(c,o))throw Error("EXTERNAL_READ_NOT_AUTHORIZED");
     const consentHash=hash(JSON.stringify(c));
@@ -183,7 +253,7 @@ export function makeExternalChatRuntime(pool:AuthPool,o:Options){
         if(prior.payload_hash!==paramsHash)throw Error("EXTERNAL_READ_REVIEW_REQUIRED");
         // Only the web search has a second durable, cost-bound idempotency
         // fence. It can read or start that exact operation after a lost wake.
-        if(c.input.action==="web.publicSearch"&&prior.status==="PENDING")
+        if((c.input.action==="web.publicSearch"||"followUp" in c&&c.followUp)&&prior.status==="PENDING")
           return {kind:"CLAIMED" as const,credentialHash};
         if(prior.status!=="CONFIRMED"||!prior.response_ref)throw Error("EXTERNAL_READ_REVIEW_REQUIRED");
         const saved=decodeReceipt(c,{payload_hash:prior.payload_hash,response_ref:prior.response_ref});
@@ -201,7 +271,9 @@ export function makeExternalChatRuntime(pool:AuthPool,o:Options){
       const {rows:[allowed]}=await pool.query("SELECT t.id FROM tasks t JOIN system_controls c ON c.user_id=t.user_id AND c.dispatch_enabled WHERE t.user_id=$1 AND t.id=$2 AND t.status='RUNNING' AND t.lease_owner=$3 AND t.fence=$4 AND t.lease_until>clock_timestamp() AND t.cancel_requested_at IS NULL AND t.pause_requested_at IS NULL",[lease.userId,lease.taskId,lease.worker,lease.taskFence]);
       if(!allowed)throw Error("EXTERNAL_READ_NOT_AUTHORIZED");
       let result:unknown;
-      if(c.input.action==="web.publicPage"){
+      if("followUp" in c&&c.followUp){
+        result=await executeChain(lease,c,claim.credentialHash);
+      }else if(c.input.action==="web.publicPage"){
         result=await pageEvidence(c.input.url,o.env).catch(()=>({status:"UNAVAILABLE",message:"Não foi possível ler esta página. Não diga que a abriu."}));
       }else if(c.input.action==="web.publicSearch"){
         const cfg=o.search&&nativeChatSearchConfig(o.search.modelId,o.env);
