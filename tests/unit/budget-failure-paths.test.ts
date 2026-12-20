@@ -264,3 +264,23 @@ describe("kill switch during a mission", () => {
     expect((await dailyBucket(ledger)).reservedMicrousd).toBe(0);
   });
 });
+
+describe("accounting input and replay integrity",()=>{
+  it.each([NaN,Infinity,-1,Number.MAX_SAFE_INTEGER+1])("rejects an unsafe amount %s without a new hold",async amount=>{
+    const ledger=await enabledLedger();
+    await expect(ledger.reserve(reserveInput({quoteMicrousd:amount}))).rejects.toMatchObject({code:"INVALID_AMOUNT"});
+    expect((await dailyBucket(ledger)).reservedMicrousd).toBe(0);
+  });
+  it("refuses settlement event reuse for another hold or changed receipt",async()=>{
+    const ledger=await enabledLedger();
+    const a=await ledger.reserve(reserveInput({operationId:"first",quoteMicrousd:100}));
+    const b=await ledger.reserve(reserveInput({operationId:"second",quoteMicrousd:100}));
+    const receipt={reservationId:a.id,actualMicrousd:80,accuracy:"VERIFIED" as const,eventKey:"fixture-event",now:T0+1};
+    expect((await ledger.settle(receipt)).duplicate).toBe(false);
+    expect((await ledger.settle(receipt)).duplicate).toBe(true);
+    await expect(ledger.settle({...receipt,reservationId:b.id})).rejects.toMatchObject({code:"INVALID_AMOUNT"});
+    await expect(ledger.settle({...receipt,actualMicrousd:81})).rejects.toMatchObject({code:"INVALID_AMOUNT"});
+    expect((await ledger.getReservation(b.id))?.status).toBe("HELD");
+    expect(await ledger.ledgerEntries("user_1")).toHaveLength(1);
+  });
+});

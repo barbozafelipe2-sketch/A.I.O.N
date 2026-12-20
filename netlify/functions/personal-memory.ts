@@ -28,7 +28,7 @@ const propose=z.object({
 const version=z.object({memoryId:uuid,expectedVersion:z.number().int().min(1).max(2147483646)}).strict();
 const correction=version.extend({content:z.string().trim().min(1).max(4000)});
 const synthesis=z.object({conversationId:uuid,projectId:uuid.optional(),baseSummaryId:uuid,answerId:uuid,confirm:z.literal(true)}).strict();
-const consolidate=z.object({conversationId:uuid,projectId:uuid.optional(),throughSeq:z.number().int().positive().max(2147483647).optional()}).strict();
+const consolidate=z.object({conversationId:uuid,projectId:uuid.optional(),fromSeq:z.number().int().positive().max(2147483647).optional(),throughSeq:z.number().int().positive().max(2147483647).optional()}).strict();
 
 type ServiceError=PersonalMemoryError|ConsolidationError|RetrievalError;
 const isServiceError=(e:unknown):e is ServiceError=>

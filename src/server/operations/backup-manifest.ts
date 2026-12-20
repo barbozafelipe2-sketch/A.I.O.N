@@ -53,7 +53,8 @@ export type ManifestProblem =
   | { type: "CONFLICTING_HASH"; store: BackupStore; ref: string }
   | { type: "MISSING_STORE"; store: BackupStore }
   | { type: "INVALID_TABLE_INVENTORY"; store: BackupStore; ref: string }
-  | { type: "MANIFEST_HASH_MISMATCH" };
+  | { type: "MANIFEST_HASH_MISMATCH" }
+  | { type: "INVALID_MANIFEST_METADATA" };
 
 const SHA256_HEX = /^[0-9a-f]{64}$/;
 const REQUIRED_STORES: BackupStore[] = ["POSTGRES", "BLOBS", "JOURNAL"];
@@ -96,7 +97,7 @@ export function validateManifest(entries: readonly BackupEntry[]): ManifestProbl
     if (!SHA256_HEX.test(entry.hash)) {
       problems.push({ type: "INVALID_HASH", store: entry.store, ref: entry.ref });
     }
-    if (!(entry.bytes >= 0) || !Number.isInteger(entry.bytes)) {
+    if (!(entry.bytes >= 0) || !Number.isSafeInteger(entry.bytes)) {
       problems.push({ type: "INVALID_SIZE", store: entry.store, ref: entry.ref });
     }
     if(entry.tables!==undefined){
@@ -124,6 +125,9 @@ export function validateManifest(entries: readonly BackupEntry[]): ManifestProbl
   for (const store of REQUIRED_STORES) {
     if (!entries.some((e) => e.store === store)) problems.push({ type: "MISSING_STORE", store });
   }
+  if(!Number.isSafeInteger(entries.reduce((sum,e)=>sum+e.bytes,0))||
+    entries.some(e=>!Number.isSafeInteger(e.capturedAt)||e.capturedAt<0))
+    problems.push({type:"INVALID_MANIFEST_METADATA"});
   return problems;
 }
 
@@ -133,6 +137,8 @@ export function buildBackupManifest(
   entries: readonly BackupEntry[],
 ): { manifest: BackupManifest; problems: ManifestProblem[] } {
   const problems = validateManifest(entries);
+  if(!snapshotId||!Number.isSafeInteger(createdAt)||createdAt<0)
+    problems.push({type:"INVALID_MANIFEST_METADATA"});
   const manifest: BackupManifest = {
     snapshotId,
     createdAt,
@@ -272,7 +278,10 @@ export function planRestore(
   journalTailCount: number,
   verifiedStores: readonly BackupStore[],
 ): RestorePlan {
-  const problems = validateManifest(manifest.entries);
+  const {manifest:expected,problems}=buildBackupManifest(manifest.snapshotId,manifest.createdAt,manifest.entries);
+  if(!Number.isSafeInteger(manifest.totalBytes)||manifest.totalBytes!==expected.totalBytes||
+    !Number.isSafeInteger(journalTailCount)||journalTailCount<0)
+    problems.push({type:"INVALID_MANIFEST_METADATA"});
   if (manifest.manifestHash !== manifestHash(manifest.entries)) {
     // A stored hash that does not match the entries is manifest tampering,
     // not an entry conflict: report it with its own type (audit A-03).

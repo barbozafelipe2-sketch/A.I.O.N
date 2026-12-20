@@ -49,11 +49,14 @@ describe("Phase 10 integrated release gate",()=>{
   const commitSha="a".repeat(40), digest="b".repeat(64);
   const startedAt="2026-12-10T00:00:00.000Z",endedAt="2026-12-13T00:00:00.000Z",nowMs=Date.parse(endedAt);
   const release={version:1,commitSha,assetsSha256:digest,migrationsSha256:digest};
-  const evidence={commitSha,status:"PASS",environment:"PRIVATE_HOSTED",evidenceRef:"synthetic evidence only",evidenceSha256:digest,responsible:"fixture",startedAt,endedAt};
-  const fixture=()=>({version:1,release,expectedSeal:releaseDigest(release),ci:{commitSha,runId:"123",conclusion:"success",evidenceSha256:digest},
+  const candidateEnvironment={siteId:"private-site",deployId:"private-deploy",databaseId:"private-db",configSha256:digest,migrationsSha256:digest};
+  const functions={commitSha,siteId:candidateEnvironment.siteId,deployId:candidateEnvironment.deployId,expectedSha256:digest,observedSha256:digest,artifactRef:"fixture artifact",evidenceRef:"fixture evidence",evidenceSha256:digest};
+  const performancePolicy={minSamples:20,admissionP95MaxMs:2000,firstTextP95MaxMs:10000,queueP95MaxMs:60000,completionP95MaxMs:120000,availabilityMinBps:9900};
+  const evidence={commitSha,execution:{...candidateEnvironment,executionId:"fixture-execution"},status:"PASS",environment:"PRIVATE_HOSTED",evidenceRef:"synthetic evidence only",evidenceSha256:digest,responsible:"fixture",startedAt,endedAt};
+  const fixture=()=>({version:2,release,candidateEnvironment,functions:{...functions},performancePolicy:{...performancePolicy},expectedSeal:releaseDigest(release),ci:{commitSha,runId:"123",conclusion:"success",evidenceSha256:digest},
     chapters:Array.from({length:20},(_,i)=>({chapter:i+1,...evidence})),
     checks:phase10Checks.map(key=>({...evidence,key,environment:key==="physical_safari"?"PHYSICAL_DEVICE":"PRIVATE_HOSTED",
-      metrics:{...(key==="restore"?{postgresVerified:true,blobsVerified:true,journalVerified:true,revocationsVerified:true,dispatchEnabled:false,pendingReviewCount:0}:{}),durationSeconds:259200,interruptions:10,duplicateEffects:0,unauthorizedModelCalls:0,unresolvedCritical:0,unreconciledCosts:0}}))});
+      metrics:{...(key==="restore"?{postgresVerified:true,blobsVerified:true,journalVerified:true,revocationsVerified:true,dispatchEnabled:false,pendingReviewCount:0,restoreTargetSiteId:"restore-site",restoreTargetDatabaseId:"restore-db"}:{}),samples:25,admissionP95Ms:500,firstTextP95Ms:2000,queueP95Ms:1000,completionP95Ms:5000,availabilityBps:9999,durationSeconds:259200,interruptions:10,duplicateEffects:0,unauthorizedModelCalls:0,unresolvedCritical:0,unreconciledCosts:0}}))});
   const review=(data)=>evaluatePhase10(data,{currentMain:commitSha,nowMs});
   it("requires exact current SHA, seal, CI, all chapters and checks",()=>{
     const data=fixture();
@@ -63,6 +66,32 @@ describe("Phase 10 integrated release gate",()=>{
     expect(evaluatePhase10(data,{currentMain:"c".repeat(40),nowMs}).blockers).toContain("MAIN_CHANGED");
     data.chapters[19].chapter=1;
     expect(review(data).blockers).toContain("CHAPTERS_INCOMPLETE");
+  });
+  it("blocks missing backend bytes, foreign deployment and foreign schema",()=>{
+    const data=fixture();
+    expect(review({...data,version:1}).status).toBe("BLOCKED_INVALID_EVIDENCE");
+    expect(review({...data,functions:undefined}).status).toBe("BLOCKED_INVALID_EVIDENCE");
+    expect(review({...data,functions:{...data.functions,observedSha256:"c".repeat(64)}}).blockers).toContain("FUNCTIONS_EVIDENCE_MISMATCH");
+    expect(review({...data,candidateEnvironment:{...candidateEnvironment,migrationsSha256:"c".repeat(64)}}).blockers).toContain("HOSTED_SCHEMA_MISMATCH");
+    const item=data.checks.find(x=>x.key==="app_closed");
+    item.execution={...item.execution,deployId:"wrong-deploy"};
+    expect(review(data).blockers).toContain("app_closed:ENVIRONMENT_MISMATCH");
+    item.execution=undefined;
+    expect(review(data).blockers).toContain("app_closed:ENVIRONMENT_MISMATCH");
+  });
+  it("blocks performance without adequate sample, latency and availability evidence",()=>{
+    const data=fixture(),metrics=data.checks.find(x=>x.key==="operation_72h").metrics;
+    metrics.samples=19;metrics.queueP95Ms=60001;metrics.availabilityBps=9899;
+    expect(review(data).blockers).toContain("operation_72h:PERFORMANCE_PROOF_REQUIRED");
+    metrics.samples=20;metrics.queueP95Ms=60000;metrics.availabilityBps=9900;
+    expect(review(data).blockers).not.toContain("operation_72h:PERFORMANCE_PROOF_REQUIRED");
+  });
+  it("rejects a restore targeting the candidate site or database",()=>{
+    const data=fixture(),metrics=data.checks.find(x=>x.key==="restore").metrics;
+    metrics.restoreTargetDatabaseId=candidateEnvironment.databaseId;
+    expect(review(data).blockers).toContain("restore:ISOLATED_RESTORE_INCOMPLETE");
+    metrics.restoreTargetDatabaseId="isolated-db";metrics.restoreTargetSiteId=candidateEnvironment.siteId;
+    expect(review(data).blockers).toContain("restore:ISOLATED_RESTORE_INCOMPLETE");
   });
   it("blocks simulated proof, incomplete duration, duplicate effects and NOT_RUN",()=>{
     const data=fixture();

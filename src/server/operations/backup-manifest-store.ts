@@ -73,6 +73,7 @@ const fileKey = (snapshotId: string) => PREFIX + snapshotId + ".json";
 const compare = (a:{snapshotId:string;createdAt:number},b:{snapshotId:string;createdAt:number}) =>
   a.createdAt-b.createdAt||(a.snapshotId<b.snapshotId?-1:a.snapshotId>b.snapshotId?1:0);
 const pointerAttempts=8;
+const maxCatalogManifests=4096;
 
 export class BlobsManifestStore implements ManifestStore, SnapshotCatalog {
   constructor(private readonly driver: ManifestTextDriver) {}
@@ -87,6 +88,10 @@ export class BlobsManifestStore implements ManifestStore, SnapshotCatalog {
       // A capture id is immutable, including its chronology.
       if(!current||JSON.stringify(current)!==bytes)throw Error("BACKUP_MANIFEST_ID_CONFLICT");
     }
+    await this.advanceLatest(candidate);
+  }
+
+  private async advanceLatest(candidate:BackupManifest):Promise<void>{
     for(let attempt=0;attempt<pointerAttempts;attempt++){
       const pointer=await this.driver.versioned(LATEST_KEY);
       if(pointer){
@@ -97,7 +102,7 @@ export class BlobsManifestStore implements ManifestStore, SnapshotCatalog {
         }
         if(compare(candidate,current)<=0)return;
       }
-      if(await this.driver.compareAndSet(LATEST_KEY,snapshotId,pointer?.etag??null))return;
+      if(await this.driver.compareAndSet(LATEST_KEY,candidate.snapshotId,pointer?.etag??null))return;
     }
     throw Error("BACKUP_LATEST_POINTER_CONTENTION");
   }
@@ -128,8 +133,29 @@ export class BlobsManifestStore implements ManifestStore, SnapshotCatalog {
     throw Error("BACKUP_LATEST_POINTER_CONTENTION");
   }
 
+  /** Repair a crash between immutable manifest creation and pointer CAS.
+   * Called only when a capture would otherwise be due. A dangling or corrupt
+   * pointer fails closed; retention is not allowed to conceal missing data. */
+  async repairLatest():Promise<BackupManifest|null>{
+    const current=await this.latest();
+    const catalog=await this.listSnapshots();
+    const top=catalog.at(-1);
+    if(!top||current&&compare(top,current)<=0)return current;
+    const candidate=await this.get(top.snapshotId);
+    if(!candidate){
+      // An independently advanced pointer may already have retired it.
+      const latest=await this.latest();
+      if(latest&&compare(latest,top)>0)return latest;
+      throw Error("BACKUP_MANIFEST_DISAPPEARED");
+    }
+    await this.advanceLatest(candidate);
+    return this.latest();
+  }
+
   async listSnapshots(): Promise<{ snapshotId: string; createdAt: number }[]> {
     const keys = await this.driver.list(PREFIX);
+    if(keys.length>maxCatalogManifests+1||new Set(keys).size!==keys.length)
+      throw Error("BACKUP_CATALOG_LIMIT_OR_DUPLICATE");
     const out: { snapshotId: string; createdAt: number }[] = [];
     for (const key of keys) {
       if (!key.endsWith(".json")) continue;
@@ -170,7 +196,10 @@ export function netlifyManifestStore(): BlobsManifestStore {
     list: async (prefix) => {
       const keys:string[]=[];
       for await (const {blobs} of store.list({prefix,paginate:true})){
-        for(const item of blobs)keys.push(item.key);
+        for(const item of blobs){
+          if(keys.length>=maxCatalogManifests+1)throw Error("BACKUP_CATALOG_LIMIT_OR_DUPLICATE");
+          keys.push(item.key);
+        }
       }
       return keys;
     },

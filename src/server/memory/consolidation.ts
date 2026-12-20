@@ -55,7 +55,7 @@ const intactSourcesSql = `
   FROM messages m
   WHERE m.user_id = $1 AND m.conversation_id = $2
     AND m.project_id IS NOT DISTINCT FROM $3::uuid
-    AND m.seq <= $4
+    AND m.seq BETWEEN $5 AND $4
     AND ((m.role = 'USER' AND m.status = 'RECEIVED')
       OR (m.role = 'ASSISTANT' AND m.status = 'COMPLETE'))
     AND NOT EXISTS (
@@ -89,20 +89,25 @@ function digestOf(rows: readonly SourceRow[]): { content: string; sha256: string
       ? "[stored file message]"
       : row.content_text.replace(/\s+/g, " ").trim().slice(0, MAX_LINE_CHARS);
     const line = `[${row.seq}] ${row.role}: ${text}`;
-    if (used + line.length + 1 <= MAX_DIGEST_CHARS) {
+    if (used + line.length + 1 <= MAX_DIGEST_CHARS-100) {
       lines.push(line);
       used += line.length + 1;
     }
   }
+  if(lines.length<rows.length)
+    lines.push("[Bounded digest: "+lines.length+" of "+rows.length+" source excerpts; omitted text remains in history.]");
   return { content: lines.join("\n"), sha256: whole.digest("hex") };
 }
 
 export async function consolidateConversation(
   pool: AuthPool,
   userId: string,
-  input: { conversationId: string; projectId?: string | null; throughSeq?: number },
+  input: { conversationId: string; projectId?: string | null; fromSeq?:number; throughSeq?: number },
 ): Promise<ConsolidationSummary> {
   const projectId = input.projectId ?? null;
+  const fromSeq=input.fromSeq??1,throughSeq=input.throughSeq??2147483647;
+  if(!Number.isSafeInteger(fromSeq)||!Number.isSafeInteger(throughSeq)||fromSeq<1||throughSeq>2147483647||fromSeq>throughSeq)
+    throw new ConsolidationError(400,"INVALID_CONSOLIDATION_RANGE");
   const db = await pool.connect();
   try {
     await db.query("BEGIN");
@@ -116,9 +121,8 @@ export async function consolidateConversation(
         [userId, projectId]);
       if (!project) throw new ConsolidationError(404, "PROJECT_NOT_FOUND");
     }
-    const throughSeq = input.throughSeq ?? 2147483647;
     const { rows: sources } = await db.query<SourceRow>(
-      intactSourcesSql, [userId, input.conversationId, projectId, throughSeq]);
+      intactSourcesSql, [userId, input.conversationId, projectId, throughSeq,fromSeq]);
     if(sources.length>1000)throw new ConsolidationError(409,"CONSOLIDATION_RANGE_TOO_LARGE");
     if (!sources.length) throw new ConsolidationError(409, "NOTHING_TO_CONSOLIDATE");
     const start = sources[0]!.seq;
@@ -131,8 +135,9 @@ export async function consolidateConversation(
        WHERE user_id = $1 AND conversation_id = $2
          AND project_id IS NOT DISTINCT FROM $3::uuid
          AND source_seq_start = $4 AND source_seq_end = $5 AND valid AND source_manifest->>'kind'='EXTRACTIVE_DIGEST_V1'
+         AND source_manifest->'messageIds'=$6::jsonb
        ORDER BY created_at DESC,id LIMIT 1`,
-      [userId, input.conversationId, projectId, start, end]);
+      [userId, input.conversationId, projectId, start, end,JSON.stringify(sources.map(row=>row.id))]);
     if (existing) {
       await db.query("COMMIT");
       return {

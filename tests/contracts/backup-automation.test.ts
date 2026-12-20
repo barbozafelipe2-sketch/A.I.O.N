@@ -137,6 +137,27 @@ describe("durable manifest store", () => {
     expect((await reading)?.snapshotId).toBe("new");
   });
 
+  it("recovers a persisted manifest after interruption before pointer CAS",async()=>{
+    const driver=memoryDriver(),store=new BlobsManifestStore(driver);
+    await store.put("old",manifest("old",100));
+    const cas=driver.compareAndSet;
+    driver.compareAndSet=async(k,v,e)=>{
+      if(k==="manifests/latest")throw Error("simulated process interruption");
+      return cas(k,v,e);
+    };
+    await expect(store.put("orphan",manifest("orphan",200))).rejects.toThrow("simulated process interruption");
+    driver.compareAndSet=cas;
+    expect((await store.latest())?.snapshotId).toBe("old");
+    expect((await store.get("orphan"))?.snapshotId).toBe("orphan");
+    expect((await store.repairLatest())?.snapshotId).toBe("orphan");
+    await expect(store.remove("orphan")).rejects.toThrow("BACKUP_RETENTION_PROTECTED");
+  });
+  it("does not paper over a dangling pointer with an older manifest",async()=>{
+    const d=memoryDriver(),store=new BlobsManifestStore(d);
+    await store.put("old",manifest("old",100));await store.put("new",manifest("new",200));
+    d.data.delete("manifests/new.json");
+    await expect(store.repairLatest()).rejects.toThrow("BACKUP_LATEST_POINTER_DANGLING");
+  });
   it("refuses corrupt or misaddressed stored bytes", async () => {
     const driver = memoryDriver();
     const store = new BlobsManifestStore(driver);

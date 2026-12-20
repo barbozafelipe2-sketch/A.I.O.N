@@ -105,8 +105,8 @@ export class BudgetError extends Error {
 
 /** Ceiling division for money quotes: always round up, never down. */
 export function quoteMicrousd(exact: number): number {
-  if (!Number.isFinite(exact) || exact < 0) {
-    throw new BudgetError("INVALID_AMOUNT", "quote must be a non-negative number");
+  if (!Number.isFinite(exact) || exact < 0 || !Number.isSafeInteger(Math.ceil(exact))) {
+    throw new BudgetError("INVALID_AMOUNT", "quote must round to a non-negative safe integer");
   }
   return Math.ceil(exact);
 }
@@ -161,7 +161,7 @@ export class BudgetLedger {
   private reservations = new Map<string, Reservation>();
   private ledger: LedgerEntry[] = [];
   private controls = new Map<string, SystemControl>();
-  private settledEventKeys = new Set<string>();
+  private settledEvents = new Map<string, LedgerEntry>();
   private mutex = new AsyncMutex();
   private readonly reservationTtlMs: number;
 
@@ -169,6 +169,9 @@ export class BudgetLedger {
     private readonly limits: BudgetLimits,
     options: { reservationTtlMs?: number } = {},
   ) {
+    if(![limits.dailyLimitMicrousd,limits.monthlyLimitMicrousd,limits.missionLimitMicrousd]
+      .every(n=>Number.isSafeInteger(n)&&n>=0))
+      throw new BudgetError("INVALID_AMOUNT","budget limits must be non-negative safe integers");
     this.reservationTtlMs = options.reservationTtlMs ?? DEFAULT_RESERVATION_TTL_MS;
     if (!Number.isSafeInteger(this.reservationTtlMs) || this.reservationTtlMs <= 0) {
       throw new BudgetError("INVALID_AMOUNT", "reservation TTL must be a positive integer");
@@ -284,6 +287,9 @@ export class BudgetLedger {
     now: number;
   }): Promise<Reservation> {
     return this.mutex.run(() => {
+      if(!Number.isSafeInteger(input.attemptNo)||input.attemptNo<1||!Number.isSafeInteger(input.now)||
+        input.now<0||!Number.isSafeInteger(input.now+this.reservationTtlMs))
+        throw new BudgetError("INVALID_AMOUNT","invalid attempt or timestamp");
       const control = this.ensureControl(input.userId, input.now);
       if (!control.dispatchEnabled) {
         throw new BudgetError("DISPATCH_DISABLED", "dispatch is disabled by the kill switch");
@@ -320,7 +326,7 @@ export class BudgetLedger {
       }
       const buckets = this.applicableBuckets(input.userId, input.rootTaskId ?? null, input.now);
       for (const b of buckets) {
-        if (b.spentMicrousd + b.reservedMicrousd + amount > b.limitMicrousd) {
+        if (amount > b.limitMicrousd - b.spentMicrousd - b.reservedMicrousd) {
           throw new BudgetError(
             "INSUFFICIENT_BUDGET",
             `bucket ${b.scope} would exceed its limit`,
@@ -361,16 +367,25 @@ export class BudgetLedger {
     return this.mutex.run(() => {
       const r = this.reservations.get(input.reservationId);
       if (!r) throw new BudgetError("RESERVATION_NOT_FOUND", "unknown reservation");
-      if (this.settledEventKeys.has(input.eventKey)) {
-        return { reservation: { ...r }, overrun: false, duplicate: true };
+      const actual = quoteMicrousd(input.actualMicrousd);
+      if(!input.eventKey||!Number.isSafeInteger(input.now)||input.now<0)
+        throw new BudgetError("INVALID_AMOUNT","invalid receipt key or timestamp");
+      const previous=this.settledEvents.get(input.eventKey);
+      if(previous){
+        if(previous.reservationId!==r.id||previous.amountMicrousd!==actual||previous.accuracy!==input.accuracy)
+          throw new BudgetError("INVALID_AMOUNT","conflicting settlement replay");
+        return {reservation:{...r},overrun:actual>r.amountMicrousd,duplicate:true};
       }
       if (r.status !== "HELD" && r.status !== "UNCERTAIN") {
         throw new BudgetError("RESERVATION_NOT_HELD", `reservation is ${r.status}`);
       }
-      const actual = quoteMicrousd(input.actualMicrousd);
       const buckets = r.bucketRefs.map((ref) =>
         this.bucketFor(r.userId, ref.scope, ref.bucketKey, r.createdAt),
       );
+      // Check every bucket before mutating any of them. An unrepresentable
+      // cost remains held for explicit reconciliation, never rounded away.
+      if(buckets.some(b=>!Number.isSafeInteger(b.spentMicrousd+actual)||b.reservedMicrousd<r.amountMicrousd))
+        throw new BudgetError("INVALID_AMOUNT","settlement exceeds safe accounting range");
       for (const b of buckets) {
         b.reservedMicrousd -= r.amountMicrousd;
         b.spentMicrousd += actual;
@@ -378,8 +393,7 @@ export class BudgetLedger {
       }
       r.status = "SETTLED";
       r.settledAt = input.now;
-      this.settledEventKeys.add(input.eventKey);
-      this.ledger.push({
+      const entry:LedgerEntry={
         id: newId("led"),
         userId: r.userId,
         reservationId: r.id,
@@ -389,7 +403,9 @@ export class BudgetLedger {
         amountMicrousd: actual,
         eventKey: input.eventKey,
         createdAt: input.now,
-      });
+      };
+      this.ledger.push(entry);
+      this.settledEvents.set(input.eventKey,entry);
       return { reservation: { ...r }, overrun: actual > r.amountMicrousd, duplicate: false };
     });
   }

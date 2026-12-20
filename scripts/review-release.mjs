@@ -11,7 +11,7 @@ const smallJson = (file) => readBoundedEvidenceJson(file, 16384);
 
 async function main(){
   const [seal,site,deploy,evidenceFile,assetsDir,bundle,digestExpected,...extra]=process.argv.slice(2);
-  if(extra.length||!evidenceFile||!assetsDir||Boolean(bundle)!==Boolean(digestExpected))
+  if(extra.length||!evidenceFile||!assetsDir||!bundle||!digestExpected)
     throw Error("USAGE_RELEASE_REVIEW");
   const expectedSeal=digest.parse(seal),siteId=id.parse(site),deployId=id.parse(deploy);
   const evidence=evidenceSchema.parse(await smallJson(evidenceFile));
@@ -20,14 +20,10 @@ async function main(){
   const verified=verifyPublication({expectedSeal,siteId,deployId,observation:{
     ...evidence,providerCommitSha:evidence.commitSha,publicStamp,observedAssetsSha256,
   }});
-  let verifiedFunctionsSha256=null;
-  if(bundle&&digestExpected){
-    const anchoredBundle=digest.parse(digestExpected);
-    const measured=await digestDirectory(bundle);
-    if(measured!==anchoredBundle)throw Error("PUBLISHED_FUNCTIONS_DIGEST_MISMATCH");
-    verifiedFunctionsSha256=measured;
-  }
-  return {status:verifiedFunctionsSha256?"LOCAL_STATIC_AND_FUNCTIONS_EVIDENCE_MATCH":"LOCAL_STATIC_EVIDENCE_MATCH",
+  const anchoredBundle=digest.parse(digestExpected);
+  const verifiedFunctionsSha256=await digestDirectory(bundle);
+  if(verifiedFunctionsSha256!==anchoredBundle)throw Error("PUBLISHED_FUNCTIONS_DIGEST_MISMATCH");
+  return {status:"LOCAL_STATIC_AND_FUNCTIONS_EVIDENCE_MATCH",
     ...verified,verifiedFunctionsSha256,liveVerification:false,dispatchEnabled:false};
 }
 try{console.log(JSON.stringify(await main()));}

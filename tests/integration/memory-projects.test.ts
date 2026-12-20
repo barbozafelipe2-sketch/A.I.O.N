@@ -119,6 +119,29 @@ describe.runIf(enabled)("history retrieval respects corrections (Fase 03)",()=>{
 });
 
 describe.runIf(enabled)("consolidation is auditable and invalidated by corrections (Fase 03)",()=>{
+  it("consolidates 2500 messages in resumable non-overlapping windows",async()=>{
+    const db=new Pg({connectionString:uri});
+    try{
+      const {id:owner,conversation}=await seedUser(db);
+      await db.query(`INSERT INTO messages(id,user_id,conversation_id,role,status,seq,content_text)
+        SELECT gen_random_uuid(),$1,$2,'USER','RECEIVED',seq,'Window fixture '||seq
+        FROM generate_series(1,2500) seq`,[owner,conversation]);
+      const window=(fromSeq:number,throughSeq:number)=>consolidateConversation(db,owner,{conversationId:conversation,fromSeq,throughSeq});
+      await expect(window(200,100)).rejects.toMatchObject({code:"INVALID_CONSOLIDATION_RANGE"});
+      const a=await window(1,1000),b=await window(1001,2000);
+      expect(a).toMatchObject({sourceSeqStart:1,sourceSeqEnd:1000,messageCount:1000});
+      expect(b).toMatchObject({sourceSeqStart:1001,sourceSeqEnd:2000,messageCount:1000});
+      expect((await window(1001,2000)).id).toBe(b.id);
+      const c=await window(2001,2500);
+      expect(c).toMatchObject({sourceSeqStart:2001,sourceSeqEnd:2500,messageCount:500});
+      const {rows:[count]}=await db.query<{covered:number;unique_count:number}>(`
+        SELECT count(*)::int covered,count(DISTINCT msg)::int unique_count FROM context_summaries cs
+        CROSS JOIN LATERAL jsonb_array_elements_text(cs.source_manifest->'messageIds') msg
+        WHERE cs.user_id=$1 AND cs.conversation_id=$2 AND cs.valid`,[owner,conversation]);
+      expect(count).toEqual({covered:2500,unique_count:2500});
+      expect(a.content).toContain("Bounded digest:");
+    }finally{await db.end();}
+  },20000);
   it("writes summary + audit event, is idempotent, and dies on revision",async()=>{
     const db=new Pg({connectionString:uri});
     try{

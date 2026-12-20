@@ -50,6 +50,15 @@ describe("backup manifest", () => {
 });
 
 describe("restore plan", () => {
+  it("rejects a forged total, unsafe size or invalid replay count before planning",()=>{
+    const {manifest}=buildBackupManifest("snap-1",10,entries());
+    expect(planRestore({...manifest,totalBytes:2},0,["POSTGRES","BLOBS","JOURNAL"]).ready).toBe(false);
+    expect(planRestore(manifest,-1,["POSTGRES","BLOBS","JOURNAL"]).ready).toBe(false);
+    expect(planRestore(manifest,1.5,["POSTGRES","BLOBS","JOURNAL"]).ready).toBe(false);
+    const forged=buildBackupManifest("snap-2",10,entries().map(e=>({...e,bytes:Number.MAX_SAFE_INTEGER+1})));
+    expect(forged.problems.length).toBeGreaterThan(0);
+    expect(planRestore(forged.manifest,0,["POSTGRES","BLOBS","JOURNAL"]).ready).toBe(false);
+  });
   it("orders verify -> postgres -> blobs -> journal replay -> reconcile -> unblock", () => {
     const { manifest } = buildBackupManifest("snap-1", 10, entries());
     const plan = planRestore(manifest, 4, ["POSTGRES", "BLOBS", "JOURNAL"]);

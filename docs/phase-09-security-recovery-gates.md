@@ -142,3 +142,13 @@ encontrado — nenhum código novo foi criado aqui:
 - A captura continua exigindo a interrupção coordenada dos escritores;
   a cápsula individual segue limitada a 16 MiB — a cadeia remove o teto
   do backup total, não o da cápsula.
+
+
+## Convergência final — lote 5
+
+O inventário continua explicitamente METADATA_INVENTORY, não uma cópia recuperável. Quando uma nova captura seria necessária, a automação primeiro procura um manifesto imutável que tenha sobrevivido à interrupção antes do CAS e repara o ponteiro monotonicamente. Ponteiro pendente/corrompido falha fechado; retenção nunca é executada para ocultar perda. Catálogo limitado a 4.096 manifestos por operação; excesso requer intervenção, não truncamento silencioso. O plano de recuperação rejeita soma de bytes adulterada/insegura e contagem inválida de replay. A cápsula privada e o procedimento de quarentena permanecem separados; restauração hospedada com dados reais é ainda uma evidência exigida, não obtida por esse código.
+
+No ledger de referência em memória, limites, tentativas e valores monetários precisam caber com exatidão em inteiros seguros. O replay de evento de cobrança só é idempotente se corresponder à mesma reserva, custo e precisão; divergências não liberam fundos nem criam uma segunda cobrança. O ledger PostgreSQL existente já vincula o recibo e a reserva e permanece o caminho durável.
+
+
+Complemento da memória: o endpoint /api/v1/memory/consolidate aceita fromSeq/throughSeq inclusivos. Cada janela tem no máximo 1.000 mensagens elegíveis, manifesto de IDs e transação própria; repetir uma janela com fontes idênticas retorna seu ID. Uma conversa de 2.500 mensagens pode ser consolidada em três janelas e retomada na próxima sequência; não confundir manifesto de cobertura com digest integral. O extrato de tamanho limitado informa quando omite fontes; a busca lexical existente recupera a fonte autorizada. Não há embeddings nem fusão semântica hierárquica automática.

@@ -59,6 +59,11 @@ export async function runBackupAutomation(
   if (!backupSnapshotDue(latest?.createdAt ?? null, opts.nowMs, minIntervalMs)) {
     return { ran: false, reason: "NOT_DUE" };
   }
+  // A prior invocation may have completed the manifest but lost the CAS.
+  // Repair before re-capturing, and do not run retention on partial recovery.
+  const recovered=await deps.catalog.repairLatest();
+  if(!backupSnapshotDue(recovered?.createdAt??null,opts.nowMs,minIntervalMs))
+    return {ran:false,reason:"NOT_DUE"};
   const snapshotId = snapshotIdFor(opts.nowMs);
   const backup = await deps.service.runBackup(snapshotId, opts.nowMs);
   // Keep all prior manifests when the new capture failed or could not be stored.
