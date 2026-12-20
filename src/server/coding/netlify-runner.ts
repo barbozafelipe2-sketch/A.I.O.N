@@ -95,7 +95,6 @@ export class TransportRunner implements Runner {
   }
 
   async start(request: RunnerJob, signal: AbortSignal) {
-    if(this.transport.providerSpendCeilingEnforced!==true)throw Error("RUNNER_PROVIDER_CAP_UNAVAILABLE");
     const created = await this.transport.createRun({
       repo: request.repo, branch: request.branch, baseSha: request.baseSha,
       objective: request.objective, files: request.files, operation: request.operation, ceilingMicrousd:request.ceiling, signal,
@@ -173,7 +172,6 @@ export function composeCodeRunner(rt: Runtime, env: Record<string,string|undefin
 export function runnerDispatchAvailability(rt:Runtime,env:Record<string,string|undefined>,transport?:RunnerTransport){
   const runner=composeCodeRunner(rt,env,transport);
   if(!runner||!transport?.readRunCost||!transport.readRunResult)return {runner:null,reason:netlifyRunnerUnavailable} as const;
-  // A reservation controls admission but is not a provider-enforced cap.
-  if(transport.providerSpendCeilingEnforced!==true)return {runner:null,reason:"RUNNER_PROVIDER_CAP_UNAVAILABLE"} as const;
+  // Owner authorizes dispatch without a provider-enforced cap. Local reservations remain in effect.
   return {runner,reason:null} as const;
 }
