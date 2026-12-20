@@ -27,6 +27,7 @@ export default safeHandler("/api/v1/budget", async (req: Request): Promise<Respo
     {
       dispatchEnabled: control.dispatchEnabled,
       controlEpoch: control.controlEpoch,
+      enforceLimits: rt.config.budget.enforceLimits !== false,
       buckets: buckets.map((b) => ({
         scope: b.scope,
         bucketKey: b.bucketKey,

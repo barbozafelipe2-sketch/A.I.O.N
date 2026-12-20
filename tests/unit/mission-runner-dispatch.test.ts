@@ -225,7 +225,7 @@ function fakeDb(runnerEnabled=true) {
       return { rows: [{ status: "RUNNING", cancel_requested_at: null, pause_requested_at: null }] };
     }
     if (sql.includes("SELECT s.status,s.output_ref FROM steps")) return { rows: [{ status: "RUNNING", output_ref: null }] };
-    if (sql.includes("SELECT o.id,r.amount_microusd FROM operations o JOIN budget_reservations")) {
+    if (sql.includes("SELECT o.id,r.amount_microusd,NOT EXISTS")) {
       return { rows: state.op?.status === "CONFIRMED" && state.reservation.status === "SETTLED" ? [{ id: operationId, amount_microusd: String(ceiling) }] : [] };
     }
     if (sql.includes("UPDATE steps SET status=$4,output_ref=$3")) { state.stepDone = params[3] === "DONE"; return { rows: [] }; }

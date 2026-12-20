@@ -59,7 +59,7 @@ export async function approvedJob(rt:Runtime,user:string,session:string,raw:unkn
  if(req.owner!==user)throw Error("CAPABILITY_OWNER_MISMATCH");
  const image=req.kind==="image",tool="capability."+req.kind;
  const cost=image?Number(process.env.AION_FIXED_IMAGE_MICROUSD):0;
- if(image&&(!Number.isSafeInteger(cost)||cost<=0||cost>rt.config.budget.missionLimitMicrousd||
+ if(image&&(!Number.isSafeInteger(cost)||cost<=0||(rt.config.budget.enforceLimits!==false&&cost>rt.config.budget.missionLimitMicrousd)||
     req.slot!==rt.config.modelImageId||process.env.AION_IMAGE_HOMOLOGATED!=="1"))throw Error("IMAGE_DISABLED");
  if(!image&&(process.env.AION_DRIVE_ZERO_COST!=="1"||process.env.AION_DRIVE_DELIVERY_HOMOLOGATED!=="1"||
     req.folder!==process.env.AION_DRIVE_FOLDER_ID))throw Error("DRIVE_DISABLED");

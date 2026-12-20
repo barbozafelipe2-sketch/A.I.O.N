@@ -194,9 +194,9 @@ export function CognitiveMissionDesk({csrfToken}:{csrfToken:string}){
       const branch=String(form.get("runnerBranch")??"").trim(),baseSha=String(form.get("runnerBaseSha")??"").trim().toLowerCase();
       const budget=String(form.get("runnerCeiling")??"").trim();
       const files=form.getAll("runnerFile").map(String);
-      const ceiling=/^[1-9]\d{0,14}$/.test(budget)?Number(budget):0;
+      const ceiling=target?.maxCeiling===null?(target.initialReserve??0):/^[1-9]\d{0,14}$/.test(budget)?Number(budget):0;
       if(!target||!/^aion\/[a-z0-9-]{1,64}$/.test(branch)||!/^[a-f0-9]{40}$/.test(baseSha)||
-        !Number.isSafeInteger(ceiling)||ceiling<1||ceiling>target.maxCeiling||!files.length||!files.every(file=>target.allowedFiles.includes(file))){
+        !Number.isSafeInteger(ceiling)||ceiling<1||(target.maxCeiling!==null&&ceiling>target.maxCeiling)||!files.length||!files.every(file=>target.allowedFiles.includes(file))){
         setNotice("Confira branch, SHA, arquivos e valor da reserva do Runner.");return;
       }
       tools.push({kind:"runner",request:{repo:target.repo,branch,baseSha,files,objective,actions:["edit","open-pr"],ceiling}});
@@ -270,8 +270,8 @@ export function CognitiveMissionDesk({csrfToken}:{csrfToken:string}){
           <label className="block">Branch-base<input className={field} name="runnerBranch" placeholder="aion/minha-revisao" maxLength={69} required/></label>
           <label className="block">SHA completo da base<input className={field} name="runnerBaseSha" minLength={40} maxLength={40} required/></label>
           <fieldset className="space-y-1"><legend>Arquivos permitidos</legend>{catalog.runnerInApp.allowedFiles.map(file=><label key={file} className="block"><input type="checkbox" name="runnerFile" value={file}/> <code>{file}</code></label>)}</fieldset>
-          <label className="block">Reserva máxima no A.I.O.N. (microdólares)<input className={field} name="runnerCeiling" inputMode="numeric" maxLength={15} required/></label>
-          <p className="text-sm text-slate-300">1.000.000 microdólares = US$ 1. A Netlify pode cobrar mais do que a reserva. A cobrança final depende do consumo real.</p>
+          {catalog.runnerInApp.maxCeiling===null?<p className="text-sm text-slate-300">Sem teto financeiro interno. A reserva contábil é automática; a cobrança final depende do consumo real na Netlify.</p>:<><label className="block">Reserva de custo da execução (microdólares)<input className={field} name="runnerCeiling" inputMode="numeric" maxLength={15} required/></label>
+          <p className="text-sm text-slate-300">1.000.000 microdólares = US$ 1. A Netlify pode cobrar mais do que a reserva. A cobrança final depende do consumo real.</p></>}
         </div>}
         {tool==="image"&&catalog.tools.image&&<div className="space-y-2"><label className="block">Nome da imagem<input className={field} name="imageName" maxLength={100} required/></label><label className="block">Prompt exato<textarea className={field} name="imagePrompt" maxLength={8000} required/></label><label className="block">SHA-256 da imagem existente (opcional; preencher transforma em edição)<input className={field} name="imageOriginal" maxLength={64}/></label><p className="text-sm">Cotação estimada: {catalog.tools.image.ceiling} microdólares. Aprovação posterior obrigatória.</p></div>}
         {(tool==="gmail"||tool==="calendar"||tool==="github")&&<div className="space-y-2">
@@ -354,7 +354,7 @@ export function CognitiveMissionDesk({csrfToken}:{csrfToken:string}){
             <h5 className="font-medium text-blue-200">Confira ação, destino e conteúdo</h5>
             <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-all rounded bg-slate-900 p-2 text-xs">{JSON.stringify(pending.input,null,2)}</pre>
             <p className="break-all text-xs text-slate-300">Hash dos parâmetros: {pending.paramsHash}</p>
-            {pending.maxCostMicrousd!==undefined&&<p className="text-sm">Teto desta autorização: {pending.maxCostMicrousd} microdólar(es).</p>}
+            {pending.maxCostMicrousd!==undefined&&<p className="text-sm">Reserva desta autorização: {pending.maxCostMicrousd} microdólar(es).</p>}
             {!usable&&<p className="text-sm text-amber-200">Aprovação indisponível ou vencida. Confirme sua sessão e atualize.</p>}
             {usable&&(["approve","deny"] as const).map(decision=><button className={control+" mr-2"} type="button" key={decision} disabled={busy}
               onClick={()=>{if(!pending.id||!pending.nonce||!pending.version||!pending.expiresAt||pending.expiresAt<=Date.now())return;

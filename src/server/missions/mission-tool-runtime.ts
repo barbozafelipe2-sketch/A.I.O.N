@@ -266,12 +266,12 @@ async function project(pool:AuthPool,user:string,task:string,step:string,record:
     const conversationId=await lockMissionConversation(db,user,task);
     const {rows:[h]}=await db.query<{status:string;cancel_requested_at:Date|null;pause_requested_at:Date|null;deadline_passed:boolean}>("SELECT status,cancel_requested_at,pause_requested_at,COALESCE(deadline_at<=clock_timestamp(),false) AS deadline_passed FROM tasks WHERE user_id=$1 AND id=$2 FOR UPDATE",[user,task]);
     const {rows:[s]}=await db.query<{status:string;output_ref:string|null}>("SELECT s.status,s.output_ref FROM steps s JOIN tasks t ON t.id=s.task_id AND t.user_id=s.user_id JOIN plan_versions p ON p.id=s.plan_version_id AND p.user_id=s.user_id AND p.task_id=s.task_id AND p.version_no=t.active_plan_version WHERE s.user_id=$1 AND s.task_id=$2 AND s.id=$3 FOR UPDATE OF s",[user,task,step]);
-    const {rows:[proof]}=await db.query<{id:string;amount_microusd:string}>("SELECT o.id,r.amount_microusd FROM operations o JOIN budget_reservations r ON r.user_id=o.user_id AND r.operation_id=o.id AND r.status='SETTLED' WHERE o.user_id=$1 AND o.task_id=$2 AND o.step_id=$3 AND o.id=$4 AND o.params_hash=$5 AND o.status='CONFIRMED' AND r.id=$6",[user,task,step,record.receipt.operationId,record.receipt.paramsHash,record.reservationId]);
+    const {rows:[proof]}=await db.query<{id:string;amount_microusd:string;enforce_limits:boolean}>("SELECT o.id,r.amount_microusd,NOT EXISTS(SELECT 1 FROM audit_events e WHERE e.user_id=r.user_id AND e.resource_id=r.id::text AND e.event_type='BUDGET_INTENT' AND e.safe_metadata->'enforceLimits'='false'::jsonb) AS enforce_limits FROM operations o JOIN budget_reservations r ON r.user_id=o.user_id AND r.operation_id=o.id AND r.status='SETTLED' WHERE o.user_id=$1 AND o.task_id=$2 AND o.step_id=$3 AND o.id=$4 AND o.params_hash=$5 AND o.status='CONFIRMED' AND r.id=$6",[user,task,step,record.receipt.operationId,record.receipt.paramsHash,record.reservationId]);
     if(!h||!s||!proof)throw Error("MISSION_TOOL_PROOF");
     const output=JSON.stringify(record.receipt);
     // A financial receipt confirms a billable effect, not an accepted code result.
     const checksUnverified=record.receipt.kind==="runner"&&!runnerChecksPassed(record.receipt.value);
-    const overrun=record.receipt.kind==="runner"&&record.receipt.actualMicrousd>Number(proof.amount_microusd);
+    const overrun=proof.enforce_limits!==false&&record.receipt.kind==="runner"&&record.receipt.actualMicrousd>Number(proof.amount_microusd);
     const terminalOnly=record.receipt.kind==="runner"&&terminalRunnerCostSchema.safeParse(record.receipt.value).success;
     const notAccepted=checksUnverified||overrun||terminalOnly;
     if(s.status==="DONE"||(s.status==="FAILED"&&notAccepted)){
@@ -459,7 +459,7 @@ export async function executeMissionTool(rt:Runtime,user:string,wake:MissionTool
     if(runnerDispatch&&!runnerDispatch.runner)throw Error(runnerDispatch.reason);
     if(missionDeadline<=Date.now())throw Error("MISSION_DEADLINE_EXPIRED");
     const quote=preflight(p,env);quoteAmount=quote;
-    if(p.spec.kind==="image"&&(p.spec.slot!==rt.config.modelImageId||quote>rt.config.budget.missionLimitMicrousd))throw Error("IMAGE_DISABLED");
+    if(p.spec.kind==="image"&&(p.spec.slot!==rt.config.modelImageId||(rt.config.budget.enforceLimits!==false&&quote>rt.config.budget.missionLimitMicrousd)))throw Error("IMAGE_DISABLED");
     const hold=await controls.reserve({userId:user,operationId:p.operationId,attemptNo:1,quote,pricingVersion,expectedEpoch:c.epoch,lease});
     reservationId=hold.id;
     const ref={userId:user,operationId:p.operationId,attemptNo:1,reservationId};

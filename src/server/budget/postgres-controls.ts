@@ -39,7 +39,7 @@ async function missionPolicy(db:AuthClient,userId:string,missionId:string,now:Da
 /** The original intent and actual owner/root bucket binding must agree.
  * Old holds without edge rows may still be reconciled using their intent. */
 export async function assertBoundBudgetBuckets(db:AuthClient,userId:string,reservationId:string,operationId:string,heldAmount:number){
-  const {rows:intents}=await db.query<{safe_metadata:{bucketIds:unknown;amount:unknown;missionPolicy?:{id:string;version:number;policyLimit:number;limit:number}}}>(
+  const {rows:intents}=await db.query<{safe_metadata:{bucketIds:unknown;amount:unknown;enforceLimits?:boolean;missionPolicy?:{id:string;version:number;policyLimit:number;limit:number}}}>(
     "SELECT safe_metadata FROM audit_events WHERE user_id=$1 AND resource_id=$2 AND event_type='BUDGET_INTENT'",[userId,reservationId]);
   const intent=intents[0]?.safe_metadata;
   if(!intent||intents.length!==1||!validBudgetIntentBuckets(intent.bucketIds)||intent.amount!==heldAmount)throw Error("BUDGET_INTENT_MISSING");
@@ -58,7 +58,7 @@ export async function assertBoundBudgetBuckets(db:AuthClient,userId:string,reser
     "SELECT bucket_id,amount_microusd::text FROM reservation_buckets WHERE reservation_id=$1",[reservationId]);
   if(edges.length&&(edges.length!==ids.length||edges.some(e=>!ids.includes(e.bucket_id)||Number(e.amount_microusd)!==heldAmount)))
     throw Error("BUDGET_RESERVATION_EDGE_MISMATCH");
-  return {ids,root,policy:intent.missionPolicy,hasEdges:edges.length>0};
+  return {ids,root,policy:intent.missionPolicy,hasEdges:edges.length>0,enforceLimits:intent.enforceLimits!==false};
 }
 export async function currentMissionPolicyMatches(db:AuthClient,userId:string,binding:Awaited<ReturnType<typeof assertBoundBudgetBuckets>>){
   if(!binding.root)return true;
@@ -190,17 +190,18 @@ export class PostgresControls {
       const policy=missionId?await missionPolicy(db,input.userId,missionId,clock.now,this.limits.missionLimitMicrousd):null;
       if(missionId&&policy)specs.push({scope:"MISSION",key:missionId,limit:policy.limit});
       const bucketIds:string[]=[];
+      const enforceLimits=this.limits.enforceLimits!==false;
       for(const spec of specs){
         await db.query("INSERT INTO budget_buckets(user_id,scope,bucket_key,limit_microusd,reserved_microusd,spent_microusd) VALUES($1,$2,$3,$4,0,0) ON CONFLICT(user_id,scope,bucket_key) DO NOTHING",[input.userId,spec.scope,spec.key,amount(spec.limit)]);
         const carry=spec.scope==="MISSION"?0:await carryForwardHeld(db,input.userId,spec.scope,spec.key);
-        const {rows:[b]}=await db.query<{id:string}>("UPDATE budget_buckets SET reserved_microusd=reserved_microusd+$4,version=version+1 WHERE user_id=$1 AND scope=$2 AND bucket_key=$3 AND spent_microusd::numeric+reserved_microusd+$4::bigint+$6::bigint<=LEAST(limit_microusd,$5) RETURNING id",[input.userId,spec.scope,spec.key,input.quote,spec.limit,carry]);
-        if(!b)throw Error("INSUFFICIENT_BUDGET");bucketIds.push(b.id);
+        const {rows:[b]}=await db.query<{id:string}>("UPDATE budget_buckets SET reserved_microusd=reserved_microusd+$4,version=version+1 WHERE user_id=$1 AND scope=$2 AND bucket_key=$3 AND reserved_microusd::numeric+$4::bigint<=9007199254740991 AND (NOT $7::boolean OR spent_microusd::numeric+reserved_microusd+$4::bigint+$6::bigint<=LEAST(limit_microusd,$5)) RETURNING id",[input.userId,spec.scope,spec.key,input.quote,spec.limit,carry,enforceLimits]);
+        if(!b)throw Error(enforceLimits?"INSUFFICIENT_BUDGET":"BUDGET_ACCOUNTING_RANGE");bucketIds.push(b.id);
       }
       const {rows:[r]}=await db.query<{id:string}>("INSERT INTO budget_reservations(user_id,operation_id,attempt_no,amount_microusd,pricing_version,status) VALUES($1,$2,$3,$4,$5,'HELD') RETURNING id",[input.userId,input.operationId,input.attemptNo,input.quote,input.pricingVersion]);
       if(!r)throw Error("RESERVATION_MISSING");
       for(const bucketId of bucketIds)await db.query("INSERT INTO reservation_buckets(reservation_id,bucket_id,amount_microusd) VALUES($1,$2,$3)",[r.id,bucketId,input.quote]);
       await db.query("INSERT INTO operation_attempts(user_id,operation_id,attempt_no,reservation_id,status,dispatch_authorized_epoch) VALUES($1,$2,$3,$4,'RESERVED',$5)",[input.userId,input.operationId,input.attemptNo,r.id,control.control_epoch]);
-      await db.query("INSERT INTO audit_events(user_id,actor_type,event_type,resource_type,resource_id,safe_metadata,occurred_at) VALUES($1,'SYSTEM','BUDGET_INTENT','RESERVATION',$2,$3::jsonb,clock_timestamp())",[input.userId,r.id,JSON.stringify({bucketIds,epoch:control.control_epoch,amount:input.quote,...(policy?{missionPolicy:policy}:{})})]);
+      await db.query("INSERT INTO audit_events(user_id,actor_type,event_type,resource_type,resource_id,safe_metadata,occurred_at) VALUES($1,'SYSTEM','BUDGET_INTENT','RESERVATION',$2,$3::jsonb,clock_timestamp())",[input.userId,r.id,JSON.stringify({bucketIds,epoch:control.control_epoch,amount:input.quote,...(!enforceLimits?{enforceLimits:false}:{}),...(policy?{missionPolicy:policy}:{})})]);
       return {id:r.id,bucketIds,epoch:control.control_epoch,amount:input.quote};
     });
   }

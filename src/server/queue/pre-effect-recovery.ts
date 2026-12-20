@@ -48,6 +48,7 @@ export async function parkBudget(pool:AuthPool,c:Scope,quote:number){
  * rechecks current limits/epoch before any actual dispatch. */
 export async function budgetQuoteFits(db:AuthClient,userId:string,quote:number,limits:BudgetLimits,missionId:string|null){
   if(!Number.isSafeInteger(quote)||quote<=0)return false;
+  if(limits.enforceLimits===false)return true;
       const {rows:[clock]}=await db.query<{now:Date}>("SELECT clock_timestamp() AS now");
       if(!clock)return false;
       const buckets:[string,string,number][]=[["DAILY",dailyBucketKey(clock.now.getTime()),limits.dailyLimitMicrousd],["MONTHLY",monthlyBucketKey(clock.now.getTime()),limits.monthlyLimitMicrousd]];

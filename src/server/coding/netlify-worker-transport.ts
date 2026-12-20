@@ -23,8 +23,8 @@ import { terminalRunnerCostSchema, type RunnerDispatchRequest, type RunnerTransp
  * - readRunCost only returns a value when the worker holds verifiable
  *   billing evidence for the job; otherwise it throws
  *   RUNNER_COST_PENDING. Cost is never reported as zero, and neither
- *   an estimate nor a timeout acts as a spending cap — the cap is the
- *   gate's ceiling, enforced by verifiedRunnerCost on this side.
+ *   an estimate nor a timeout acts as a provider spending cap. A.I.O.N.
+ *   verifies receipts and tracks the accounting reservation separately.
  * - inspectPullRequest/reviewCommit resolve their context (operation,
  *   job, branch, base) from runs this process created or recovered via
  *   readRunResult; without that context they fail closed instead of
@@ -39,7 +39,7 @@ const workerConfig = z.object({
   }),
   secret: z.string().min(32),
   project: z.string().uuid(),
-  model: z.string().regex(/^claude-[a-z0-9.-]*sonnet[a-z0-9.-]*$/),
+  model: z.string().max(100).regex(/^(?:claude-[a-z0-9.-]*(?:sonnet|opus)[a-z0-9.-]*|gpt-[0-9][a-z0-9.-]*)$/),
 }).strict();
 
 type WorkerConfig = z.infer<typeof workerConfig>;
@@ -259,7 +259,8 @@ export class NetlifyWorkerTransport implements RunnerTransport {
  * unbound state — unless every coordinate is present and valid:
  * the private worker URL, the shared secret, the isolated Netlify
  * project ID linked to the authorized repository, and the supported
- * Claude Sonnet model. Binding this transport is a hosted-layer
+ * explicitly configured Claude or Codex model. Provider availability must
+ * be confirmed by the actual CLI; no silent model substitution. Binding this transport is a hosted-layer
  * decision (deps.runnerTransport / composeCodeRunner); this factory
  * changes no flag and no default. */
 export function createNetlifyWorkerTransport(

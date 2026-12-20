@@ -38,7 +38,7 @@ where the CLI is installed and authenticated.
 | `AION_WORKER_HOST` / `AION_WORKER_PORT` | Bind address (default `127.0.0.1` / `8791`). Keep it loopback or on a private network behind TLS; requests are HMAC-signed, but the transport is not a public surface. |
 | `AION_WORKER_SHARED_SECRET` | Shared secret with the A.I.O.N. hosted layer (≥ 32 chars). Same value as the app's `AION_RUNNER_WORKER_SECRET`. Provisioned by the owner on both sides; never committed. |
 | `AION_RUNNER_PROJECT_ID` | UUID of the isolated Netlify project (see prerequisite 3). Same value as the app's `AION_RUNNER_PROJECT_ID`. |
-| `AION_RUNNER_MODEL` | Supported Claude Sonnet model identifier for `agents:create` (same value as the app's). |
+| `AION_RUNNER_MODEL` | Explicitly selected, provider-supported Claude Sonnet/Opus or GPT (Codex) model identifier for `agents:create` (same value as the app's). The worker chooses only the matching CLI agent family; it never substitutes models. |
 | `AION_WORKER_REPOSITORY` | The single authorized repository, `owner/name`. Create requests for any other repository are refused. |
 | `AION_WORKER_ALLOWED_FILES` | JSON array with the authorized file scope; a job file outside it is refused before any intent is recorded. |
 | `AION_RUNNER_GITHUB_READ_TOKEN` | Worker-only credential with read access to pull requests in the single authorized repository. Used only for the GitHub REST lookup, not passed to subprocesses. |

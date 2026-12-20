@@ -15,8 +15,8 @@
 // dispatch: it is reported as such and create is never retried for
 // that operation. Cost is reported only from operator-deposited,
 // verifiable billing evidence; otherwise it stays PENDING — never
-// zero, and neither an estimate nor a timeout is a spending cap (the
-// cap remains the capability gate's ceiling on the A.I.O.N. side).
+// zero, and neither an estimate nor a timeout is a provider spending cap.
+// The application may record an accounting reservation without a local cap.
 //
 // Integration contract: docs/core-runner-worker-contract.md.
 
@@ -35,7 +35,11 @@ const repoRe = /^[\w.-]+\/[\w.-]+$/;
 const branchRe = /^aion\/[a-z0-9-]{1,64}$/;
 const shaRe = /^[a-f0-9]{40}$/;
 const fileRe = /^(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*$/;
-const modelRe = /^claude-[a-z0-9.-]*sonnet[a-z0-9.-]*$/;
+const modelRe = /^(?:claude-[a-z0-9.-]*(?:sonnet|opus)[a-z0-9.-]*|gpt-[0-9][a-z0-9.-]*)$/;
+function agentForModel(model) {
+  if (typeof model !== "string" || model.length > 100 || !modelRe.test(model)) throw Error("WORKER_CONFIG_MODEL");
+  return model.startsWith("gpt-") ? "codex" : "claude";
+}
 const providerStates = new Set(["new", "running", "done", "error", "cancelled", "archived"]);
 
 function configFromEnv(env) {
@@ -49,7 +53,7 @@ function configFromEnv(env) {
   const project = env.AION_RUNNER_PROJECT_ID || "";
   if (!uuid.test(project)) fail("PROJECT_ID");
   const model = env.AION_RUNNER_MODEL || "";
-  if (!modelRe.test(model)) fail("MODEL");
+  agentForModel(model);
   const repository = env.AION_WORKER_REPOSITORY || "";
   if (!repoRe.test(repository) || repository.split("/").some(part => part === "." || part === "..")) fail("REPOSITORY");
   let allowedFiles;
@@ -305,7 +309,7 @@ async function handleCreate(cfg, body) {
   writeDurableNew(intentPath, JSON.stringify({operation:job.operation, dispatchDigest,
     project:cfg.project, model:cfg.model, branch:job.branch, baseSha:job.baseSha, files:job.files, repo:job.repo}));
   try {
-    const raw = await cli(cfg, ["agents:create", "--agent", "claude", "--model", cfg.model,
+    const raw = await cli(cfg, ["agents:create", "--agent", agentForModel(cfg.model), "--model", cfg.model,
       "--branch", job.branch, "--prompt", prompt, "--project", cfg.project, "--json"]);
     const task = JSON.parse(raw);
     if (typeof task?.id !== "string" || !jobIdRe.test(task.id) ||

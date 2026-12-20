@@ -81,8 +81,8 @@ export default safeHandler(base,async req=>{
     const workspaceWrites=toolGate&&process.env.AION_INTEGRATION_WRITES_ENABLED==="1"&&process.env.AION_MISSION_WORKSPACE_ZERO_COST_HOMOLOGATED==="1";
     const imageQuote=toolGate?missionImageQuote(process.env,rt.config.modelImageId??undefined):null;
     return ok({items,canQueue,queueBlockers,runnerBlockers,runner:runner?undefined:{...netlifyRunnerCapability,reason:runnerDispatch.reason},
-      runnerInApp:runner&&preference?{repo:runner.repository,allowedFiles:[...runner.allowedFiles],maxCeiling:rt.config.budget.missionLimitMicrousd}:null,recentReauth:hasRecentReauth(session,Date.now()),
-      tools:{image:imageQuote&&imageQuote.ceiling<=rt.config.budget.missionLimitMicrousd?imageQuote:null,artifact:toolGate&&artifactFeatureEnabled(),
+      runnerInApp:runner&&preference?{repo:runner.repository,allowedFiles:[...runner.allowedFiles],maxCeiling:rt.config.budget.enforceLimits===false?null:rt.config.budget.missionLimitMicrousd,initialReserve:Math.max(1,rt.config.budget.missionLimitMicrousd)}:null,recentReauth:hasRecentReauth(session,Date.now()),
+      tools:{image:imageQuote&&(rt.config.budget.enforceLimits===false||imageQuote.ceiling<=rt.config.budget.missionLimitMicrousd)?imageQuote:null,artifact:toolGate&&artifactFeatureEnabled(),
         docs:workspaceWrites,
         drive:workspaceWrites,
         sheets:workspaceWrites,
@@ -212,7 +212,7 @@ export default safeHandler(base,async req=>{
     if(!await isRunnerEnabled(pool,user))return deny(409,"RUNNER_OFF");
     if(!runner)return fail(503,runnerDispatch.reason??netlifyRunnerUnavailable,"Netlify Agent Runner is not available for new paid in-app dispatch",false,rid);
     const request=tool.request;
-    if(request.repo!==runner.repository||request.ceiling<=0||request.ceiling>rt.config.budget.missionLimitMicrousd||
+    if(request.repo!==runner.repository||request.ceiling<=0||(rt.config.budget.enforceLimits!==false&&request.ceiling>rt.config.budget.missionLimitMicrousd)||
       !request.actions.includes("open-pr")||new Set(request.files).size!==request.files.length||
       !request.files.every(file=>runner.allowedFiles.has(file)))return deny(400,"RUNNER_SCOPE_INVALID");
   }

@@ -20,7 +20,7 @@ function proposal(ctx:Context,query:string,id:string,expires:number){
   const t=ctx.gateway.tariff;
   const prepared=planSearch(query,t,t);
   if(prepared.status!=="PREPARED")throw Error("PLAN_BLOCKED");
-  if(prepared.quote.maxCostMicrousd>ctx.limits.missionLimitMicrousd)throw Error("INSUFFICIENT_BUDGET");
+  if(ctx.limits.enforceLimits!==false&&prepared.quote.maxCostMicrousd>ctx.limits.missionLimitMicrousd)throw Error("INSUFFICIENT_BUDGET");
   const signature=createHmac("sha256",ctx.secret).update(JSON.stringify([
     "public-search-v1",ctx.user,ctx.session,id,expires,prepared.paramsHash,t,ctx.gateway.endpoint.href,...(ctx.parentChat?[ctx.parentChat.taskId]:[]),
   ])).digest("hex");

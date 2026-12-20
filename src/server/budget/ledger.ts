@@ -23,6 +23,8 @@
 export type BudgetScope = "DAILY" | "MONTHLY" | "MISSION";
 
 export interface BudgetLimits {
+  /** False records all actual costs without applying spending thresholds. */
+  enforceLimits?: boolean;
   dailyLimitMicrousd: number;
   monthlyLimitMicrousd: number;
   missionLimitMicrousd: number;
@@ -326,7 +328,10 @@ export class BudgetLedger {
       }
       const buckets = this.applicableBuckets(input.userId, input.rootTaskId ?? null, input.now);
       for (const b of buckets) {
-        if (amount > b.limitMicrousd - b.spentMicrousd - b.reservedMicrousd) {
+        if (!Number.isSafeInteger(b.reservedMicrousd + amount)) {
+          throw new BudgetError("INVALID_AMOUNT", "reservation exceeds safe accounting range");
+        }
+        if (this.limits.enforceLimits !== false && amount > b.limitMicrousd - b.spentMicrousd - b.reservedMicrousd) {
           throw new BudgetError(
             "INSUFFICIENT_BUDGET",
             `bucket ${b.scope} would exceed its limit`,

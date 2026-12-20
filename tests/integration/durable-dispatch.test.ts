@@ -16,12 +16,12 @@ const lease={worker:"fixture-paid-proof",taskFence:1,stepFence:1};
 const data=new Map<string,string>();
 const driver={get:async(k:string)=>data.get(k)??null,set:async(k:string,v:string)=>{if(data.has(k))return {modified:false};data.set(k,v);return {modified:true};},list:async()=>({blobs:[...data.keys()].map(key=>({key}))})};
 const journal=new BlobJournal(driver);
-async function fixture(){
+async function fixture(options:{enforceLimits?:boolean;quote?:number;epoch?:number}={}){
   const {rows:[t]}=await db.query<{id:string}>("INSERT INTO tasks(user_id,kind,title,objective,acceptance,status,lease_owner,lease_until,fence) VALUES($1,'CHAT','Fixture','Test','{}','RUNNING',$2,clock_timestamp()+interval '10 minutes',1) RETURNING id",[owner,lease.worker]);
   const {rows:[p]}=await db.query<{id:string}>("INSERT INTO plan_versions(user_id,task_id,version_no,objective,expected_result,criteria,dependencies,constraints,hypotheses,strategy,alternatives,estimated_cost_microusd,review_condition,reason) VALUES($1,$2,1,'test','test','[]','[]','[]','[]','test','[]',100,'test','test') RETURNING id",[owner,t!.id]);
   const {rows:[s]}=await db.query<{id:string}>("INSERT INTO steps(user_id,task_id,plan_version_id,step_key,kind,status,lease_owner,lease_until,fence) VALUES($1,$2,$3,'brain','COGNITIVE','RUNNING',$4,clock_timestamp()+interval '10 minutes',1) RETURNING id",[owner,t!.id,p!.id,lease.worker]);
   const {rows:[o]}=await db.query<{id:string}>("INSERT INTO operations(user_id,task_id,step_id,tool_id,tool_version,params_hash,risk,status,correlation_key) VALUES($1,$2,$3,'brain.generate',1,'fixture','LOW','PREPARED',$4) RETURNING id",[owner,t!.id,s!.id,randomUUID()]);
-  const hold=await new PostgresControls(db,limits).reserve({userId:owner,operationId:o!.id,attemptNo:1,quote:100,pricingVersion:"fixture-price",expectedEpoch:1});
+  const hold=await new PostgresControls(db,{...limits,enforceLimits:options.enforceLimits}).reserve({userId:owner,operationId:o!.id,attemptNo:1,quote:options.quote??100,pricingVersion:"fixture-price",expectedEpoch:options.epoch??1});
   const ref={userId:owner,operationId:o!.id,attemptNo:1,reservationId:hold.id};
   return {ref,hold};
 }
@@ -80,5 +80,19 @@ describe.runIf(enabled)("Durable dispatch and settlement, no provider network",(
     expect(await controls.setDispatch(stop)).toMatchObject({dispatchEnabled:false,controlEpoch:4});
     expect(await controls.setDispatch(enable)).toMatchObject({dispatchEnabled:false,controlEpoch:4,replayed:true});
     await expect(controls.setDispatch({...stop,reason:"changed"})).rejects.toThrow("IDEMPOTENCY_CONFLICT");
+  });
+  it("accounting-only reserves above existing caps without stopping on an authenticated overrun",async()=>{
+    const {rows:[control]}=await db.query<{control_epoch:number}>("UPDATE system_controls SET dispatch_enabled=true,control_epoch=control_epoch+1 WHERE user_id=$1 RETURNING control_epoch",[owner]);
+    const f=await fixture({enforceLimits:false,quote:2000,epoch:control!.control_epoch});
+    const dispatch=new DurableDispatch(db,journal);
+    await journal.appendIntent({operationId:f.ref.operationId,attemptNo:1,maxCostMicrousd:2000,recordedAt:1,metadata:{reservationId:f.ref.reservationId,pricingVersion:"fixture-price"}});
+    expect(await dispatch.authorize(f.ref,lease,2000,"fixture-price")).toBe(true);
+    await journal.appendReceipt({operationId:f.ref.operationId,attemptNo:1,state:"CONFIRMED",recordedAt:2,metadata:{reservationId:f.ref.reservationId,pricingVersion:"fixture-price",actualMicrousd:2500,accuracy:"VERIFIED"}});
+    expect(await dispatch.settle(f.ref)).toEqual({duplicate:false,overrun:true});
+    expect(await dispatch.settle(f.ref)).toEqual({duplicate:true,overrun:true});
+    const {rows:[after]}=await db.query("SELECT dispatch_enabled,control_epoch FROM system_controls WHERE user_id=$1",[owner]);
+    expect(after).toMatchObject({dispatch_enabled:true,control_epoch:control!.control_epoch});
+    const {rows:[charge]}=await db.query<{n:number;total:string}>("SELECT count(*)::int AS n,sum(amount_microusd)::text AS total FROM cost_ledger WHERE user_id=$1 AND operation_id=$2",[owner,f.ref.operationId]);
+    expect(charge).toMatchObject({n:1,total:"2500"});
   });
 });

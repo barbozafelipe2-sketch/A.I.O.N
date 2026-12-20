@@ -23,6 +23,15 @@ describe("loadServerConfig (F01-T10: fail-closed, redacted)", () => {
     expect(res.config.budget.missionLimitMicrousd).toBe(2_000_000);
   });
 
+  it("defaults production to accounting-only; explicit opt-in still enforces thresholds", () => {
+    const production = {...FULL_ENV, APP_ENV: "production"};
+    expect(loadServerConfig(production)).toMatchObject({ok:true,config:{budget:{enforceLimits:false}}});
+    expect(loadServerConfig({...production,BUDGET_ENFORCE_LIMITS:"1"})).toMatchObject({ok:true,config:{budget:{enforceLimits:true}}});
+    expect(loadServerConfig({...FULL_ENV,BUDGET_ENFORCE_LIMITS:"0"})).toMatchObject({ok:true,config:{budget:{enforceLimits:false}}});
+    expect(loadServerConfig(FULL_ENV)).toMatchObject({ok:true,config:{budget:{enforceLimits:true}}});
+    expect(loadServerConfig({...production,BUDGET_ENFORCE_LIMITS:"bad"}).ok).toBe(false);
+  });
+
   it("blocks google-login when OWNER_GOOGLE_SUB is missing, naming only the variable", () => {
     const env = { ...FULL_ENV };
     delete env.OWNER_GOOGLE_SUB;

@@ -45,7 +45,7 @@ export async function readPostgresBudget(pool:AuthPool,userId:string,limits:Budg
     throw Error("BUDGET_SNAPSHOT_OVERFLOW");
   // One reservation contributes once, even though daily, monthly and mission
   // buckets all hold the same money. Old periods remain visible here.
-  return {dispatchEnabled:row.dispatch_enabled,controlEpoch:row.control_epoch,
+  return {dispatchEnabled:row.dispatch_enabled,controlEpoch:row.control_epoch,enforceLimits:limits.enforceLimits!==false,
     reconciliation:{pendingCount,heldMicrousd,uncertainCount,actualPendingMicrousd:pendingCount===0?0:null},buckets:[
     bucket("DAILY",dailyBucketKey(now),row.daily_limit,row.daily_reserved,row.daily_spent,row.daily_carry),
     bucket("MONTHLY",monthlyBucketKey(now),row.monthly_limit,row.monthly_reserved,row.monthly_spent,row.monthly_carry)

@@ -44,6 +44,7 @@ const envSchema = z.object({
   MODEL_BRAIN_ID: z.string().min(1).optional(),
   MODEL_CODER_ID: z.string().min(1).optional(),
   MODEL_IMAGE_ID: z.string().min(1).optional(),
+  BUDGET_ENFORCE_LIMITS: z.enum(["0", "1"]).optional(),
   BUDGET_DAILY_LIMIT_MICROUSD: z.coerce.number().int().nonnegative().default(5_000_000),
   BUDGET_MONTHLY_LIMIT_MICROUSD: z.coerce.number().int().nonnegative().default(100_000_000),
   BUDGET_MISSION_LIMIT_MICROUSD: z.coerce.number().int().nonnegative().default(2_000_000),
@@ -64,6 +65,7 @@ export interface ServerConfig {
   modelCoderId?: string;
   modelImageId?: string;
   budget: {
+    enforceLimits?: boolean;
     dailyLimitMicrousd: number;
     monthlyLimitMicrousd: number;
     missionLimitMicrousd: number;
@@ -213,6 +215,7 @@ export function loadServerConfig(
     ...(env.MODEL_CODER_ID ? { modelCoderId: env.MODEL_CODER_ID } : {}),
     ...(env.MODEL_IMAGE_ID ? { modelImageId: env.MODEL_IMAGE_ID } : {}),
     budget: {
+      enforceLimits: env.BUDGET_ENFORCE_LIMITS === undefined ? env.APP_ENV !== "production" : env.BUDGET_ENFORCE_LIMITS === "1",
       dailyLimitMicrousd: env.BUDGET_DAILY_LIMIT_MICROUSD,
       monthlyLimitMicrousd: env.BUDGET_MONTHLY_LIMIT_MICROUSD,
       missionLimitMicrousd: env.BUDGET_MISSION_LIMIT_MICROUSD,

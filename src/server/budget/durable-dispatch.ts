@@ -156,7 +156,7 @@ export class DurableDispatch{
         return {duplicate:true,overrun:actual>receipt.maxCostMicrousd};
       }
       if((usesBrain&&brain?.owner!==op.id)||!["DISPATCHING","UNCERTAIN"].includes(op.status))throw Error("NOT_IN_FLIGHT");
-      const {ids}=await assertBoundBudgetBuckets(db,ref.userId,ref.reservationId,op.id,receipt.maxCostMicrousd);
+      const {ids,enforceLimits}=await assertBoundBudgetBuckets(db,ref.userId,ref.reservationId,op.id,receipt.maxCostMicrousd);
       // Lock original buckets before locking the reservation.
       for(const id of ids){
         const {rows}=await db.query("SELECT id FROM budget_buckets WHERE user_id=$1 AND id=$2 FOR UPDATE",[ref.userId,id]);
@@ -213,7 +213,7 @@ export class DurableDispatch{
       }
       if(brain?.owner===op.id)await releaseBrain(db,op.id,brainLockName);
       const overrun=actual>Number(r.amount_microusd);
-      if(overrun)await db.query("UPDATE system_controls SET dispatch_enabled=false,control_epoch=control_epoch+1,reason='BUDGET_OVERRUN',changed_by='system',updated_at=clock_timestamp() WHERE user_id=$1",[ref.userId]);
+      if(overrun&&enforceLimits)await db.query("UPDATE system_controls SET dispatch_enabled=false,control_epoch=control_epoch+1,reason='BUDGET_OVERRUN',changed_by='system',updated_at=clock_timestamp() WHERE user_id=$1",[ref.userId]);
       await audit(db,ref,"COST_SETTLED",{reservationId:r.id,actualMicrousd:actual,overrun});
       return {duplicate:false,overrun};
     });

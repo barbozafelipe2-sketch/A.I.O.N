@@ -72,6 +72,18 @@ describe("BudgetLedger (F01-T08)", () => {
     ).rejects.toMatchObject({ code: "PRICING_UNVERIFIED" });
   });
 
+  it("accounting-only reserves above every threshold, still settles once and honors the stop switch", async () => {
+    const ledger = new BudgetLedger({...LIMITS,enforceLimits:false});
+    await ledger.setDispatchEnabled("user_1",true,"user_1","test setup",T0);
+    const hold = await ledger.reserve(reserveInput({quoteMicrousd:101_000_000,rootTaskId:"mission"}));
+    const receipt={reservationId:hold.id,actualMicrousd:102_000_000,accuracy:"VERIFIED" as const,eventKey:"uncapped",now:T0+1};
+    expect(await ledger.settle(receipt)).toMatchObject({overrun:true,duplicate:false});
+    expect(await ledger.settle(receipt)).toMatchObject({overrun:true,duplicate:true});
+    expect((await ledger.bucketSnapshot("user_1","mission",T0)).map(b=>[b.spentMicrousd,b.reservedMicrousd])).toEqual([[102_000_000,0],[102_000_000,0],[102_000_000,0]]);
+    await ledger.setDispatchEnabled("user_1",false,"user_1","stop",T0+2);
+    await expect(ledger.reserve(reserveInput({operationId:"other"}))).rejects.toMatchObject({code:"DISPATCH_DISABLED"});
+  });
+
   it("20 concurrent reserves never exceed the daily cap", async () => {
     const ledger = await enabledLedger();
     const control = await ledger.getControl("user_1");
