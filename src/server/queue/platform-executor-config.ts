@@ -44,8 +44,13 @@ export function platformOpenAiGatewayUrl(env:Record<string,string|undefined>){
   };
   const candidate=env.OPENAI_BASE_URL,requested=secure(candidate);
   const pinned=env.AION_HOMOLOGATED_GATEWAY_URL;
-  if(pinned!==undefined)return requested&&candidate===pinned?candidate:null;
   const injected=env.NETLIFY_AI_GATEWAY_URL,authority=secure(injected);
+  if(pinned!==undefined){
+    // A deliberate override must match the exact approved pin. Netlify's
+    // injected endpoint is equally valid when no override was duplicated.
+    if(candidate!==undefined)return requested&&candidate===pinned?candidate:null;
+    return authority&&injected===pinned?injected:null;
+  }
   if(!authority)return null;
   return requested?.origin===authority.origin?candidate??null:injected??null;
 }

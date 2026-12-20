@@ -1,4 +1,6 @@
 import { z } from "zod";
+import {platformOpenAiGatewayUrl} from "../../queue/platform-executor-config.js";
+import {productionFeature} from "../../config/production-feature.js";
 import type { GatewaySearchTariff } from "./gateway-search-quote.js";
 import { projectGatewaySearchResponse,projectGatewaySynthesis } from "./gateway-response.js";
 import type { reserveSearch } from "./accounting.js";
@@ -12,14 +14,14 @@ const tariffSchema=z.object({
 }).strict();
 
 export function searchConfig(_chatModel:string|undefined,env=process.env){
-  if(env.AION_SEARCH_ENABLED!=="1"||env.AION_SEARCH_HOMOLOGATED!=="1"||
+  const gateway=platformOpenAiGatewayUrl(env);
+  if(!productionFeature(env,"AION_SEARCH_ENABLED")||env.AION_SEARCH_HOMOLOGATED!=="1"||
     env.AION_GATEWAY_HOMOLOGATED!=="1"||env.AION_JOURNAL_HOMOLOGATED!=="1"||
-    env.AION_PAID_DISPATCH_HOMOLOGATED!=="1"||env.AION_EXECUTOR_ENABLED!=="1"||
-    env.APP_ENV!=="production"||env.SITE_NAME!=="aion-agent"||
-    !env.OPENAI_BASE_URL||env.OPENAI_BASE_URL!==env.AION_HOMOLOGATED_GATEWAY_URL||
+    !productionFeature(env,"AION_PAID_DISPATCH_HOMOLOGATED")||env.AION_EXECUTOR_ENABLED!=="1"||
+    env.APP_ENV!=="production"||env.SITE_NAME!=="aion-agent"||!gateway||
     !env.NETLIFY_AI_GATEWAY_KEY||!env.AION_SEARCH_TARIFF)return null;
   try{
-    const endpoint=new URL(env.OPENAI_BASE_URL);
+    const endpoint=new URL(gateway);
     if(endpoint.protocol!=="https:"||endpoint.username||endpoint.password||endpoint.hash||endpoint.search)return null;
     endpoint.pathname=endpoint.pathname.replace(/\/$/,"").replace(/\/v1$/,"")+"/v1/responses";
     const tariff=tariffSchema.parse(JSON.parse(env.AION_SEARCH_TARIFF));

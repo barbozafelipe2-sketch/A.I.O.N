@@ -256,6 +256,6 @@ export async function readChatToolContext(pool:AuthPool,userId:string,taskId:str
 export function externalRequestReceipt(userTaskId:string,conversationId:string,consentHash:string,query?:string,mode?:ResearchMode){
   return prefix+JSON.stringify(receipt.parse({version:1,toolId:approvedExternalTool,taskId:userTaskId,conversationId,rows:[],consentHash,...(query?{query}:{}),...(mode?{researchMode:mode}:{})}));
 }
-export const externalReadTool:BrainStepInput["tools"][number]={toolId:approvedExternalTool,schemaVersion,description:chatToolDescriptions[approvedExternalTool],schema:{type:"object",properties:{},required:[],additionalProperties:false}};
+export const externalReadTool:BrainStepInput["tools"][number]={toolId:approvedExternalTool,schemaVersion,description:"Read the exact server-bound source: a public page, GitHub repository, Google document or other connected service. Use only if the current owner request needs this evidence; do not change the source.",schema:{type:"object",properties:{},required:[],additionalProperties:false}};
 
 export const publicSearchReadTool:BrainStepInput["tools"][number]={toolId:approvedExternalTool,schemaVersion,description:"Look up current public facts; choose an evidence mode based on what the user needs.",schema:{type:"object",properties:{query:{type:"string",minLength:3,maxLength:240},researchMode:{type:"string",enum:researchMode.options,description:"INSPECT_PAGE when the current page itself matters; VERIFY_DETAILS when an exact detail needs corroboration. Otherwise omit."}},required:[],additionalProperties:false}};

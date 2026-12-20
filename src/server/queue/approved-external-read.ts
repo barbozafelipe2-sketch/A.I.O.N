@@ -1,7 +1,8 @@
 import {claimReviews} from "../integrations/search/claim-evidence.js";
 import {lockConversation,appendConversationEvent} from "../chat/events.js";
 import {chooseResearchPage,researchMode,type ResearchMode,type BrowserTrigger} from "../chat/research-intent.js";
-import {pageEvidence,publicRendererEndpoint,renderPublicPage} from "../integrations/public-page/browser.js";
+import {pageEvidence} from "../integrations/public-page/browser.js";
+import {productionFeature} from "../config/production-feature.js";
 import {localClock,unsafeLookup} from "../chat/public-context.js";
 import {publicPageTarget} from "../../shared/contracts/public-page.js";
 import {isChatGitHubSnapshot} from "../../shared/contracts/github-audit.js";
@@ -20,7 +21,7 @@ import {grant,oauthServices,settings} from "../integrations/workspace/oauth.js";
 
 const publicPageRead=z.object({action:z.literal("web.publicPage"),url:z.string().max(2048).refine(url=>publicPageTarget(url)?.href===url)}).strict();
 export function publicPageEnabled(env:Record<string,string|undefined>=process.env){
-  return env.AION_CHAT_PUBLIC_PAGE_ENABLED==="1";
+  return productionFeature(env,"AION_CHAT_PUBLIC_PAGE_ENABLED");
 }
 export function chatReadIsNativeSource(action:string|undefined){
   return isChatGitHubSnapshot(action)||action==="web.publicPage";
@@ -45,7 +46,7 @@ export function isExplicitNativeSearchGrant(consent:z.infer<typeof storedExterna
 // Stored authorization is created only by the server.
 export const storedExternalConsent=z.union([storedApprovedRead,storedSearchRead]);
 export function nativeChatSearchConfig(modelId:string|undefined,env:Record<string,string|undefined>=process.env){
-  return env.AION_NATIVE_PUBLIC_SEARCH_ENABLED==="1"?searchConfig(modelId,env):null;
+  return productionFeature(env,"AION_NATIVE_PUBLIC_SEARCH_ENABLED")?searchConfig(modelId,env):null;
 }
 export function nativeSearchGrant(text:string,session:{id:string;expiresAt:number},anchorTaskId?:string){
   if(unsafeLookup(text))return null;
@@ -112,7 +113,7 @@ function confirmedSearchReceipt(c:z.infer<typeof storedSearchRead>,row:{payload_
   }catch{return null;}
 }
 export function externalChatReadsEnabled(env:Record<string,string|undefined>=process.env){
-  return env.AION_CHAT_EXTERNAL_READS_ENABLED==="1"&&env.AION_INTEGRATION_READS_ENABLED==="1";
+  return productionFeature(env,"AION_CHAT_EXTERNAL_READS_ENABLED")&&productionFeature(env,"AION_INTEGRATION_READS_ENABLED");
 }
 async function tx<T>(pool:AuthPool,work:(db:AuthClient)=>Promise<T>){
   const db=await pool.connect();
@@ -240,11 +241,11 @@ export function makeExternalChatRuntime(pool:AuthPool,o:Options){
     const result=await chainStage(lease,c,credentialHash,2,next,async()=>boundedChainResult(next,await readIntegration(lease,c,next)),v=>v);
     return {status:"CHAIN_COMPLETE",first:input.action,followUp:next,result};
   }
-  // Turn-scoped browser reservation: a lost wake may read the existing web
-  // receipt but cannot start a second renderer request. No model or account
-  // credentials leave this service. The approved renderer enforces egress.
+  // A single turn-scoped permit covers static HTTPS extraction and optional
+  // isolated rendering. A lost wake never starts a second page lookup.
+  // Static reads use DNS-pinned HTTPS; the configured renderer enforces egress.
   async function browse(lease:Lease,c:Consent,credentialHash:string,url:string,trigger:BrowserTrigger,query?:string){
-    if(!publicRendererEndpoint(o.env))return {status:"UNAVAILABLE" as const};
+    if(!publicPageEnabled(o.env)||!publicPageTarget(url))return {status:"UNAVAILABLE" as const};
     const browserRoute=route+"_BROWSER";
     const binding=hash(JSON.stringify([url,trigger,c]));
     const scope=await tx(pool,async db=>{
@@ -272,7 +273,7 @@ export function makeExternalChatRuntime(pool:AuthPool,o:Options){
     });
     if(!scope)return {status:"UNAVAILABLE" as const};
     try{
-      return await renderPublicPage(url,o.env);
+      return await pageEvidence(url,o.env);
     }finally{
       await tx(pool,async db=>{
         if(!await lockConversation(db,lease.userId,scope))return;
@@ -322,10 +323,7 @@ export function makeExternalChatRuntime(pool:AuthPool,o:Options){
       if("followUp" in c&&c.followUp){
         result=await executeChain(lease,c,claim.credentialHash);
       }else if(c.input.action==="web.publicPage"){
-        const rendered=await browse(lease,c,claim.credentialHash,c.input.url,"PAGE_REQUESTED");
-        result="status" in rendered&&rendered.status==="UNAVAILABLE"?
-          await pageEvidence(c.input.url,{}).catch(()=>({status:"UNAVAILABLE",message:"Não foi possível ler esta página. Não diga que a abriu."})):
-          rendered;
+        result=await browse(lease,c,claim.credentialHash,c.input.url,"PAGE_REQUESTED");
       }else if(c.input.action==="web.publicSearch"){
         const cfg=o.search&&nativeChatSearchConfig(o.search.modelId,o.env);
         if(!cfg||!o.search)throw Error("EXTERNAL_READ_NOT_AUTHORIZED");

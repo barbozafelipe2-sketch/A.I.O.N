@@ -23,7 +23,7 @@ export const chatToolDescriptions:Readonly<Record<typeof chatToolIds[number]|typ
   aion_recent_chat_status:"Read recent account chat task statuses and impediments.",
   aion_recent_mission_status:"Read recent account mission progress and pending work.",
   aion_skill_task_status:"Read approved task status evidence.",
-  aion_approved_external_read:"Read the exact approved external resource.",
+  aion_approved_external_read:"Read a server-bound public web source or connected Google/GitHub resource with its current permission. Select from the meaning of the request, not trigger words.",
   aion_skill_budget_status:"Read current budget usage and spending history.",
   aion_skill_routine_status:"Read scheduled account routines and their status.",
   aion_skill_context_anchor:"Read this conversation's continuity anchor.",

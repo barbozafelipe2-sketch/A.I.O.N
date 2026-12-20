@@ -13,6 +13,7 @@ import {lookupOwner,type AuthPool} from "../auth/identity.js";
 import { createHmac } from "node:crypto";
 import { verifyCsrfToken,hasRecentReauth,REAUTH_WINDOW_MS } from "../auth/session.js";
 import {externalChatReadsEnabled} from "../queue/approved-external-read.js";
+import {settings as workspaceSettings,storedWorkspaceConsent} from "../integrations/workspace/oauth.js";
 import { fail, jsonResponse, newRequestId, ok, requireSession } from "../http/handler.js";
 import { successBody } from "../../shared/contracts/api.js";
 import {stopChat} from "./stop.js";
@@ -122,10 +123,22 @@ export async function chatHttp(req: Request, waitUntil?: (work:Promise<unknown>)
     if (!verifyCsrfToken(rt.config.sessionSecret,session.id,req.headers.get("x-csrf-token"))) {
       return fail(403,"CSRF_INVALID","invalid CSRF token",false,requestId);
     }
-    const fullExternalSession=!pilot&&externalChatReadsEnabled()&&!projectId&&!revision&&req.headers.get('origin')===rt.config.appOrigin&&hasRecentReauth(session,Date.now())&&session.reauthenticatedAt!==null?{id:session.id,expiresAt:session.reauthenticatedAt+REAUTH_WINDOW_MS,allowPublicPage:publicPageEnabled()}:undefined;
+    const fullExternalSessionBase=!pilot&&externalChatReadsEnabled()&&!projectId&&!revision&&req.headers.get('origin')===rt.config.appOrigin&&hasRecentReauth(session,Date.now())&&session.reauthenticatedAt!==null?{id:session.id,expiresAt:Math.min(session.expiresAt,session.reauthenticatedAt+REAUTH_WINDOW_MS),allowPublicPage:publicPageEnabled(),allowGitHub:process.env.AION_CHAT_PUBLIC_GITHUB_ENABLED!=="0"}:undefined;
+    let allowGoogleDocs=false;
+    if(fullExternalSessionBase&&rt.config.ownerGoogleSub){
+      // A connected document source requires both current provider settings
+      // and a usable stored grant. Missing integrations never block chat.
+      try{
+        if(workspaceSettings("docs",rt.config.appOrigin,rt.config.oauthEncryptionKeys)){
+          const {rows:[row]}=await pool.query<{scope_set:unknown}>("SELECT scope_set FROM oauth_credentials WHERE user_id=$1 AND provider='google' AND service='docs' AND subject=$2 AND revoked_at IS NULL",[userId,rt.config.ownerGoogleSub]);
+          allowGoogleDocs=storedWorkspaceConsent("docs",row?.scope_set??null)==="APP_FILES";
+        }
+      }catch{allowGoogleDocs=false;}
+    }
+    const fullExternalSession=fullExternalSessionBase?{...fullExternalSessionBase,allowGoogleDocs}:undefined;
     const publicExternalSession=!projectId&&!revision&&req.headers.get("origin")===rt.config.appOrigin&&
       (process.env.AION_CHAT_PUBLIC_GITHUB_ENABLED!=="0"||publicPageEnabled())?
-      {id:session.id,expiresAt:Math.min(session.expiresAt,Date.now()+10*60_000),nativeSourcesOnly:true,allowPublicPage:publicPageEnabled()}:undefined;
+      {id:session.id,expiresAt:Math.min(session.expiresAt,Date.now()+10*60_000),nativeSourcesOnly:true,allowPublicPage:publicPageEnabled(),allowGitHub:process.env.AION_CHAT_PUBLIC_GITHUB_ENABLED!=="0"}:undefined;
     const externalReadSession=fullExternalSession??publicExternalSession;
     const nativeSearchSession=!pilot&&!projectId&&!revision&&req.headers.get("origin")===rt.config.appOrigin&&
       !!nativeChatSearchConfig(rt.config.modelBrainId)&&!!rt.config.ownerGoogleSub&&await lookupOwner(pool,userId,rt.config.ownerGoogleSub)

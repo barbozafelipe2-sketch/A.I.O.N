@@ -15,6 +15,8 @@ describe("Netlify OpenAI gateway composition",()=>{
   it("still enforces an explicitly configured exact pin",()=>{
     expect(platformOpenAiGatewayUrl({OPENAI_BASE_URL:gateway+"/openai",AION_HOMOLOGATED_GATEWAY_URL:gateway})).toBeNull();
     expect(platformOpenAiGatewayUrl({OPENAI_BASE_URL:gateway,AION_HOMOLOGATED_GATEWAY_URL:gateway})).toBe(gateway);
+    expect(platformOpenAiGatewayUrl({NETLIFY_AI_GATEWAY_URL:gateway,AION_HOMOLOGATED_GATEWAY_URL:gateway})).toBe(gateway);
+    expect(platformOpenAiGatewayUrl({NETLIFY_AI_GATEWAY_URL:gateway+"/other",AION_HOMOLOGATED_GATEWAY_URL:gateway})).toBeNull();
   });
   it("never uses non-HTTPS or credential-bearing endpoints",()=>{
     expect(platformOpenAiGatewayUrl({OPENAI_BASE_URL:"http://gateway.example.test",NETLIFY_AI_GATEWAY_URL:gateway})).toBe(gateway);
