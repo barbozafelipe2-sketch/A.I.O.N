@@ -1,4 +1,4 @@
-import {brainLockSql} from "./plain-chat-lane.js";
+import {brainLockSql,legacyBrainLockSql} from "./plain-chat-lane.js";
 import type {AuthPool} from "../auth/identity.js";
 import {DurableDispatch} from "../budget/durable-dispatch.js";
 import type {DurableJournal,JournalEntry} from "../journal/journal.js";
@@ -20,8 +20,8 @@ export async function settleHeldChatReceiptOnly(pool:AuthPool,journal:Journal,us
     JOIN budget_reservations r ON r.user_id=o.user_id AND r.operation_id=o.id AND r.status='UNCERTAIN' AND r.attempt_no=1
     JOIN operation_attempts a ON a.user_id=o.user_id AND a.operation_id=o.id AND a.reservation_id=r.id
       AND a.status='UNCERTAIN' AND a.attempt_no=r.attempt_no AND a.dispatch_started_at IS NOT NULL
-    WHERE l.lock_name=$2 AND l.lock_name=(${brainLockSql()}) AND (l.lease_until IS NULL OR l.lease_until<=clock_timestamp())
-      AND t.conversation_id IS NOT NULL AND t.result_ref IS NULL AND t.kind='CHAT' AND t.project_id IS NULL AND t.root_task_id IS NULL AND t.status='RECONCILING'
+    WHERE l.lock_name=$2 AND l.lock_name IN ((${brainLockSql()}),(${legacyBrainLockSql()})) AND (l.lease_until IS NULL OR l.lease_until<=clock_timestamp())
+      AND t.conversation_id IS NOT NULL AND t.kind='CHAT' AND t.project_id IS NULL AND t.root_task_id IS NULL AND t.status='RECONCILING'
       AND (t.lease_until IS NULL OR t.lease_until<=clock_timestamp()) AND t.pause_requested_at IS NULL
       AND o.tool_id='brain.generate' AND o.status='UNCERTAIN'
       AND s.kind='COGNITIVE' AND s.status='RECONCILING' AND (s.lease_until IS NULL OR s.lease_until<=clock_timestamp())

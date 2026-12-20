@@ -1,4 +1,4 @@
-import {brainLockSql} from "../queue/plain-chat-lane.js";
+import {brainLockSql,legacyBrainLockSql} from "../queue/plain-chat-lane.js";
 import {appendConversationEvent,lockConversation} from "../chat/events.js";
 import {assertBoundBudgetBuckets,currentMissionPolicyMatches} from "./postgres-controls.js";
 import type {AuthClient,AuthPool} from "../auth/identity.js";
@@ -21,21 +21,23 @@ async function lock(db:AuthClient,ref:Ref,searchHash?:string,missionTool?:Missio
   // reconciliation release any brain lock held by an older runtime for this operation.
   const usesBrain=missionTool===undefined;
   let brain:{owner:string|null;fence:number}|undefined;
-  // Derive the same namespace in dispatch and receipt recovery. Existing
-  // operations never change lanes as a result of a new deploy or env value.
+  // A pre-upgrade permit must settle against the exact lock it acquired.
+  // The legacy name is never selected merely because another turn owns it.
   const {rows:[scope]}=usesBrain&&searchHash===undefined?await db.query<{lock_name:string}>(`
-    SELECT ${brainLockSql()} AS lock_name FROM operations o JOIN tasks t ON t.user_id=o.user_id AND t.id=o.task_id
+    SELECT COALESCE((SELECT l.lock_name FROM execution_locks l
+      WHERE l.owner=o.id::text AND l.lock_name=(${legacyBrainLockSql()})),(${brainLockSql()})) AS lock_name
+    FROM operations o JOIN tasks t ON t.user_id=o.user_id AND t.id=o.task_id
     WHERE o.user_id=$1 AND o.id=$2 AND o.tool_id='brain.generate'`,[ref.userId,ref.operationId]):{rows:[]};
   const brainLockName=scope?.lock_name??"brain";
   if(usesBrain){
-    await db.query("INSERT INTO execution_locks(lock_name) VALUES($1) ON CONFLICT(lock_name) DO NOTHING",[brainLockName]);
+    if(!legacyRecovery)await db.query("INSERT INTO execution_locks(lock_name) VALUES($1) ON CONFLICT(lock_name) DO NOTHING",[brainLockName]);
     ({rows:[brain]}=await db.query<{owner:string|null;fence:number}>("SELECT owner,fence FROM execution_locks WHERE lock_name=$1 FOR UPDATE",[brainLockName]));
   }else if(legacyRecovery){
     ({rows:[brain]}=await db.query<{owner:string|null;fence:number}>("SELECT owner,fence FROM execution_locks WHERE lock_name='brain' AND owner=$1 FOR UPDATE",[ref.operationId]));
   }
   if(recoverConversationId&&!await lockConversation(db,ref.userId,recoverConversationId))throw Error("CONVERSATION_MISSING");
   const {rows:[op]}=await db.query<Row>("SELECT id,task_id,step_id,params_hash,tool_id,risk,status,approval_id FROM operations WHERE user_id=$1 AND id=$2",[ref.userId,ref.operationId]);
-  if((usesBrain&&!brain)||!op)throw Error("OPERATION_MISSING");
+  if((usesBrain&&!brain&&!legacyRecovery)||!op)throw Error("OPERATION_MISSING");
   const {rows:[task]}=await db.query<{status:string;lease_owner:string|null;fence:number;valid:boolean;allowed:boolean}>(
     "SELECT status,lease_owner,fence,COALESCE(lease_until>clock_timestamp(),false) AS valid,(pause_requested_at IS NULL AND cancel_requested_at IS NULL) AS allowed FROM tasks WHERE user_id=$1 AND id=$2 FOR UPDATE",[ref.userId,op.task_id]);
   const {rows:[step]}=await db.query<{status:string;kind:string;lease_owner:string|null;fence:number;valid:boolean}>(
@@ -51,7 +53,11 @@ async function lock(db:AuthClient,ref:Ref,searchHash?:string,missionTool?:Missio
   return {control,brain,brainLockName,usesBrain,op:lockedOp,task,step};
 }
 async function releaseBrain(db:AuthClient,operationId:string,brainLockName:string){
-  await db.query("UPDATE execution_locks SET owner=NULL,lease_until=NULL,updated_at=clock_timestamp() WHERE lock_name=$2 AND owner=$1",[operationId,brainLockName]);
+  if(brainLockName.startsWith("chat-turn:")){
+    await db.query("DELETE FROM execution_locks WHERE lock_name=$2 AND owner=$1",[operationId,brainLockName]);
+  }else{
+    await db.query("UPDATE execution_locks SET owner=NULL,lease_until=NULL,updated_at=clock_timestamp() WHERE lock_name=$2 AND owner=$1",[operationId,brainLockName]);
+  }
 }
 async function reservation(db:AuthClient,ref:Ref){
   const {rows:[r]}=await db.query<Held>("SELECT id,amount_microusd,pricing_version,status,attempt_no FROM budget_reservations WHERE user_id=$1 AND operation_id=$2 AND attempt_no=$3 AND id=$4 FOR UPDATE",[ref.userId,ref.operationId,ref.attemptNo,ref.reservationId]);
@@ -171,25 +177,37 @@ export class DurableDispatch{
         // projection rolls the ledger, reservation and lock transition back.
         if(!control.dispatch_enabled||this.searchHash!==undefined||this.missionTool!==undefined||op.task_id!==missingChatOutput.taskId||op.status!=="UNCERTAIN")
           throw Error("MISSING_CHAT_OUTPUT_SCOPE_CHANGED");
-        const {rows:[ended]}=await db.query<{version:number;status:string}>(`
+        const {rows:[ended]}=await db.query<{version:number;status:string;result_ref:string|null}>(`
           UPDATE tasks t SET status=CASE WHEN t.cancel_requested_at IS NOT NULL THEN 'CANCELLED' ELSE 'PARTIAL' END,
             reason_code='CHAT_RESPONSE_UNAVAILABLE',lease_owner=NULL,lease_until=NULL,
             fence=fence+1,version=version+1,updated_at=clock_timestamp()
           WHERE t.user_id=$1 AND t.id=$2 AND t.conversation_id=$3 AND t.kind='CHAT'
-            AND t.project_id IS NULL AND t.root_task_id IS NULL AND t.result_ref IS NULL
+            AND t.project_id IS NULL AND t.root_task_id IS NULL
             AND t.status='RECONCILING' AND t.pause_requested_at IS NULL AND (t.lease_until IS NULL OR t.lease_until<=clock_timestamp())
             AND EXISTS(SELECT 1 FROM steps s JOIN plan_versions p ON p.user_id=s.user_id AND p.task_id=s.task_id AND p.id=s.plan_version_id
               WHERE s.user_id=t.user_id AND s.task_id=t.id AND s.id=$4 AND s.kind='COGNITIVE' AND s.status='RECONCILING'
                 AND p.version_no=t.active_plan_version AND (s.lease_until IS NULL OR s.lease_until<=clock_timestamp()))
             AND NOT EXISTS(SELECT 1 FROM checkpoints cp WHERE cp.user_id=t.user_id AND cp.task_id=t.id AND cp.step_id=$4)
-            AND NOT EXISTS(SELECT 1 FROM messages m WHERE m.user_id=t.user_id AND m.conversation_id=t.conversation_id
-              AND m.reply_to_id=t.source_message_id AND m.role='ASSISTANT')
+             AND (CASE WHEN t.result_ref IS NULL THEN NOT EXISTS(SELECT 1 FROM messages m
+               WHERE m.user_id=t.user_id AND m.conversation_id=t.conversation_id
+                 AND m.reply_to_id=t.source_message_id AND m.role='ASSISTANT')
+               ELSE EXISTS(SELECT 1 FROM messages m WHERE m.user_id=t.user_id AND m.conversation_id=t.conversation_id
+                 AND m.id::text=t.result_ref AND m.project_id IS NULL AND m.role='ASSISTANT'
+                 AND m.reply_to_id=t.source_message_id AND m.status='STREAMING') END)
             AND NOT EXISTS(SELECT 1 FROM operations other WHERE other.user_id=t.user_id AND other.task_id=t.id AND
               (other.status IN ('DISPATCHING','UNCERTAIN') OR EXISTS(SELECT 1 FROM budget_reservations r
                 WHERE r.user_id=other.user_id AND r.operation_id=other.id AND r.status IN ('HELD','UNCERTAIN'))))
-          RETURNING version,status`,[ref.userId,op.task_id,missingChatOutput.conversationId,op.step_id]);
+          RETURNING version,status,result_ref`,[ref.userId,op.task_id,missingChatOutput.conversationId,op.step_id]);
         if(!ended)throw Error("MISSING_CHAT_OUTPUT_SCOPE_CHANGED");
         await db.query("UPDATE steps SET status='DONE',lease_owner=NULL,lease_until=NULL,fence=fence+1,version=version+1 WHERE user_id=$1 AND id=$2",[ref.userId,op.step_id]);
+        if(ended.result_ref){
+          const {rows:[partial]}=await db.query<{version:number}>(`UPDATE messages SET status='PARTIAL',version=version+1,
+            updated_at=clock_timestamp() WHERE user_id=$1 AND conversation_id=$2 AND id=$3
+              AND status='STREAMING' AND project_id IS NULL RETURNING version`,[ref.userId,missingChatOutput.conversationId,ended.result_ref]);
+          if(!partial)throw Error("MISSING_CHAT_OUTPUT_SCOPE_CHANGED");
+          await appendConversationEvent(db,{userId:ref.userId,conversationId:missingChatOutput.conversationId,
+            eventType:"MESSAGE_PARTIAL",entityId:ended.result_ref,entityVersion:partial.version});
+        }
         await appendConversationEvent(db,{userId:ref.userId,conversationId:missingChatOutput.conversationId,
           eventType:ended.status==="CANCELLED"?"TASK_RECOVERED":"TASK_PARTIAL",entityId:op.task_id,entityVersion:ended.version});
       }

@@ -538,7 +538,7 @@ export class ChatExecutor{
       this.cfg.allowDispatch?.()!==false&&chatMissionRoutingEnabled()&&readMissionProposal(staged.result,provenOffer.formats)?
       await this.openMissionFile(userId,taskId,provenOffer.file):undefined;
     return tx(this.pool,async db=>{
-      const {rows:[scope]}=await db.query<{conversation_id:string;project_id:string|null;root_task_id:string|null}>("SELECT conversation_id,project_id,root_task_id FROM tasks WHERE user_id=$1 AND id=$2 AND kind='CHAT'",[userId,taskId]);
+      const {rows:[scope]}=await db.query<{conversation_id:string;project_id:string|null;root_task_id:string|null;plain_chat:boolean}>(`SELECT conversation_id,project_id,root_task_id,${isPlainChatSql()} AS plain_chat FROM tasks t WHERE user_id=$1 AND id=$2 AND kind='CHAT'`,[userId,taskId]);
       if(!scope?.conversation_id||!await lockConversation(db,userId,scope.conversation_id))throw Error("CONVERSATION_MISSING");
       const {rows:[task]}=await db.query<{status:string;source_message_id:string;result_ref:string|null;document_mission:boolean;revision_of_response_id:string|null;active_plan_version:number;cancel_requested_at:Date|null;pause_requested_at:Date|null}>(
         "SELECT status,source_message_id,result_ref,acceptance->>'documentMissionV1'='pdf' AS document_mission,acceptance->>'revisionOfResponseId' AS revision_of_response_id,active_plan_version,cancel_requested_at,pause_requested_at FROM tasks WHERE user_id=$1 AND id=$2 AND kind='CHAT' AND project_id IS NOT DISTINCT FROM $3::uuid FOR UPDATE",[userId,taskId,scope.project_id]);
@@ -590,9 +590,21 @@ export class ChatExecutor{
       const missionActive=!scope.root_task_id||(this.cfg.cognitiveMissions===true&&(await db.query("SELECT id FROM tasks WHERE user_id=$1 AND id=$2 AND kind='MISSION' AND status='QUEUED' AND cancel_requested_at IS NULL AND pause_requested_at IS NULL",[userId,scope.root_task_id])).rows.length===1);
       const projectActive=scope.project_id===null||(this.cfg.projectChat===true&&
         (await db.query("SELECT id FROM projects WHERE user_id=$1 AND id=$2 AND status='ACTIVE' FOR SHARE",[userId,scope.project_id])).rows.length===1);
+      // A late receipt can finish the old reply, but cannot enqueue more
+      // inference or a tool/mission after the next request has begun.
+      const advanced=scope.plain_chat&&task.status==="RECONCILING"&&(await db.query<{advanced:boolean}>(`
+        SELECT EXISTS(SELECT 1 FROM messages old JOIN messages newer ON newer.user_id=old.user_id
+          AND newer.conversation_id=old.conversation_id AND newer.seq>old.seq
+          JOIN tasks follow ON follow.user_id=newer.user_id AND follow.conversation_id=newer.conversation_id
+            AND follow.source_message_id=newer.id
+          WHERE old.user_id=$1 AND old.id=$2 AND old.conversation_id=$3 AND newer.role='USER'
+            AND follow.kind='CHAT' AND follow.project_id IS NULL AND follow.root_task_id IS NULL
+            AND (follow.status='RUNNING' OR EXISTS(SELECT 1 FROM operations o
+              WHERE o.user_id=follow.user_id AND o.task_id=follow.id))) AS advanced
+      `,[userId,task.source_message_id,scope.conversation_id])).rows[0]?.advanced===true;
       const node=readInternalNode(row.input_ref);
       if(node&&node.kind!=="ANSWER"){
-        const digest=projectActive&&missionActive?validChunkSummary(staged.result,node.summaryLimit):null;
+        const digest=!advanced&&projectActive&&missionActive?validChunkSummary(staged.result,node.summaryLimit):null;
         const status=digest===null?"PARTIAL":"QUEUED";
         const reason=digest===null?"CHUNK_OUTPUT_REQUIRES_REVIEW":"CONTEXT_CHUNK_NEXT";
         const {rows:[next]}=await db.query<{version:number}>("UPDATE tasks SET status=$3::varchar,reason_code=$4,lease_owner=NULL,lease_until=NULL,version=version+1,updated_at=clock_timestamp() WHERE user_id=$1 AND id=$2 RETURNING version",[userId,taskId,status,reason]);
@@ -609,7 +621,7 @@ export class ChatExecutor{
       const priorReceipts=invocation&&scope.project_id===null?await readChatToolContexts(db,userId,taskId,scope.conversation_id,row.plan_version):[];
       const requestedKey=invocation?chatToolInvocationKey(invocation.toolId,invocation.semantic?invocation.args.query:undefined):null;
       const repeated=invocation&&priorReceipts.some(p=>p.key===requestedKey||p.toolId===invocation.toolId&&(p.key===p.toolId||requestedKey===invocation.toolId));
-      if(scope.project_id===null&&this.cfg.allowDispatch?.()!==false&&requestedTool&&invocation&&!repeated&&scopeRecord?.success&&canContinueChatDecision(row.plan_version,this.cfg.decisionLimit)&&
+      if(!advanced&&scope.project_id===null&&this.cfg.allowDispatch?.()!==false&&requestedTool&&invocation&&!repeated&&scopeRecord?.success&&canContinueChatDecision(row.plan_version,this.cfg.decisionLimit)&&
         (!invocation.semantic||scopeRecord.data.scopedSkillApprovals?.some(g=>g.toolId===requestedTool))&&
         (requestedTool===approvedExternalTool?!!this.cfg.externalReads:this.cfg.internalReadTools===true)&&
         (scopeRecord.data.offeredToolIds?scopeRecord.data.offeredToolIds.includes(invocation.offeredId):row.plan_version===1)&&task.result_ref===null&&!node){
@@ -662,7 +674,7 @@ export class ChatExecutor{
 
       const offerMatchesPhase=node?node.kind==="ANSWER"&&!provenOffer?.publicSearchHash:
         row.plan_version===1||!!provenOffer?.publicSearchHash||!!provenOffer&&scopeRecord?.success&&await readChatToolContexts(db,userId,taskId,scope.conversation_id,row.plan_version).then(r=>r.length===row.plan_version-1&&!r.some(p=>p.toolId===approvedExternalTool));
-      const proposed=provenOffer&&offerMatchesPhase&&!scope.root_task_id&&!task.result_ref&&
+      const proposed=!advanced&&provenOffer&&offerMatchesPhase&&!scope.root_task_id&&!task.result_ref&&
         !task.revision_of_response_id&&!task.document_mission?
         readMissionProposal(staged.result,provenOffer.formats):null;
       let missionId:string|null=null;
@@ -719,7 +731,7 @@ export class ChatExecutor{
         }
       }
       const complete=missionResponse!==null||(valid&&!duplicate&&staged.result.status==="COMPLETE"&&staged.result.finishReason==="STOP"&&proposals.every(p=>p.kind==="RESPONSE"&&p.complete));
-      const continuing=projectActive&&missionActive&&valid&&!duplicate&&!complete&&staged.result.finishReason==="LENGTH"&&this.cfg.autoContinue===true&&(!!node||canContinueChatDecision(row.plan_version,this.cfg.decisionLimit));
+      const continuing=!advanced&&projectActive&&missionActive&&valid&&!duplicate&&!complete&&staged.result.finishReason==="LENGTH"&&this.cfg.autoContinue===true&&(!!node||canContinueChatDecision(row.plan_version,this.cfg.decisionLimit));
       const status=complete?"COMPLETED":continuing?"QUEUED":"PARTIAL";
       const reason=complete?null:continuing?"RESPONSE_CONTINUATION":duplicate?"CONTINUATION_OVERLAP_REVIEW":
         staged.result.error?.code==="CHAT_PROVIDER_TOOL_INVALID"?"CHAT_PROVIDER_TOOL_INVALID":"RESPONSE_REQUIRES_CONTINUATION_OR_REVIEW";

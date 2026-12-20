@@ -6,6 +6,7 @@ import {createSession,issueCsrfToken} from "../../src/server/auth/session.js";
 import type {Runtime} from "../../src/server/http/runtime.js";
 import {PostgresControls} from "../../src/server/budget/postgres-controls.js";
 import {BlobJournal} from "../../src/server/journal/blob-journal.js";
+import {settleHeldChatReceiptOnly} from "../../src/server/queue/chat-receipt-only.js";
 import {ChatExecutor} from "../../src/server/queue/chat-executor.js";
 import {ChatOutbox} from "../../src/server/queue/outbox.js";
 import {makeNativeChatSender} from "../../src/server/queue/native-chat-transport.js";
@@ -39,7 +40,7 @@ vi.mock("../../src/server/queue/platform-executor.js",async load=>{
 });
 
 describe.runIf(enabled)("isolated authenticated native chat chain",()=>{
-  it.each(["plain","reset","pdf","repo-selected","repo-declined","page-selected","page-declined","file-verified","file-revoked","file-public-search","old-awl","native-only-rollback"] as const)("accepts and terminally completes %s through native chat",async mode=>{
+  it.each(["plain","reset","receipt-isolated","legacy-receipt-isolated","pdf","repo-selected","repo-declined","page-selected","page-declined","file-verified","file-revoked","file-public-search","old-awl","native-only-rollback"] as const)("accepts and terminally completes %s through native chat",async mode=>{
     const file=mode.startsWith("file"),page=mode.startsWith("page"),linked=page||mode.startsWith("repo"),select=mode==="repo-selected"||mode==="page-selected";
     const pageUrl="https://docs.openai.com/reference";
     fixture.readPage.mockReset().mockImplementation(async url=>{
@@ -117,14 +118,19 @@ describe.runIf(enabled)("isolated authenticated native chat chain",()=>{
       },list:async()=>({blobs:[...receipts.keys()].map(key=>({key}))})});
       let calls=0;
       const inputs:string[][]=[];
-      const executor=new ChatExecutor(pool,journal,c,permit=>({
+      const isolated=mode==="receipt-isolated"||mode==="legacy-receipt-isolated";
+      const executor=new ChatExecutor(pool,journal,{...c,...(isolated?{autoContinue:mode==="receipt-isolated"}:{})},permit=>({
         getCapabilities:async()=>({supportsCancellation:false,supportedEfforts:[]}),
         estimateMaxCost:async()=>({currency:"USD",maximumMicros:100}),normalizeUsage:()=>undefined,cancel:async()=>"UNSUPPORTED",
         generateStep:async p=>{
           if(!await permit({operationId:p.operationId,maxCostMicrousd:100,pricingVersion:c.price.version}))throw Error("FIXTURE_DENIED");
           calls++;
           inputs.push(p.inputMessages.map(m=>m.text));
-          if(mode==="reset"&&calls===1)throw Error("FIXTURE_UNCERTAIN_AFTER_PROVIDER_AUTHORIZATION");
+          if((mode==="reset"||mode==="legacy-receipt-isolated")&&calls===1||mode==="receipt-isolated"&&calls===2)
+            throw Error("FIXTURE_UNCERTAIN_AFTER_PROVIDER_AUTHORIZATION");
+          if(mode==="receipt-isolated"&&calls===1)return parseBrainStepResult(p.operationId,{operationId:p.operationId,status:"PARTIAL",
+            contentSegments:[{text:"Visible partial fixture"}],proposals:[{kind:"RESPONSE",text:"Visible partial fixture",complete:false}],
+            toolCalls:[],finishReason:"LENGTH",usage:{input:10,output:5},startedAt:new Date().toISOString()});
           if(calls===1&&file){
             expect(p.tools).toHaveLength(0);
             expect(p.inputMessages.some(m=>m.role==="TOOL"&&m.text.includes("19 e 23"))).toBe(true);
@@ -209,6 +215,60 @@ describe.runIf(enabled)("isolated authenticated native chat chain",()=>{
       const {data:{taskId}}=await accepted.json() as {data:{taskId:string}};
       await Promise.all(waits);
       expect(inbox).toHaveLength(1);
+      if(isolated){
+        const oldWake=inbox[0]!.clone();
+        await background(oldWake.clone());
+        if(mode==="receipt-isolated"){
+          expect(inbox).toHaveLength(2);
+          await background(inbox[1]!.clone());
+        }
+        const beforeNext=calls;
+        expect(beforeNext).toBe(mode==="receipt-isolated"?2:1);
+        const {rows:[held]}=await pool.query<{lock_name:string;operation:string;legacy:string}>(`
+          SELECT l.lock_name,o.id AS operation,'chat:'||t.conversation_id::text AS legacy
+          FROM tasks t JOIN operations o ON o.user_id=t.user_id AND o.task_id=t.id
+          JOIN execution_locks l ON l.owner=o.id::text
+          WHERE t.id=$1 AND t.status='RECONCILING' AND o.status='UNCERTAIN'`,[taskId]);
+        expect(held?.lock_name).toBe("chat-turn:"+taskId);
+        if(mode==="legacy-receipt-isolated")await pool.query("UPDATE execution_locks SET lock_name=$2 WHERE lock_name=$1",[held!.lock_name,held!.legacy]);
+        const next=await http(new Request(flags.APP_ORIGIN+path,{method:"POST",headers:request(path,"POST").headers,
+          body:JSON.stringify({clientMessageId:randomUUID(),text:"Fresh question, same conversation"})}));
+        expect(next.status).toBe(202);
+        const {data:{taskId:nextTask}}=await next.json() as {data:{taskId:string}};
+        await Promise.all(waits);
+        expect(inbox).toHaveLength(beforeNext+1);
+        await background(oldWake.clone());
+        await background(inbox.at(-1)!.clone());
+        await background(inbox.at(-1)!.clone());
+        expect(calls).toBe(beforeNext+1);
+        expect(inputs.at(-1)).toContain("Synthetic native admission");
+        const res=await pool.query(`SELECT t.status,(SELECT count(*)::int FROM cost_ledger l JOIN operations o
+          ON o.id=l.operation_id AND o.user_id=l.user_id WHERE o.task_id=t.id) AS charges FROM tasks t WHERE t.id IN ($1,$2) ORDER BY t.created_at`,[taskId,nextTask]);
+        expect(res.rows).toEqual([{status:"RECONCILING",charges:mode==="receipt-isolated"?1:0},{status:"COMPLETED",charges:1}]);
+        expect((await pool.query("SELECT status FROM budget_reservations WHERE operation_id=$1",[held!.operation])).rows).toEqual([{status:"UNCERTAIN"}]);
+        const history=JSON.stringify(await (await http(request(path,"GET"))).json());
+        expect(history).toContain("Synthetic native admission");
+        expect(history).toContain("Fresh question, same conversation");
+        if(mode==="receipt-isolated"){
+          const segments=await pool.query(`SELECT s.content_text FROM message_segments s JOIN tasks t
+            ON t.user_id=s.user_id AND t.result_ref=s.message_id::text WHERE t.id=$1 ORDER BY s.segment_no`,[taskId]);
+          expect(segments.rows).toEqual([{content_text:"Visible partial fixture"}]);
+        }
+        const {operation,lock_name,legacy}=held!;
+        const intent=await journal.getIntent(operation,1);
+        expect(intent?.state).toBe("RECORDED");
+        const meta={reservationId:String(intent!.metadata.reservationId),pricingVersion:c.price.version};
+        await journal.appendReceipt({operationId:operation,attemptNo:1,state:"UNCERTAIN",recordedAt:Date.now(),metadata:meta});
+        await journal.appendLateReceipt({operationId:operation,attemptNo:1,recordedAt:Date.now(),
+          ...meta,actualMicrousd:12,accuracy:"REPORTED",resultHash:"a".repeat(64)});
+        const holder=mode==="legacy-receipt-isolated"?legacy:lock_name;
+        expect(await settleHeldChatReceiptOnly(pool,journal,owner,holder)).toBe(true);
+        expect(await settleHeldChatReceiptOnly(pool,journal,owner,holder)).toBe(false);
+        expect((await pool.query("SELECT status FROM tasks WHERE id=$1",[taskId])).rows).toEqual([{status:"PARTIAL"}]);
+        expect((await pool.query("SELECT count(*)::int AS charges FROM cost_ledger WHERE operation_id=$1",[operation])).rows).toEqual([{charges:1}]);
+        expect(calls).toBe(beforeNext+1);
+        return;
+      }
       if(mode==="reset"){
         const oldWake=inbox[0]!.clone();
         await background(oldWake.clone());

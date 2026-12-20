@@ -10,8 +10,14 @@ export function isPlainChatSql(t: "t"|"scope"|"held" = "t") {
 function generationSql(t:"t"|"scope"|"held"="t"){
   return `COALESCE((${t}.acceptance->>'accountChatResetAfter')::int,0)`;
 }
-export function brainLockSql(t: "t"|"scope"|"held" = "t") {
+export function legacyBrainLockSql(t: "t"|"scope"|"held" = "t") {
   return `CASE WHEN ${isPlainChatSql(t)} THEN 'chat:'||${t}.conversation_id::text||CASE WHEN ${generationSql(t)}>0 THEN ':'||${generationSql(t)}::text ELSE '' END ELSE 'brain' END`;
+}
+
+// New permits use a task-local model fence. Reconciliation may also find an
+// existing conversation fence, but only when the exact operation still owns it.
+export function brainLockSql(t: "t"|"scope"|"held" = "t") {
+  return `CASE WHEN ${isPlainChatSql(t)} THEN 'chat-turn:'||${t}.id::text ELSE 'brain' END`;
 }
 
 /** Check the oldest live user request in this specific personal thread. Plain
@@ -28,6 +34,13 @@ export const plainChatOrderSql = `(NOT (${isPlainChatSql()} OR
     WHERE earlier.user_id=t.user_id AND earlier.conversation_id=t.conversation_id AND earlier.id<>t.id
       AND earlier.kind='CHAT' AND earlier.project_id IS NULL AND earlier.root_task_id IS NULL
       AND earlier.status IN ('QUEUED','RUNNING','RECONCILING','WAITING_BUDGET','WAITING_APPROVAL','WAITING_EXTERNAL','PAUSED')
+      AND NOT (${isPlainChatSql()} AND earlier.kind='CHAT'
+        AND COALESCE(earlier.acceptance->>'chatLaneVersion'='plain-chat-v1',false)
+        AND earlier.status='RECONCILING'
+        AND COALESCE(earlier.reason_code IN ('EFFECT_UNCERTAIN','EFFECT_RECONCILIATION_REQUIRED'),false)
+        AND (earlier.lease_until IS NULL OR earlier.lease_until<=clock_timestamp())
+        AND NOT EXISTS(SELECT 1 FROM steps active WHERE active.user_id=earlier.user_id
+          AND active.task_id=earlier.id AND active.lease_until>clock_timestamp()))
       AND source.seq<current.seq AND source.seq>${generationSql()}
   ))`;
 
@@ -42,5 +55,7 @@ export const chatReadySql = `(t.project_id IS NOT NULL OR t.root_task_id IS NOT 
 ) AND NOT EXISTS(
   SELECT 1 FROM tasks held WHERE held.user_id=t.user_id AND held.id<>t.id AND held.kind='CHAT'
     AND held.status='RUNNING' AND held.lease_until>clock_timestamp()
-    AND (${brainLockSql("held")})=(${brainLockSql()})
+    AND ((${brainLockSql("held")})=(${brainLockSql()}) OR
+      (${isPlainChatSql()} AND held.conversation_id=t.conversation_id
+        AND ${generationSql("held")}=${generationSql()}))
 ) AND ${plainChatOrderSql}`;

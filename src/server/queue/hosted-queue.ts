@@ -1,7 +1,7 @@
 import {cognitiveMissionEnabled} from "../missions/cognitive-mission.js";
 import {nativeChatTransportReady} from "./native-chat-transport.js";
 import {acceptsLegacyChatWake} from "./chat-wake-routing.js";
-import {chatReadySql,brainLockSql} from "./plain-chat-lane.js";
+import {chatReadySql,brainLockSql,legacyBrainLockSql} from "./plain-chat-lane.js";
 import {netlifyIndependentJournal} from "../journal/blob-journal.js";
 import {settleHeldChatReceiptOnly} from "./chat-receipt-only.js";
 import {awlTransportOperational} from "./platform-executor-config.js";
@@ -83,8 +83,8 @@ async function recoverBlockingChat(services:NonNullable<Awaited<ReturnType<typeo
       SELECT l.* FROM execution_locks l
       LEFT JOIN operations op ON op.user_id=c.user_id AND op.id::text=l.owner
       LEFT JOIN tasks t ON t.user_id=op.user_id AND t.id=op.task_id
-      WHERE l.lock_name='brain' OR (l.owner IS NOT NULL AND l.lock_name=(${brainLockSql()}) AND l.lock_name<>'brain')
-      ORDER BY CASE WHEN l.owner IS NOT NULL AND l.lock_name<>'brain' THEN 0 ELSE 1 END LIMIT 1
+      WHERE l.lock_name='brain' OR (l.owner IS NOT NULL AND l.lock_name IN ((${brainLockSql()}),(${legacyBrainLockSql()})) AND l.lock_name<>'brain')
+      ORDER BY CASE WHEN l.owner IS NOT NULL AND l.lock_name<>'brain' THEN 0 ELSE 1 END, l.updated_at,l.lock_name LIMIT 1
     ) l ON true
     LEFT JOIN operations o ON o.user_id=c.user_id AND o.id=CASE WHEN l.owner ~* $3::text
       THEN l.owner::uuid END

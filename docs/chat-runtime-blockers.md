@@ -63,3 +63,9 @@ Fechar o navegador não cancela uma tarefa já admitida.
   despachado, pode haver uso cobrado mesmo quando a resposta é interrompida.
 - Texto útil sem indicação confiável de fim fica disponível como parcial.
   Respostas filtradas ou vazias não são inventadas, nem disparadas de novo.
+
+### A receipt is not a conversation-wide lock
+
+For ordinary personal chat, a model permit is fenced per task. While an older turn has an active worker, later turns still wait in order. When a turn reaches effect reconciliation and no worker lease remains, its next turn can execute in the same conversation, without a history reset. Project chat, mission children and pre-isolation traffic retain their existing execution policy.
+
+The old operation and reservation remain pending until verified evidence arrives; no provider request is replayed, and unresolved reservations still count against the owner's budget. A late settlement uses the exact old operation and can preserve an existing partial reply. When another turn has already started, a late reply cannot automatically start another tool, mission or continuation for the older turn. An already-held legacy conversation lock is recognized only for its actual owner operation. Do not downgrade to a runtime unaware of per-turn holds while those holds are outstanding.

@@ -292,6 +292,8 @@ export function PersistentChat({active=true,runnerSettings,home=0,navigate,userI
   useEffect(()=>{mounted.current=true;void initial.current().catch(()=>{});return()=>{mounted.current=false;};},[]);
   const [lastInteractiveAcceptance,setLastInteractiveAcceptance]=useState(0);
   const queueNotice=acceptedQueueNotice(messages);
+  const checkingReceiptIds=new Set(messages.filter(m=>m.role==="USER"&&m.taskStatus==="RECONCILING").map(m=>m.id));
+  const actionableWait=messages.some(m=>m.role==="USER"&&["QUEUED","RUNNING","RETRY_SCHEDULED"].includes(m.taskStatus??""));
   const outstanding=messages.some(m=>m.role==="USER"&&["QUEUED","RUNNING","RECONCILING","RETRY_SCHEDULED"].includes(m.taskStatus??""));
   const [checkingQueue,setCheckingQueue]=useState(false);
   const [resetArmed,setResetArmed]=useState(false);
@@ -798,7 +800,7 @@ export function PersistentChat({active=true,runnerSettings,home=0,navigate,userI
 
   const hasRunningTurn=messages.some(m=>m.role==="USER"&&m.taskStatus==="RUNNING");
   const orbState:AionVisualState=historyStatus==="unavailable"?"error":listening?"listening":narration?.phase==="playing"?"speaking":
-    reauthRequired?"waiting":hasRunningTurn?"executing":outstanding||busy||!enabled?"waiting":"idle";
+    reauthRequired?"waiting":hasRunningTurn?"executing":actionableWait||busy||!enabled?"waiting":"idle";
   const orbLabel=historyStatus==="loading"?"Verificando chat":reauthRequired?"Confirme seu login":
     !enabled&&historyStatus==="ready"?"Envio indisponível":busy&&!hasRunningTurn?"Enviando":undefined;
 
@@ -843,6 +845,8 @@ export function PersistentChat({active=true,runnerSettings,home=0,navigate,userI
         <div className={"chat-message "+(assistant?"chat-response":"chat-prompt")}>
         <strong className="sr-only">{m.role==="USER"?"Você":"A.I.O.N."}</strong>
         <div className="chat-message-text">{loaded?.text||m.contentText||m.preview||""}</div>
+        {assistant&&m.status==="STREAMING"&&m.replyToId&&checkingReceiptIds.has(m.replyToId)&&
+          <small className="block text-xs text-amber-200">Resposta parcial. Confirmação pendente.</small>}
         {m.searchStatus&&<small role="status">{m.searchStatus}</small>}
         {reasonText&&<small className="block text-xs text-amber-200">{reasonText}</small>}
         {file&&<a className="chat-inline-action" href={file.url} download><Icon name="download"/>Baixar arquivo</a>}
@@ -885,7 +889,7 @@ export function PersistentChat({active=true,runnerSettings,home=0,navigate,userI
     </ol>
     {historyStatus==="ready"&&(!landing||canRecover||queueCheckError)&&(queueNotice.waiting>0||queueCheckError)&&<section aria-label="Mensagens recebidas em processamento" className={(canRecover||queueCheckError?"block ":"hidden ")+"mx-2 shrink-0 text-sm sm:block sm:rounded-xl sm:border sm:border-sky-400/30 sm:px-3 sm:py-2"}>
       {queueNotice.waiting>0&&<p role="status" className={queueNotice.reconciling>0?"text-amber-200":"hidden sm:block"}>{queueNotice.reconciling>0
-        ?"A fila está aguardando o comprovante de uma execução anterior. Não envie outra cópia."
+        ?"Uma resposta anterior ainda está em conferência. Não envie outra cópia. Você pode fazer outra pergunta sem limpar o chat."
         :"Mensagem recebida. O processamento pode continuar em segundo plano. Não é preciso enviar de novo."}</p>}
       {queueNotice.waiting>0&&<button type="button" className="hidden underline sm:inline" disabled={checkingQueue||busy} onClick={()=>void checkAcceptedQueue()}>
         {checkingQueue?"Consultando…":"Consultar andamento"}
