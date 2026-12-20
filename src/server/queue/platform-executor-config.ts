@@ -94,13 +94,22 @@ export function readPlatformExecutorConfig(modelId:string|undefined,env:Record<s
 
 /** Only fixed diagnostic codes leave the server. This checks the full paid
  * lane, not owner-pilot eligibility, available balance, or provider health. */
-export function paidChatConfigurationIssue(env:Record<string,string|undefined>=process.env){
+export function platformTransportConfigIssue(env:Record<string,string|undefined>=process.env){
   if(env.APP_ENV!=="production")return "ENVIRONMENT";
-  if(env.AION_EXECUTOR_ENABLED!=="1")return "EXECUTOR_DISABLED";
-  if(env.AION_GATEWAY_HOMOLOGATED!=="1")return "GATEWAY_NOT_HOMOLOGATED";
-  if(env.AION_JOURNAL_HOMOLOGATED!=="1")return "JOURNAL_NOT_HOMOLOGATED";
+  const native=nativeChatRequested(env);
+  if(native?!productionFeature(env,"AION_EXECUTOR_ENABLED"):env.AION_EXECUTOR_ENABLED!=="1")return "EXECUTOR_DISABLED";
+  // Legacy AWL keeps its rollout checklist. The native worker instead checks
+  // its own signed transport and recovery, then enforces SQL control, budget
+  // and the real journal at dispatch. A second attestation cannot unlock it.
+  if(!native&&env.AION_GATEWAY_HOMOLOGATED!=="1")return "GATEWAY_NOT_HOMOLOGATED";
+  if(!native&&env.AION_JOURNAL_HOMOLOGATED!=="1")return "JOURNAL_NOT_HOMOLOGATED";
   if(!chatTransportOperational(env))return "CHAT_TRANSPORT_NOT_READY";
-  if(!productionFeature(env,"AION_PAID_DISPATCH_HOMOLOGATED"))return "PAID_DISPATCH_NOT_HOMOLOGATED";
+  return null;
+}
+export function paidChatConfigurationIssue(env:Record<string,string|undefined>=process.env){
+  const issue=platformTransportConfigIssue(env);
+  if(issue)return issue;
+  if(!nativeChatRequested(env)&&!productionFeature(env,"AION_PAID_DISPATCH_HOMOLOGATED"))return "PAID_DISPATCH_NOT_HOMOLOGATED";
   if(!productionFeature(env,"AION_CHAT_ADMISSION_ENABLED"))return "CHAT_ADMISSION_DISABLED";
   return null;
 }

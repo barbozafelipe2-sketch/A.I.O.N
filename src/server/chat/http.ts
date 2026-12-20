@@ -60,7 +60,7 @@ export async function chatHttp(req: Request, waitUntil?: (work:Promise<unknown>)
   const readAdmission=async(scope=projectId,db:Pick<AuthPool,"query">=pool)=>{
     if(scope&&(pilot||!projectChatEnabled()))return {state:"PROJECT_CHAT_NOT_ENABLED" as const};
     if(rt.config.appEnv!=="production")return {state:"CHAT_RUNTIME_PENDING" as const,issue:"ENVIRONMENT" as const};
-    const issue=(scope===null?accountChatNativeConfigIssue():null)??platformExecutorConfigIssue(rt.config.modelBrainId);
+    const issue=(scope===null?accountChatNativeConfigIssue():null)??platformExecutorConfigIssue(rt.config.modelBrainId,process.env,!pilot);
     if(issue)return {state:"CHAT_RUNTIME_PENDING" as const,issue};
     if(!paidExecutionEnabled()&&(!pilot||scope||!await lookupOwner(db,userId,rt.config.ownerGoogleSub??"")))
       return {state:"CHAT_NOT_HOMOLOGATED" as const};

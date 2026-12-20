@@ -15,7 +15,10 @@ import {githubReadConfig} from "../../src/server/integrations/hosted-read.js";
 import {searchConfig} from "../../src/server/integrations/search/transport.js";
 import {oauthServices,settings,storedWorkspaceConsent} from "../../src/server/integrations/workspace/oauth.js";
 import {configuredWebPush} from "../../src/server/notifications/web-push.js";
-import {accountChatNativeConfigIssue,paidChatConfigurationIssue,platformExecutorConfigIssue,readPlatformExecutorConfig} from "../../src/server/queue/platform-executor-config.js";
+import {accountChatNativeConfigIssue,paidChatConfigurationIssue} from "../../src/server/queue/platform-executor-config.js";
+
+import {effectiveChatConfigIssue,resolveEffectiveChatConfig} from "../../src/server/queue/manual-chat-model-config.js";
+import {externalChatReadsEnabled,nativeChatSearchConfig} from "../../src/server/queue/approved-external-read.js";
 
 const path="/api/v1/integrations/status";
 const headers={"cache-control":"private, no-store"};
@@ -42,7 +45,7 @@ export default safeHandler(path,async req=>{
   ]);
   const env=process.env;
   const count=(...ids:string[])=>pending.rows.filter(row=>ids.includes(row.tool_id)).reduce((n,row)=>n+row.total,0);
-  const gateway=set(()=>readPlatformExecutorConfig(config.modelBrainId,env));
+  const gateway=set(()=>resolveEffectiveChatConfig(config.modelBrainId,env));
   const gitLink=githubLinkConfig(config.appOrigin,config.oauthEncryptionKeys,env);
   const gitLinked=gitLink?Boolean(await activeGitHubGrant(pool,user,gitLink)):false;
   const canQueue=paidExecutionEnabled()&&sharedCoreDispatchEnabled(config.appEnv,env)&&
@@ -56,12 +59,12 @@ export default safeHandler(path,async req=>{
   const voiceId=env.ELEVENLABS_VOICE_ID?.trim()||defaultNarrationVoice;
   const voiceBlock=!env.ELEVENLABS_API_KEY?.trim()?"NARRATION_KEY_MISSING":
     !/^[A-Za-z0-9]{20}$/.test(voiceId)?"NARRATION_VOICE_INVALID":null;
-  const chatIssue=accountChatNativeConfigIssue(env)??platformExecutorConfigIssue(config.modelBrainId,env);
+  const chatIssue=accountChatNativeConfigIssue(env)??effectiveChatConfigIssue(config.modelBrainId,env);
   const localProviders=[
     {id:"gateway",configured:gateway,blocked:chatIssue},
     {id:"paidChat",configured:!chatIssue&&paidExecutionEnabled(env),blocked:chatIssue??paidChatConfigurationIssue(env)},
-    {id:"chatReads",configured:paidExecutionEnabled(env)&&!chatIssue&&env.AION_CHAT_EXTERNAL_READS_ENABLED==="1"&&env.AION_INTEGRATION_READS_ENABLED==="1"},
-    {id:"chatSearch",configured:paidExecutionEnabled(env)&&!chatIssue&&env.AION_NATIVE_PUBLIC_SEARCH_ENABLED==="1"&&set(()=>searchConfig(config.modelBrainId,env))},
+    {id:"chatReads",configured:paidExecutionEnabled(env)&&!chatIssue&&externalChatReadsEnabled(env)},
+    {id:"chatSearch",configured:paidExecutionEnabled(env)&&!chatIssue&&set(()=>nativeChatSearchConfig(config.modelBrainId,env))},
     {id:"missionQueue",configured:canQueue},
     {id:"githubApp",configured:env.AION_INTEGRATION_READS_ENABLED==="1"&&set(()=>githubReadConfig(env))},
     {id:"search",configured:set(()=>searchConfig(config.modelBrainId,env))},

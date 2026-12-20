@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {platformOpenAiGatewayUrl} from "../../queue/platform-executor-config.js";
+import {nativeChatTransportReady} from "../../queue/native-chat-transport.js";
 import {productionFeature} from "../../config/production-feature.js";
 import type { GatewaySearchTariff } from "./gateway-search-quote.js";
 import { projectGatewaySearchResponse,projectGatewaySynthesis } from "./gateway-response.js";
@@ -15,9 +16,11 @@ const tariffSchema=z.object({
 
 export function searchConfig(_chatModel:string|undefined,env=process.env){
   const gateway=platformOpenAiGatewayUrl(env);
-  if(!productionFeature(env,"AION_SEARCH_ENABLED")||env.AION_SEARCH_HOMOLOGATED!=="1"||
-    env.AION_GATEWAY_HOMOLOGATED!=="1"||env.AION_JOURNAL_HOMOLOGATED!=="1"||
-    !productionFeature(env,"AION_PAID_DISPATCH_HOMOLOGATED")||env.AION_EXECUTOR_ENABLED!=="1"||
+  const native=nativeChatTransportReady(env);
+  const legacyChecklist=env.AION_SEARCH_HOMOLOGATED==="1"&&env.AION_GATEWAY_HOMOLOGATED==="1"&&
+    env.AION_JOURNAL_HOMOLOGATED==="1"&&productionFeature(env,"AION_PAID_DISPATCH_HOMOLOGATED");
+  if(!productionFeature(env,"AION_SEARCH_ENABLED")||(!native&&!legacyChecklist)||
+    (native?!productionFeature(env,"AION_EXECUTOR_ENABLED"):env.AION_EXECUTOR_ENABLED!=="1")||
     env.APP_ENV!=="production"||env.SITE_NAME!=="aion-agent"||!gateway||
     !env.NETLIFY_AI_GATEWAY_KEY||!env.AION_SEARCH_TARIFF)return null;
   try{

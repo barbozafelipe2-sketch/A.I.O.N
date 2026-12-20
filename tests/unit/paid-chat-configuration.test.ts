@@ -21,17 +21,17 @@ describe("paid chat configuration",()=>{
     const env:Record<string,string|undefined>={...ready};
     delete env.AION_CHAT_ADMISSION_ENABLED;
     delete env.AION_PAID_DISPATCH_HOMOLOGATED;
+    delete env.AION_EXECUTOR_ENABLED;
+    delete env.AION_GATEWAY_HOMOLOGATED;
+    delete env.AION_JOURNAL_HOMOLOGATED;
     expect(paidChatConfigurationIssue(env)).toBeNull();
     expect(paidChatConfigurationIssue({...env,AION_CHAT_ADMISSION_ENABLED:"0"})).toBe("CHAT_ADMISSION_DISABLED");
   });
   it.each([
     ["APP_ENV","ENVIRONMENT"],
     ["AION_EXECUTOR_ENABLED","EXECUTOR_DISABLED"],
-    ["AION_GATEWAY_HOMOLOGATED","GATEWAY_NOT_HOMOLOGATED"],
-    ["AION_JOURNAL_HOMOLOGATED","JOURNAL_NOT_HOMOLOGATED"],
     ["AION_HOSTED_CHAT_RECOVERY_ENABLED","CHAT_TRANSPORT_NOT_READY"],
     ["AION_NATIVE_CHAT_BACKGROUND_KEY","CHAT_TRANSPORT_NOT_READY"],
-    ["AION_PAID_DISPATCH_HOMOLOGATED","PAID_DISPATCH_NOT_HOMOLOGATED"],
     ["AION_CHAT_ADMISSION_ENABLED","CHAT_ADMISSION_DISABLED"],
   ])("reports a fixed reason when %s is invalid",(name,reason)=>{
     expect(paidChatConfigurationIssue({...ready,[name]:"private-fixture-value"})).toBe(reason);

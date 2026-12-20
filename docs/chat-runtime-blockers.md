@@ -69,3 +69,9 @@ Fechar o navegador não cancela uma tarefa já admitida.
 For ordinary personal chat, a model permit is fenced per task. While an older turn has an active worker, later turns still wait in order. When a turn reaches effect reconciliation and no worker lease remains, its next turn can execute in the same conversation, without a history reset. Project chat, mission children and pre-isolation traffic retain their existing execution policy.
 
 The old operation and reservation remain pending until verified evidence arrives; no provider request is replayed, and unresolved reservations still count against the owner's budget. A late settlement uses the exact old operation and can preserve an existing partial reply. When another turn has already started, a late reply cannot automatically start another tool, mission or continuation for the older turn. An already-held legacy conversation lock is recognized only for its actual owner operation. Do not downgrade to a runtime unaware of per-turn holds while those holds are outstanding.
+
+### Worker nativo com modelo manual
+
+A admissão e o executor compartilham a mesma leitura de configuração. Uma rota manual válida não depende de uma configuração duplicada de Terra. Nas tarefas novas, a escolha persistida e a versão exata da rota são obrigatórias; uma tarefa antiga sem rota legada não é redirecionada para outro modelo. A configuração legada ainda serve os recibos e tarefas anteriores quando disponível.
+
+O worker nativo depende da chave de transporte, recuperação configurada, sessão e controles de despacho no banco, do gateway e da tarifa aplicável. A execução continua registrando reserva e jornal reais antes de chamar o provedor. Os indicadores de homologação do caminho legado não são exigidos pelo worker nativo. Opt-outs explícitos de admissão, executor e busca continuam valendo. A busca mantém site, credencial, tarifa, consentimento e recibo próprios.

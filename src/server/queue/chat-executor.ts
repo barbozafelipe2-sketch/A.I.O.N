@@ -46,7 +46,7 @@ type Journal=DurableJournal&{getReceipt(operationId:string,attemptNo:number):Pro
 type Price={version:string;inputPerMillionMicros:number;outputPerMillionMicros:number};
 type Permit=(request:{operationId:string;maxCostMicrousd:number;pricingVersion:string})=>Promise<boolean>;
 type SelectedRuntime={slotVersion:string;outputBudget:number;contextBytes:number;price:Price;makeBrain:(permit:Permit)=>BrainAdapter};
-type Config={selectedRuntime?:(pin:PinnedChatModel)=>SelectedRuntime|null;cognitiveMissions?:boolean;publicWebSearch?:()=>boolean;externalReads?:ExternalChatRuntime;environment:Wake["environment"];ownerId:string;slotVersion:string;outputBudget:number;timeoutMs:number;
+type Config={legacyModelAvailable?:boolean;selectedRuntime?:(pin:PinnedChatModel)=>SelectedRuntime|null;cognitiveMissions?:boolean;publicWebSearch?:()=>boolean;externalReads?:ExternalChatRuntime;environment:Wake["environment"];ownerId:string;slotVersion:string;outputBudget:number;timeoutMs:number;
   price:Price;limits:BudgetLimits;homologated:boolean;allowDispatch?:()=>boolean;contextBytes?:number;decisionLimit?:number;autoContinue?:boolean;autoChunk?:boolean;internalReadTools?:boolean;nativeSkills?:boolean;projectChat?:boolean;personalRecall?:boolean;linkedPersonalRecall?:boolean;summaryRecall?:boolean;openText?:OpenText;openRange?:OpenRange;openProjectText?:(userId:string,projectId:string,id:string)=>ReturnType<OpenText>;openProjectRange?:(userId:string,projectId:string,id:string,offset:number,length:number,hash:string)=>Promise<Uint8Array>};
 type Claim={selected?:SelectedRuntime;modelUnavailable?:true;plainChat:boolean;rootTaskId:string|null;userId:string;conversationId:string;projectId:string|null;taskId:string;sourceId:string;stepId:string;planId:string;
   operationId:string;taskFence:number;stepFence:number;worker:string;eventKey:string;text:string|null;contentRef:string|null;storedTextQuestion?:string|null;sourceSeq:number;historyBeforeSeq:number;accountChatResetAfter:number;planVersion:number;resultRef:string|null;documentMission?:boolean;hasToolReceipt:boolean;references:unknown;epoch:number};
@@ -125,7 +125,7 @@ export class ChatExecutor{
       const model=task.model_selected?readPinnedChatModel(task.selected_model):null;
       const resolved=model?this.cfg.selectedRuntime?.(model):null;
       const selected=resolved&&resolved.slotVersion===task.model_route_version?resolved:undefined;
-      const selection=selected?{selected}:task.model_selected?{modelUnavailable:true as const}:{};
+      const selection=selected?{selected}:(task.model_selected||this.cfg.legacyModelAvailable===false)?{modelUnavailable:true as const}:{};
       const worker="aion-chat-"+randomUUID();
       const {rows:[resume]}=await db.query<{plan_id:string;step_id:string;operation_id:string;version_no:number}>(`
         SELECT p.id AS plan_id,s.id AS step_id,o.id AS operation_id,p.version_no

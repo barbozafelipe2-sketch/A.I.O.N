@@ -1,13 +1,12 @@
 import {runnerScopeConfigured} from "../coding/netlify-runner.js";
 import {createNetlifyWorkerTransport} from "../coding/netlify-worker-transport.js";
 import {externalChatReadsEnabled,nativeChatSearchConfig} from "../queue/approved-external-read.js";
-import {platformExecutorConfigIssue} from "../queue/platform-executor-config.js";
-import {manualChatReadyModes} from "../queue/manual-chat-model-config.js";
+import {effectiveChatConfigIssue,manualChatReadyModes} from "../queue/manual-chat-model-config.js";
 export type CapabilityState="NOT_CONFIGURED"|"CONFIGURED"|"AUTHORIZED"|"CONNECTED"|"OPERATIONAL"|"DEGRADED"|"BLOCKED";
 export type CapabilityId="chat.runtime"|"web.search"|"google.read"|"code.runner";
 export type CapabilityAvailability={id:CapabilityId;state:CapabilityState;reason:string;dependencies:readonly string[]};
 export function capabilityAvailability(modelId:string|undefined,env:Record<string,string|undefined>=process.env):CapabilityAvailability[]{
-  const chatIssue=platformExecutorConfigIssue(modelId,env),chatReady=!chatIssue;
+  const chatIssue=effectiveChatConfigIssue(modelId,env),chatReady=!chatIssue;
   const searchReady=chatReady&&!!nativeChatSearchConfig(modelId,env),googleReady=chatReady&&externalChatReadsEnabled(env);
   const chatRequested=env.AION_EXECUTOR_ENABLED==="1"||manualChatReadyModes(env).length>0;
   const searchRequested=env.AION_NATIVE_PUBLIC_SEARCH_ENABLED==="1"||env.AION_SEARCH_HOMOLOGATED==="1";

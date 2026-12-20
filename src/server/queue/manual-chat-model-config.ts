@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import { CHAT_MODEL_CATALOG, pinChatModel, readPinnedChatModel, type PinnedChatModel } from "../../shared/contracts/chat-model-selection.js";
-import { platformOpenAiGatewayUrl } from "./platform-executor-config.js";
+import { platformExecutorConfigIssue, platformOpenAiGatewayUrl, readPlatformExecutorConfig } from "./platform-executor-config.js";
+
+import { nativeChatTransportReady } from "./native-chat-transport.js";
 
 type Env=Record<string,string|undefined>;
 const integer=(value:string|undefined)=>value&&/^\d+$/.test(value)&&Number.isSafeInteger(Number(value))&&Number(value)>0?Number(value):0;
@@ -51,4 +53,22 @@ export function manualChatReadyModes(env:Env=process.env){
     const model=pinChatModel(mode);
     return model!==null&&readManualChatModelConfig(model,env)!==null;
   });
+}
+
+// A ready selected-model deployment does not need a second unused Terra
+// configuration. These defaults are only sizing data for composition; no
+// unpinned attempt is allowed to dispatch through a manual price/route.
+export function resolveEffectiveChatConfig(modelId:string|undefined,env:Env=process.env,allowManual=true){
+  const legacy=readPlatformExecutorConfig(modelId,env);
+  if(legacy)return {...legacy,legacy:true} as const;
+  if(!allowManual||!nativeChatTransportReady(env))return null;
+  for(const mode of manualChatReadyModes(env)){
+    const pin=pinChatModel(mode);
+    const route=pin?readManualChatModelConfig(pin,env):null;
+    if(route)return {...route,legacy:false,transport:{kind:"native"}} as const;
+  }
+  return null;
+}
+export function effectiveChatConfigIssue(modelId:string|undefined,env:Env=process.env,allowManual=true){
+  return resolveEffectiveChatConfig(modelId,env,allowManual)?null:platformExecutorConfigIssue(modelId,env);
 }
