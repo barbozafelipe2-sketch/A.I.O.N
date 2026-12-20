@@ -191,3 +191,7 @@
 .conversation .aion-composer>.aion-message-input{grid-column:1/-1;grid-row:2;box-sizing:border-box;width:100%;min-height:44px}
 .aion-composer-tools{grid-row:3;grid-column:2;display:flex;align-items:center;justify-content:flex-end;gap:4px;min-width:0}
 .aion-model-select{min-width:0;max-width:100%;inline-size:clamp(72px,32vw,148px);min-block-size:44px;margin-inline-end:auto;border:1px solid var(--line);border-radius:12px;padding:4px 8px;background:#182339;color:inherit;font-size:16px}
+
+/* Keep two 44px model controls compact without shrinking tap targets. */
+.conversation>form.aion-composer:has(.aion-model-select){padding-block:2px;row-gap:2px}
+.aion-model-select{box-sizing:border-box;block-size:44px}
