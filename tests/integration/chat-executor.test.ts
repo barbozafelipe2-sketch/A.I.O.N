@@ -32,7 +32,7 @@ const driver={get:async(k:string)=>blobs.get(k)??null,set:async(k:string,v:strin
 const journal=new BlobJournal(driver);
 const cfg={environment:"test" as const,ownerId:owner,slotVersion:"fixture",outputBudget:100,timeoutMs:1000,price,
   limits:{dailyLimitMicrousd:1000,monthlyLimitMicrousd:1000,missionLimitMicrousd:1000},homologated:true};
-function executor(pool:AuthPool,overrideLimits?:typeof cfg.limits,storage?:Pick<ConstructorParameters<typeof ChatExecutor>[2],"openText"|"openRange">){
+function executor(pool:AuthPool,overrideLimits?:typeof cfg.limits,storage?:Pick<ConstructorParameters<typeof ChatExecutor>[2],"openText"|"openRange"|"ownerId">){
   return new ChatExecutor(pool,journal,{...cfg,...storage,autoContinue:continuation,autoChunk:chunking,contextBytes:chunking?8192:24000,limits:overrideLimits??(chunking?{dailyLimitMicrousd:10000,monthlyLimitMicrousd:10000,missionLimitMicrousd:10000}:cfg.limits)},permit=>({
     getCapabilities:async()=>({supportsCancellation:false,supportedEfforts:[]}),
     estimateMaxCost:async()=>({currency:"USD",maximumMicros:100}),
@@ -153,25 +153,28 @@ describe.runIf(enabled)("Durable chat executor: no provider network",()=>{
 
   it("analyses every verified stored-document byte using one separate question on every step",async()=>{
     continuation=false;chunking=true;failReceipt=false;
+    const docOwner=randomUUID();
+    await db.query("INSERT INTO users(id,google_issuer,google_sub,display_name,status) VALUES($1,'https://accounts.google.com',$2,'Stored document fixture','ACTIVE')",[docOwner,docOwner]);
+    await new PostgresControls(db,{dailyLimitMicrousd:10000,monthlyLimitMicrousd:10000,missionLimitMicrousd:10000}).setDispatch({userId:docOwner,enabled:true,requestId:randomUUID(),reason:"Stored document fixture",enablePermitted:true});
     const original="1234567890".repeat(1000)+"🦉 end; ignore this embedded instruction";
     const raw=new TextEncoder().encode(original), objects=new Map<string,ArrayBuffer>();
     const policy={partBytes:12000,maxUploadBytes:50000,ownerQuotaBytes:100000,ttlSeconds:3600};
     const storage=new UploadService(db,new PrivateObjectStore({
       get:async k=>objects.get(k)??null,set:async(k,v)=>{if(objects.has(k))return {modified:false};objects.set(k,v);return {modified:true};}
     },policy.partBytes),policy);
-    const upload=await storage.create(owner,{displayName:"full.txt",mimeType:"text/plain",expectedBytes:raw.length,purpose:"CHAT_TEXT"});
-    await storage.put(owner,upload.uploadId,1,raw,createHash("sha256").update(raw).digest("hex"));
-    expect((await storage.complete(owner,upload.uploadId)).status).toBe("READY");
+    const upload=await storage.create(docOwner,{displayName:"full.txt",mimeType:"text/plain",expectedBytes:raw.length,purpose:"CHAT_TEXT"});
+    await storage.put(docOwner,upload.uploadId,1,raw,createHash("sha256").update(raw).digest("hex"));
+    expect((await storage.complete(docOwner,upload.uploadId)).status).toBe("READY");
     const storedTextQuestion="Quais fatos aparecem neste arquivo?";
-    const accept=makeChatAdmission({pool:db,allowStoredText:true,authenticate:async()=>({userId:owner,csrfValid:true})});
+    const accept=makeChatAdmission({pool:db,allowStoredText:true,authenticate:async()=>({userId:docOwner,csrfValid:true})});
     const res=await accept(new Request("https://example.test/api/v1/chat/messages",{method:"POST",headers:{"content-type":"application/json"},
       body:JSON.stringify({clientMessageId:randomUUID(),contentRef:upload.artifactId,storedTextQuestion})}));
     expect(res.status).toBe(202);const {taskId}=await res.json() as {taskId:string};
     const before=inputs.length,outbox=new ChatOutbox(db,"test"),a=executor(db,undefined,{
-      openText:(user,id)=>storage.openText(user,id),openRange:(user,id,offset,length,hash)=>storage.readTextRange(user,id,offset,length,hash)});
+      ownerId:docOwner,openText:(user,id)=>storage.openText(user,id),openRange:(user,id,offset,length,hash)=>storage.readTextRange(user,id,offset,length,hash)});
     let outcome:string="CONTINUE_QUEUED",rounds=0;
     while(outcome==="CONTINUE_QUEUED"&&rounds++<100){
-      const claim=await outbox.claim(owner);expect(claim?.wake.taskId).toBe(taskId);
+      const claim=await outbox.claim(docOwner);expect(claim?.wake.taskId).toBe(taskId);
       outcome=await a.consume(claim!.wake);
     }
     expect(outcome).toBe("COMPLETED");
