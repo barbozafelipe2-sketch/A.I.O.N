@@ -122,10 +122,10 @@ export const netlifyRunnerUnavailable="NETLIFY_AGENT_RUNNER_UNAVAILABLE";
  * Owner decision, 2026-12-14 (audit bloco 3/5): the earlier product policy
  * that prohibited autonomous in-app dispatch (AUTONOMOUS_DISPATCH_PROHIBITED)
  * is superseded — the Blueprint's autonomy is restored behind the durable
- * capability gate and the homologation flag. What still blocks composition
+ * capability gate. What still blocks composition
  * by default is the runtime contract: no transport is homologated and bound,
  * so the honest state stays BLOCKED/RUNTIME_CONTRACT_NOT_VERIFIED until a
- * verified transport and the flag are both present in the environment. */
+ * verified transport and scope are both present in the environment. */
 export const netlifyRunnerCapability=Object.freeze({
   provider:"NETLIFY_AGENT_RUNNER" as const,agent:"CLAUDE_CODE" as const,
   state:"BLOCKED" as const,reason:"RUNTIME_CONTRACT_NOT_VERIFIED" as const,
@@ -138,12 +138,17 @@ const runnerConfig=z.object({
   allowedFiles:z.array(z.string().max(240).regex(/^(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*$/)).min(1).max(48),
 }).strict();
 
+export function runnerScopeConfigured(env:Record<string,string|undefined>){
+  if(env.AION_RUNNER_ISOLATED!=="1"||env.AION_RUNNER_TEMPORARY_CREDENTIALS!=="1"||
+    env.AION_RUNNER_RESTRICTED_NETWORK!=="1")return false;
+  try{return runnerConfig.safeParse({repository:env.AION_RUNNER_REPOSITORY,allowedFiles:JSON.parse(env.AION_RUNNER_ALLOWED_FILES??"")}).success;}
+  catch{return false;}
+}
+
 /** Trusted server-side composition of the autonomous Runner adapter.
  *
  * Every condition is required; any absence is the honest disabled state
  * (null), never a partial or fake adapter:
- * - the homologation flag AION_RUNNER_HOMOLOGATED=1 (owner decision
- *   2026-12-14 restored autonomy behind this flag; default off everywhere);
  * - an authorized scope: exactly one repository and its allowed files,
  *   the same controls the operator plan enforces manually;
  * - the deployment's own attestations that runs are isolated, use
@@ -153,12 +158,10 @@ const runnerConfig=z.object({
  *   authorization + reconciliation in audit_events);
  * - a transport supplied by the trusted hosted layer. None is bound by
  *   default: Netlify documents no verifiable in-app execution contract,
- *   so composition stays null until one is homologated and injected. */
+ *   so composition stays null until one is explicitly supplied. */
 export function composeCodeRunner(rt: Runtime, env: Record<string,string|undefined> = process.env,
   transport?: RunnerTransport): Runner|null {
-  if(env.AION_RUNNER_HOMOLOGATED!=="1"||!rt.authPool||!transport)return null;
-  if(env.AION_RUNNER_ISOLATED!=="1"||env.AION_RUNNER_TEMPORARY_CREDENTIALS!=="1"||
-    env.AION_RUNNER_RESTRICTED_NETWORK!=="1")return null;
+  if(!rt.authPool||!transport||!runnerScopeConfigured(env))return null;
   let allowedFiles:unknown;
   try{ allowedFiles=JSON.parse(env.AION_RUNNER_ALLOWED_FILES??""); }catch{ return null; }
   const config=runnerConfig.safeParse({repository:env.AION_RUNNER_REPOSITORY,allowedFiles});

@@ -1,3 +1,4 @@
+import {chatMissionRoutingEnabled} from "./mission-capabilities.js";
 import {toolManifestSummary} from "../tools/manifest.js";
 import {capabilityDiagnostics} from "../capabilities/diagnostics.js";
 import type {PinnedChatModel} from "../../shared/contracts/chat-model-selection.js";
@@ -106,7 +107,7 @@ export async function chatHttp(req: Request, waitUntil?: (work:Promise<unknown>)
       const {state}=await readAndReportAdmission(scope,db);
       return state==="READY"?null:state;
     };
-    const chatMissionSession=!pilot&&!revision&&process.env.AION_CHAT_COGNITIVE_MISSIONS_ENABLED==="1"&&
+    const chatMissionSession=!pilot&&!revision&&chatMissionRoutingEnabled()&&
       req.headers.get("origin")===rt.config.appOrigin&&session.reauthenticatedAt!==null&&hasRecentReauth(session,Date.now())?
       {id:session.id,expiresAt:Math.min(session.expiresAt,session.reauthenticatedAt+REAUTH_WINDOW_MS)}:undefined;
     const deps={pool,externalReadSession,nativeSearchSession,chatMissionSession,checkNew,

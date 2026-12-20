@@ -1,3 +1,4 @@
+import {productionFeature} from "../../src/server/config/production-feature.js";
 import {verifyWorkspaceRead} from "../../src/server/integrations/workspace/verify.js";
 import type {Config} from "@netlify/functions";
 import {z} from "zod";
@@ -44,7 +45,7 @@ export default safeHandler(path,async req=>{
       const row=rows.find(r=>r.service===c.service);
       return {service:c.service,connected:!!row,consent:storedWorkspaceConsent(c.service,row?.scope_set??null),
         separateWriteConsent:hasSeparateWriteConsent(c.service),
-        missionWriteConfigured:hasSeparateWriteConsent(c.service)&&process.env.AION_MISSION_TOOLS_ENABLED==="1"&&
+        missionWriteConfigured:hasSeparateWriteConsent(c.service)&&productionFeature(process.env,"AION_MISSION_TOOLS_ENABLED")&&
           process.env.AION_INTEGRATION_WRITES_ENABLED==="1"&&process.env.AION_MISSION_WORKSPACE_ZERO_COST_HOMOLOGATED==="1"&&
           process.env["AION_MISSION_"+c.service.toUpperCase()+"_WRITE_ENABLED"]==="1",
         folder:services.safeParse(c.service).success?await privateFolder(pool,user,services.parse(c.service)):null};

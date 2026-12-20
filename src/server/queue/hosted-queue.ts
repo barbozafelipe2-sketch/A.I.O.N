@@ -1,3 +1,4 @@
+import {cognitiveMissionEnabled} from "../missions/cognitive-mission.js";
 import {nativeChatTransportReady} from "./native-chat-transport.js";
 import {acceptsLegacyChatWake} from "./chat-wake-routing.js";
 import {chatReadySql,brainLockSql} from "./plain-chat-lane.js";
@@ -356,7 +357,7 @@ export async function handleHostedEvent(name:string,data:unknown,env:Record<stri
   if(!s)return "DISABLED";
   if(isTool){
     const tool=missionToolWake.safeParse(data);
-    if(!tool.success||!missionToolsEnabled(env)||!paidExecutionEnabled(env)||env.AION_COGNITIVE_MISSIONS_ENABLED!=="1"||!sharedCoreDispatchEnabled(rt.config.appEnv,env))return "DISABLED";
+    if(!tool.success||!missionToolsEnabled(env)||!paidExecutionEnabled(env)||!cognitiveMissionEnabled(env)||!sharedCoreDispatchEnabled(rt.config.appEnv,env))return "DISABLED";
     const done=await executeMissionTool(rt,s.ownerId,tool.data,env);
     if(done){const next=await publishHostedQueue(rt,s.ownerId,env);if(next==="EMPTY")await publishHostedQueue(rt,s.ownerId,env);}
     return done?"MISSION_TOOL_COMPLETED":"MISSION_TOOL_PENDING_OR_REVIEW";
@@ -372,7 +373,7 @@ export async function handleHostedEvent(name:string,data:unknown,env:Record<stri
   if(outcome==="COMPLETED"||outcome==="PARTIAL"||outcome==="BLOCKED"||outcome==="CONTINUE_QUEUED"||outcome==="WAITING_BUDGET"||outcome==="CANCELLED"){
     const accountOnly=host==="native"&&env.AION_ROUTINE_SWEEP_ENABLED!=="1";
     const next=accountOnly?await publishChatWake(rt,s.ownerId,env,undefined,true):await publishHostedQueue(rt,s.ownerId,env);
-    if(!accountOnly&&next==="EMPTY"&&env.AION_COGNITIVE_MISSIONS_ENABLED==="1")await publishHostedQueue(rt,s.ownerId,env);
+    if(!accountOnly&&next==="EMPTY"&&cognitiveMissionEnabled(env))await publishHostedQueue(rt,s.ownerId,env);
   }
   return outcome;
 }

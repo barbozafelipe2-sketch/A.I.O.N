@@ -44,7 +44,7 @@ export default safeHandler(path,async req=>{
   const gitLinked=gitLink?Boolean(await activeGitHubGrant(pool,user,gitLink)):false;
   const canQueue=paidExecutionEnabled()&&sharedCoreDispatchEnabled(config.appEnv,env)&&
     env.AION_HOSTED_CHAT_RECOVERY_ENABLED==="1"&&env.AION_ROUTINE_SWEEP_ENABLED==="1"&&missionToolsEnabled();
-  const transport=canQueue&&env.AION_RUNNER_HOMOLOGATED==="1"?createNetlifyWorkerTransport()??undefined:undefined;
+  const transport=canQueue?createNetlifyWorkerTransport(env)??undefined:undefined;
   const dispatch=runnerDispatchAvailability(rt,env,transport);
   const chatIssue=accountChatNativeConfigIssue(env)??platformExecutorConfigIssue(config.modelBrainId,env);
   const localProviders=[

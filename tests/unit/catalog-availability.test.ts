@@ -1,5 +1,5 @@
 import {describe,expect,it} from "vitest";
-import {artifactLibraryReadRoute,libraryEnabled,libraryReadEnabled,exportEnabled,productionQueueEnabled,localStructuredArtifact,manualArtifactRoute} from "../../src/server/artifacts/flags.js";
+import {artifactFeatureEnabled,artifactLibraryReadRoute,libraryEnabled,libraryReadEnabled,exportEnabled,productionQueueEnabled,localStructuredArtifact,manualArtifactRoute} from "../../src/server/artifacts/flags.js";
 import {nativeSkillCommandEnabled,nativeSkillRouteEnabled} from "../../src/server/skills/catalog-flags.js";
 
 describe("manual catalogs are independent of execution",()=>{
@@ -9,6 +9,13 @@ describe("manual catalogs are independent of execution",()=>{
     expect(libraryReadEnabled({AION_F07_ARTIFACTS_ENABLED:"0"},"24.0.0")).toBe(false);
     expect(libraryReadEnabled({AION_F04_PILOT_SITE_ID:"fixture"},"24.0.0")).toBe(false);
     expect(libraryReadEnabled({SITE_NAME:"aion-f04-pilot"},"24.0.0")).toBe(false);
+  });
+  it("allows implemented artifact features in production on the supported runtime",()=>{
+    expect(artifactFeatureEnabled({APP_ENV:"production"},"24.0.0")).toBe(true);
+    expect(artifactFeatureEnabled({APP_ENV:"production",AION_F07_ARTIFACTS_ENABLED:"0"},"24.0.0")).toBe(false);
+    expect(artifactFeatureEnabled({APP_ENV:"production",SITE_NAME:"aion-f04-pilot"},"24.0.0")).toBe(false);
+    expect(artifactFeatureEnabled({APP_ENV:"production"},"22.0.0")).toBe(false);
+    expect(artifactFeatureEnabled({APP_ENV:"staging"},"24.0.0")).toBe(false);
   });
   it("keeps catalog-only routing away from uploads, queued exports and paid jobs",()=>{
     const file="/api/v1/artifacts/11111111-2222-4333-8444-555555555555";

@@ -1,3 +1,4 @@
+import {productionFeature} from "../config/production-feature.js";
 import {readPinnedChatModel,type PinnedChatModel} from "../../shared/contracts/chat-model-selection.js";
 import {missionDraftHash,assembleMissionArtifactDrafts,verifiedMissionChildText as childText} from "./artifact-draft-source.js";
 import {plannerOutput,planningCatalog,resolvePlanningPage,planCatalogPage,planSubplanSynthesis} from "./planner-tools.js";
@@ -49,7 +50,7 @@ type GraphStep=ObjectiveStep&{instruction:string;tool?:MissionTool;contextFragme
 type Head={id:string;user_id:string;conversation_id:string;project_id:string|null;objective:string;acceptance:unknown;active_plan_version:number;version:number;fence:number;priority:number;status:string;deadline_at?:Date|null;cancel_requested_at:Date|null;pause_requested_at:Date|null};
 type Step={id:string;step_key:string;kind:string;status:string;input_ref:string;output_ref:string|null;checkpoint_ref:string|null};
 const hash=(s:string)=>createHash("sha256").update(s,"utf8").digest("hex");
-export const cognitiveMissionEnabled=(env:Record<string,string|undefined>=process.env)=>env.AION_COGNITIVE_MISSIONS_ENABLED==="1";
+export const cognitiveMissionEnabled=(env:Record<string,string|undefined>=process.env)=>productionFeature(env,"AION_COGNITIVE_MISSIONS_ENABLED");
 async function tx<T>(pool:AuthPool,fn:(db:AuthClient)=>Promise<T>){
   const db=await pool.connect();try{await db.query("BEGIN");const result=await fn(db);await db.query("COMMIT");return result;}
   catch(e){await db.query("ROLLBACK").catch(()=>undefined);throw e;}finally{db.release();}

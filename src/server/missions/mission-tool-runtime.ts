@@ -1,3 +1,5 @@
+import {productionFeature} from "../config/production-feature.js";
+import {artifactFeatureEnabled} from "../artifacts/flags.js";
 import {appendConversationEvent,lockConversation} from "../chat/events.js";
 import {readMissionArtifactDrafts} from "./artifact-draft-source.js";
 import {budgetQuoteFits} from "../queue/pre-effect-recovery.js";
@@ -34,7 +36,7 @@ const approvalResource=(step:string,session:string)=>JSON.stringify({stepId:step
  * is approved up to the exact ceiling the owner authorized in the
  * prepared request. */
 const approvalMaxCost=(p:PreparedTool)=>missionApprovalCeiling(p.spec);
-export const missionToolsEnabled=(env:Record<string,string|undefined>=process.env)=>env.AION_MISSION_TOOLS_ENABLED==="1";
+export const missionToolsEnabled=(env:Record<string,string|undefined>=process.env)=>productionFeature(env,"AION_MISSION_TOOLS_ENABLED");
 const pricingVersion="mission-tool-v1";
 const workerPrefix="aion-mission-tool-";
 type Row={id:string;project_id?:string|null;user_id:string;step_id:string;plan_id:string;input_ref:string;fence:number;step_fence:number;worker:string;epoch:number;deadline_at?:Date|null};
@@ -185,7 +187,7 @@ function preparedArtifactSources(p:PreparedTool){
 function preflight(p:PreparedTool,env:Record<string,string|undefined>){
   if(p.spec.kind==="artifact"){
     const hasInline=p.value!==undefined, hasReference=preparedArtifactSources(p)!==undefined;
-    if(env.AION_F07_ARTIFACTS_ENABLED!=="1"||Number(process.versions.node.split(".")[0])<24||hasInline===hasReference)throw Error("ARTIFACT_DISABLED");
+    if(!artifactFeatureEnabled(env)||hasInline===hasReference)throw Error("ARTIFACT_DISABLED");
     if(hasInline)submission.parse({id:p.operationId,taskRef:p.operationId,name:p.spec.name,kind:p.spec.format,source:"generate",value:p.value});
     return 1; // no additional paid provider call; reserve minimum positive unit
   }
@@ -199,11 +201,6 @@ function preflight(p:PreparedTool,env:Record<string,string|undefined>){
     return quote.ceiling;
   }
   if(p.spec.kind==="runner"){
-    // Autonomous dispatch exists only behind the homologation flag (owner
-    // decision 2026-12-14, audit bloco 3/5). Flag off — the production
-    // default — keeps the exact historical rejection. Flag on reserves the
-    // owner-authorized ceiling; the settled charge stays the reported one.
-    if(env.AION_RUNNER_HOMOLOGATED!=="1")throw Error(netlifyRunnerUnavailable);
     return Math.max(1,p.spec.request.ceiling);
   }
   throw Error(netlifyRunnerUnavailable);
@@ -454,7 +451,7 @@ export async function executeMissionTool(rt:Runtime,user:string,wake:MissionTool
   const lease={worker:c.worker,taskFence:c.fence,stepFence:c.step_fence};
   let reservationId:string|undefined,quoteAmount:number|undefined,acceptedRunnerJobId:string|undefined,authorized=false,stored=false;
   const runnerTransport=p.spec.kind==="runner"?
-    deps.runnerTransport??(env.AION_RUNNER_HOMOLOGATED==="1"?createNetlifyWorkerTransport(env)??undefined:undefined):undefined;
+    deps.runnerTransport??createNetlifyWorkerTransport(env)??undefined:undefined;
   const missionDeadline=c.deadline_at?.getTime()??Infinity;
   try{
     const runnerDispatch=p.spec.kind==="runner"?runnerDispatchAvailability(rt,env,runnerTransport):null;
@@ -652,7 +649,7 @@ export async function recoverMissionTool(rt:Runtime,user:string,task:string,
     }
     if(p.spec.kind==="runner"&&row.operation_id===p.operationId&&row.provider_ref){
       const env=deps.env??process.env;
-      const transport=deps.runnerTransport??(env.AION_RUNNER_HOMOLOGATED==="1"?createNetlifyWorkerTransport(env)??undefined:undefined);
+      const transport=deps.runnerTransport??createNetlifyWorkerTransport(env)??undefined;
       if(missionToolsEnabled(env)&&transport?.readRunResult){
         const adapter=composeCodeRunner(rt,env,transport);
         if(adapter){

@@ -1,5 +1,11 @@
+import {productionFeature} from "../config/production-feature.js";
+
+export function artifactFeatureEnabled(env:Record<string,string|undefined>=process.env,nodeVersion=process.versions.node){
+  return productionFeature(env,"AION_F07_ARTIFACTS_ENABLED")&&libraryReadEnabled(env,nodeVersion);
+}
+
 export function exportEnabled(){
-  return process.env.AION_F07_ARTIFACTS_ENABLED==="1"&&process.env.AION_F07_CHAT_EXPORT_ENABLED==="1"&&
+  return artifactFeatureEnabled()&&process.env.AION_F07_CHAT_EXPORT_ENABLED==="1"&&
     process.env.AION_ROUTINE_SWEEP_ENABLED==="1"&&Number(process.versions.node.split(".")[0])>=24&&
     process.env.SITE_NAME!=="aion-f04-pilot"&&process.env.AION_F04_PRIVATE_PILOT_ENABLED===undefined&&
     process.env.AION_F04_PILOT_SITE_ID===undefined&&process.env.AION_F04_PILOT_DATABASE_NAME===undefined;
@@ -7,16 +13,14 @@ export function exportEnabled(){
 
 // The dedicated deterministic production lane does not require general automation.
 export function productionQueueEnabled(){
-  return process.env.AION_F07_ARTIFACTS_ENABLED==="1"&&process.env.AION_F07_PRODUCTION_QUEUE_ENABLED==="1"&&
+  return artifactFeatureEnabled()&&process.env.AION_F07_PRODUCTION_QUEUE_ENABLED==="1"&&
     Number(process.versions.node.split(".")[0])>=24&&
     process.env.SITE_NAME!=="aion-f04-pilot"&&process.env.AION_F04_PRIVATE_PILOT_ENABLED===undefined&&
     process.env.AION_F04_PILOT_SITE_ID===undefined&&process.env.AION_F04_PILOT_DATABASE_NAME===undefined;
 }
 
 export function libraryEnabled(){
-  return process.env.AION_F07_ARTIFACTS_ENABLED==="1"&&Number(process.versions.node.split(".")[0])>=24&&
-    process.env.SITE_NAME!=="aion-f04-pilot"&&process.env.AION_F04_PRIVATE_PILOT_ENABLED===undefined&&
-    process.env.AION_F04_PILOT_SITE_ID===undefined&&process.env.AION_F04_PILOT_DATABASE_NAME===undefined;
+  return artifactFeatureEnabled();
 }
 
 /** Catalog access does not allow generating, uploading, exporting or dispatching an artifact. */

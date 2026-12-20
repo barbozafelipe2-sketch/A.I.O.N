@@ -63,7 +63,6 @@ const wake = { schemaVersion: 1 as const, taskId, stepId, operationId };
 
 const homologatedEnv: Record<string, string> = {
   AION_MISSION_TOOLS_ENABLED: "1",
-  AION_RUNNER_HOMOLOGATED: "1",
   AION_RUNNER_REPOSITORY: "dono/repo",
   AION_RUNNER_ALLOWED_FILES: JSON.stringify(["src/a.ts"]),
   AION_RUNNER_ISOLATED: "1",
@@ -248,7 +247,7 @@ function fakeDb(runnerEnabled=true) {
 }
 
 describe("mission runner dispatch (audit bloco 3/5)", () => {
-  it("flag on + approval + gate: dispatches the fake runner, verifies and settles end to end", async () => {
+  it("configured transport + approval + gate: dispatches the fake runner, verifies and settles end to end", async () => {
     effects.journal = new TestJournal();
     effects.reserve.mockResolvedValue({ id: reservationId });
     const { pool, state } = fakeDb();
@@ -298,25 +297,26 @@ describe("mission runner dispatch (audit bloco 3/5)", () => {
     expect(calls).toEqual([]);
   });
 
-  it("refuses paid dispatch before reserve when the provider cap is unproven", async () => {
+  it("settles the authenticated charge without demanding a provider-enforced cap", async () => {
     effects.journal = new TestJournal();
     effects.reserve.mockClear();
+    effects.reserve.mockResolvedValue({id:reservationId});
     const {pool,state}=fakeDb(),{transport,calls}=fakeTransport();
     const rt={authPool:pool,config:{}} as unknown as Parameters<typeof executeMissionTool>[0];
     const done=await executeMissionTool(rt,user,wake,homologatedEnv,{runnerTransport:{...transport,providerSpendCeilingEnforced:false}});
-    expect(done).toBe(false);
-    expect(state.blockReason).toBe("RUNNER_PROVIDER_CAP_UNAVAILABLE");
-    expect(effects.reserve).not.toHaveBeenCalled();
-    expect(calls).toEqual([]);
+    expect(done).toBe(true);
+    expect(effects.reserve).toHaveBeenCalledOnce();
+    expect(calls).toEqual(["create"]);
+    expect(state.costLedger).toHaveLength(1);
   });
-  it("flag off: keeps the historical fail-closed block and never touches the transport", async () => {
+  it("isolation absent: never touches the runner transport", async () => {
     effects.journal = new TestJournal();
     effects.reserve.mockClear();
     const { pool, state } = fakeDb();
     const { transport, calls } = fakeTransport();
     const rt = { authPool: pool, config: {} } as unknown as Parameters<typeof executeMissionTool>[0];
     const env = { ...homologatedEnv };
-    delete env.AION_RUNNER_HOMOLOGATED;
+    delete env.AION_RUNNER_ISOLATED;
     const done = await executeMissionTool(rt, user, wake, env, { runnerTransport: transport });
     expect(done).toBe(false);
     expect(state.blockReason).toBe("NETLIFY_AGENT_RUNNER_UNAVAILABLE");

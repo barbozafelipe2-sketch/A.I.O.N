@@ -88,15 +88,15 @@ describe("transport runner adapter (Fase 07)", () => {
     expect(calls).toEqual([]);
   });
 
-  it("stays uncomposed without homologation, a bound transport or the authorized scope", () => {
+  it("composes without a rollout flag only when trusted transport and scope exist", () => {
     const rt = { authPool: {}, config: {} } as unknown as Runtime;
     const { transport } = fakeTransport();
     const full: Record<string, string> = {
-      AION_RUNNER_HOMOLOGATED: "1", AION_RUNNER_REPOSITORY: "dono/repo",
+      AION_RUNNER_REPOSITORY: "dono/repo",
       AION_RUNNER_ALLOWED_FILES: JSON.stringify(["src/a.ts"]), AION_RUNNER_ISOLATED: "1",
       AION_RUNNER_TEMPORARY_CREDENTIALS: "1", AION_RUNNER_RESTRICTED_NETWORK: "1",
     };
-    expect(composeCodeRunner(rt, { ...full, AION_RUNNER_HOMOLOGATED: "0" }, transport)).toBeNull();
+    expect(composeCodeRunner(rt, full, transport)).toBeInstanceOf(TransportRunner);
     expect(composeCodeRunner(rt, {})).toBeNull();
     expect(composeCodeRunner(rt, full)).toBeNull();
     expect(composeCodeRunner(rt, { ...full, AION_RUNNER_REPOSITORY: "not-a-repo" }, transport)).toBeNull();

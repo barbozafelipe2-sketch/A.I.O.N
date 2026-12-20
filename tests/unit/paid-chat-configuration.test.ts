@@ -17,6 +17,13 @@ describe("paid chat configuration",()=>{
   it("recognizes the native lane without requiring legacy attestations",()=>{
     expect(paidChatConfigurationIssue(ready)).toBeNull();
   });
+  it("does not require duplicate admission flags on the configured production lane",()=>{
+    const env:Record<string,string|undefined>={...ready};
+    delete env.AION_CHAT_ADMISSION_ENABLED;
+    delete env.AION_PAID_DISPATCH_HOMOLOGATED;
+    expect(paidChatConfigurationIssue(env)).toBeNull();
+    expect(paidChatConfigurationIssue({...env,AION_CHAT_ADMISSION_ENABLED:"0"})).toBe("CHAT_ADMISSION_DISABLED");
+  });
   it.each([
     ["APP_ENV","ENVIRONMENT"],
     ["AION_EXECUTOR_ENABLED","EXECUTOR_DISABLED"],

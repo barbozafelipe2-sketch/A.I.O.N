@@ -10,7 +10,7 @@ import {logEvent} from "../../src/server/observability/log.js";
 import {getRuntime} from "../../src/server/http/runtime.js";
 import {runLocalTick} from "../../src/server/routines/tick.js";
 import {documentMissionEnabled} from "../../src/server/chat/document-mission.js";
-import {productionQueueEnabled} from "../../src/server/artifacts/flags.js";
+import {artifactFeatureEnabled,productionQueueEnabled} from "../../src/server/artifacts/flags.js";
 import {advanceChatAuditObjective} from "../../src/server/missions/chat-audit-executor.js";
 
 export default async function routineSweep(){
@@ -87,7 +87,7 @@ export default async function routineSweep(){
     }
   });
   if(artifactProduction)lanes.push(artifactLane);
-  if(process.env.AION_F07_ARTIFACTS_ENABLED==="1")lanes.push({
+  if(artifactFeatureEnabled())lanes.push({
     id:"ORPHAN_CLEANUP",run:async()=>{
       const {runOrphanCleanup,createPostgresOrphanCleanup}=await import("../../src/server/storage/orphan-cleanup.js");
       const {netlifyPrivateObjects}=await import("../../src/server/storage/private-object-store.js");

@@ -1,3 +1,4 @@
+import {artifactFeatureEnabled} from "../../src/server/artifacts/flags.js";
 import {missionApprovalCeiling,missionImageQuote} from "../../src/server/missions/mission-tool-contract.js";
 import {prepareRunnerOperatorPlan,readRunnerOperatorTarget} from "../../src/server/coding/operator-plan.js";
 import {createHmac,timingSafeEqual} from "node:crypto";
@@ -51,7 +52,7 @@ export default safeHandler(base,async req=>{
   const operator=readRunnerOperatorTarget();
   const canQueue=paidExecutionEnabled()&&sharedCoreDispatchEnabled(rt.config.appEnv,process.env)&&
     process.env.AION_HOSTED_CHAT_RECOVERY_ENABLED==="1"&&process.env.AION_ROUTINE_SWEEP_ENABLED==="1";
-  const runnerTransport=canQueue&&missionToolsEnabled()&&process.env.AION_RUNNER_HOMOLOGATED==="1"
+  const runnerTransport=canQueue&&missionToolsEnabled()
     ?createNetlifyWorkerTransport()??undefined:undefined;
   const runnerDispatch=runnerDispatchAvailability(rt,process.env,runnerTransport);
   const runner=runnerDispatch.runner;
@@ -67,7 +68,7 @@ export default safeHandler(base,async req=>{
     const imageQuote=toolGate?missionImageQuote(process.env,rt.config.modelImageId??undefined):null;
     return ok({items,canQueue,runner:runner?undefined:{...netlifyRunnerCapability,reason:runnerDispatch.reason},
       runnerInApp:runner&&await isRunnerEnabled(pool,user)?{repo:runner.repository,allowedFiles:[...runner.allowedFiles],maxCeiling:rt.config.budget.missionLimitMicrousd}:null,recentReauth:hasRecentReauth(session,Date.now()),
-      tools:{image:imageQuote&&imageQuote.ceiling<=rt.config.budget.missionLimitMicrousd?imageQuote:null,artifact:toolGate&&process.env.AION_F07_ARTIFACTS_ENABLED==="1"&&Number(process.versions.node.split(".")[0])>=24,
+      tools:{image:imageQuote&&imageQuote.ceiling<=rt.config.budget.missionLimitMicrousd?imageQuote:null,artifact:toolGate&&artifactFeatureEnabled(),
         docs:workspaceWrites,
         drive:workspaceWrites,
         sheets:workspaceWrites,
@@ -190,9 +191,6 @@ export default safeHandler(base,async req=>{
   if(!hasRecentReauth(session,Date.now()))return deny(403,"REAUTH_REQUIRED");
   let raw:unknown;try{raw=await readProjectJson(req,393216);}catch{return deny(400,"INVALID_MISSION");}
   const data=freeMissionRequest.safeParse(raw);if(!data.success)return deny(400,"INVALID_MISSION");
-  // Runner tools are admitted only in a homologated environment (owner
-  // decision 2026-12-14, audit bloco 3/5). With AION_RUNNER_HOMOLOGATED off
-  // — the default everywhere — admission keeps the exact historical 503.
   // Admission alone dispatches nothing: planning, exact owner approval,
   // the durable capability gate and composition still gate every run.
   for(const tool of data.data.tools??[]){

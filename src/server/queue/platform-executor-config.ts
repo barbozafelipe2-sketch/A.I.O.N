@@ -1,3 +1,4 @@
+import {productionFeature} from "../config/production-feature.js";
 import {nativeChatRequested,nativeChatTransportReady} from "./native-chat-transport.js";
 
 /** Only the explicitly approved model is admitted. Never replace an
@@ -94,7 +95,7 @@ export function paidChatConfigurationIssue(env:Record<string,string|undefined>=p
   if(env.AION_GATEWAY_HOMOLOGATED!=="1")return "GATEWAY_NOT_HOMOLOGATED";
   if(env.AION_JOURNAL_HOMOLOGATED!=="1")return "JOURNAL_NOT_HOMOLOGATED";
   if(!chatTransportOperational(env))return "CHAT_TRANSPORT_NOT_READY";
-  if(env.AION_PAID_DISPATCH_HOMOLOGATED!=="1")return "PAID_DISPATCH_NOT_HOMOLOGATED";
-  if(env.AION_CHAT_ADMISSION_ENABLED!=="1")return "CHAT_ADMISSION_DISABLED";
+  if(!productionFeature(env,"AION_PAID_DISPATCH_HOMOLOGATED"))return "PAID_DISPATCH_NOT_HOMOLOGATED";
+  if(!productionFeature(env,"AION_CHAT_ADMISSION_ENABLED"))return "CHAT_ADMISSION_DISABLED";
   return null;
 }
