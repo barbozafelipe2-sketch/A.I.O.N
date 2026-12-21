@@ -112,3 +112,63 @@ ausente. Uma reserva órfã aparece com o ID da operação vazio; revisar o
 inferência. A projeção é só leitura operacional e não muda
 `quarantine.receipt.dispatch_enabled=false`; também não é prova de restauração
 hospedada ou de RPO/RTO.
+
+
+## Hosted encrypted capture and restore drill (item 13)
+
+The inventory manifest remains explicitly **not a recoverable backup**. In
+production the existing scheduled sweep now runs inventory capture by default
+(explicit `AION_BACKUP_ENABLED=0` or `AION_BACKUP_SNAPSHOT_ENABLED=0` opts out),
+independently of the general routines switch. Actual byte-level off-site
+backup only composes when all of the following are set on the source
+Functions runtime:
+
+- `SITE_ID` (Netlify supplies the real source site UUID);
+- `AION_DR_ARCHIVE_SITE_ID` (a different private, dedicated archive site UUID,
+  independently administered; the application does not provision it);
+- `AION_DR_ARCHIVE_TOKEN` (server-only credential authorized to create/read
+  immutable archive objects on that separate site);
+- `AION_DR_KEY_HEX` (independently escrowed 32-byte AES key, 64 hex characters).
+  `AION_PRIVATE_BACKUP_ENABLED=0` is an explicit opt-out.
+
+The dedicated backup lane resolves the authenticated configured owner, takes a
+session advisory fence, briefly locks the controls and allowlisted relations
+without waiting behind live writers, and skips active leases or dispatching
+operations. The source is read twice with bounded time and compared, including
+all paginated owner blobs and independent journal entries. It never updates the
+dispatch switch. It releases database locks **before** archive upload. The
+existing encrypted capsule seals the actual allowlisted PostgreSQL rows, blob
+bytes and journal; it writes immutable chunks and manifest/index to
+`aion-private-backup-capsules-v1` on the distinct archive site. Only after
+full read-back verification does it publish a keyed-authenticated daily
+anchor in `aion-private-backup-anchors-v1`. A timeout or inconsistent source
+is not a completed backup; partial immutable objects may remain orphaned.
+One verified anchor per UTC day, 16 MiB bounded capsule, no automatic archive
+purge, no automatic restore or production replacement. Large or busy sites
+need the dedicated operator process/longer maintenance window and larger
+chain capture; this is not a PostgreSQL cluster dump.
+
+Authenticated GET `/api/v1/operations/backup` returns inventory and byte-archive
+status separately. GET with `?verify=1` reads and verifies the anchored archive
+without restoring. POST (session/origin/CSRF) attempts the same daily capture.
+A `VERIFIED_ARCHIVE` result means exact sealed bytes read back successfully,
+not a restored database or disaster recovery homologation.
+
+For an isolated drill, preserve the verified `recoverable.latest` anchor in
+independent custodian storage. On the dedicated Node 24 operator host set
+`AION_DR_ARCHIVE` to the local private directory for permits/spent records,
+`AION_DR_ARCHIVE_SITE_ID` and a **read-only** `AION_DR_ARCHIVE_TOKEN` for the
+archive site, and the escrowed `AION_DR_KEY_HEX`. Run
+`node scripts/private-recovery.mjs verify-capsule ANCHOR.json` first.
+The operator still needs a separate empty PostgreSQL database named
+`aion_dr_<target_site_uuid_without_hyphens>`, private empty target site,
+`AION_DR_ISOLATED_SITE`, target-only `AION_DR_DATABASE_URL` and `AION_DR_TOKEN`,
+and independent source-only `AION_DR_SOURCE_READ_TOKEN` for the revocation
+tail; drain source writers and set `AION_DR_FREEZE=WRITERS_DRAINED` for the
+restore drill. Remove totalBytes/chunkCount from the anchor when constructing
+the exact versioned restore plan, add targetId/expiresMs, and use the existing
+one-use approved digest/permit workflow. No backup archive write is possible
+from hosted-read mode in the operator script. Quarantine verifies rows/objects
+and revocations with dispatch disabled; unresolved operation costs are
+reviewed, never replayed. No live archive configuration, capture, restore or
+proof has been executed in this revision.

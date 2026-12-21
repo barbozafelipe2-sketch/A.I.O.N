@@ -51,8 +51,20 @@ async function create(key,data){
   await writeFile(file,data,{flag:"wx",mode:0o600,flush:true});
   check(sha(await readBoundedEvidenceBytes(file,ARCHIVE_ENVELOPE_MAX_BYTES))===sha(data),"ARCHIVE_READBACK");
 }
-const capsule=createPrivateBackupCapsule({create,get:key=>readBoundedEvidenceBytes(join(root,key),ARCHIVE_ENVELOPE_MAX_BYTES)},
- Buffer.from(z.string().regex(/^[a-fA-F0-9]{64}$/).parse(env("KEY_HEX")),"hex"));
+// Hosted captures are read-only from the operator's independently scoped
+// archive credential. Local filesystem remains the permit/spent authority.
+const hostedArchiveId=process.env.AION_DR_ARCHIVE_SITE_ID?uuid.parse(process.env.AION_DR_ARCHIVE_SITE_ID):null;
+const hostedArchive=hostedArchiveId?getStore({name:"aion-private-backup-capsules-v1",siteID:hostedArchiveId,
+ token:env("ARCHIVE_TOKEN"),consistency:"strong"}):null;
+const capsule=createPrivateBackupCapsule({create:async(key,data)=>{
+ check(!hostedArchive,"HOSTED_ARCHIVE_READ_ONLY");return create(key,data);
+},get:async key=>{
+ if(!hostedArchive)return readBoundedEvidenceBytes(join(root,key),ARCHIVE_ENVELOPE_MAX_BYTES);
+ const raw=await hostedArchive.get(key,{type:"arrayBuffer",consistency:"strong"});
+ if(!raw)return null;
+ check(raw.byteLength<=ARCHIVE_ENVELOPE_MAX_BYTES,"ARCHIVE_TOO_LARGE");
+ return Buffer.from(raw);
+}},Buffer.from(z.string().regex(/^[a-fA-F0-9]{64}$/).parse(env("KEY_HEX")),"hex"));
 // The provider returns only one page by default. DR must not seal a partial
 // object listing (or replay only part of the independent revocation tail).
 // Keep this full enumeration scoped to the bounded operator run, not live handlers.
@@ -73,8 +85,8 @@ async function listRecoveryBlobs(source,{prefix}={}){
  }
  return {blobs};
 }
-function store(siteID,name){
- const source=getStore({name,siteID,token:env("TOKEN"),consistency:"strong"});
+function store(siteID,name,token=env("TOKEN")){
+ const source=getStore({name,siteID,token,consistency:"strong"});
  return {get:source.get.bind(source),set:source.set.bind(source),delete:source.delete.bind(source),
   list:options=>listRecoveryBlobs(source,options)};
 }
@@ -179,7 +191,8 @@ async function restore(plan,digest){
  // Independent source-site revocations must remain stable throughout the
  // restore; operator attests writers drained before reading its tail.
  check(env("FREEZE")==="WRITERS_DRAINED","REVOCATION_SOURCE_FREEZE_REQUIRED");
- const revocations=netlifyMemoryRevocations(store(plan.sourceId,"aion-memory-revocations-v1"));
+ check(!hostedArchiveId||hostedArchiveId!==plan.sourceId&&hostedArchiveId!==plan.targetId,"ARCHIVE_NOT_ISOLATED");
+ const revocations=netlifyMemoryRevocations(store(plan.sourceId,"aion-memory-revocations-v1",env("SOURCE_READ_TOKEN")));
  const db=await connect();
  const copied=[];
  const stores={BLOBS:store(plan.targetId,"aion-dr-files-"+plan.snapshotId),
@@ -304,7 +317,18 @@ async function restore(plan,digest){
 async function main(){
  const [mode,path,approval,...extra]=process.argv.slice(2);
  check(!extra.length,"RECOVERY_USAGE");
- if(mode==="capture")return capture();
+ if(mode==="capture"){check(!hostedArchive,"HOSTED_ARCHIVE_READ_ONLY");return capture();}
+ if(mode==="verify-capsule"){
+  check(path&&!approval,"RECOVERY_USAGE");
+  const anchor=z.object({ownerId:uuid,sourceId:uuid,snapshotId:uuid,cutoffMs:z.number().int().nonnegative().safe(),
+    capsuleSha256:z.string().regex(/^[a-f0-9]{64}$/),totalBytes:z.number().int().nonnegative().safe().optional(),
+    chunkCount:z.number().int().positive().safe().optional()}).strict().parse(await readBoundedEvidenceJson(path,32_768));
+  check(!hostedArchiveId||hostedArchiveId!==anchor.sourceId,"ARCHIVE_NOT_ISOLATED");
+  const result=await capsule.inspect(anchor,anchor.capsuleSha256);
+  check((anchor.totalBytes===undefined||anchor.totalBytes===result.totalBytes)&&
+    (anchor.chunkCount===undefined||anchor.chunkCount===result.chunkCount),"RESTORE_ANCHOR_MISMATCH");
+  return {...result,dispatchEnabled:false};
+ }
  if(mode==="verify-chain"){
   check(path&&!approval,"RECOVERY_USAGE");
   const anchor=z.object({ownerId:uuid,sourceId:uuid,snapshotId:uuid,

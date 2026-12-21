@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { getStore } from "@netlify/blobs";
 import type { AuthPool } from "../auth/identity.js";
-import { netlifyIndependentJournal } from "../journal/blob-journal.js";
+import { BlobJournal } from "../journal/blob-journal.js";
 import { MAX_POSTGRES_INVENTORY_TABLES } from "./backup-manifest.js";
 import { digestBlobListing, digestPostgresTables, type CapturePort } from "./backup-service.js";
 
@@ -112,6 +112,18 @@ export function composeHostedCapturePorts(pool: Pick<AuthPool, "query">) {
       }
       return rows;
     }),
-    journal: journalCapturePort(netlifyIndependentJournal()),
+    journal: journalCapturePort({async listSince(since){
+      const store=getStore({name:"aion-operation-journal-v1",consistency:"strong"});
+      const journal=new BlobJournal({get:(key,opts)=>store.get(key,opts),set:(key,value,opts)=>store.set(key,value,opts),async list(){
+        const blobs:{key:string}[]=[];
+        for await(const page of store.list({paginate:true}))for(const item of page.blobs){
+          if(blobs.length>=100_000)throw Error("BACKUP_JOURNAL_INVENTORY_LIMIT");
+          blobs.push({key:item.key});
+        }
+        if(new Set(blobs.map(item=>item.key)).size!==blobs.length)throw Error("BACKUP_JOURNAL_INVENTORY_DUPLICATE");
+        return {blobs};
+      }});
+      return journal.listSince(since);
+    }}),
   };
 }

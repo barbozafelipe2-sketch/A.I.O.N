@@ -26,6 +26,19 @@ describe("public chat",()=>{
     expect(await pageEvidence(url,env,read,send)).toMatchObject({url,excerpt:"Public hours"});
     expect(send).toHaveBeenCalledTimes(1);
   });
+  it("prefers authorized browser navigation and falls back to static reads without a duplicate browser",async()=>{
+    const url="https://www.miami.gov/";
+    const env={AION_BROWSER_TOKEN:"fixture",AION_BROWSER_ENDPOINT:"https://render.invalid/"};
+    const read=vi.fn(async()=>({url,mediaType:"text/html" as const,excerpt:"Static facts",coverage:"EXTRACTED_TEXT" as const}));
+    const send=vi.fn(async()=>Response.json({isolated:true,costMicros:0,status:"OK",finalUrl:url,excerpt:"Rendered facts"}));
+    expect(await pageEvidence(url,env,read,send,true)).toMatchObject({url,excerpt:"Rendered facts",coverage:"RENDERED_EXCERPT"});
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(read).not.toHaveBeenCalled();
+    send.mockClear().mockResolvedValueOnce(Response.json({isolated:true,costMicros:0,status:"UNAVAILABLE",finalUrl:url}));
+    expect(await pageEvidence(url,env,read,send,true)).toMatchObject({url,excerpt:"Static facts",coverage:"EXTRACTED_TEXT"});
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledTimes(1);
+  });
   it("routes POST to the narration auth guard",async()=>{
     expect(config.path).toBe("/api/v1/chat/narration");
     const handler=createNarrationHttp("production",{authenticate:async()=>({response:Response.json({code:"UNAUTHORIZED"},{status:401})})});

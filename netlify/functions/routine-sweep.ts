@@ -1,3 +1,4 @@
+import {hostedPrivateBackupConfig,runHostedPrivateBackup} from "../../src/server/operations/hosted-private-backup.js";
 import {productionFeature} from "../../src/server/config/production-feature.js";
 import {hostedRecoveryEnabled,nativeChatTransportReady} from "../../src/server/queue/native-chat-transport.js";
 import {GOOGLE_ISSUER} from "../../src/server/auth/oidc.js";
@@ -25,7 +26,9 @@ export default async function routineSweep(){
   const briefing=dailyBriefingEnabled();
   const push=process.env.APP_ENV==="production"?configuredWebPush():null;
   const memory=productionFeature(process.env,"AION_SUMMARY_CHAT_RECALL_ENABLED")&&productionFeature(process.env,"AION_MEMORY_CONSOLIDATION_ENABLED");
-  if(!fullSweep&&!nativeChat&&!artifactProduction&&!chatExport&&!cleanup&&!briefing&&!push&&!memory)return;
+  const backup=productionFeature(process.env,"AION_BACKUP_SNAPSHOT_ENABLED")&&productionFeature(process.env,"AION_BACKUP_ENABLED");
+  const recoverable=backup&&!!hostedPrivateBackupConfig();
+  if(!fullSweep&&!nativeChat&&!artifactProduction&&!chatExport&&!cleanup&&!briefing&&!push&&!memory&&!backup)return;
   // An isolated pilot is never eligible for the ordinary scheduler, even
   // after disabling the pilot or losing the independent database binding.
   const pilotSite=process.env.SITE_NAME==="aion-f04-pilot" ||
@@ -63,8 +66,9 @@ export default async function routineSweep(){
   const objectiveLane:MaintenanceLane={id:"OBJECTIVES",run:async()=>{await advanceChatAuditObjective(authPool,ownerSub);}};
   // The briefing has a narrow local-time delivery window. Check it before
   // the rotating maintenance budget; outside that window it performs no SQL.
+  let briefingFailed=false;
   if(briefing)try{await deliverDailyBriefing(authPool,ownerSub,now);}
-  catch{logEvent({requestId:randomUUID(),event:"daily_briefing.delivery",outcome:"failed",errorCode:"DAILY_BRIEFING_DELIVERY_FAILED"});}
+  catch{briefingFailed=true;logEvent({requestId:randomUUID(),event:"daily_briefing.delivery",outcome:"failed",errorCode:"DAILY_BRIEFING_DELIVERY_FAILED"});}
   const memoryLane:MaintenanceLane={id:"MEMORY_CONSOLIDATION",run:async()=>{
     const {sweepConsolidation}=await import("../../src/server/memory/consolidation.js");
     const {projectsEnabled}=await import("../../src/server/projects/capabilities.js");
@@ -73,12 +77,31 @@ export default async function routineSweep(){
   const pushLane:MaintenanceLane={id:"WEB_PUSH",run:async()=>{
     if(push)await sweepWebPush(authPool,ownerSub,push);
   }};
+  const backupLane:MaintenanceLane={
+    id:"BACKUP_SNAPSHOT",run:async()=>{
+      const {composeHostedBackup,runBackupAutomation}=await import("../../src/server/operations/backup-automation.js");
+      const outcome=await runBackupAutomation(composeHostedBackup(authPool),{
+        nowMs:now,purgeEnabled:process.env.AION_BACKUP_RETENTION_PURGE_ENABLED==="1"});
+      if(outcome.ran&&outcome.backup&&!outcome.backup.stored)
+        throw Error("BACKUP_SNAPSHOT_PROBLEMS:"+outcome.backup.problems.map(p=>p.type).join(","));
+    }
+  };
+  const privateBackupLane:MaintenanceLane={id:"BACKUP_PRIVATE",run:async()=>{
+    await runHostedPrivateBackup(authPool,ownerSub);
+  }};
   const runLanes=async(lanes:readonly MaintenanceLane[])=>{
     const sweepRequestId=randomUUID();
-    await runMaintenanceLanes(lanes,now,()=>performance.now(),sweepStarted,lane=>{
-      logEvent({requestId:sweepRequestId,event:"maintenance.admission",outcome:"deferred",
-        errorCode:"MAINTENANCE_DEFERRED_"+lane});
-    });
+    try{
+      await runMaintenanceLanes(lanes,now,()=>performance.now(),sweepStarted,lane=>{
+        logEvent({requestId:sweepRequestId,event:"maintenance.admission",outcome:"deferred",
+          errorCode:"MAINTENANCE_DEFERRED_"+lane});
+      });
+    }catch(error){
+      if(briefingFailed&&error instanceof Error&&error.message.startsWith("AION_MAINTENANCE_PARTIAL:"))
+        throw Error(error.message+",BRIEFING");
+      throw error;
+    }
+    if(briefingFailed)throw Error("AION_MAINTENANCE_PARTIAL:BRIEFING");
   };
   const artifactLane:MaintenanceLane={
     id:"ARTIFACT_PRODUCTION",run:async()=>{
@@ -113,7 +136,7 @@ export default async function routineSweep(){
     const chatLane:MaintenanceLane={id:"CHAT_RECOVERY",run:recoverNativeChat};
     await runLanes([...(routines||histories?[routineLane]:[]),...(nativeChat?[chatLane]:[]),
       ...(shared?[coreLane]:[]),...(!shared&&objectives?[objectiveLane]:[]),
-      ...(artifactProduction?[artifactLane]:[]),...(chatExport?[exportLane]:[]),...(cleanup?[cleanupLane]:[]),...(push?[pushLane]:[]),...(memory?[memoryLane]:[])]);
+      ...(artifactProduction?[artifactLane]:[]),...(chatExport?[exportLane]:[]),...(cleanup?[cleanupLane]:[]),...(push?[pushLane]:[]),...(memory?[memoryLane]:[]),...(backup?[backupLane]:[]),...(recoverable?[privateBackupLane]:[])]);
     return;
   }
   const lanes:MaintenanceLane[]=routines||histories?[routineLane]:[];
@@ -141,15 +164,8 @@ export default async function routineSweep(){
       if(owner)await deliverOwnerAlerts(authPool,owner.id,process.env,now);
     }
   });
-  if(process.env.AION_BACKUP_SNAPSHOT_ENABLED==="1")lanes.push({
-    id:"BACKUP_SNAPSHOT",run:async()=>{
-      const {composeHostedBackup,runBackupAutomation}=await import("../../src/server/operations/backup-automation.js");
-      const outcome=await runBackupAutomation(composeHostedBackup(authPool),{
-        nowMs:now,purgeEnabled:process.env.AION_BACKUP_RETENTION_PURGE_ENABLED==="1"});
-      if(outcome.ran&&outcome.backup&&!outcome.backup.stored)
-        throw Error("BACKUP_SNAPSHOT_PROBLEMS:"+outcome.backup.problems.map(p=>p.type).join(","));
-    }
-  });
+  if(backup)lanes.push(backupLane);
+  if(recoverable)lanes.push(privateBackupLane);
   await runLanes(lanes);
 }
 export const config:Config={schedule:"*/15 * * * *"};

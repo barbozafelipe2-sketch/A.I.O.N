@@ -62,6 +62,6 @@ describe("hosted pilot scheduler lane",()=>{
   it("preserves the ordinary scheduler on non-pilot configuration",async()=>{
     vi.stubEnv("SITE_NAME","aion-agent");
     await routineSweep();
-    expect(runLocalTick).toHaveBeenCalledExactlyOnceWith({query},owner,{routines:true,missions:true,canStart:expect.any(Function)});
+    expect(runLocalTick).toHaveBeenCalledExactlyOnceWith({query},owner,{routines:true,missions:true,admitScheduled:true,canStart:expect.any(Function)});
   });
 });

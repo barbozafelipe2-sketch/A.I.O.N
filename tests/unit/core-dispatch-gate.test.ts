@@ -20,13 +20,16 @@ describe("shared core dispatch rollout gate",()=>{
     expect(sharedCoreDispatchEnabled("production",env)).toBe(true);
     expect(missionSweepEnabled("production",env)).toBe(true);
     for(const override of [
-      {AION_SHARED_CORE_DISPATCH_ENABLED:"0"},{AION_SHARED_CORE_DISPATCH_ENABLED:"invalid"},
       {AION_ROUTINE_SWEEP_ENABLED:"0"},{AION_ROUTINE_SWEEP_ENABLED:"invalid"},
       {AION_NATIVE_CHAT_BACKGROUND_KEY:""},{AION_HOSTED_CHAT_RECOVERY_ENABLED:"0"},
-      {AION_COGNITIVE_MISSIONS_ENABLED:"0"},{SITE_NAME:"aion-f04-pilot"},
+      {SITE_NAME:"aion-f04-pilot"},
     ]){
       expect(sharedCoreDispatchEnabled("production",{...env,...override})).toBe(false);
       expect(missionSweepEnabled("production",{...env,...override})).toBe(false);
+    }
+    for(const override of [{AION_SHARED_CORE_DISPATCH_ENABLED:"0"},{AION_SHARED_CORE_DISPATCH_ENABLED:"invalid"},{AION_COGNITIVE_MISSIONS_ENABLED:"0"}]){
+      expect(sharedCoreDispatchEnabled("production",{...env,...override})).toBe(false);
+      expect(missionSweepEnabled("production",{...env,...override})).toBe(true); // Independent approved zero-cost lanes remain schedulable.
     }
     expect(sharedCoreDispatchEnabled("staging",env)).toBe(false);
     expect(missionSweepEnabled("staging",env)).toBe(false);

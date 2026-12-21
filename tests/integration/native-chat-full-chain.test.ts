@@ -381,7 +381,9 @@ describe.runIf(enabled)("isolated authenticated native chat chain",()=>{
         }
         await background(original.clone());
         expect(browserReads).toBe(1);
-        expect(fixture.readPage).toHaveBeenCalledTimes(1);
+        // Explicit semantic navigation uses the configured renderer first.
+        // A successful rendered receipt must not perform an extra static fetch.
+        expect(fixture.readPage).not.toHaveBeenCalled();
         expect(calls).toBe(3);
         expect(inputs[2]?.some(text=>text.includes("Synthetic rendered page")&&text.includes("RENDERED_EXCERPT"))).toBe(true);
         expect(await (await http(request("/api/v1/tasks/"+taskId,"GET"))).json()).toMatchObject({data:{status:"COMPLETED"}});

@@ -10,7 +10,8 @@ vi.mock("../../src/server/http/handler.js",()=>({
   ok:(value:unknown)=>Response.json(value),
   fail:(status:number,code:string)=>Response.json({code},{status}),
 }));
-vi.mock("../../src/server/operations/daily-briefing-delivery.js",()=>({
+vi.mock("../../src/server/operations/daily-briefing-delivery.js",async load=>({
+  ...(await load<typeof import("../../src/server/operations/daily-briefing-delivery.js")>()),
   readDailyBriefingPreference:mock.read,setDailyBriefingPreference:mock.write,
 }));
 

@@ -120,7 +120,8 @@ export async function consolidateConversation(
   input: { conversationId: string; projectId?: string | null; fromSeq?:number; throughSeq?: number; automatic?:boolean },
 ): Promise<ConsolidationSummary> {
   const projectId = input.projectId ?? null;
-  let fromSeq=input.fromSeq??1,throughSeq=input.throughSeq??2147483647;
+  let fromSeq=input.fromSeq??1;
+  const throughSeq=input.throughSeq??2147483647;
   if(!Number.isSafeInteger(fromSeq)||!Number.isSafeInteger(throughSeq)||fromSeq<1||throughSeq>2147483647||fromSeq>throughSeq)
     throw new ConsolidationError(400,"INVALID_CONSOLIDATION_RANGE");
   const db = await pool.connect();
