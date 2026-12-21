@@ -25,6 +25,11 @@ it.runIf(enabled)("binds approval, charges one concurrent image request and rest
   await db.query("INSERT INTO system_controls(user_id,dispatch_enabled,control_epoch,changed_by) VALUES($1,true,1,'fixture')",[owner]);
   await db.query("INSERT INTO sessions(id,user_id,token_hash,expires_at,last_seen_at) VALUES($1,$2,$3,now()+interval '1 hour',now())",[session,owner,randomUUID()]);
   vi.stubEnv("AION_IMAGE_HOMOLOGATED","1");
+  // Quote validation requires a paired Gateway configuration even when image dispatch is mocked.
+  vi.stubEnv("NETLIFY_AI_GATEWAY_URL","https://gateway.example.test");
+  vi.stubEnv("NETLIFY_AI_GATEWAY_KEY","synthetic-fixture-key");
+  vi.stubEnv("OPENAI_BASE_URL",undefined);
+  vi.stubEnv("AION_HOMOLOGATED_GATEWAY_URL",undefined);
   vi.stubEnv("AION_FIXED_IMAGE_MICROUSD","70");
   const rt={authPool:db,config:{sessionSecret:randomUUID(),modelImageId:"fixture",budget:{dailyLimitMicrousd:100,monthlyLimitMicrousd:100,missionLimitMicrousd:100}}} as unknown as Runtime;
   const invoke=(input:unknown)=>approvedJob(rt,owner,session,input,new AbortController().signal);
