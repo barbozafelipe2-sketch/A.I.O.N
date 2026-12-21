@@ -3,7 +3,7 @@ import {describe, expect, it, vi} from "vitest";
 import {createNarrationHttp} from "../../netlify/functions/chat-narration.js";
 import {issueCsrfToken} from "../../src/server/auth/session.js";
 import {type AuthedRequest} from "../../src/server/http/handler.js";
-import {defaultNarrationVoice, loadNarrationText, narrationParts} from "../../src/server/voice/narration.js";
+import {loadNarrationText, narrationParts} from "../../src/server/voice/narration.js";
 
 const scope = {
   userId: "5df9a1d9-1985-45ba-825a-766fefea8546", messageId: "5df9a1d9-1985-45ba-825a-766fefea8547",
@@ -20,6 +20,7 @@ const authed = {
 } as unknown as AuthedRequest;
 const errorCode = async (response: Response) => (await response.json() as {error: {code: string}}).error.code;
 const fakeAudio = () => new Response(new Uint8Array([0x49, 0x44, 0x33]), {headers: {"content-type": "audio/mpeg"}});
+const configuredVoice="JBFqnCBsd6RMkjVDRZzb"; // Fixture only; production never substitutes this voice.
 function fixture(deployContext = "production") {
   const audio = new Map<string, ArrayBuffer>();
   const claims = new Map<string, number>();
@@ -29,7 +30,8 @@ function fixture(deployContext = "production") {
   const request = vi.fn<typeof fetch>().mockImplementation(async () => fakeAudio());
   const apiKey = vi.fn<() => string | undefined>().mockReturnValue("synthetic-provider-credential");
   const save = vi.fn(async (key: string, value: ArrayBuffer) => {audio.set(key, value);});
-  const handler = createNarrationHttp(deployContext, {authenticate: async () => ({authed}), owner, readText, request, apiKey,
+  const voice=vi.fn<()=>string|undefined>().mockReturnValue(configuredVoice);
+  const handler = createNarrationHttp(deployContext, {authenticate: async () => ({authed}), owner, readText, request, apiKey,voice,
     getCache: () => ({
       read: async key => audio.get(key) ?? null, save,
       async claim(key, now) {if (claims.has(key)) return false; claims.set(key, now); return true;},
@@ -40,7 +42,7 @@ function fixture(deployContext = "production") {
     method: "POST", headers: {"content-type": "application/json", origin: requestOrigin, "x-csrf-token": presentedCsrf},
     body: JSON.stringify({messageId: scope.messageId, version: scope.version, projectId: scope.projectId, ...body}),
   }));
-  return {call, owner, readText, request, apiKey, save};
+  return {call, owner, readText, request, apiKey, save,voice};
 }
 
 describe("narração sob demanda", () => {
@@ -55,9 +57,9 @@ describe("narração sob demanda", () => {
     expect(await cached.arrayBuffer()).toEqual(await first.arrayBuffer());
     expect(f.request).toHaveBeenCalledTimes(1);
     const [url, options] = f.request.mock.calls[0]!;
-    expect(String(url)).toContain("/" + defaultNarrationVoice + "?");
+    expect(String(url)).toContain("/" + configuredVoice + "?");
     expect(JSON.parse(String(options?.body))).toEqual({text: "Narração de teste.", model_id: "eleven_flash_v2_5"});
-    expect(f.readText).toHaveBeenCalledTimes(2);
+    expect(f.readText).toHaveBeenCalledTimes(4);
   });
 
   it("deduplica cliques concorrentes antes de chamar a ElevenLabs", async () => {

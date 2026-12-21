@@ -198,7 +198,12 @@ export function PersistentChat({active=true,runnerSettings,home=0,navigate,userI
   const [reauthRequired,setReauthRequired]=useState(false);
   const [greetingVisible]=useState(()=>{try{return shouldShowGreeting(sessionStorage,userId);}catch{return true;}});
   useEffect(()=>{if(greetingVisible){try{markGreetingShown(sessionStorage,userId);}catch{/* sessionStorage indisponível: a saudação pode reaparecer, sem quebrar o chat */}}},[greetingVisible,userId]);
-  const {state:narration, stop:stopNarration, toggle:toggleNarration, next:nextNarration}=useNarration({userId,projectId,csrfToken});
+  const {state:narration, stop:stopNarration, toggle:toggleNarration, next:nextNarration,audioRef:narrationAudioRef}=useNarration({userId,projectId,csrfToken});
+  // Replay, revision, reset and logout may replace an item without unmounting
+  // the chat. Stop stale audio and never label a newer version as playing.
+  useEffect(()=>{
+    if(narration&&(reauthRequired||!messages.some(m=>m.id===narration.id&&m.version===narration.version&&m.status==="COMPLETE"&&!m.superseded)))stopNarration();
+  },[messages,narration,reauthRequired,stopNarration]);
   const [listening,setListening]=useState(false);
   const speechSession=useRef<SpeechSession|null>(null);
   const sttSupported=isSpeechRecognitionSupported();
@@ -808,6 +813,7 @@ export function PersistentChat({active=true,runnerSettings,home=0,navigate,userI
     !enabled&&historyStatus==="ready"?"Envio indisponível":busy&&!hasRunningTurn?"Enviando":undefined;
 
   return <section ref={viewport} aria-label="Conversa AION" className={landing?"conversation landing":"conversation"}>
+    <audio ref={narrationAudioRef} preload="auto" hidden aria-hidden="true"/>
     {landing&&<section className="launch" aria-label="Início">
       <div className="aurora" aria-hidden="true">
         <svg viewBox="0 0 600 108" fill="none"><defs>
@@ -873,18 +879,19 @@ export function PersistentChat({active=true,runnerSettings,home=0,navigate,userI
             {!projectId&&!reauthRequired&&m.role==="USER"&&m.contentText&&
               (proposal[m.id]?<p role="status">{proposal[m.id]}</p>:<button type="button" onClick={()=>void proposeMemory(m)}>Propor como memória pessoal</button>)}
           </details>}
-        {!reauthRequired&&m.role==="ASSISTANT"&&m.status==="COMPLETE"&&!file&&(!m.contentDeferred||!!loaded?.text||!!m.contentText)&&<div className="chat-audio">
+        {!reauthRequired&&m.role==="ASSISTANT"&&m.status==="COMPLETE"&&!m.superseded&&!file&&(!m.contentDeferred||!!loaded?.text||!!m.contentText||!!m.generationId)&&<div className="chat-audio">
           <button type="button" className="chat-inline-action" title="Voz de IA da ElevenLabs" onClick={()=>void toggleNarration(m)}>
-            <Icon name="sound"/>{narration?.id===m.id&&narration.phase==="playing"?"Parar leitura":
-              narration?.id===m.id&&narration.phase==="loading"?"Cancelar espera":
-              narration?.id===m.id&&narration.phase==="ready"?"Tocar áudio":
-              narration?.id===m.id&&narration.phase==="finished"?"Repetir áudio":"Ouvir resposta"}
+            <Icon name="sound"/>{narration?.id===m.id&&narration.version===m.version&&narration.phase==="playing"?"Parar leitura":
+              narration?.id===m.id&&narration.version===m.version&&narration.phase==="loading"?"Cancelar espera":
+              narration?.id===m.id&&narration.version===m.version&&narration.phase==="ready"?"Tocar áudio":
+              narration?.id===m.id&&narration.version===m.version&&narration.phase==="finished"?"Repetir áudio":"Ouvir resposta"}
           </button>
           {narration?.id===m.id&&narration.version===m.version&&narration.parts>1&&<small>Parte {narration.part} de {narration.parts}</small>}
           {narration?.id===m.id&&narration.version===m.version&&narration.phase==="finished"&&narration.part<narration.parts&&
             <button type="button" className="chat-inline-action" onClick={()=>void nextNarration(m)}>Ouvir próxima parte</button>}
-          {narration?.id===m.id&&narration.phase==="loading"&&<p role="status" className="text-xs text-slate-300">Preparando áudio…</p>}
-          {narration?.id===m.id&&narration.phase==="error"&&<p role="status" className="text-sm text-amber-200">{narration.message}</p>}
+          {narration?.id===m.id&&narration.version===m.version&&narration.phase==="loading"&&<p role="status" className="text-xs text-slate-300">Preparando áudio…</p>}
+          {narration?.id===m.id&&narration.version===m.version&&narration.phase==="ready"&&<p role="status" className="text-xs text-slate-300">Áudio pronto. Toque para ouvir.</p>}
+          {narration?.id===m.id&&narration.version===m.version&&narration.phase==="error"&&<p role="status" className="text-sm text-amber-200">{narration.message}</p>}
         </div>}
         {!reauthRequired&&!projectId&&!m.superseded&&m.documentMission&&m.role==="USER"&&["QUEUED","RUNNING"].includes(m.taskStatus??"")&&
           <p role="status">Missão PDF · {m.taskStatus==="RUNNING"?"Preparando o conteúdo":"Na fila"}. Você pode fechar o app. O arquivo aparecerá nesta conversa.</p>}

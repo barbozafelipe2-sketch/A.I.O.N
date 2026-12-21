@@ -4,7 +4,7 @@ import {readRunnerOperatorTarget} from "../../src/server/coding/operator-plan.js
 import {runnerDispatchAvailability,runnerScopeConfigured} from "../../src/server/coding/netlify-runner.js";
 import {createNetlifyWorkerTransport} from "../../src/server/coding/netlify-worker-transport.js";
 import {isRunnerEnabled} from "../../src/server/settings/settings-service.js";
-import {defaultNarrationVoice} from "../../src/server/voice/narration.js";
+import {narrationConfigIssue} from "../../src/server/voice/narration.js";
 import {missionToolsEnabled} from "../../src/server/missions/mission-tool-runtime.js";
 import {paidExecutionEnabled} from "../../src/server/queue/platform-executor.js";
 import {sharedCoreDispatchEnabled} from "../../src/server/queue/core-dispatch.js";
@@ -59,9 +59,7 @@ export default safeHandler(path,async req=>{
   const runnerBlock=!canQueue?"MISSION_QUEUE_DISABLED":!runnerAllowed?"RUNNER_OFF":
     !runnerScopeConfigured(env)?"RUNNER_SCOPE_OR_ISOLATION_INCOMPLETE":
     !transport?.readRunCost||!transport.readRunResult?"RUNNER_TRANSPORT_OR_RECONCILIATION_INCOMPLETE":dispatch.reason;
-  const voiceId=env.ELEVENLABS_VOICE_ID?.trim()||defaultNarrationVoice;
-  const voiceBlock=!env.ELEVENLABS_API_KEY?.trim()?"NARRATION_KEY_MISSING":
-    !/^[A-Za-z0-9]{20}$/.test(voiceId)?"NARRATION_VOICE_INVALID":null;
+  const voiceBlock=config.appEnv!=="production"?"NARRATION_UNAVAILABLE":narrationConfigIssue(env);
   const chatIssue=accountChatNativeConfigIssue(env)??effectiveChatConfigIssue(config.modelBrainId,env);
   const localProviders=[
     {id:"gateway",configured:gateway,blocked:chatIssue},

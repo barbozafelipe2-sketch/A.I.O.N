@@ -1,5 +1,6 @@
 import {createHash} from "node:crypto";
 import {readChatSegments} from "../chat/segments.js";
+import {accountMessageAfterResetSql} from "../chat/account-chat-reset.js";
 
 const maxCharacters = 6_000;
 export const maxNarrationParts = 10;
@@ -26,8 +27,16 @@ export function narrationParts(text: string): string[] {
 const maxAudioBytes = 2_400_000;
 const claimWindow = 60_000;
 const model = "eleven_flash_v2_5";
-export const defaultNarrationVoice = "JBFqnCBsd6RMkjVDRZzb";
 const outputFormat = "mp3_22050_32";
+type Environment=Readonly<Record<string,string|undefined>>;
+export function narrationVoiceIssue(voice:string|undefined):"NARRATION_VOICE_MISSING"|"NARRATION_VOICE_INVALID"|null{
+  return !voice?"NARRATION_VOICE_MISSING":!/^[A-Za-z0-9]{20}$/.test(voice)?"NARRATION_VOICE_INVALID":null;
+}
+export function narrationConfigIssue(env:Environment=process.env){
+  const voiceIssue=narrationVoiceIssue(env.ELEVENLABS_VOICE_ID?.trim());
+  const key=env.ELEVENLABS_API_KEY?.trim();
+  return voiceIssue??(!key||/[\r\n]/.test(key)?"NARRATION_KEY_MISSING":null);
+}
 
 export type NarrationScope = {
   userId: string; projectId: string | null; messageId: string; version: number; part?: number;
@@ -46,6 +55,10 @@ export async function loadNarrationText(db: Db, input: NarrationScope): Promise<
     JOIN users u ON u.id=m.user_id AND u.status='ACTIVE'
     WHERE m.user_id=$1 AND m.id=$2 AND m.project_id IS NOT DISTINCT FROM $3::uuid AND m.version=$4
       AND m.role='ASSISTANT' AND m.status='COMPLETE'
+      AND ${accountMessageAfterResetSql()}
+      AND NOT EXISTS (SELECT 1 FROM messages newer WHERE newer.user_id=m.user_id AND newer.conversation_id=m.conversation_id
+        AND newer.project_id IS NOT DISTINCT FROM m.project_id
+        AND newer.revision_of_id IN (m.id,m.reply_to_id))
       AND (m.project_id IS NULL OR EXISTS (
         SELECT 1 FROM projects p WHERE p.id=m.project_id AND p.user_id=m.user_id AND p.status='ACTIVE'
       ))
@@ -89,8 +102,9 @@ type Cache = {
 };
 type Synthesis =
   | {kind: "AUDIO"; bytes: ArrayBuffer}
-  | {kind: "NARRATION_REJECTED" | "NARRATION_UNCERTAIN"};
-type Result = Synthesis | {kind: "NARRATION_PENDING" | "NARRATION_UNAVAILABLE"};
+  | {kind: "NARRATION_REJECTED"; reason?:"NARRATION_PROVIDER_AUTH"|"NARRATION_PROVIDER_VOICE"}
+  | {kind: "NARRATION_UNCERTAIN"};
+type Result = Synthesis | {kind: "NARRATION_PENDING" | "NARRATION_UNAVAILABLE" | "NARRATION_STORAGE_UNAVAILABLE" | "NARRATION_CANCELLED"};
 
 export async function synthesizeNarration(request: typeof fetch, apiKey: string, voice: string, text: string): Promise<Synthesis> {
   try {
@@ -103,9 +117,11 @@ export async function synthesizeNarration(request: typeof fetch, apiKey: string,
     });
     if (!response.ok) {
       await response.body?.cancel().catch(() => {});
-      return {kind: [400, 401, 403, 404, 422, 429].includes(response.status) ? "NARRATION_REJECTED" : "NARRATION_UNCERTAIN"};
+      if(response.status===401||response.status===403)return {kind:"NARRATION_REJECTED",reason:"NARRATION_PROVIDER_AUTH"};
+      if(response.status===404)return {kind:"NARRATION_REJECTED",reason:"NARRATION_PROVIDER_VOICE"};
+      return [400,422,429].includes(response.status)?{kind:"NARRATION_REJECTED"}:{kind:"NARRATION_UNCERTAIN"};
     }
-    if (response.headers.get("content-type")?.split(";")[0]?.trim() !== "audio/mpeg" || !response.body) {
+    if (response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "audio/mpeg" || !response.body) {
       await response.body?.cancel().catch(() => {});
       return {kind: "NARRATION_UNCERTAIN"};
     }
@@ -133,7 +149,7 @@ export async function synthesizeNarration(request: typeof fetch, apiKey: string,
 }
 
 export async function generateNarration(input: NarrationScope & {text: string; voice: string}, deps: {
-  cache: Cache; synthesize?: () => Promise<Synthesis>; now?: () => number;
+  cache: Cache; synthesize?: () => Promise<Synthesis>; now?: () => number; canSynthesize?:()=>boolean;
 }): Promise<Result> {
   const {cache, synthesize, now = Date.now} = deps;
   const key = createHash("sha256").update(JSON.stringify([
@@ -155,6 +171,9 @@ export async function generateNarration(input: NarrationScope & {text: string; v
       const claimedAt = await cache.claimTime(key);
       return {kind: claimedAt === null || now() - claimedAt < claimWindow ? "NARRATION_PENDING" : "NARRATION_UNCERTAIN"};
     }
+    // Cancellation before the provider request is safe to release; once the
+    // request starts, its claim is retained until proved rejected or cached.
+    if(deps.canSynthesize?.()===false){await cache.release(key);return {kind:"NARRATION_CANCELLED"};}
     // A paid call with an uncertain outcome is never repeated automatically.
     try {
       const result = await synthesize();
@@ -163,5 +182,5 @@ export async function generateNarration(input: NarrationScope & {text: string; v
       await cache.save(key, result.bytes);
       return result;
     } catch {return {kind: "NARRATION_UNCERTAIN"};}
-  } catch {return {kind: "NARRATION_UNAVAILABLE"};}
+  } catch {return {kind: "NARRATION_STORAGE_UNAVAILABLE"};}
 }
