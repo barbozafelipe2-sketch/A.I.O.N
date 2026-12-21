@@ -54,6 +54,13 @@ function configFromEnv(env) {
   if (!uuid.test(project)) fail("PROJECT_ID");
   const model = env.AION_RUNNER_MODEL || "";
   agentForModel(model);
+  const extra=[env.AION_RUNNER_SONNET_MODEL,env.AION_RUNNER_OPUS_MODEL];
+  if(extra.some((value,index)=>value!==undefined&&(!modelRe.test(value)||!value.includes(index===0?"sonnet":"opus"))))
+    fail("MODEL");
+  const additional=extra.filter(value=>value!==undefined);
+  for(const value of additional)agentForModel(value);
+  const models=new Set([model,...additional]);
+  if(["sonnet","opus"].some(kind=>[...models].filter(value=>value.includes(kind)).length>1))fail("MODEL");
   const repository = env.AION_WORKER_REPOSITORY || "";
   if (!repoRe.test(repository) || repository.split("/").some(part => part === "." || part === "..")) fail("REPOSITORY");
   let allowedFiles;
@@ -74,7 +81,7 @@ function configFromEnv(env) {
   if (!dataDir.startsWith("/")) fail("DATA_DIR");
   const cloneDir = env.AION_WORKER_CLONE_DIR || "";
   if (!cloneDir.startsWith("/")) fail("CLONE_DIR");
-  return { host, port, secret, project, model, repository, allowedFiles: new Set(allowedFiles), dataDir, cloneDir, url, githubReadToken, workflowId: Number(workflowId), requiredJobs };
+  return { host, port, secret, project, model, models, repository, allowedFiles: new Set(allowedFiles), dataDir, cloneDir, url, githubReadToken, workflowId: Number(workflowId), requiredJobs };
 }
 
 const sha256 = (data) => createHash("sha256").update(data).digest("hex");
@@ -269,6 +276,9 @@ function parseJobRef(cfg, body) {
   if (typeof jobId !== "string" || !jobIdRe.test(jobId)) fail();
   const record = readJson(join(operationDir(cfg, operation), "job.json"));
   if (!record || record.jobId !== jobId) throw Error("UNKNOWN_JOB");
+  const intent=readJson(join(operationDir(cfg,operation),"intent.json"));
+  if(!intent||intent.model!==cfg.model||intent.project!==cfg.project||intent.dispatchDigest!==record.dispatchDigest)
+    throw Error("RUNNER_MODEL_MISMATCH");
   return { operation, jobId, record };
 }
 
@@ -532,7 +542,7 @@ async function handleStop(cfg, body) {
   const record = readJson(join(dir, "job.json"));
   if (!record || record.jobId !== body.jobId) throw Error("RUNNER_CANCEL_SCOPE");
   const intent = readJson(join(dir, "intent.json"));
-  if (!intent || intent.dispatchDigest !== record.dispatchDigest) throw Error("RUNNER_CANCEL_SCOPE");
+  if (!intent || intent.model!==cfg.model||intent.project!==cfg.project||intent.dispatchDigest !== record.dispatchDigest) throw Error("RUNNER_CANCEL_SCOPE");
   const terminal = new Set(["done", "error", "cancelled", "archived"]);
   const response = task => ({ status: 200, body: {
     operation: body.operation, jobId: record.jobId, providerState: task.state,
@@ -582,10 +592,12 @@ function verifyRequest(cfg, req, rawBody) {
   if (typeof ts !== "string" || typeof signature !== "string" || typeof requestId !== "string" || !uuid.test(requestId)) return null;
   const at = Number(ts);
   if (!Number.isSafeInteger(at) || Math.abs(Date.now() - at) > 300000) return null;
+  const model=req.headers["x-aion-worker-model"]??cfg.model;
+  if(typeof model!=="string"||!(cfg.models??new Set([cfg.model])).has(model))return null;
   const bodyHash=sha256(rawBody);
-  const expected = sign(cfg, ["request",ts,requestId,req.method,req.url,cfg.project,cfg.model,bodyHash]);
+  const expected = sign(cfg, ["request",ts,requestId,req.method,req.url,cfg.project,model,bodyHash]);
   const a = Buffer.from(expected), b = Buffer.from(signature);
-  return a.length === b.length && timingSafeEqual(a, b) ? {requestId,bodyHash} : null;
+  return a.length === b.length && timingSafeEqual(a, b) ? {requestId,bodyHash,model} : null;
 }
 
 async function main() {
@@ -636,7 +648,7 @@ export function workerServer(cfg) {
           ...(verified?{
             "x-aion-worker-timestamp": ts,
             "x-aion-worker-request-id": verified.requestId,
-            "x-aion-worker-signature": sign(cfg, ["response",ts,verified.requestId,req.url,cfg.project,cfg.model,
+            "x-aion-worker-signature": sign(cfg, ["response",ts,verified.requestId,req.url,cfg.project,verified.model,
               status,verified.bodyHash,sha256(raw)]),
           }:{}),
         });
@@ -650,7 +662,7 @@ export function workerServer(cfg) {
         const handler = routes[req.method + " " + req.url];
         if (!handler) return send(404, { error: "NOT_FOUND" });
         const body = JSON.parse(rawBody.toString("utf8"));
-        const result = await handler(cfg, body);
+        const result = await handler({...cfg,model:verified.model}, body);
         send(result.status, result.body);
       } catch (error) {
         const code = /^[A-Z][A-Z0-9_]{2,60}$/.test(error.message) ? error.message : "WORKER_ERROR";

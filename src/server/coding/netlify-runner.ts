@@ -5,11 +5,9 @@ import { createPostgresCapabilityGate } from "../artifacts/capability-gate.js";
 import type { Runtime } from "../http/runtime.js";
 import type { Runner } from "./runner.js";
 
-/** Transport seam for the Agent Runner. No production transport is bound:
- * the alternative HTTP transport was removed (e254d867) because Netlify's
- * documented surfaces (dashboard/CLI) expose no verifiable in-app execution
- * contract. A transport may only be supplied by a trusted hosted layer that
- * homologated one; tests inject a fake through the same seam. */
+/** Transport seam for the authenticated private Agent Runner host. The app
+ * binds a transport only when the host endpoint and scoped credentials are
+ * configured. A configured endpoint is not provider execution evidence. */
 export type RunnerDispatchRequest = {
   repo: string; branch: string; baseSha: string; objective: string;
   files: readonly string[]; operation: string; ceilingMicrousd?:number; signal: AbortSignal;
@@ -22,6 +20,8 @@ export const terminalRunnerCostSchema=z.object({
 }).strict();
 export type TerminalRunnerCost=z.infer<typeof terminalRunnerCostSchema>;
 export interface RunnerTransport {
+  /** Immutable model selected by the owner for this transport invocation. */
+  readonly selectedModel?:string;
   /** True only for an adapter that makes the maximum enforceable by the provider.
    * A local timeout/reservation or an environment flag cannot attest to this. */
   readonly providerSpendCeilingEnforced?:true|false;
@@ -95,6 +95,7 @@ export class TransportRunner implements Runner {
   }
 
   async start(request: RunnerJob, signal: AbortSignal) {
+    if(request.model&&request.model!==this.transport.selectedModel)throw Error("RUNNER_MODEL_MISMATCH");
     const created = await this.transport.createRun({
       repo: request.repo, branch: request.branch, baseSha: request.baseSha,
       objective: request.objective, files: request.files, operation: request.operation, ceilingMicrousd:request.ceiling, signal,
@@ -156,9 +157,8 @@ export function runnerScopeConfigured(env:Record<string,string|undefined>){
  *   are never available — the adapter hard-codes that to false);
  * - a durable capability gate over the runtime pool (one-use
  *   authorization + reconciliation in audit_events);
- * - a transport supplied by the trusted hosted layer. None is bound by
- *   default: Netlify documents no verifiable in-app execution contract,
- *   so composition stays null until one is explicitly supplied. */
+ * - an authenticated transport to the isolated worker host. The application
+ *   binds no fake substitute when the host is missing. */
 export function composeCodeRunner(rt: Runtime, env: Record<string,string|undefined> = process.env,
   transport?: RunnerTransport): Runner|null {
   if(!rt.authPool||!transport||!runnerScopeConfigured(env))return null;

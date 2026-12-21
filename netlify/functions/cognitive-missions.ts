@@ -5,7 +5,7 @@ import {prepareRunnerOperatorPlan,readRunnerOperatorTarget} from "../../src/serv
 import {createHmac,timingSafeEqual} from "node:crypto";
 import {cognitiveCancelStates,cognitiveMissionHoldTransition} from "../../src/shared/mission-controls.js";
 import {runnerDispatchAvailability,netlifyRunnerCapability,netlifyRunnerUnavailable,runnerScopeConfigured} from "../../src/server/coding/netlify-runner.js";
-import {createNetlifyWorkerTransport} from "../../src/server/coding/netlify-worker-transport.js";
+import {createNetlifyWorkerTransport,configuredRunnerModels} from "../../src/server/coding/netlify-worker-transport.js";
 import {approveMissionTool,missionToolsEnabled} from "../../src/server/missions/mission-tool-runtime.js";
 import type {Config} from "@netlify/functions";
 import {z} from "zod";
@@ -81,7 +81,7 @@ export default safeHandler(base,async req=>{
     const workspaceWrites=toolGate&&process.env.AION_INTEGRATION_WRITES_ENABLED==="1"&&process.env.AION_MISSION_WORKSPACE_ZERO_COST_HOMOLOGATED==="1";
     const imageQuote=toolGate?missionImageQuote(process.env,rt.config.modelImageId??undefined):null;
     return ok({items,canQueue,queueBlockers,runnerBlockers,runner:runner?undefined:{...netlifyRunnerCapability,reason:runnerDispatch.reason},
-      runnerInApp:runner&&preference?{repo:runner.repository,allowedFiles:[...runner.allowedFiles],maxCeiling:rt.config.budget.enforceLimits===false?null:rt.config.budget.missionLimitMicrousd,initialReserve:Math.max(1,rt.config.budget.missionLimitMicrousd)}:null,recentReauth:hasRecentReauth(session,Date.now()),
+      runnerInApp:runner&&preference?{repo:runner.repository,models:configuredRunnerModels(),allowedFiles:[...runner.allowedFiles],maxCeiling:rt.config.budget.enforceLimits===false?null:rt.config.budget.missionLimitMicrousd,initialReserve:Math.max(1,rt.config.budget.missionLimitMicrousd)}:null,recentReauth:hasRecentReauth(session,Date.now()),
       tools:{image:imageQuote&&(rt.config.budget.enforceLimits===false||imageQuote.ceiling<=rt.config.budget.missionLimitMicrousd)?imageQuote:null,artifact:toolGate&&artifactFeatureEnabled(),
         docs:workspaceWrites,
         drive:workspaceWrites,
@@ -212,6 +212,7 @@ export default safeHandler(base,async req=>{
     if(!await isRunnerEnabled(pool,user))return deny(409,"RUNNER_OFF");
     if(!runner)return fail(503,runnerDispatch.reason??netlifyRunnerUnavailable,"Netlify Agent Runner is not available for new paid in-app dispatch",false,rid);
     const request=tool.request;
+    if(!request.model||!configuredRunnerModels().includes(request.model))return deny(400,"RUNNER_MODEL_REQUIRED");
     if(request.repo!==runner.repository||request.ceiling<=0||(rt.config.budget.enforceLimits!==false&&request.ceiling>rt.config.budget.missionLimitMicrousd)||
       !request.actions.includes("open-pr")||new Set(request.files).size!==request.files.length||
       !request.files.every(file=>runner.allowedFiles.has(file)))return deny(400,"RUNNER_SCOPE_INVALID");

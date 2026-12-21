@@ -90,6 +90,7 @@ export class NetlifyWorkerTransport implements RunnerTransport {
   private readonly byReviewedSha = new Map<string, RunContext>();
 
   constructor(config: WorkerConfig) { this.config = config; }
+  get selectedModel(){ return this.config.model; }
 
   private async call(path: string, payload: Record<string, unknown>, signal: AbortSignal): Promise<unknown> {
     const body = Buffer.from(JSON.stringify(payload));
@@ -104,6 +105,7 @@ export class NetlifyWorkerTransport implements RunnerTransport {
       headers: {
         "content-type": "application/json",
         "x-aion-worker-timestamp": timestamp,
+        "x-aion-worker-model": this.config.model,
         "x-aion-worker-request-id": requestId,
         "x-aion-worker-signature": signature,
       },
@@ -255,22 +257,35 @@ export class NetlifyWorkerTransport implements RunnerTransport {
   }
 }
 
-/** Compose the worker transport from server env. Null — the honest
- * unbound state — unless every coordinate is present and valid:
- * the private worker URL, the shared secret, the isolated Netlify
- * project ID linked to the authorized repository, and the supported
- * explicitly configured Claude or Codex model. Provider availability must
- * be confirmed by the actual CLI; no silent model substitution. Binding this transport is a hosted-layer
- * decision (deps.runnerTransport / composeCodeRunner); this factory
- * changes no flag and no default. */
+/** Configured exact models; no model aliases are synthesized and no provider
+ * fallback is automatic. The older single-model setting remains the
+ * recovery default exclusively for operations admitted before model pinning. */
+export function configuredRunnerModels(env:Record<string,string|undefined> = process.env):string[]{
+  const primary=workerConfig.shape.model.safeParse(env.AION_RUNNER_MODEL);
+  if(!primary.success)return [];
+  const additional=[env.AION_RUNNER_SONNET_MODEL,env.AION_RUNNER_OPUS_MODEL];
+  if(additional.some((model,index)=>model!==undefined&&(!workerConfig.shape.model.safeParse(model).success||
+    !model.includes(index===0?"sonnet":"opus"))))return [];
+  const models=[...new Set([primary.data,...additional.filter((model):model is string=>model!==undefined)])];
+  if(["sonnet","opus"].some(kind=>models.filter(model=>model.includes(kind)).length>1))return [];
+  return models;
+}
+
+/** Bind an exact model to an authenticated worker connection. A persisted
+ * model that's no longer configured fails closed; recovery must never
+ * silently substitute another model, even when the UI selection changed. */
 export function createNetlifyWorkerTransport(
   env: Record<string, string | undefined> = process.env,
+  selectedModel?:string,
 ): RunnerTransport | null {
+  const models=configuredRunnerModels(env);
+  const model=selectedModel??env.AION_RUNNER_MODEL;
+  if(!model||!models.includes(model))return null;
   const parsed = workerConfig.safeParse({
     url: env.AION_RUNNER_WORKER_URL,
     secret: env.AION_RUNNER_WORKER_SECRET,
     project: env.AION_RUNNER_PROJECT_ID,
-    model: env.AION_RUNNER_MODEL,
+    model,
   });
   if (!parsed.success) return null;
   return new NetlifyWorkerTransport(parsed.data);

@@ -8,7 +8,7 @@ const base=z.object({owner:z.string().uuid(),operation:z.string().uuid(),deadlin
 export const job= z.discriminatedUnion("kind",[
   base.extend({kind:z.literal("image"),slot:z.string().min(1).max(120),prompt:z.string().trim().min(1).max(8000),
     original:hash.optional()}).strict(),
-  base.extend({kind:z.literal("runner"),objective:z.string().trim().min(1).max(4000),
+  base.extend({kind:z.literal("runner"),model:z.string().max(100).regex(/^(?:claude-[a-z0-9.-]*(?:sonnet|opus)[a-z0-9.-]*|gpt-[0-9][a-z0-9.-]*)$/).optional(),objective:z.string().trim().min(1).max(4000),
     repo:z.string().regex(/^[\w.-]+\/[\w.-]+$/),baseSha:z.string().regex(/^[a-f0-9]{40}$/),
     branch:z.string().regex(/^aion\/[a-z0-9-]{1,64}$/),
     files:z.array(z.string().max(240).regex(/^(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*$/)).min(1).max(48),

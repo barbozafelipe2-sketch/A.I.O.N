@@ -37,7 +37,8 @@ where the CLI is installed and authenticated.
 | `AION_WORKER_HOST` / `AION_WORKER_PORT` | Bind address (default `127.0.0.1` / `8791`). Keep it loopback or on a private network behind TLS; requests are HMAC-signed, but the transport is not a public surface. |
 | `AION_WORKER_SHARED_SECRET` | Shared secret with the A.I.O.N. hosted layer (≥ 32 chars). Same value as the app's `AION_RUNNER_WORKER_SECRET`. Provisioned by the owner on both sides; never committed. |
 | `AION_RUNNER_PROJECT_ID` | UUID of the isolated Netlify project (see prerequisite 3). Same value as the app's `AION_RUNNER_PROJECT_ID`. |
-| `AION_RUNNER_MODEL` | Explicitly selected, provider-supported Claude Sonnet/Opus or GPT (Codex) model identifier for `agents:create` (same value as the app's). The worker chooses only the matching CLI agent family; it never substitutes models. |
+| `AION_RUNNER_MODEL` | Primary configured provider-supported Claude Sonnet/Opus or GPT (Codex) identifier; also used for pre-existing missions admitted without a model. Same on app and host. |
+| `AION_RUNNER_SONNET_MODEL` / `AION_RUNNER_OPUS_MODEL` | Optional exact provider-supported Sonnet and Opus identifiers. Configure the same values in the app and worker. Never configure two different models for a single Min/Max label. New A.I.O.N. missions require an explicit selected configured model; the worker signs and persists it with the dispatch. |
 | `AION_WORKER_REPOSITORY` | The single authorized repository, `owner/name`. Create requests for any other repository are refused. |
 | `AION_WORKER_ALLOWED_FILES` | JSON array with the authorized file scope; a job file outside it is refused before any intent is recorded. |
 | `AION_RUNNER_GITHUB_READ_TOKEN` | Worker-only, repository-scoped credential with Contents, Pull Requests and Actions read access. Used for evidence REST lookups and Git HTTPS reads only, never passed to the Netlify CLI. |
@@ -105,3 +106,33 @@ is `RUNNER_COST_PENDING` — pending, never zero.
   the worker reports it and never creates again for that operation.
   Do not delete journal files to "retry"; reconcile the operation in
   the Netlify dashboard and in A.I.O.N. instead.
+
+## App setup after the worker is hosted
+
+Deployment of a static Netlify project alone does **not** provide this host.
+Supply the actual HTTPS endpoint of the private persistent process, then set
+`AION_RUNNER_WORKER_URL`, `AION_RUNNER_WORKER_SECRET`,
+`AION_RUNNER_PROJECT_ID`, `AION_RUNNER_REPOSITORY`,
+`AION_RUNNER_ALLOWED_FILES`, `AION_RUNNER_MODEL`, and both optional model
+variables on the app. The repository and file scope must match the host.
+Confirm isolation of the execution project, limited/temporary provider
+credentials and restricted network before setting
+`AION_RUNNER_ISOLATED=1`, `AION_RUNNER_TEMPORARY_CREDENTIALS=1`,
+`AION_RUNNER_RESTRICTED_NETWORK=1` and enabling Runner in Settings. These
+attestations cannot create the infrastructure. Keep the journal persistent,
+including outstanding job and billing records.
+
+The chat control and Mission Desk register a durable mission with the exact
+model selected by the owner when the authenticated worker is configured.
+Admission itself does not invoke the Runner. Approval is bound to that model,
+repository, branch, base SHA and the requested files. The host validates the
+model in the signed request, and reads/reconciliation/stop use the original
+configured model, even if the owner later changes the selector. A legacy
+single-model operation remains bound to the original `AION_RUNNER_MODEL`;
+do not change or remove it before reconciliation completes.
+
+The external host, matching credentials, authorized repo scope, CI workflow
+and provider-billing receipt still require actual provisioning. The built-in
+`/healthz` is only process liveness; neither the existence of an Agent Runner
+project nor the historical success of an independent run proves connection
+to A.I.O.N.

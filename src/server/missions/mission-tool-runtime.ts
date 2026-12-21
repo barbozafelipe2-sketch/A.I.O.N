@@ -451,7 +451,7 @@ export async function executeMissionTool(rt:Runtime,user:string,wake:MissionTool
   const lease={worker:c.worker,taskFence:c.fence,stepFence:c.step_fence};
   let reservationId:string|undefined,quoteAmount:number|undefined,acceptedRunnerJobId:string|undefined,authorized=false,stored=false;
   const runnerTransport=p.spec.kind==="runner"?
-    deps.runnerTransport??createNetlifyWorkerTransport(env)??undefined:undefined;
+    deps.runnerTransport??createNetlifyWorkerTransport(env,p.spec.request.model)??undefined:undefined;
   const missionDeadline=c.deadline_at?.getTime()??Infinity;
   try{
     const runnerDispatch=p.spec.kind==="runner"?runnerDispatchAvailability(rt,env,runnerTransport):null;
@@ -649,7 +649,7 @@ export async function recoverMissionTool(rt:Runtime,user:string,task:string,
     }
     if(p.spec.kind==="runner"&&row.operation_id===p.operationId&&row.provider_ref){
       const env=deps.env??process.env;
-      const transport=deps.runnerTransport??createNetlifyWorkerTransport(env)??undefined;
+      const transport=deps.runnerTransport??createNetlifyWorkerTransport(env,p.spec.request.model)??undefined;
       if(missionToolsEnabled(env)&&transport?.readRunResult){
         const adapter=composeCodeRunner(rt,env,transport);
         if(adapter){

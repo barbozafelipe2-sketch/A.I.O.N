@@ -45,6 +45,7 @@ async function api(path:string,csrf:string,options:{body?:unknown;signal?:AbortS
 }
 function message(error:unknown){
   if(error instanceof MissionError){
+    if(error.code==="RUNNER_MODEL_REQUIRED")return "Escolha explicitamente um modelo do Runner configurado.";
     if(error.code==="RUNNER_OFF")return "Runner desligado nas Configurações. Nenhum trabalho foi iniciado.";
     if(error.code==="NETLIFY_AGENT_RUNNER_UNAVAILABLE")return "O Runner não está disponível neste ambiente. Nenhum novo trabalho foi iniciado.";
     if(error.code==="REAUTH_REQUIRED")return "Confirme sua conta com o Google e volte para atualizar a missão.";
@@ -192,14 +193,15 @@ export function CognitiveMissionDesk({csrfToken}:{csrfToken:string}){
     if(tool==="runner"){
       const target=catalog.runnerInApp;
       const branch=String(form.get("runnerBranch")??"").trim(),baseSha=String(form.get("runnerBaseSha")??"").trim().toLowerCase();
+      const model=String(form.get("runnerModel")??"");
       const budget=String(form.get("runnerCeiling")??"").trim();
       const files=form.getAll("runnerFile").map(String);
       const ceiling=target?.maxCeiling===null?(target.initialReserve??0):/^[1-9]\d{0,14}$/.test(budget)?Number(budget):0;
-      if(!target||!/^aion\/[a-z0-9-]{1,64}$/.test(branch)||!/^[a-f0-9]{40}$/.test(baseSha)||
+      if(!target||!target.models?.includes(model)||!/^aion\/[a-z0-9-]{1,64}$/.test(branch)||!/^[a-f0-9]{40}$/.test(baseSha)||
         !Number.isSafeInteger(ceiling)||ceiling<1||(target.maxCeiling!==null&&ceiling>target.maxCeiling)||!files.length||!files.every(file=>target.allowedFiles.includes(file))){
-        setNotice("Confira branch, SHA, arquivos e valor da reserva do Runner.");return;
+        setNotice("Escolha o modelo e confira branch, SHA, arquivos e reserva do Runner.");return;
       }
-      tools.push({kind:"runner",request:{repo:target.repo,branch,baseSha,files,objective,actions:["edit","open-pr"],ceiling}});
+      tools.push({kind:"runner",request:{repo:target.repo,model,branch,baseSha,files,objective,actions:["edit","open-pr"],ceiling}});
     }
     requestId.current??=crypto.randomUUID();
     const deadline=String(form.get("deadline")??"");
@@ -267,6 +269,9 @@ export function CognitiveMissionDesk({csrfToken}:{csrfToken:string}){
         </div>}
         {tool==="runner"&&catalog.runnerInApp&&<div className="space-y-2">
           <p className="text-sm">Repositório autorizado: <code>{catalog.runnerInApp.repo}</code>. A aprovação posterior vale para um único job. Não autoriza merge nem publicação em produção.</p>
+          <label className="block">Modelo Worker<select className={field} name="runnerModel" required defaultValue="">
+            <option value="" disabled>Escolher modelo</option>{(catalog.runnerInApp.models??[]).map(model=><option key={model} value={model}>{model.includes("sonnet")?"Min · Sonnet":model.includes("opus")?"Max · Opus":model}</option>)}
+          </select></label>
           <label className="block">Branch-base<input className={field} name="runnerBranch" placeholder="aion/minha-revisao" maxLength={69} required/></label>
           <label className="block">SHA completo da base<input className={field} name="runnerBaseSha" minLength={40} maxLength={40} required/></label>
           <fieldset className="space-y-1"><legend>Arquivos permitidos</legend>{catalog.runnerInApp.allowedFiles.map(file=><label key={file} className="block"><input type="checkbox" name="runnerFile" value={file}/> <code>{file}</code></label>)}</fieldset>

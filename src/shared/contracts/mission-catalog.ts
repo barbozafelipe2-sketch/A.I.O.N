@@ -19,5 +19,5 @@ export const listSchema=z.object({canQueue:z.boolean(),recentReauth:z.boolean(),
   runner:z.object({provider:z.literal("NETLIFY_AGENT_RUNNER"),agent:z.literal("CLAUDE_CODE"),state:z.literal("BLOCKED"),
     reason:z.enum(["RUNTIME_CONTRACT_NOT_VERIFIED","AUTONOMOUS_DISPATCH_PROHIBITED","NETLIFY_AGENT_RUNNER_UNAVAILABLE","RUNNER_PROVIDER_CAP_UNAVAILABLE"]),
     operatorLaunch:z.literal("EXPLICIT_PER_TASK").optional(),automatedObservation:z.literal("READ_ONLY_KNOWN_AUTHORIZED_RUN").optional(),supportedOperatorSurfaces:z.tuple([z.literal("NETLIFY_DASHBOARD"),z.literal("NETLIFY_CLI")])}).optional(),
-  runnerInApp:z.object({repo:z.string(),allowedFiles:z.array(z.string()).min(1).max(48),maxCeiling:z.number().int().nonnegative().safe().nullable(),initialReserve:z.number().int().positive().safe().optional()}).nullish(),
+  runnerInApp:z.object({repo:z.string(),models:z.array(z.string().min(1).max(100)).min(1).max(3).optional(),allowedFiles:z.array(z.string()).min(1).max(48),maxCeiling:z.number().int().nonnegative().safe().nullable(),initialReserve:z.number().int().positive().safe().optional()}).nullish(),
   items:z.array(z.object({id,title:z.string(),status:z.string()})).max(20)});
