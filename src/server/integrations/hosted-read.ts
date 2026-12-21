@@ -190,6 +190,34 @@ const permissions={
   "github.commits":{metadata:"read",contents:"read"},
   "github.checks":{metadata:"read",checks:"read"},
 } as const;
+/** User token is scoped by both the GitHub App installation and account.
+ * Only typed, read-only requests constructed here can reach GitHub. */
+export async function executeLinkedGitHubRead(input:IntegrationReadInput,access:()=>Promise<string>){
+  if(!(input.action==="github.repos"||input.action==="github.issues"||input.action==="github.pull"||input.action==="github.commits"||input.action==="github.checks"))throw new IntegrationReadError("DENIED");
+  const headers={...ghHeaders,authorization:"Bearer "+tokenString.parse(await access())};
+  const get=async(path:string,query?:Record<string,string>)=>checked(await requestJson(buildUrl(githubOrigin,path,query),{method:"GET",headers}));
+  if(input.action==="github.repos"){
+    const data=z.object({installations:z.array(z.object({id:z.number().int().positive().safe()})).max(1),total_count:z.number().int().nonnegative()})
+      .parse(await get("user/installations",{page:String(input.page),per_page:"1"}));
+    const installation=data.installations[0];
+    if(!installation)return {repositories:[],total:0,installationPage:input.page,installationCount:data.total_count,moreRepositories:false};
+    const result=z.object({repositories:z.array(z.unknown()).max(50),total_count:z.number().int().nonnegative()})
+      .parse(await get("user/installations/"+installation.id+"/repositories",{page:"1",per_page:String(input.perPage)}));
+    return {repositories:result.repositories.map(projectRepo),total:result.total_count,installationPage:input.page,installationCount:data.total_count,moreRepositories:result.total_count>input.perPage};
+  }
+  const repo=input.repo,prefix="repos/"+repo+"/";
+  const transport:GitHubTransport={async request(req){
+    if(req.method!=="GET"||req.body!==undefined||!req.path.startsWith(prefix)||
+      !/^(issues|pulls\/[1-9]\d*|commits|commits\/[a-f0-9]{40}\/check-runs)$/i.test(req.path.slice(prefix.length)))throw new IntegrationReadError("DENIED");
+    return requestJson(buildUrl(githubOrigin,req.path,req.query),{method:"GET",headers});
+  }};
+  if(input.action==="github.issues")return listGitHubIssues(transport,repo,input);
+  if(input.action==="github.pull")return getGitHubPull(transport,repo,input.number);
+  if(input.action==="github.commits")return z.array(z.object({sha:z.string().regex(/^[a-f0-9]{40}$/i),commit:z.object({message:z.string().transform(s=>s.slice(0,4000)),author:z.object({date:z.string()}).nullable()})})).max(50)
+    .parse(await get(prefix+"commits",{page:String(input.page),per_page:String(input.perPage)}));
+  return z.object({total_count:z.number().int().nonnegative(),check_runs:z.array(z.object({id:z.number().int(),name:z.string().max(512),status:z.string().max(64),conclusion:z.string().max(64).nullable()})).max(100)})
+    .parse(await get(prefix+"commits/"+input.sha+"/check-runs",{per_page:"100"}));
+}
 export async function executeGitHubRead(input:IntegrationReadInput,config:GitHubConfig){
   if(!input.action.startsWith("github."))throw new IntegrationReadError("DENIED");
   if(!(input.action==="github.repos"||input.action==="github.issues"||input.action==="github.pull"||input.action==="github.commits"||input.action==="github.checks"))throw new IntegrationReadError("DENIED");

@@ -99,7 +99,7 @@ export function linkedGitHub(pool:AuthPool,user:string,session:string,secret:str
     await flows.save({stateHash:stateHash(state),nonce:newOpaqueToken(),pkceVerifier:pair.verifier,returnPath:"/?github=connected",
       createdAt:now,expiresAt:now+AUTH_FLOW_TTL_MS,consumedAt:null});
     return authorizeOrigin+"?"+new URLSearchParams({client_id:c.clientId,redirect_uri:c.redirect,
-      allow_signup:"false",prompt:"select_account",scope:"offline_access",state,code_challenge:pair.challenge,code_challenge_method:"S256"});
+      allow_signup:"false",scope:"offline_access",state,code_challenge:pair.challenge,code_challenge_method:"S256"});
   }
   async function finish(state:string,code:string){
     if(!/^[A-Za-z0-9_-]{32,128}$/.test(state)||!/^[A-Za-z0-9_.-]{1,512}$/.test(code))throw Error("INVALID_GITHUB_FLOW");

@@ -13,7 +13,7 @@ import type {BudgetLimits} from "../budget/ledger.js";
 import {executeFromChat,recent,sources} from "../integrations/search/service.js";
 import {searchConfig} from "../integrations/search/transport.js";
 import type {AuthPool,AuthClient} from "../auth/identity.js";
-import {integrationReadInput,executeGoogleRead,executeGitHubRead,githubReadConfig} from "../integrations/hosted-read.js";
+import {integrationReadInput,executeGoogleRead,executeGitHubRead,executeLinkedGitHubRead,githubReadConfig} from "../integrations/hosted-read.js";
 import {activeGitHubGrant,githubLinkConfig,linkedGitHub,permittedGitHubSnapshot,publicGitHubSnapshot} from "../integrations/github/linked-account.js";
 import {readFollowUp,chainCredentialScope,resolveReadFollowUp,boundedChainResult} from "../integrations/read-chain.js";
 import type {IntegrationReadInput} from "../integrations/hosted-read.js";
@@ -147,6 +147,10 @@ async function singleCredential(db:Pick<AuthPool,"query">,userId:string,c:Consen
     return grantId?hash(JSON.stringify(["GITHUB_LINKED",cfg!.clientId,grantId])):hash("PUBLIC_GITHUB_NO_CREDENTIAL");
   }
   if(c.input.action.startsWith("github.")){
+    if(!productionFeature(o.env,"AION_GITHUB_READ_ENABLED"))return null;
+    const link=githubLinkConfig(o.origin,o.keys,o.env);
+    const grantId=link?await activeGitHubGrant(db,userId,link,lock):null;
+    if(link&&grantId)return hash(JSON.stringify(["GITHUB_LINKED",link.clientId,grantId]));
     const cfg=githubReadConfig(o.env);
     return cfg?hash(JSON.stringify([cfg.appId,cfg.installation,cfg.repos,cfg.pem])):null;
   }
@@ -222,8 +226,21 @@ export function makeExternalChatRuntime(pool:AuthPool,o:Options){
   }
   async function readIntegration(lease:Lease,c:Consent,input:IntegrationReadInput){
     if(input.action.startsWith("github.")){
-      const cfg=githubReadConfig(o.env);if(!cfg)throw Error("DISABLED");
-      return executeGitHubRead(input,cfg);
+      if(!productionFeature(o.env,"AION_GITHUB_READ_ENABLED"))throw Error("DISABLED");
+      const cfg=githubLinkConfig(o.origin,o.keys,o.env);
+      const binding=cfg?await activeGitHubGrant(pool,lease.userId,cfg):null;
+      if(cfg&&binding){
+        const link=linkedGitHub(pool,lease.userId,c.sessionId,o.secret,cfg);
+        const result=await executeLinkedGitHubRead(input,async()=>{
+          const token=await link.access();
+          if(await activeGitHubGrant(pool,lease.userId,cfg)!==binding)throw Error("GITHUB_RECONNECT");
+          return token;
+        });
+        if(await activeGitHubGrant(pool,lease.userId,cfg)!==binding)throw Error("GITHUB_RECONNECT");
+        return result;
+      }
+      const install=githubReadConfig(o.env);if(!install)throw Error("DISABLED");
+      return executeGitHubRead(input,install);
     }
     const service=oauthServices.parse(input.action.split(".")[0]),cfg=settings(service,o.origin,o.keys);
     if(!cfg)throw Error("DISABLED");
@@ -376,8 +393,7 @@ export function makeExternalChatRuntime(pool:AuthPool,o:Options){
         result=await load.catch(()=>({status:"UNAVAILABLE",message:"GitHub não retornou a fonte autorizada solicitada. Não afirme que leu o código."}));
 
       }else if(c.input.action.startsWith("github.")){
-        const cfg=githubReadConfig(o.env);if(!cfg)throw Error("DISABLED");
-        result=await executeGitHubRead(c.input,cfg);
+        result=await readIntegration(lease,c,c.input);
       }else{
         const service=oauthServices.parse(c.input.action.split(".")[0]),cfg=settings(service,o.origin,o.keys);
         if(!cfg)throw Error("DISABLED");

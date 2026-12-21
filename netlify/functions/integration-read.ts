@@ -5,7 +5,7 @@ import type {AuthPool} from "../../src/server/auth/identity.js";
 import {verifyCsrfToken,hasRecentReauth} from "../../src/server/auth/session.js";
 import {fail,newRequestId,ok,requireSession,safeHandler} from "../../src/server/http/handler.js";
 import {grant,oauthServices,settings} from "../../src/server/integrations/workspace/oauth.js";
-import {integrationReadInput,executeGoogleRead,executeGitHubRead,githubReadConfig,integrationErrorCode} from "../../src/server/integrations/hosted-read.js";
+import {integrationReadInput,executeGoogleRead,executeGitHubRead,executeLinkedGitHubRead,githubReadConfig,integrationErrorCode} from "../../src/server/integrations/hosted-read.js";
 
 const path="/api/v1/integrations/read";
 async function reserveRead(pool:AuthPool,user:string,action:string,requestId:string){
@@ -50,8 +50,21 @@ export default safeHandler(path,async req=>{
         ?await permittedGitHubSnapshot(input.repo,()=>linkedGitHub(pool,user,session.id,sessionSecret,link).access(),input.file)
         :await publicGitHubSnapshot(input.repo,input.file);
     }else if(input.action.startsWith("github.")){
-      const config=githubReadConfig();if(!config)return deny(503,"DISABLED");
-      result=await executeGitHubRead(input,config);
+      if(!productionFeature(process.env,"AION_GITHUB_READ_ENABLED"))return deny(503,"DISABLED");
+      const cfg=githubLinkConfig(appOrigin,oauthEncryptionKeys);
+      const binding=cfg?await activeGitHubGrant(pool,user,cfg):null;
+      if(cfg&&binding){
+        const link=linkedGitHub(pool,user,session.id,sessionSecret,cfg);
+        result=await executeLinkedGitHubRead(input,async()=>{
+          const token=await link.access();
+          if(await activeGitHubGrant(pool,user,cfg)!==binding)throw Error("GITHUB_RECONNECT");
+          return token;
+        });
+        if(await activeGitHubGrant(pool,user,cfg)!==binding)throw Error("GITHUB_RECONNECT");
+      }else{
+        const config=githubReadConfig();if(!config)return deny(503,"DISABLED");
+        result=await executeGitHubRead(input,config);
+      }
     }else{
       const service=oauthServices.parse(input.action.split(".")[0]);
       const config=settings(service,appOrigin,oauthEncryptionKeys);if(!config)return deny(503,"DISABLED");
