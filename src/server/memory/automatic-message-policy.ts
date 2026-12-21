@@ -1,3 +1,4 @@
+import {accountMessageAfterResetSql} from "../chat/account-chat-reset.js";
 import type {AuthPool} from "../auth/identity.js";
 
 // A corrected memory remains recallable; its old message and direct replies do not.
@@ -20,7 +21,9 @@ export async function verifyAutomaticMessageSources(db:Pick<AuthPool,"query">,
   const {rows}=await db.query<{id:string}>(`
     SELECT m.id FROM messages m WHERE m.user_id=$1 AND m.conversation_id=$2
       AND m.project_id IS NOT DISTINCT FROM $3::uuid AND m.id=ANY($4::uuid[])
-      AND ${liveAutomaticMessageSql}`,[scope.userId,scope.conversationId,scope.projectId,distinct]);
+      AND ${liveAutomaticMessageSql} AND ${accountMessageAfterResetSql()}
+      AND NOT EXISTS(SELECT 1 FROM messages newer WHERE newer.user_id=m.user_id AND newer.conversation_id=m.conversation_id
+        AND newer.project_id IS NOT DISTINCT FROM m.project_id AND newer.revision_of_id IN(m.id,m.reply_to_id))`,[scope.userId,scope.conversationId,scope.projectId,distinct]);
   return rows.length===distinct.length;
 }
 

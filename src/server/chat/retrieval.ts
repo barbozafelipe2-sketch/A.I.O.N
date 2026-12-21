@@ -1,3 +1,4 @@
+import {staleAutomaticMemorySql} from "../memory/automatic-message-policy.js";
 import type { AuthPool } from "../auth/identity.js";
 
 /**
@@ -78,7 +79,7 @@ export async function searchConversationHistory(
        AND NOT EXISTS (SELECT 1 FROM memories blocked JOIN memory_sources ms
          ON ms.user_id=blocked.user_id AND ms.memory_id=blocked.id
          WHERE blocked.user_id=m.user_id AND blocked.project_id IS NOT DISTINCT FROM m.project_id
-           AND blocked.status IN ('DELETED','REVOKED') AND ms.source_type='MESSAGE'
+           AND ${staleAutomaticMemorySql} AND ms.source_type='MESSAGE'
            AND ms.source_id IN (m.id::text,m.reply_to_id::text))
        AND NOT EXISTS (
          SELECT 1 FROM messages n

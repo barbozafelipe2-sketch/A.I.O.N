@@ -45,3 +45,34 @@ An explicit owner deadline is optional; no new implicit expiry is introduced. Th
 A competing personal memory candidate must still reference the current active canonical value when confirmed. Corrected/superseded memory provenance is excluded from automatic history and summary recall (the visible conversation remains intact). Related stored summaries are invalidated; exact paid-permit proofs are still checked. Lexical recall ranks eligible scope rows before limiting the result, not only the newest 512. This is not embedding-based semantic search.
 
 The local tick reports sublane failures after giving independent enabled lanes their turn within the existing budget; it does not retry ambiguous claims. The hosted conditional/coalesced pilot remains opt-in. PostgreSQL CI is a rehearsal, not proof of hosted offline execution or restoration.
+
+
+### Persistent memory and bounded local associative retrieval
+
+The existing private memory API, personal recall, project recall, linked
+personal recall and summary recall are enabled by default in production,
+subject to their explicit opt-outs, live owner/project permissions, link
+scope, intact confirmed provenance, and memory revision/revocation checks.
+The dedicated maintenance lane runs even without general automation and
+consolidates one complete **2,500-message** window per sweep, independently
+for Main Chat and each active project. It advances a durable cursor in the
+existing summary manifest; invalidated windows are not reconstructed.
+Account reset boundaries and superseded/deleted/corrected sources are excluded.
+The V2 extractive summary hashes ordered source identities and verified
+inline/segment content digests; it samples across the entire window, labels
+omissions, and retains all source identities. It does not pretend to be a
+full semantic rewrite or destroy the original history. The existing
+owner-confirmed, budget-settled semantic synthesis continues to accept V1
+and V2 base summaries.
+
+Retrieval adds accent folding, bounded multilingual concept associations and
+distributional expansion from co-occurrence in up to 24 intact source
+messages within the same owner/conversation/project. Direct query matches
+precede associated matches; results still carry exact hash proofs checked
+again immediately before provider dispatch. No external embeddings, vector
+database, provider call or additional billed generation are introduced.
+This is local associative/lexical semantic matching, not general dense
+embedding similarity. Full model-based embedding search requires a separately
+configured and cost-accounted embedding provider/index, and remains
+unimplemented. Existing personal decisions still require owner confirmation;
+consolidation never silently promotes a model-generated claim to memory.

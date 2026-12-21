@@ -24,7 +24,8 @@ export default async function routineSweep(){
   const cleanup=artifactFeatureEnabled()&&productionFeature(process.env,"AION_PRIVATE_STORAGE_ENABLED");
   const briefing=dailyBriefingEnabled();
   const push=process.env.APP_ENV==="production"?configuredWebPush():null;
-  if(!fullSweep&&!nativeChat&&!artifactProduction&&!chatExport&&!cleanup&&!briefing&&!push)return;
+  const memory=productionFeature(process.env,"AION_SUMMARY_CHAT_RECALL_ENABLED")&&productionFeature(process.env,"AION_MEMORY_CONSOLIDATION_ENABLED");
+  if(!fullSweep&&!nativeChat&&!artifactProduction&&!chatExport&&!cleanup&&!briefing&&!push&&!memory)return;
   // An isolated pilot is never eligible for the ordinary scheduler, even
   // after disabling the pilot or losing the independent database binding.
   const pilotSite=process.env.SITE_NAME==="aion-f04-pilot" ||
@@ -51,6 +52,11 @@ export default async function routineSweep(){
   // the rotating maintenance budget; outside that window it performs no SQL.
   if(briefing)try{await deliverDailyBriefing(authPool,ownerSub,now);}
   catch{logEvent({requestId:randomUUID(),event:"daily_briefing.delivery",outcome:"failed",errorCode:"DAILY_BRIEFING_DELIVERY_FAILED"});}
+  const memoryLane:MaintenanceLane={id:"MEMORY_CONSOLIDATION",run:async()=>{
+    const {sweepConsolidation}=await import("../../src/server/memory/consolidation.js");
+    const {projectsEnabled}=await import("../../src/server/projects/capabilities.js");
+    await sweepConsolidation(authPool,ownerSub,projectsEnabled()&&productionFeature(process.env,"AION_PROJECT_MEMORY_ENABLED"));
+  }};
   const pushLane:MaintenanceLane={id:"WEB_PUSH",run:async()=>{
     if(push)await sweepWebPush(authPool,ownerSub,push);
   }};
@@ -92,7 +98,7 @@ export default async function routineSweep(){
         throw Error("HOSTED_CHAT_RECOVERY_PARTIAL");
     };
     const chatLane:MaintenanceLane={id:"CHAT_RECOVERY",run:recoverNativeChat};
-    await runLanes([...(nativeChat?[chatLane]:[]),...(artifactProduction?[artifactLane]:[]),...(chatExport?[exportLane]:[]),...(cleanup?[cleanupLane]:[]),...(push?[pushLane]:[])]);
+    await runLanes([...(nativeChat?[chatLane]:[]),...(artifactProduction?[artifactLane]:[]),...(chatExport?[exportLane]:[]),...(cleanup?[cleanupLane]:[]),...(push?[pushLane]:[]),...(memory?[memoryLane]:[])]);
     return;
   }
   const shared=sharedCoreDispatchEnabled(config.appEnv,process.env);
@@ -124,6 +130,7 @@ export default async function routineSweep(){
     }
   });
   if(push)lanes.push(pushLane);
+  if(memory)lanes.push(memoryLane);
   if(process.env.AION_OPS_ALERTS_ENABLED==="1")lanes.push({
     id:"OPS_ALERTS",run:async()=>{
       const {deliverOwnerAlerts}=await import("../../src/server/operations/ops-alerts.js");

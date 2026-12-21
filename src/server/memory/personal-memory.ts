@@ -1,3 +1,4 @@
+import {foldedSql,recallTerms} from "./recall-terms.js";
 import { randomUUID } from "node:crypto";
 import type { AuthPool } from "../auth/identity.js";
 import {invalidateMemorySourceSummaries} from "./automatic-message-policy.js";
@@ -302,8 +303,7 @@ export async function readPersonalRecall(
   input: { limit?: number; linkedToProject?:string; lock?:boolean; queryText?:string; pinnedIds?:readonly string[] } = {},
 ): Promise<PersonalMemory[]> {
   const limit = Math.min(50, Math.max(1, Math.floor(input.limit ?? 20)));
-  const terms=input.pinnedIds||input.lock?[]:[...new Set((input.queryText??"").slice(0,2000)
-    .toLowerCase().match(/[\p{L}\p{N}]{4,40}/gu)??[])].slice(0,12);
+  const terms=input.pinnedIds||input.lock?[]:recallTerms(input.queryText??"");
   const ranked=terms.length>0;
   const sql=`SELECT ${memoryColumns}
      FROM memories mem
@@ -335,7 +335,8 @@ export async function readPersonalRecall(
          WHERE l.user_id=mem.user_id AND l.project_id=$3 AND l.entity_type='MEMORY'
            AND l.relation='SHARED_CONTEXT' AND l.entity_id=mem.id))
      ${input.pinnedIds?"AND mem.id=ANY($4::uuid[])":""}
-     ORDER BY ${ranked?"(SELECT count(*) FROM unnest($4::text[]) AS terms(term) WHERE strpos(lower(mem.content),terms.term)>0) DESC,":""}
+    ${ranked?`AND EXISTS(SELECT 1 FROM unnest($4::text[]) q(term) WHERE strpos(${foldedSql("mem.content")},q.term)>0)`:""}
+     ORDER BY ${ranked?`(SELECT count(*) FROM unnest($4::text[]) AS terms(term) WHERE strpos(${foldedSql("mem.content")},terms.term)>0) DESC,`:""}
        mem.last_confirmed_at DESC,mem.created_at DESC,mem.id DESC
      LIMIT $2 ${input.lock?"FOR SHARE OF mem,src,msg":""}`;
   // Rank before limiting, so an older confirmed decision is not discarded.

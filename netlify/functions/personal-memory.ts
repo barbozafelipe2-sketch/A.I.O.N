@@ -1,3 +1,4 @@
+import {productionFeature} from "../../src/server/config/production-feature.js";
 import type {Config} from "@netlify/functions";
 import {z} from "zod";
 import {createHash} from "node:crypto";
@@ -34,7 +35,7 @@ type ServiceError=PersonalMemoryError|ConsolidationError|RetrievalError;
 const isServiceError=(e:unknown):e is ServiceError=>
   e instanceof PersonalMemoryError||e instanceof ConsolidationError||e instanceof RetrievalError;
 
-export function createPersonalMemoryHttp({enabled=()=>process.env.AION_PERSONAL_MEMORY_ENABLED==="1",authenticate=requireSession,revocations}:{
+export function createPersonalMemoryHttp({enabled=()=>productionFeature(process.env,"AION_PERSONAL_MEMORY_ENABLED"),authenticate=requireSession,revocations}:{
   enabled?:()=>boolean;authenticate?:typeof requireSession;revocations?:()=>MemoryRevocationJournal
 }={}){
   return safeHandler("/api/v1/memory",async req=>{
@@ -147,7 +148,7 @@ export function createPersonalMemoryHttp({enabled=()=>process.env.AION_PERSONAL_
         return ok(await proposePersonalMemory(pool,userId,parsed.data),requestId);
       }
       if(action==="synthesis"){
-        if(process.env.AION_SEMANTIC_SUMMARY_CONFIRM_ENABLED!=="1")return denied(404,"NOT_FOUND");
+        if(!productionFeature(process.env,"AION_SEMANTIC_SUMMARY_CONFIRM_ENABLED"))return denied(404,"NOT_FOUND");
         const input=synthesis.safeParse(raw);if(!input.success)return denied(400,"INVALID_BODY");
         return ok(await confirmSemanticConsolidation(pool,userId,input.data),requestId);
       }

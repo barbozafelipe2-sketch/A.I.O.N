@@ -1,3 +1,4 @@
+import {foldedSql,recallTerms} from "./recall-terms.js";
 import {z} from "zod";
 import type {AuthPool} from "../auth/identity.js";
 import {invalidateMemorySourceSummaries} from "./automatic-message-policy.js";
@@ -18,8 +19,7 @@ const intactOwnerMessage=`msg.project_id=p.id AND msg.role='USER' AND msg.status
  * returned; this module does not inject text into a model. */
 export async function readProjectRecall(pool:Pick<AuthPool,"query">,ownerId:string,raw:unknown,pinnedIds?:readonly string[],queryText?:string,lock=false){
   const owner=z.string().uuid().parse(ownerId),{projectId,limit}=input.parse(raw);
-  const terms=pinnedIds||lock?[]:[...new Set((queryText??"").slice(0,2000).toLowerCase()
-    .match(/[\p{L}\p{N}]{4,40}/gu)??[])].slice(0,12);
+  const terms=pinnedIds||lock?[]:recallTerms(queryText??"");
   const ranked=terms.length>0;
   const sql=`
     SELECT m.id,m.type,m.content,m.version,source.source_id,source.source_version
@@ -46,7 +46,8 @@ export async function readProjectRecall(pool:Pick<AuthPool,"query">,ownerId:stri
         AND successor.project_id=m.project_id AND successor.supersedes_id=m.id AND successor.status IN ('ACTIVE','REVOKED'))
       AND octet_length(m.content)<=4000
       ${pinnedIds?"AND m.id=ANY($4::uuid[])":""}
-    ORDER BY ${ranked?"(SELECT count(*) FROM unnest($4::text[]) AS terms(term) WHERE strpos(lower(m.content),terms.term)>0) DESC,":""}
+    ${ranked?`AND EXISTS(SELECT 1 FROM unnest($4::text[]) q(term) WHERE strpos(${foldedSql("m.content")},q.term)>0)`:""}
+    ORDER BY ${ranked?`(SELECT count(*) FROM unnest($4::text[]) AS terms(term) WHERE strpos(${foldedSql("m.content")},terms.term)>0) DESC,`:""}
       m.last_confirmed_at DESC,m.id LIMIT $3 ${lock?"FOR SHARE OF p,m":""}
   `;
   const {rows}=await pool.query<{id:string;type:string;content:string;version:number;source_id:string;source_version:string}>(
