@@ -1,6 +1,7 @@
 import {z} from "zod";
 import {publicPageTarget} from "../../../shared/contracts/public-page.js";
 import {readPublicPage} from "./reader.js";
+import {browserbaseConfig,renderBrowserbasePage} from "./browserbase.js";
 
 type Env=Record<string,string|undefined>;
 const result=z.object({status:z.enum(["OK","LOGIN_REQUIRED","UNAVAILABLE"]),finalUrl:z.string(),
@@ -9,7 +10,7 @@ const login=/^(?:please sign in|sign in to continue|login required|faça login|i
 const shell=/^(?:please enable javascript|you need to enable javascript|enable javascript|loading[.… ]*$|carregando[.… ]*$)/i;
 
 export function publicRendererEndpoint(env:Env){
-  if(env.AION_BROWSER_HOMOLOGATED!=="1"||!env.AION_BROWSER_ENDPOINT||!env.AION_BROWSER_TOKEN)return null;
+  if(env.AION_BROWSER_ENABLED==="0"||!env.AION_BROWSER_ENDPOINT||!env.AION_BROWSER_TOKEN)return null;
   try{
     const url=new URL(env.AION_BROWSER_ENDPOINT);
     return url.protocol==="https:"&&!url.username&&!url.password&&!url.search&&!url.hash?url:null;
@@ -21,7 +22,8 @@ export async function renderPublicPage(raw:string,env:Env,send:typeof fetch=fetc
   const target=publicPageTarget(raw);
   const unavailable={status:"UNAVAILABLE" as const};
   const endpoint=publicRendererEndpoint(env);
-  if(!target||!endpoint)return unavailable;
+  if(!target)return unavailable;
+  if(!endpoint)return browserbaseConfig(env)?renderBrowserbasePage(raw,env,send):unavailable;
   try{
     const response=await send(endpoint,{method:"POST",redirect:"error",credentials:"omit",signal:AbortSignal.timeout(5000),
       headers:{"content-type":"application/json",authorization:"Bearer "+env.AION_BROWSER_TOKEN},
@@ -46,7 +48,18 @@ export async function renderPublicPage(raw:string,env:Env,send:typeof fetch=fetc
     return {url:data.finalUrl,excerpt,checkedAt:new Date().toISOString(),coverage:"RENDERED_EXCERPT" as const};
   }catch{return unavailable;}
 }
-export async function pageEvidence(url:string,env:Env,read=readPublicPage,send:typeof fetch=fetch){
+const unavailableEvidence=()=>({status:"UNAVAILABLE" as const});
+export async function pageEvidence(url:string,env:Env,read=readPublicPage,send:typeof fetch=fetch,
+  preferRendered=false){
+  // A semantic navigation request is not just a static-reader fallback.
+  // Attempt a configured renderer even when the HTML already contains text.
+  // A failed renderer may fall back to static extraction, never a second
+  // browser session or a claimed rendered result.
+  const attempted=preferRendered&&!!(publicRendererEndpoint(env)||browserbaseConfig(env));
+  if(attempted){
+    const rendered=await renderPublicPage(url,env,send);
+    if(!("status" in rendered)||rendered.status==="LOGIN_REQUIRED")return rendered;
+  }
   try{
     const page=await read(url);
     if(login.test(page.excerpt))return {status:"LOGIN_REQUIRED" as const};
@@ -54,5 +67,5 @@ export async function pageEvidence(url:string,env:Env,read=readPublicPage,send:t
   }catch(error){
     if(!(error instanceof Error)||error.message!=="PUBLIC_PAGE_NO_USABLE_TEXT")return {status:"UNAVAILABLE" as const};
   }
-  return renderPublicPage(url,env,send);
+  return attempted?unavailableEvidence():renderPublicPage(url,env,send);
 }

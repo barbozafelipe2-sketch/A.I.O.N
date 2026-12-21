@@ -83,16 +83,21 @@ function toText(html:string){
   return marks.join("");
 }
 
+export async function assertPublicPageDestination(url:URL,resolve?:ResolverFn){
+  const lookup=resolve??(name=>new Resolver({timeout:2_000,tries:1}).resolve4(name));
+  const addresses=await lookup(url.hostname);
+  if(!addresses.length||addresses.some(address=>isIP(address)!==4||special.check(address,"ipv4")))
+    throw Error("PUBLIC_PAGE_DESTINATION_UNAVAILABLE");
+  return addresses[0]!;
+}
+
 export async function readPublicPage(raw:string,deps:{
   resolve?:ResolverFn;request?:RequestPage;
 }={}){
   const url=publicPageTarget(raw);
   if(!url)throw Error("PUBLIC_PAGE_TARGET_UNSUPPORTED");
-  const resolve=deps.resolve??(name=>new Resolver({timeout:2_000,tries:1}).resolve4(name));
-  const addresses=await resolve(url.hostname);
-  if(!addresses.length||addresses.some(address=>isIP(address)!==4||special.check(address,"ipv4")))
-    throw Error("PUBLIC_PAGE_DESTINATION_UNAVAILABLE");
-  const page=await (deps.request??fetchPinned)(url,addresses[0]!);
+  const address=await assertPublicPageDestination(url,deps.resolve);
+  const page=await (deps.request??fetchPinned)(url,address);
   if(page.body.byteLength>responseLimit||!mediaTypes.has(page.mediaType))throw Error("PUBLIC_PAGE_RESPONSE_UNAVAILABLE");
   const decoded=new TextDecoder("utf-8",{fatal:true}).decode(page.body);
   const full=(page.mediaType==="text/html"?toText(decoded):decoded).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g,"").trim();

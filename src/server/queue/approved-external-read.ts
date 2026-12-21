@@ -290,7 +290,7 @@ export function makeExternalChatRuntime(pool:AuthPool,o:Options){
     });
     if(!scope)return {status:"UNAVAILABLE" as const};
     try{
-      return await pageEvidence(url,o.env);
+      return await pageEvidence(url,o.env,undefined,undefined,true);
     }finally{
       await tx(pool,async db=>{
         if(!await lockConversation(db,lease.userId,scope))return;
