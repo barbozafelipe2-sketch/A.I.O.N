@@ -1,3 +1,4 @@
+import {productionFeature} from "../config/production-feature.js";
 import type { AuthClient, AuthPool } from "../auth/identity.js";
 import { GOOGLE_ISSUER } from "../auth/oidc.js";
 import { appendConversationEvent } from "../chat/events.js";
@@ -5,6 +6,10 @@ import { planDailyBriefing } from "./daily-briefing.js";
 
 const channel = "CHAT";
 const prefix = "DAILY_BRIEFING:";
+
+export function dailyBriefingEnabled(env:Record<string,string|undefined>=process.env){
+  return productionFeature(env,"AION_DAILY_BRIEFING_ENABLED");
+}
 
 async function transaction<T>(pool: AuthPool, run: (db: AuthClient) => Promise<T>): Promise<T> {
   const db=await pool.connect();
@@ -57,7 +62,8 @@ type Outcome =
 
 /** Internal writer, not an HTTP action. The database locks the active owner,
  * preference and kill switch before recording a zero-model system message.
- * The existing authenticated history is the only destination. */
+ * The authenticated history and in-app notification are the destinations.
+ * A generic external push remains a separate per-device opt-in. */
 export async function deliverDailyBriefing(pool:AuthPool,ownerGoogleSub:string,nowMs:number):Promise<Outcome>{
   if(!ownerGoogleSub.trim())return {status:"NOT_ELIGIBLE"};
   // Exclude other times before taking database locks. The always-true flag
@@ -112,6 +118,9 @@ export async function deliverDailyBriefing(pool:AuthPool,ownerGoogleSub:string,n
       INSERT INTO delivery_receipts(user_id,channel,event_key,resource_id,status)
       VALUES ($1,$2,$3,$4,'DELIVERED')
     `,[owner.id,channel,eventKey,message.id]);
+    await db.query(`INSERT INTO notifications(user_id,kind,dedupe_key,title,body,critical)
+      VALUES($1,'BRIEFING',$2,$3,$4,false)
+      ON CONFLICT(user_id,dedupe_key) DO NOTHING`,[owner.id,eventKey,"Briefing diário",messageText]);
     return {status:"DELIVERED",messageId:message.id};
   });
 }

@@ -2,7 +2,7 @@ import type {Config} from "@netlify/functions";
 import {z} from "zod";
 import {hasRecentReauth,verifyCsrfToken} from "../../src/server/auth/session.js";
 import {fail,newRequestId,ok,requireSession,safeHandler} from "../../src/server/http/handler.js";
-import {readDailyBriefingPreference,setDailyBriefingPreference} from "../../src/server/operations/daily-briefing-delivery.js";
+import {dailyBriefingEnabled,readDailyBriefingPreference,setDailyBriefingPreference} from "../../src/server/operations/daily-briefing-delivery.js";
 
 async function readPreference(req:Request):Promise<{overflow:boolean;text:string}>{
   const reader=req.body?.getReader();
@@ -32,7 +32,7 @@ export default safeHandler("/api/v1/preferences/daily-briefing",async req=>{
   if("response" in auth)return auth.response;
   const {rt,principal,session}=auth.authed;
   if(!rt.authPool||!rt.config.sessionSecret)return deny(503,"DEPENDENCY_UNAVAILABLE");
-  const available=process.env.AION_DAILY_BRIEFING_ENABLED==="1"&&process.env.AION_ROUTINE_SWEEP_ENABLED==="1";
+  const available=dailyBriefingEnabled();
   if(req.method==="GET")return ok({available,enabled:await readDailyBriefingPreference(rt.authPool,principal.userId)},requestId);
   if(!verifyCsrfToken(rt.config.sessionSecret,session.id,req.headers.get("x-csrf-token")))return deny(403,"CSRF_INVALID");
   let body:unknown;

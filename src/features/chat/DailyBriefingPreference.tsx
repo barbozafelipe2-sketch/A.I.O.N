@@ -16,7 +16,7 @@ export function DailyBriefingPreference({csrfToken}:{csrfToken:string}){
     setBusy(true);setNotice("");
     try{
       const response=await fetch(endpoint,{
-        credentials:"same-origin",cache:"no-store",signal:active.signal,
+        credentials:"same-origin",cache:"no-store",signal:AbortSignal.any([active.signal,AbortSignal.timeout(12000)]),
         ...(enabled===undefined?{}:{
           method:"POST",headers:{"content-type":"application/json","x-csrf-token":csrfToken},
           body:JSON.stringify({enabled}),
@@ -28,7 +28,7 @@ export function DailyBriefingPreference({csrfToken}:{csrfToken:string}){
       }
       if(!active.signal.aborted){
         setValue(body.data);
-        if(enabled!==undefined)setNotice(body.data.enabled?"Briefing ativado para o chat.":"Briefing desativado.");
+        if(enabled!==undefined)setNotice(body.data.enabled?"Briefing ativado no chat e nas notificações internas.":"Briefing desativado.");
       }
     }catch(error){
       if(!active.signal.aborted)setNotice(error instanceof Error&&error.message==="REAUTH_REQUIRED"
@@ -43,7 +43,7 @@ export function DailyBriefingPreference({csrfToken}:{csrfToken:string}){
     {value===null
       ? <button type="button" disabled={busy} onClick={()=>void update()}>Configurar briefing diário</button>
       : <>
-          <p>Briefing às 8h de Nova York, só no chat.</p>
+          <p>Briefing às 8h de Nova York, no chat e nas notificações internas. Avisos no aparelho exigem consentimento de push separado.</p>
           {(value.available||value.enabled)&&
             <button type="button" disabled={busy} aria-pressed={value.enabled} onClick={()=>void update(!value.enabled)}>
               {value.enabled?"Desativar briefing":"Ativar briefing"}

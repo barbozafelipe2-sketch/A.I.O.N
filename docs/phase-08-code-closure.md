@@ -33,7 +33,8 @@ Implementado em código puro com `node:crypto` — **sem a lib `web-push`**
 - `netlify/functions/web-push.ts` — `GET/POST /api/v1/notifications/web-push`
   (sessão + CSRF; `available:false` e 503 enquanto não configurado).
 - Varredura integrada ao sweep existente (`routine-sweep.ts`, lane
-  `WEB_PUSH`, só em produção e com `AION_WEB_PUSH_ENABLED=1`).
+  `WEB_PUSH`, só em produção com credenciais válidas, inclusive quando a
+  automação geral está desabilitada).
 - Cliente: `src/features/notifications/WebPushConsent.tsx` (consentimento,
   subscribe com a chave pública do servidor, revogação com unsubscribe) e
   handlers `push`/`notificationclick` em `public/sw.js` (prompt genérico,
@@ -48,15 +49,19 @@ Implementado em código puro com `node:crypto` — **sem a lib `web-push`**
 A ativação exige, no ambiente Netlify de produção, as variáveis
 documentadas em `.env.example`:
 
-- `AION_WEB_PUSH_ENABLED=1`
+- `AION_WEB_PUSH_ENABLED=0` é um opt-out opcional, não é necessário habilitar outra flag.
 - `AION_WEB_PUSH_VAPID_JWK` — JWK P-256 (d/x/y) gerado e custodiado pelo
   dono; a aplicação **não gera** credenciais (ver
   `phase-09-operations-wiring.md`).
 - `AION_WEB_PUSH_ENDPOINT_KEY` — 32 bytes base64url, segredo de servidor.
 - `AION_WEB_PUSH_CONTACT` — `mailto:` do operador.
 
-Sem elas, `configuredWebPush()` devolve `null` e todo o caminho responde
-desligado — comportamento intencional e testado.
+Sem as três credenciais reais, `configuredWebPush()` devolve `null` e todo o caminho responde
+desligado — comportamento intencional. O dispositivo ainda exige consentimento
+local e preferência push no perfil. Uma assinatura vinculada a uma chave VAPID
+antiga ou sem vínculo de chave deve ser revalidada pelo usuário; nunca envia
+com outra chave. O recibo ACCEPTED comprova aceitação pelo serviço, não a
+exibição no sistema operacional. Nenhum envio vivo foi executado nesta revisão.
 
 ## Demais itens da fase — estado conferido nesta auditoria
 

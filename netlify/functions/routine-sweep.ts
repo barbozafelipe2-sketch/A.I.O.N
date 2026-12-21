@@ -4,7 +4,8 @@ import {GOOGLE_ISSUER} from "../../src/server/auth/oidc.js";
 import {sharedCoreDispatchEnabled} from "../../src/server/queue/core-dispatch.js";
 import {missionSweepEnabled} from "../../src/server/queue/shared-queue-config.js";
 import {runMaintenanceLanes,type MaintenanceLane} from "../../src/server/queue/maintenance-lanes.js";
-import {deliverDailyBriefing} from "../../src/server/operations/daily-briefing-delivery.js";
+import {dailyBriefingEnabled,deliverDailyBriefing} from "../../src/server/operations/daily-briefing-delivery.js";
+import {configuredWebPush,sweepWebPush} from "../../src/server/notifications/web-push.js";
 import {privateRoutinePilotReady} from "../../src/server/routines/private-pilot.js";
 import type {Config} from "@netlify/functions";
 import {randomUUID} from "node:crypto";
@@ -21,7 +22,9 @@ export default async function routineSweep(){
   const artifactProduction=productionQueueEnabled()||documentMissionEnabled();
   const chatExport=exportEnabled();
   const cleanup=artifactFeatureEnabled()&&productionFeature(process.env,"AION_PRIVATE_STORAGE_ENABLED");
-  if(!fullSweep&&!nativeChat&&!artifactProduction&&!chatExport&&!cleanup)return;
+  const briefing=dailyBriefingEnabled();
+  const push=process.env.APP_ENV==="production"?configuredWebPush():null;
+  if(!fullSweep&&!nativeChat&&!artifactProduction&&!chatExport&&!cleanup&&!briefing&&!push)return;
   // An isolated pilot is never eligible for the ordinary scheduler, even
   // after disabling the pilot or losing the independent database binding.
   const pilotSite=process.env.SITE_NAME==="aion-f04-pilot" ||
@@ -44,6 +47,13 @@ export default async function routineSweep(){
   if(!authPool || !config.ownerGoogleSub) throw Error("ROUTINE_STORAGE_UNAVAILABLE");
   const ownerSub=config.ownerGoogleSub;
   const now=Date.now();
+  // The briefing has a narrow local-time delivery window. Check it before
+  // the rotating maintenance budget; outside that window it performs no SQL.
+  if(briefing)try{await deliverDailyBriefing(authPool,ownerSub,now);}
+  catch{logEvent({requestId:randomUUID(),event:"daily_briefing.delivery",outcome:"failed",errorCode:"DAILY_BRIEFING_DELIVERY_FAILED"});}
+  const pushLane:MaintenanceLane={id:"WEB_PUSH",run:async()=>{
+    if(push)await sweepWebPush(authPool,ownerSub,push);
+  }};
   const runLanes=async(lanes:readonly MaintenanceLane[])=>{
     const sweepRequestId=randomUUID();
     await runMaintenanceLanes(lanes,now,()=>performance.now(),sweepStarted,lane=>{
@@ -82,7 +92,7 @@ export default async function routineSweep(){
         throw Error("HOSTED_CHAT_RECOVERY_PARTIAL");
     };
     const chatLane:MaintenanceLane={id:"CHAT_RECOVERY",run:recoverNativeChat};
-    await runLanes([...(nativeChat?[chatLane]:[]),...(artifactProduction?[artifactLane]:[]),...(chatExport?[exportLane]:[]),...(cleanup?[cleanupLane]:[])]);
+    await runLanes([...(nativeChat?[chatLane]:[]),...(artifactProduction?[artifactLane]:[]),...(chatExport?[exportLane]:[]),...(cleanup?[cleanupLane]:[]),...(push?[pushLane]:[])]);
     return;
   }
   const shared=sharedCoreDispatchEnabled(config.appEnv,process.env);
@@ -93,9 +103,6 @@ export default async function routineSweep(){
       missions:!shared&&process.env.AION_HISTORY_MISSIONS_ENABLED==="1",canStart
     });}
   }];
-  if(process.env.AION_DAILY_BRIEFING_ENABLED==="1")lanes.push({
-    id:"BRIEFING",run:async()=>{await deliverDailyBriefing(authPool,ownerSub,now);}
-  });
   if(chatExport)lanes.push(exportLane);
   if(artifactProduction)lanes.push(artifactLane);
   if(cleanup)lanes.push(cleanupLane);
@@ -116,13 +123,7 @@ export default async function routineSweep(){
       if((await runHostedCoreTurn(rt))?.failed)throw Error("CORE_DISPATCH_PARTIAL");
     }
   });
-  if(config.appEnv==="production"&&process.env.AION_WEB_PUSH_ENABLED==="1")lanes.push({
-    id:"WEB_PUSH",run:async()=>{
-      const {configuredWebPush,sweepWebPush}=await import("../../src/server/notifications/web-push.js");
-      const push=configuredWebPush();
-      if(push)await sweepWebPush(authPool,ownerSub,push);
-    }
-  });
+  if(push)lanes.push(pushLane);
   if(process.env.AION_OPS_ALERTS_ENABLED==="1")lanes.push({
     id:"OPS_ALERTS",run:async()=>{
       const {deliverOwnerAlerts}=await import("../../src/server/operations/ops-alerts.js");

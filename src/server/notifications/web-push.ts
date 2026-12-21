@@ -8,8 +8,8 @@ const digest=(s:string)=>createHash("sha256").update(s).digest("hex");
 const wire=/^[A-Za-z0-9_-]+$/;
 type Env=Record<string,string|undefined>;
 type Config={privateKey:KeyObject;publicKey:string;subject:string;key:Buffer};
-type Stored={sessionId:string;sealed:string};
-const stored=z.object({sessionId:z.string().uuid(),sealed:z.string().min(1).max(2800)}).strict();
+type Stored={sessionId:string;sealed:string;vapidKeyHash?:string};
+const stored=z.object({sessionId:z.string().uuid(),sealed:z.string().min(1).max(2800),vapidKeyHash:z.string().regex(/^[a-f0-9]{64}$/).optional()}).strict();
 
 /** Exact HTTPS service origins only. No alternate ports, redirects, URL
  * credentials, query, fragments, arbitrary subdomains or encoded path. */
@@ -24,7 +24,7 @@ export function supportedPushEndpoint(raw:string):URL|null{
   return null;
 }
 export function configuredWebPush(env:Env=process.env):Config|null{
-  if(env.AION_WEB_PUSH_ENABLED!=="1"||!env.AION_WEB_PUSH_VAPID_JWK||!env.AION_WEB_PUSH_ENDPOINT_KEY||!env.AION_WEB_PUSH_CONTACT)return null;
+  if((env.AION_WEB_PUSH_ENABLED!==undefined&&env.AION_WEB_PUSH_ENABLED!=="1")||!env.AION_WEB_PUSH_VAPID_JWK||!env.AION_WEB_PUSH_ENDPOINT_KEY||!env.AION_WEB_PUSH_CONTACT)return null;
   const subject=env.AION_WEB_PUSH_CONTACT;
   if(!/^mailto:[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(subject)||subject.length>254||!wire.test(env.AION_WEB_PUSH_ENDPOINT_KEY))return null;
   try{
@@ -54,14 +54,15 @@ function open(config:Config,value:string,scope:string){
 }
 const scopeKey=(user:string,device:string,session:string)=>JSON.stringify([deviceRoute,user,device,session]);
 
-export async function webPushDeviceStatus(pool:AuthPool,user:string,session:string,device?:string,expectedBinding?:string){
+export async function webPushDeviceStatus(pool:AuthPool,user:string,session:string,device?:string,expectedBinding?:string,expectedPublicKey?:string){
   if(!device)return false;
   const {rows}=await pool.query(`SELECT 1 FROM api_idempotency d JOIN sessions s ON s.user_id=d.user_id
     AND s.id::text=(CASE WHEN d.route_key=$2 AND d.status='ACTIVE' THEN d.response_ref::jsonb->>'sessionId' END) AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp()
     JOIN users u ON u.id=d.user_id AND u.status='ACTIVE'
     WHERE d.user_id=$1 AND d.route_key=$2 AND d.request_id=$3 AND d.status='ACTIVE' AND d.expires_at>clock_timestamp() AND s.id=$4 AND ($5::text IS NULL OR (d.response_ref=$5 AND EXISTS(SELECT 1 FROM user_settings prefs WHERE prefs.user_id=d.user_id
-      AND prefs.notification_preferences->'push'='true'::jsonb)))`,
-    [user,deviceRoute,device,session,expectedBinding??null]);
+      AND prefs.notification_preferences->'push'='true'::jsonb)))
+      AND ($6::text IS NULL OR (CASE WHEN d.route_key=$2 AND d.status='ACTIVE' THEN d.response_ref::jsonb->>'vapidKeyHash' END)=$6)`,
+    [user,deviceRoute,device,session,expectedBinding??null,expectedPublicKey?digest(expectedPublicKey):null]);
   return rows.length===1;
 }
 
@@ -86,11 +87,15 @@ export async function registerWebPush(pool:AuthPool,config:Config,user:string,se
         AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp()
       WHERE d.user_id=$1 AND d.route_key=$2 AND d.status='ACTIVE' AND d.expires_at>clock_timestamp() AND d.request_id<>$3`,[user,deviceRoute,device]);
     if(!count||count.n>=8){await db.query("ROLLBACK");return false;}
-    const binding:Stored={sessionId:session,sealed:seal(config,checked.href,scopeKey(user,device,session))};
+    const binding:Stored={sessionId:session,sealed:seal(config,checked.href,scopeKey(user,device,session)),vapidKeyHash:digest(config.publicKey)};
     await db.query(`INSERT INTO api_idempotency(user_id,route_key,request_id,payload_hash,response_ref,status,expires_at)
       VALUES($1,$2,$3,$4,$5,'ACTIVE',clock_timestamp()+interval '30 days')
       ON CONFLICT(user_id,route_key,request_id) DO UPDATE SET payload_hash=EXCLUDED.payload_hash,response_ref=EXCLUDED.response_ref,
-        status='ACTIVE',created_at=clock_timestamp(),expires_at=EXCLUDED.expires_at`,[user,deviceRoute,device,endpointHash,JSON.stringify(binding)]);
+        status='ACTIVE',created_at=CASE WHEN api_idempotency.status='ACTIVE' AND api_idempotency.payload_hash=EXCLUDED.payload_hash
+          AND api_idempotency.response_ref::jsonb->>'sessionId'=EXCLUDED.response_ref::jsonb->>'sessionId'
+          AND api_idempotency.response_ref::jsonb->>'vapidKeyHash'=EXCLUDED.response_ref::jsonb->>'vapidKeyHash'
+          AND api_idempotency.expires_at>clock_timestamp() THEN api_idempotency.created_at ELSE clock_timestamp() END,
+        expires_at=EXCLUDED.expires_at`,[user,deviceRoute,device,endpointHash,JSON.stringify(binding)]);
     await db.query("COMMIT");return true;
   }catch(error){await db.query("ROLLBACK").catch(()=>undefined);throw error;}finally{db.release();}
 }
@@ -121,17 +126,18 @@ export async function sweepWebPush(pool:AuthPool,ownerSub:string,config:Config){
       AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp()
     JOIN notifications n ON n.user_id=d.user_id AND n.read_at IS NULL AND n.created_at>d.created_at
     WHERE d.route_key=$3 AND d.status='ACTIVE' AND d.expires_at>clock_timestamp()
+      AND (CASE WHEN d.route_key=$3 AND d.status='ACTIVE' THEN d.response_ref::jsonb->>'vapidKeyHash' END)=$5
       AND n.created_at>clock_timestamp()-interval '1 hour'
       AND NOT EXISTS(SELECT 1 FROM api_idempotency x WHERE x.user_id=d.user_id AND x.route_key=$4
         AND x.request_id=d.request_id||':'||n.id::text)
-    ORDER BY n.created_at,n.id,d.request_id LIMIT 1`,[GOOGLE_ISSUER,ownerSub,deviceRoute,deliveryRoute]);
+    ORDER BY n.created_at,n.id,d.request_id LIMIT 1`,[GOOGLE_ISSUER,ownerSub,deviceRoute,deliveryRoute,digest(config.publicKey)]);
   if(!candidate)return;
   const {user_id:user,device_id:device,notification_id:notification}=candidate;
   let binding:Stored,endpoint:string;
   try {
     binding=stored.parse(JSON.parse(candidate.response_ref));
     endpoint=open(config,binding.sealed,scopeKey(user,device,binding.sessionId));
-    if(!supportedPushEndpoint(endpoint)||digest(endpoint)!==candidate.payload_hash)throw Error("PUSH_ENDPOINT_INVALID");
+    if(binding.vapidKeyHash!==digest(config.publicKey)||!supportedPushEndpoint(endpoint)||digest(endpoint)!==candidate.payload_hash)throw Error("PUSH_ENDPOINT_INVALID");
   } catch {
     // Quarantine the exact unreadable binding, not a newly registered replacement.
     // Otherwise a single expired key/corrupt envelope starves every future sweep.
@@ -151,7 +157,7 @@ export async function sweepWebPush(pool:AuthPool,ownerSub:string,config:Config){
     ON CONFLICT(user_id,route_key,request_id) DO NOTHING RETURNING request_id`,
     [user,deviceRoute,device,candidate.response_ref,binding.sessionId,deliveryRoute,key,notification]);
   if(!held)return;
-  if(!await webPushDeviceStatus(pool,user,binding.sessionId,device,candidate.response_ref)){
+  if(!await webPushDeviceStatus(pool,user,binding.sessionId,device,candidate.response_ref,config.publicKey)){
     await pool.query("UPDATE api_idempotency SET status='UNKNOWN' WHERE user_id=$1 AND route_key=$2 AND request_id=$3 AND status='DISPATCHING'",[user,deliveryRoute,key]);return;
   }
   let outcome:"ACCEPTED"|"EXPIRED"|"UNKNOWN"="UNKNOWN";

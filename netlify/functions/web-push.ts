@@ -23,7 +23,7 @@ export default safeHandler(path,async req=>{
     if([...url.searchParams.keys()].some(k=>k!=="device")||url.searchParams.getAll("device").length>1||
       (device!==null&&!deviceId.safeParse(device).success))return deny(400,"INVALID_DEVICE");
     return ok({available:config!==null,publicKey:config?.publicKey??null,
-      registered:await webPushDeviceStatus(pool,user,session.id,device??undefined)},rid,headers);
+      registered:await webPushDeviceStatus(pool,user,session.id,device??undefined,undefined,config?.publicKey)},rid,headers);
   }
   if(req.method!=="POST")return deny(405,"METHOD_NOT_ALLOWED");
   if(url.search||req.headers.get("origin")!==rt.config.appOrigin||!verifyCsrfToken(rt.config.sessionSecret,session.id,req.headers.get("x-csrf-token")))

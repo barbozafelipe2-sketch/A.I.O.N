@@ -9,7 +9,7 @@ const style="rounded border border-slate-500 px-2 py-1 text-sm text-white disabl
 const readId=()=>{try{return uuid.safeParse(localStorage.getItem(key)).data;}catch{return undefined;}};
 const bytes=(value:string)=>Uint8Array.from(atob(value.replace(/-/g,"+").replace(/_/g,"/")+"=".repeat((4-value.length%4)%4)),c=>c.charCodeAt(0));
 async function api(csrf:string,device?:string,body?:object,signal?:AbortSignal){
-  const response=await fetch(path+(body===undefined&&device?"?device="+device:""),{credentials:"same-origin",cache:"no-store",signal,
+  const response=await fetch(path+(body===undefined&&device?"?device="+device:""),{credentials:"same-origin",cache:"no-store",signal:signal?AbortSignal.any([signal,AbortSignal.timeout(12000)]):AbortSignal.timeout(12000),
     ...(body?{method:"POST",headers:{"content-type":"application/json","x-csrf-token":csrf},body:JSON.stringify(body)}:{})});
   if(!response.ok)throw Error("WEB_PUSH_UNAVAILABLE");
   return response.json() as Promise<unknown>;
@@ -17,12 +17,22 @@ async function api(csrf:string,device?:string,body?:object,signal?:AbortSignal){
 const supported=()=>typeof Notification!=="undefined"&&typeof PushManager!=="undefined"&&"serviceWorker" in navigator;
 
 export function WebPushConsent({csrfToken}:{csrfToken:string}){
-  const [config,setConfig]=useState<z.infer<typeof state>["data"]>(),[notice,setNotice]=useState(""),[busy,setBusy]=useState(false),[refresh,bump]=useState(0);
+  const [config,setConfig]=useState<z.infer<typeof state>["data"]>(),[notice,setNotice]=useState(""),[busy,setBusy]=useState(false),[refresh,bump]=useState(0),[localReady,setLocalReady]=useState(false);
   const mutating=useRef(false);
   useEffect(()=>{
     const c=new AbortController();
     void api(csrfToken,readId(),undefined,c.signal).then(result=>{
-      if(!c.signal.aborted)setConfig(state.parse(result).data);
+      if(c.signal.aborted)return;
+      const current=state.parse(result).data;
+      setConfig(current);
+      setLocalReady(false);
+      if(current.available&&current.publicKey&&supported()&&Notification.permission==="granted"){
+        void navigator.serviceWorker.getRegistration("/").then(async worker=>{
+          const sub=await worker?.pushManager.getSubscription();
+          const actual=sub?.options.applicationServerKey,expected=bytes(current.publicKey!);
+          if(!c.signal.aborted)setLocalReady(!!actual&&new Uint8Array(actual).length===expected.length&&new Uint8Array(actual).every((x,i)=>x===expected[i]));
+        }).catch(()=>undefined);
+      }
     }).catch(()=>{if(!c.signal.aborted)setConfig(undefined);});
     return ()=>c.abort();
   },[csrfToken,refresh]);
@@ -71,11 +81,11 @@ export function WebPushConsent({csrfToken}:{csrfToken:string}){
   return <section aria-label="Avisos neste aparelho" className="my-3 space-y-2 rounded border border-slate-700 p-3">
     <p className="font-medium">Avisos neste aparelho</p>
     <p className="text-sm text-slate-300">O aviso não inclui conteúdo. Habilite também a preferência de push em Configurações; os detalhes ficam na sua conta.</p>
-    {config?.available&&supported()&&!config.registered&&<button type="button" className={style} disabled={busy} onClick={()=>void change(true)}>Autorizar avisos</button>}
+    {config?.available&&supported()&&(!config.registered||!localReady)&&<button type="button" className={style} disabled={busy} onClick={()=>void change(true)}>{config.registered?"Revalidar avisos":"Autorizar avisos"}</button>}
     {(config?.registered||readId()!==undefined)&&<button type="button" className={style} disabled={busy} onClick={()=>void change(false)}>Desativar neste aparelho</button>}
     {config?.available&&!supported()&&<p className="text-sm">Este navegador não oferece Web Push. No iPhone, abra o AION instalado na tela inicial.</p>}
     {config?.available===false&&!config.registered&&<p className="text-sm">Envio externo desativado neste ambiente.</p>}
-    {config?.registered&&<p className="text-sm">Aparelho registrado para a sessão atual. Isso não comprova entrega.</p>}
+    {config?.registered&&<p className="text-sm">{localReady?"Aparelho registrado para a sessão atual. Isso não comprova entrega.":"Registro no servidor encontrado, mas a permissão ou assinatura local precisa ser revalidada."}</p>}
     {notice&&<p role="status" className="text-sm text-amber-200">{notice}</p>}
   </section>;
 }

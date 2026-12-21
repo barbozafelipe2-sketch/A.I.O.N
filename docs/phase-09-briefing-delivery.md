@@ -1,13 +1,17 @@
 # Fase 09 — entrega persistente do briefing
 
 O agendador existente pode gravar o briefing como evento de sistema no chat
-principal do titular ativo, com mensagem, evento e recibo na mesma transação.
+principal do titular ativo, com mensagem, evento, recibo e notificação interna
+na mesma transação.
 O texto contém somente contagens verificadas de missões e aprovações. Agenda não
-é consultada, nenhuma tarefa de modelo é criada e não há envio externo. O histórico
+é consultada e nenhuma tarefa de modelo é criada. O briefing não envia dados
+externos; um aviso push genérico pode ser enviado pelo canal separado somente
+mediante consentimento do perfil e do aparelho. O histórico
 autenticado existente lê o mesmo evento após reconexão.
 
-A função fica desligada sem `AION_DAILY_BRIEFING_ENABLED=1` e
-`AION_ROUTINE_SWEEP_ENABLED=1`; também exige consentimento explícito do titular,
+A função está disponível por padrão em produção (opt-out
+`AION_DAILY_BRIEFING_ENABLED=0`), independentemente da automação geral; o sweep
+verifica a janela de 8h antes da rotação das outras tarefas. Exige consentimento explícito do titular,
 chat principal existente e kill switch ativo. A rota autenticada
 `/api/v1/preferences/daily-briefing` lê estado e aceita consentimento com CSRF e
 reautenticação recente para habilitar; pode desabilitar sem reautenticação. Não
