@@ -8,17 +8,17 @@ import {approvedContract,contractIdentity,nativeContractQuota,runApprovedContrac
 // supply its arguments, expand scope or invoke the Guardião. Memory recall
 // content is excluded until a revocable provenance receipt is available.
 export const missionNativeSkill=z.object({
-  skillId:z.enum(["protecao-de-orcamento-e-quotas","vigia","ancora","prova-de-execucao","find-skills","contrato-anti-vagueza","knowledge-retrieval"]),
+  skillId:z.enum(["protecao-de-orcamento-e-quotas","vigia","ancora","prova-de-execucao","find-skills","contrato-anti-vagueza","knowledge-retrieval","automatizador-seguro","data-analysis"]),
   approvalRef:z.string().uuid(),version:z.number().int().positive(),
   input:z.unknown(),
 }).strict().refine(value=> {
   const contract=getNativeContract(value.skillId);
   try{return !!contract&&Buffer.byteLength(JSON.stringify(value.input)??"","utf8")<=4096&&contract.inputSchema.safeParse(value.input).success;}catch{return false;}
 },"MISSION_NATIVE_SKILL_INPUT_INVALID");
-export const missionNativeSkills=z.array(missionNativeSkill).max(7).refine(values=>new Set(values.map(x=>x.skillId)).size===values.length,"DUPLICATE_MISSION_SKILL");
+export const missionNativeSkills=z.array(missionNativeSkill).max(9).refine(values=>new Set(values.map(x=>x.skillId)).size===values.length,"DUPLICATE_MISSION_SKILL");
 type Grant=z.infer<typeof missionNativeSkill>;
 type ReceiptScope={taskId:string;conversationId:string;projectId:string|null};
-const projectSafe=new Set<Grant["skillId"]>(["ancora","find-skills","contrato-anti-vagueza"]);
+const projectSafe=new Set<Grant["skillId"]>(["ancora","find-skills","contrato-anti-vagueza","automatizador-seguro","data-analysis"]);
 async function activeProject(db:AuthClient,userId:string,projectId:string){
   const {rows}=await db.query("SELECT id FROM projects WHERE user_id=$1 AND id=$2 AND status='ACTIVE' FOR SHARE",[userId,projectId]);
   return rows.length===1;

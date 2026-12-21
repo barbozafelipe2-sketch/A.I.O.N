@@ -1,3 +1,5 @@
+import {registeredToolDefinitions} from "../queue/tool-registry.js";
+import {quarantine} from "./local-checks.js";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { AuthSql } from "../auth/postgres.js";
@@ -22,7 +24,8 @@ import { createSkillRegistry } from "./registry.js";
  */
 export type ContractTrigger =
   | "budgetStatus" | "routineStatus" | "contextAnchor" | "memoryRecall"
-  | "executionProof" | "catalogSearch" | "secretScan" | "requestCheck";
+  | "executionProof" | "catalogSearch" | "secretScan" | "requestCheck"
+  | "automate" | "monitor" | "untrusted" | "analyze";
 
 export interface NativeContract {
   readonly skillId: string;
@@ -427,7 +430,72 @@ export function checkRequest(input: z.infer<typeof requestInput>) {
 // The eight contracts. Definitions only — execution goes through the gate.
 // ---------------------------------------------------------------------------
 
+// Bounded AION-owned adapters. Never load or execute upstream skill bodies.
+const automationInput=z.object({toolId:z.string().min(1).max(120)}).strict();
+const automationOutput=z.object({registered:z.boolean(),risk:z.string().nullable(),channel:z.string().nullable(),
+  disposition:z.enum(["UNKNOWN_TOOL","READ_ONLY","INTERNAL_REVIEW","EXPLICIT_APPROVAL_REQUIRED"]),executed:z.literal(false)}).strict();
+export function inspectRegisteredAutomation(input:z.infer<typeof automationInput>){
+  const tool=registeredToolDefinitions().find(x=>x.id===input.toolId);
+  return automationOutput.parse({registered:!!tool,risk:tool?.risk??null,channel:tool?.channel??null,
+    disposition:!tool?"UNKNOWN_TOOL":tool.risk==="READ_ONLY"?"READ_ONLY":tool.risk==="INTERNAL_REVERSIBLE"?"INTERNAL_REVIEW":"EXPLICIT_APPROVAL_REQUIRED",
+    executed:false});
+}
+
+const monitorInput=z.object({routineId:z.string().uuid()}).strict();
+const monitorOutput=z.object({found:z.boolean(),routineId:z.string().uuid(),enabled:z.boolean().nullable(),
+  occurrences:z.array(z.object({id:z.string().uuid(),scheduledFor:isoDate,status:z.string(),scheduleVersion:z.number().int().positive(),
+    taskStatus:z.string().nullable()}).strict()).max(20),scope:z.literal("OWNED_ROUTINE_HISTORY_ONLY")}).strict();
+export async function inspectRoutineHistory(db:AuthSql,userId:string,input:z.infer<typeof monitorInput>){
+  const {rows:[routine]}=await db.query<{enabled:boolean}>(`SELECT r.enabled FROM routines r
+    WHERE r.user_id=$1 AND r.id=$2 AND (r.project_id IS NULL OR EXISTS(
+      SELECT 1 FROM projects p WHERE p.user_id=r.user_id AND p.id=r.project_id AND p.status='ACTIVE'))`,[userId,input.routineId]);
+  const {rows}=routine?await db.query<{id:string;scheduled_for:Date|string;status:string;schedule_version:number;task_status:string|null}>(`
+    SELECT o.id,o.scheduled_for,o.status,o.schedule_version,t.status AS task_status FROM occurrences o
+    JOIN routines r ON r.id=o.routine_id AND r.user_id=o.user_id
+    LEFT JOIN tasks t ON t.user_id=o.user_id AND t.id=o.task_id AND t.project_id IS NOT DISTINCT FROM r.project_id
+    WHERE o.user_id=$1 AND o.routine_id=$2 AND (r.project_id IS NULL OR EXISTS(
+      SELECT 1 FROM projects p WHERE p.user_id=r.user_id AND p.id=r.project_id AND p.status='ACTIVE'))
+    ORDER BY o.scheduled_for DESC,o.id LIMIT 20`,[userId,input.routineId]):{rows:[]};
+  return monitorOutput.parse({found:!!routine,routineId:input.routineId,enabled:routine?.enabled??null,scope:"OWNED_ROUTINE_HISTORY_ONLY",
+    occurrences:rows.map(r=>({id:r.id,scheduledFor:asIso(r.scheduled_for),status:r.status,scheduleVersion:r.schedule_version,taskStatus:r.task_status}))});
+}
+
+const quarantineInput=z.object({content:z.string().min(1).max(131072)}).strict();
+const quarantineOutput=z.object({kind:z.literal("UNTRUSTED_DATA"),bytes:z.number().int().positive(),tools:z.array(z.never()).length(0),
+  grants:z.array(z.never()).length(0)}).strict();
+export function quarantinePrivateInput(input:z.infer<typeof quarantineInput>){
+  const data=quarantine(input);
+  // No input, input hash or inferred instruction is returned or persisted.
+  return quarantineOutput.parse({kind:data.kind,bytes:data.bytes,tools:[],grants:[]});
+}
+
+const analysisInput=z.object({values:z.array(z.number().finite().min(-1e100).max(1e100)).min(1).max(128)}).strict();
+const analysisOutput=z.object({count:z.number().int().positive(),min:z.number().finite(),max:z.number().finite(),
+  mean:z.number().finite(),median:z.number().finite(),populationStdDev:z.number().finite(),
+  scope:z.literal("DESCRIPTIVE_STATISTICS_ONLY")}).strict();
+export function calculateDescriptiveStatistics(input:z.infer<typeof analysisInput>){
+  const values=[...input.values].sort((a,b)=>a-b),n=values.length;
+  const mean=values.reduce((sum,x)=>sum+x/n,0);
+  const median=n%2?values[(n-1)/2]!:(values[n/2-1]!/2+values[n/2]!/2);
+  const variance=values.reduce((sum,x)=>sum+(x-mean)**2/n,0);
+  return analysisOutput.parse({count:n,min:values[0]!,max:values[n-1]!,mean,median,
+    populationStdDev:Math.sqrt(variance),scope:"DESCRIPTIVE_STATISTICS_ONLY"});
+}
+
 const contractList: NativeContract[] = [
+  {skillId:"automatizador-seguro",handlerVersion:"aion.native.automation-audit.v1",tool:"aion_skill_automation_audit",
+    trigger:"automate",permissions:["context:read"],inputSchema:automationInput,outputSchema:automationOutput,
+    run:async(_db,_user,input)=>inspectRegisteredAutomation(automationInput.parse(input))},
+  {skillId:"automacao-de-monitoramento",handlerVersion:"aion.native.routine-history.v1",tool:"aion_skill_routine_history",
+    trigger:"monitor",permissions:["tasks:read"],inputSchema:monitorInput,outputSchema:monitorOutput,
+    run:async(db,user,input)=>inspectRoutineHistory(db,user,monitorInput.parse(input))},
+  {skillId:"prompt-injection-defense",handlerVersion:"aion.native.private-quarantine.v1",tool:"aion_skill_private_quarantine",
+    trigger:"untrusted",permissions:["context:read"],inputSchema:quarantineInput,outputSchema:quarantineOutput,
+    run:async(_db,_user,input)=>quarantinePrivateInput(quarantineInput.parse(input))},
+  {skillId:"data-analysis",handlerVersion:"aion.native.descriptive-statistics.v1",tool:"aion_skill_descriptive_statistics",
+    trigger:"analyze",permissions:["context:read"],inputSchema:analysisInput,outputSchema:analysisOutput,
+    run:async(_db,_user,input)=>calculateDescriptiveStatistics(analysisInput.parse(input))},
+
   {
     skillId: "protecao-de-orcamento-e-quotas",
     handlerVersion: "aion.native.budget-status.v1",

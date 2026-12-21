@@ -75,9 +75,7 @@ export async function describeContract(db: AuthSql, userId: string, contract: Na
 }
 
 export async function describeAllContracts(db: AuthSql, userId: string) {
-  const out = [];
-  for (const contract of nativeContracts) out.push(await describeContract(db, userId, contract));
-  return out;
+  return Promise.all(nativeContracts.map(contract=>describeContract(db,userId,contract)));
 }
 
 export async function changeContract(pool: AuthPool, userId: string, contract: NativeContract, input: {
@@ -139,7 +137,7 @@ export async function runApprovedContract<T>(db: AuthClient, input: {
     usage: { recordUsage: entry => record(db, entry) },
   });
   const binding = await gate.bindTaskSkills({ userId: input.userId, taskId: input.taskId,
-    trigger: contract.trigger, requestedPermissions: contract.permissions });
+    trigger: contract.trigger, explicit:[contract.skillId], requestedPermissions: contract.permissions });
   if (!binding.authorized.some(item => item.record.id === contract.skillId)) return null;
   const result = await runNative();
   const serialized = JSON.stringify(result) ?? "null";
@@ -188,7 +186,7 @@ function receiptSchema(contract: NativeContract) {
  * same input and the still-valid approval. */
 export async function executeContract(pool: AuthPool, userId: string, sessionId: string,
   contract: NativeContract, value: unknown, ephemeralScan=false) {
-  if(ephemeralScan&&contract.skillId!=="guardiao-de-segredo")return {kind:"UNAVAILABLE" as const};
+  if(ephemeralScan!==["guardiao-de-segredo","prompt-injection-defense"].includes(contract.skillId))return {kind:"UNAVAILABLE" as const};
   const parsed = envelope.safeParse(value);
   if (!parsed.success) return { kind: "INVALID_INPUT" as const };
   const input = contract.inputSchema.safeParse(parsed.data.input);
@@ -229,6 +227,10 @@ export async function executeContract(pool: AuthPool, userId: string, sessionId:
       if (saved.approvalRef !== approved.approvalRef || saved.approvalVersion !== approved.version ||
         saved.sourceSha256 !== identity.sourceSha256 || saved.resultSha256 !== digestOf(saved.result))
         throw Error("SKILL_RECEIPT_INTEGRITY");
+      if(["knowledge-retrieval","ancora","automacao-de-monitoramento"].includes(contract.skillId)){
+        const current=contract.outputSchema.parse(await contract.run(db,userId,input.data));
+        if(digestOf(current)!==saved.resultSha256){await db.query("ROLLBACK");return {kind:"CONFLICT" as const};}
+      }
       await db.query("COMMIT"); return { kind: "OK" as const, receipt: saved, replayed: true };
     }
     if (!await nativeContractQuota(db,userId,contract.skillId)) { await db.query("ROLLBACK"); return { kind: "RATE_LIMIT" as const }; }

@@ -43,3 +43,34 @@ Para as outras 23 centrais, `core-review.ts` especifica três evidências por sk
 Em cinco fluxos predefinidos (retomada, estimativa, conteúdo externo, automação e verificação), as 11 referências esperadas consumiram 97.875 bytes com cache vazio e zero na segunda leitura. A seleção não chamou modelos. Esta amostra não estima custos nem pertinência em tarefas reais.
 
 O catálogo Olympus identifica cinco essenciais como local:custom-skills e duas como zip:conhecimento (orçamento e defesa contra injeção). Essas classificações não demonstram licença. O código nativo permanece separado dos documentos do Olympus. Antes de liberar conteúdo externo, validar direitos por origem, registrar testes independentes na revisão em análise, conferir o leitor privado no ambiente autorizado e avaliar custo e utilidade em uso real. Nenhuma destas verificações locais permite ativação.
+
+
+## Cobertura operacional real
+
+O catálogo autenticado em Configurações lista as 78 origens com três modos:
+adaptador nativo (aprovação explícita e execução), fluxo existente condicional
+(reutilização dos executores AION, sem permissão extra), ou referência sem
+executor. O estado de origem Olympus TESTED/DOCUMENTED não significa teste
+ou autorização no AION. É possível consultar a origem fixada, aprovar ou
+revogar a versão e utilizar os adaptadores nativos com entrada delimitada.
+O chat selecionado continua usando o modelo escolhido pelo titular, e
+somente apresenta skills com aprovação válida.
+
+Além dos nove adaptadores anteriores, quatro contratos nativos têm execução:
+**Automatizador Seguro** audita a classificação da ferramenta registrada, sem
+executá-la; **Automação de Monitoramento** lê até 20 ocorrências da rotina
+do próprio titular e seus estados persistidos, sem agendar ou alterar nada;
+**Prompt Injection Defense** coloca texto explícito em quarentena, em rota
+privada sem conteúdo/hash de entrada persistido, sem executar instruções;
+**Data Analysis** calcula estatística descritiva de até 128 números fornecidos,
+sem modelo externo ou interpretação inventada. Os adaptadores de auditoria
+de automação e estatística também podem compor missões com grant explícito.
+
+Guardião de Segredo e defesa de injeção não podem ser executados pela rota
+genérica, nem pelo modelo. Uma repetição de memória, âncora ou monitoramento
+revalida resultado antes de reutilizar o recibo. Os fluxos de pesquisa,
+Workspace, artefatos, image e Runner mantêm suas autorizações, dependências
+e verificações próprias. O catálogo nunca afirma que todos os 78 executam:
+as origens sem adaptação permanecem referência; um fluxo condicional não
+prova toda a metodologia da skill. Nenhum teste, rede ou deploy novo foi
+executado nesta revisão.
