@@ -5,7 +5,7 @@ import {WorkspaceReceiptReview} from "./WorkspaceReceiptReview.js";
 const labels={drive:"Drive (JSON)",docs:"Google Docs",sheets:"Google Sheets",gmail:"Gmail",calendar:"Google Calendar",contacts:"Google Contacts"};
 const isExport=(service:keyof typeof labels)=>service==="drive"||service==="docs"||service==="sheets";
 type Consent="NONE"|"READ_ONLY"|"READ_WRITE"|"APP_FILES"|"RECONNECT";
-type Target={service:keyof typeof labels;connected:boolean;folder:string|null;consent:Consent;separateWriteConsent:boolean;missionWriteConfigured:boolean};
+type Target={service:keyof typeof labels;connected:boolean;folder:string|null;consent:Consent;separateWriteConsent:boolean;missionWriteConfigured:boolean;disconnectMode?:"LOCAL"|"PROVIDER"};
 const endpoint="/api/v1/workspace";
 export function Workspace({csrfToken,task,showProviderStatus=false}:{csrfToken:string;task?:string;showProviderStatus?:boolean}){
   const [tick,refresh]=useState(0),[failed,setFailed]=useState(false),[loaded,setLoaded]=useState(false);
@@ -26,7 +26,9 @@ export function Workspace({csrfToken,task,showProviderStatus=false}:{csrfToken:s
     if(action==="export"&&(!task||!folder||!window.confirm(
       "Enviar as fontes da pesquisa "+task+" para "+labels[service]+" na pasta "+folder+"?")))return;
     if(action==="folder"&&!window.confirm("Criar uma pasta privada no Meu Drive para "+labels[service]+"?"))return;
-    if(action==="revoke"&&!window.confirm("Revogar o acesso de "+labels[service]+" no Google?"))return;
+    if(action==="revoke"&&!window.confirm(target.disconnectMode==="LOCAL"
+      ?"Desconectar "+labels[service]+" deste AION? A permissão do projeto Google permanece na sua conta."
+      :"Revogar o acesso de "+labels[service]+" no Google?"))return;
     setBusy(true);setNotice("");setSaved(undefined);
     try{
       const r=await fetch(endpoint,{method:"POST",headers:{"content-type":"application/json","x-csrf-token":csrfToken},
@@ -42,7 +44,10 @@ export function Workspace({csrfToken,task,showProviderStatus=false}:{csrfToken:s
       if(action==="revoke")refresh(n=>n+1);
       if(action==="connect"){window.location.assign(data.url);return;}
       if(action==="folder")setTargets(prev=>prev.map(t=>t.service===service?{...t,folder:data.folder}:t));
-      if(action==="revoke")setTargets(prev=>prev.map(t=>t.service===service?{...t,connected:false,consent:"NONE"}:t));
+      if(action==="revoke"){
+        setTargets(prev=>prev.map(t=>t.service===service?{...t,connected:false,consent:"NONE"}:t));
+        setNotice(data.providerRevoked===false?"Conexão removida do AION. Para revogar todas as permissões compartilhadas do projeto, use sua conta Google.":"Acesso revogado.");
+      }
       if(action==="export"&&task)setSaved({task,id:data.id,receipt:data.receipt});
     }catch{setNotice("Resposta indisponível. Confira o estado no Google.");}
     finally{setBusy(false);}
@@ -64,7 +69,7 @@ export function Workspace({csrfToken,task,showProviderStatus=false}:{csrfToken:s
         <button type="button" onClick={()=>void act(t,"connect","write")}>Autorizar escrita no Google</button>}
       {t.separateWriteConsent&&t.consent==="READ_WRITE"&&!t.missionWriteConfigured&&<span>Escrita em missões desativada.</span>}
       {showProviderStatus&&t.connected&&t.consent!=="RECONNECT"&&<button type="button" onClick={()=>void act(t,"verify")}>Testar leitura de {isExport(t.service)?"metadados do Drive":labels[t.service]}</button>}
-      {t.connected&&<button type="button" onClick={()=>void act(t,"revoke")}>Revogar</button>}
+      {t.connected&&<button type="button" onClick={()=>void act(t,"revoke")}>{t.disconnectMode==="LOCAL"?"Desconectar do AION":"Revogar"}</button>}
       {isExport(t.service)&&t.connected&&task&&t.folder&&<>
         <a target="_blank" rel="noreferrer" href={"https://drive.google.com/drive/folders/"+t.folder}>Ver pasta</a>
         <button type="button" onClick={()=>void act(t,"export")}>Exportar ou conferir cópia</button>

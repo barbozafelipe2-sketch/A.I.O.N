@@ -1,3 +1,4 @@
+import {workspaceWriteFeatureEnabled} from "../../src/server/integrations/workspace/hosted-write.js";
 import {productionFeature} from "../../src/server/config/production-feature.js";
 import {verifyWorkspaceRead} from "../../src/server/integrations/workspace/verify.js";
 import type {Config} from "@netlify/functions";
@@ -44,10 +45,11 @@ export default safeHandler(path,async req=>{
     return ok(await Promise.all(configs.map(async c=>{
       const row=rows.find(r=>r.service===c.service);
       return {service:c.service,connected:!!row,consent:storedWorkspaceConsent(c.service,row?.scope_set??null),
+        disconnectMode:c.sharedClient?"LOCAL":"PROVIDER",
         separateWriteConsent:hasSeparateWriteConsent(c.service),
         missionWriteConfigured:hasSeparateWriteConsent(c.service)&&productionFeature(process.env,"AION_MISSION_TOOLS_ENABLED")&&
-          process.env.AION_INTEGRATION_WRITES_ENABLED==="1"&&process.env.AION_MISSION_WORKSPACE_ZERO_COST_HOMOLOGATED==="1"&&
-          process.env["AION_MISSION_"+c.service.toUpperCase()+"_WRITE_ENABLED"]==="1",
+          workspaceWriteFeatureEnabled()&&
+          productionFeature(process.env,"AION_MISSION_"+c.service.toUpperCase()+"_WRITE_ENABLED"),
         folder:services.safeParse(c.service).success?await privateFolder(pool,user,services.parse(c.service)):null};
     })),rid,headers);
   }
@@ -67,7 +69,7 @@ export default safeHandler(path,async req=>{
       if(input.mode==="write"&&!hasSeparateWriteConsent(c.service))return deny(400,"INVALID_INPUT");
       return ok({url:await oauth.begin(input.mode)},rid,headers);
     }
-    if(input.action==="revoke"){await oauth.revoke();return ok({revoked:true},rid,headers);}
+    if(input.action==="revoke"){const result=await oauth.revoke();return ok({revoked:true,...result},rid,headers);}
     const target=services.parse(c.service);
     if(input.action==="folder")return ok({folder:await privateFolder(pool,user,target,await oauth.access())},rid,headers);
     const folder=await privateFolder(pool,user,target);

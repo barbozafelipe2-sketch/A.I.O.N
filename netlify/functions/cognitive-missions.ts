@@ -1,3 +1,5 @@
+import {workspaceWriteFeatureEnabled} from "../../src/server/integrations/workspace/hosted-write.js";
+import {productionFeature} from "../../src/server/config/production-feature.js";
 import type {missionQueueBlockers,missionRunnerBlockers} from "../../src/shared/contracts/mission-catalog.js";
 import {artifactFeatureEnabled} from "../../src/server/artifacts/flags.js";
 import {missionApprovalCeiling,missionImageQuote} from "../../src/server/missions/mission-tool-contract.js";
@@ -78,7 +80,7 @@ export default safeHandler(base,async req=>{
     if(!transport?.readRunCost||!transport.readRunResult)runnerBlockers.push("WORKER_TRANSPORT");
     if(!runnerScopeConfigured(process.env))runnerBlockers.push("RUNNER_SCOPE");
     if(!preference)runnerBlockers.push("RUNNER_PREFERENCE");
-    const workspaceWrites=toolGate&&process.env.AION_INTEGRATION_WRITES_ENABLED==="1"&&process.env.AION_MISSION_WORKSPACE_ZERO_COST_HOMOLOGATED==="1";
+    const workspaceWrites=toolGate&&workspaceWriteFeatureEnabled();
     const imageQuote=toolGate?missionImageQuote(process.env,rt.config.modelImageId??undefined):null;
     return ok({items,canQueue,queueBlockers,runnerBlockers,runner:runner?undefined:{...netlifyRunnerCapability,reason:runnerDispatch.reason},
       runnerInApp:runner&&preference?{repo:runner.repository,models:configuredRunnerModels(),allowedFiles:[...runner.allowedFiles],maxCeiling:rt.config.budget.enforceLimits===false?null:rt.config.budget.missionLimitMicrousd,initialReserve:Math.max(1,rt.config.budget.missionLimitMicrousd)}:null,recentReauth:hasRecentReauth(session,Date.now()),
@@ -86,8 +88,8 @@ export default safeHandler(base,async req=>{
         docs:workspaceWrites,
         drive:workspaceWrites,
         sheets:workspaceWrites,
-        gmail:workspaceWrites&&process.env.AION_MISSION_GMAIL_WRITE_ENABLED==="1",
-        calendar:workspaceWrites&&process.env.AION_MISSION_CALENDAR_WRITE_ENABLED==="1",
+        gmail:workspaceWrites&&productionFeature(process.env,"AION_MISSION_GMAIL_WRITE_ENABLED"),
+        calendar:workspaceWrites&&productionFeature(process.env,"AION_MISSION_CALENDAR_WRITE_ENABLED"),
         github:workspaceWrites&&process.env.AION_MISSION_GITHUB_WRITE_ENABLED==="1"}},rid,{"cache-control":"private, no-store"});
   }
   if(req.method==="GET"&&target.success&&!match?.[2]){

@@ -1,3 +1,4 @@
+import {productionFeature} from "../../config/production-feature.js";
 import {createHash,createHmac,randomUUID,timingSafeEqual} from "node:crypto";
 import {z} from "zod";
 import type {AuthPool} from "../../auth/identity.js";
@@ -31,10 +32,13 @@ export type WorkspaceWriteInput=z.infer<typeof workspaceWriteInput>;
 export function extendedMissionWrite(input:WorkspaceWriteInput){
   return input.action==="gmail.send"||input.action==="calendar.create"||input.action==="github.createIssue";
 }
+export function workspaceWriteFeatureEnabled(env:Record<string,string|undefined>=process.env){
+  return productionFeature(env,"AION_INTEGRATION_WRITES_ENABLED")&&productionFeature(env,"AION_MISSION_WORKSPACE_ZERO_COST_HOMOLOGATED");
+}
 export function missionWriteEnabled(input:WorkspaceWriteInput,env:Record<string,string|undefined>=process.env){
-  if(env.AION_INTEGRATION_WRITES_ENABLED!=="1"||env.AION_MISSION_WORKSPACE_ZERO_COST_HOMOLOGATED!=="1")return false;
-  if(input.action==="gmail.send")return env.AION_MISSION_GMAIL_WRITE_ENABLED==="1";
-  if(input.action==="calendar.create")return env.AION_MISSION_CALENDAR_WRITE_ENABLED==="1";
+  if(!workspaceWriteFeatureEnabled(env))return false;
+  if(input.action==="gmail.send")return productionFeature(env,"AION_MISSION_GMAIL_WRITE_ENABLED");
+  if(input.action==="calendar.create")return productionFeature(env,"AION_MISSION_CALENDAR_WRITE_ENABLED");
   if(input.action==="github.createIssue")return env.AION_MISSION_GITHUB_WRITE_ENABLED==="1";
   return true;
 }

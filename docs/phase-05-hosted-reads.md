@@ -4,7 +4,7 @@ Implementação de código; não representa homologação nem ativação. O endp
 
 - Google: reaproveita OAuth com PKCE, nonce, identidade Google vinculada à sessão, refresh token criptografado e revogação. Escopos separados por serviço. Gmail (busca/lista + metadados), Calendar (lista primary em intervalo de até 366 dias), Contacts (lista/detalhe), Drive (lista dos arquivos autorizados ao app), Docs (texto limitado explicitamente) e Sheets (valores de faixa). Drive/Docs/Sheets preservam drive.file. Conexões novas aparecem na interface Workspace, sem criar pastas para Gmail/Calendar/Contacts.
 - GitHub App: JWT assinado no servidor, token temporário por chamada, allowlist por ID e nome completo do repositório, permissões somente leitura por operação. Lista repos, issues, PR, commits e checks. Não aceita URL livre, token do cliente ou escrita.
-- Limites: respostas de fornecedor até 2 MB, timeout de rede, sem redirect. Sem segredo no navegador. O operador precisa configurar os clientes OAuth separados e as permissões da instalação GitHub.
+- Limites: respostas de fornecedor até 2 MB, timeout de rede, sem redirect. Sem segredo no navegador. O operador precisa configurar OAuth e completar consentimento individual no Google; o cliente web de login pode ser compartilhado, conforme [configuração do Workspace](f05-workspace.md). GitHub depende das permissões da instalação.
 
 ## Configuração (desligado por padrão)
 
@@ -14,11 +14,11 @@ AION_GITHUB_APP_ID
 AION_GITHUB_INSTALLATION_ID
 AION_GITHUB_PRIVATE_KEY
 AION_GITHUB_ALLOWED_REPOS (JSON array de objetos {name:"owner/repo",id:123}, até 50)
-AION_GMAIL_ENABLED=false / AION_GMAIL_CLIENT_ID / AION_GMAIL_CLIENT_SECRET
-AION_CALENDAR_ENABLED=false / AION_CALENDAR_CLIENT_ID / AION_CALENDAR_CLIENT_SECRET
-AION_CONTACTS_ENABLED=false / AION_CONTACTS_CLIENT_ID / AION_CONTACTS_CLIENT_SECRET
+AION_GMAIL_ENABLED=false / AION_GMAIL_CLIENT_ID / AION_GMAIL_CLIENT_SECRET (opcionais)
+AION_CALENDAR_ENABLED=false / AION_CALENDAR_CLIENT_ID / AION_CALENDAR_CLIENT_SECRET (opcionais)
+AION_CONTACTS_ENABLED=false / AION_CONTACTS_CLIENT_ID / AION_CONTACTS_CLIENT_SECRET (opcionais)
 OAUTH_ACTIVE_VERSION e OAUTH_ENCRYPTION_KEYS (configuração existente).
-Usar clientes distintos por serviço para evitar associação de concessões Google. Callback existente /api/v1/workspace.
+As flags por serviço são opt-out em produção. Credenciais dedicadas passam à frente do cliente de login apenas quando fornecidas em par completo. Cada serviço exige consentimento próprio, e a desconexão com cliente compartilhado é local para não revogar todo o projeto Google. Callback existente /api/v1/workspace.
 
 ## Handoff
 

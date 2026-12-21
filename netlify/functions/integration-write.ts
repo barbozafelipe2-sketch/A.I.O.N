@@ -1,3 +1,4 @@
+import {productionFeature} from "../../src/server/config/production-feature.js";
 import type {Config} from "@netlify/functions";
 import {z} from "zod";
 import {verifyCsrfToken,hasRecentReauth} from "../../src/server/auth/session.js";
@@ -39,7 +40,7 @@ export default safeHandler(path,async req=>{
     const result=await writeStatus(pool,principal.userId,data.operationId);
     return result?ok(result,rid,headers):deny(404,"NOT_FOUND");
   }
-  if(process.env.AION_INTEGRATION_WRITES_ENABLED!=="1")return deny(503,"DISABLED");
+  if(!productionFeature(process.env,"AION_INTEGRATION_WRITES_ENABLED"))return deny(503,"DISABLED");
   if(extendedMissionWrite(data.input))return deny(403,"MISSION_APPROVAL_REQUIRED");
   const service=services.parse(data.input.action.split(".")[0]);
   const cfg=settings(service,appOrigin,oauthEncryptionKeys);if(!cfg)return deny(503,"DISABLED");
