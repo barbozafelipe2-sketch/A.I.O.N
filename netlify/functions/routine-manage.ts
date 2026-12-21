@@ -4,6 +4,7 @@ import {z} from "zod";
 import {hasRecentReauth,verifyCsrfToken} from "../../src/server/auth/session.js";
 import {fail,newRequestId,ok,requireSession,safeHandler} from "../../src/server/http/handler.js";
 import {manageRoutine,RoutineInputError} from "../../src/server/routines/manage.js";
+import {routineLaneEnabled} from "../../src/server/queue/shared-queue-config.js";
 
 export const routineAuthoringHandler=(localOptions:{localConditions?:true;localConditionActivation?:true;localCoalescing?:true;localCoalescingActivation?:true}={},evaluatePrivatePilot=false)=>safeHandler("/api/v1/routines",async req=>{
   const requestId=newRequestId();
@@ -42,8 +43,7 @@ export const routineAuthoringHandler=(localOptions:{localConditions?:true;localC
     return ok(id?rows[0]:{items:rows,...(options.localConditions===true?{conditionAuthoringAvailable:true,
       ...(options.localConditionActivation===true?{conditionActivationAvailable:true}:{})}:{}),
       ...(options.localCoalescing===true?{coalescingAuthoringAvailable:true,
-        ...(options.localCoalescingActivation===true?{coalescingActivationAvailable:true}:{})}:{}),workerEnabled:process.env.AION_ROUTINE_SWEEP_ENABLED==="1" &&
-      process.env.AION_ROUTINE_WORKER_ENABLED==="1"},requestId);
+        ...(options.localCoalescingActivation===true?{coalescingActivationAvailable:true}:{})}:{}),workerEnabled:routineLaneEnabled(rt.config.appEnv,process.env)},requestId);
   }
   if(!verifyCsrfToken(rt.config.sessionSecret,session.id,req.headers.get("x-csrf-token"))) return deny(403,"CSRF_INVALID");
   if(action==="approve" && !hasRecentReauth(session,Date.now())) return deny(403,"REAUTH_REQUIRED");

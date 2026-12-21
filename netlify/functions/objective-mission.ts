@@ -5,6 +5,7 @@ import {hasRecentReauth,verifyCsrfToken} from "../../src/server/auth/session.js"
 import {readProjectJson} from "../../src/server/projects/project-json.js";
 import {createObjectiveMission,InvalidObjectiveMission,resumeObjectiveMission} from "../../src/server/missions/objective-missions.js";
 import {chatAuditPlan,internalObjectiveNames,internalObjectiveDefinitions,internalObjectiveScopes} from "../../src/server/missions/chat-audit-contract.js";
+import {objectiveLaneEnabled} from "../../src/server/queue/shared-queue-config.js";
 
 const base="/api/v1/missions/objectives";
 const command=z.object({clientRequestId:z.string().uuid(),conversationId:z.string().uuid(),
@@ -13,7 +14,7 @@ const command=z.object({clientRequestId:z.string().uuid(),conversationId:z.strin
 export default safeHandler(base,async req=>{
   const id=newRequestId(),url=new URL(req.url);
   const deny=(status:number,code:string)=>fail(status,code,"Objective mission unavailable",status>=500,id);
-  if(process.env.AION_OBJECTIVE_MISSIONS_ENABLED!=="1")return deny(404,"NOT_FOUND");
+  if(!objectiveLaneEnabled(process.env.APP_ENV??"",process.env))return deny(404,"NOT_FOUND");
   const auth=await requireSession(req,id);if("response" in auth)return auth.response;
   const {rt,principal,session}=auth.authed;
   if(!rt.authPool||!rt.config.sessionSecret)return deny(503,"MISSION_STORAGE_UNAVAILABLE");

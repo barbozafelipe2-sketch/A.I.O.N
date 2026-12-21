@@ -21,6 +21,7 @@ import {paidExecutionEnabled} from "../../src/server/queue/platform-executor.js"
 import {publishHostedQueue} from "../../src/server/queue/hosted-queue.js";
 import {sharedCoreDispatchEnabled} from "../../src/server/queue/core-dispatch.js";
 import {missionSweepEnabled} from "../../src/server/queue/shared-queue-config.js";
+import {hostedRecoveryEnabled} from "../../src/server/queue/native-chat-transport.js";
 function approvalNonce(secret:string,user:string,session:string,task:string,step:string,paramsHash:string,expiresAt:number){
   return createHmac("sha256",secret).update(JSON.stringify(["AION_MISSION_APPROVAL_V1",user,session,task,step,paramsHash,expiresAt])).digest("hex");
 }
@@ -57,7 +58,7 @@ export default safeHandler(base,async req=>{
   const queueBlockers:z.infer<typeof missionQueueBlockers>[]=[];
   if(!paidExecutionEnabled())queueBlockers.push("PAID_EXECUTOR");
   if(!sharedCoreDispatchEnabled(rt.config.appEnv,process.env))queueBlockers.push("SHARED_QUEUE");
-  if(process.env.AION_HOSTED_CHAT_RECOVERY_ENABLED!=="1")queueBlockers.push("CHAT_RECOVERY");
+  if(!hostedRecoveryEnabled(process.env))queueBlockers.push("CHAT_RECOVERY");
   if(!missionSweepEnabled(rt.config.appEnv,process.env))queueBlockers.push("ROUTINE_SWEEP");
   const canQueue=queueBlockers.length===0;
   const toolsEnabled=missionToolsEnabled();
@@ -194,8 +195,22 @@ export default safeHandler(base,async req=>{
             OR EXISTS(SELECT 1 FROM budget_reservations r WHERE r.user_id=o.user_id AND r.operation_id=o.id AND r.status IN ('HELD','UNCERTAIN')))))
         FOR UPDATE OF t`,[user,target.data,JSON.stringify(cognitiveMissionScope),cognitiveCancelStates]);
       const {rows:[parent]}=before?await db.query<{id:string;status:string;version:number}>("UPDATE tasks SET cancel_requested_at=clock_timestamp(),status=CASE WHEN status IN ('RUNNING','RECONCILING','WAITING_EXTERNAL') THEN status ELSE 'CANCELLED' END,reason_code='OWNER_CANCELLED',version=version+1,updated_at=clock_timestamp() WHERE user_id=$1 AND id=$2 RETURNING id,status,version",[user,target.data]):{rows:[]};
-      if(!parent){await db.query("ROLLBACK");return deny(409,"MISSION_NOT_ACTIVE");}
-      await db.query("UPDATE tasks SET cancel_requested_at=clock_timestamp(),status='CANCELLED',version=version+1 WHERE user_id=$1 AND root_task_id=$2 AND status IN ('QUEUED','WAITING_BUDGET','BLOCKED')",[user,parent.id]);
+      if(!parent){
+        const {rows:[prior]}=await db.query<{id:string;status:string}>(`SELECT id,status FROM tasks
+          WHERE user_id=$1 AND id=$2 AND kind='MISSION' AND authorized_scope=$3::jsonb
+            AND cancel_requested_at IS NOT NULL`,[user,target.data,JSON.stringify(cognitiveMissionScope)]);
+        await db.query("ROLLBACK");
+        if(prior)return ok({id:prior.id,status:prior.status,cancellationRequested:true},rid);
+        return deny(409,"MISSION_NOT_ACTIVE");
+      }
+      await db.query(`UPDATE tasks child SET cancel_requested_at=COALESCE(child.cancel_requested_at,clock_timestamp()),
+        status=CASE WHEN child.status IN ('RUNNING','RECONCILING') THEN child.status WHEN EXISTS(
+          SELECT 1 FROM operations o WHERE o.user_id=child.user_id AND o.task_id=child.id AND
+          (o.status IN ('DISPATCHING','UNCERTAIN') OR EXISTS(SELECT 1 FROM budget_reservations r
+            WHERE r.user_id=o.user_id AND r.operation_id=o.id AND r.status IN ('HELD','UNCERTAIN'))))
+          THEN 'RECONCILING' ELSE 'CANCELLED' END,version=child.version+1,updated_at=clock_timestamp()
+        WHERE child.user_id=$1 AND child.root_task_id=$2 AND child.kind='CHAT'
+          AND child.status IN ('QUEUED','WAITING_BUDGET','BLOCKED','RUNNING','RECONCILING')`,[user,parent.id]);
       await db.query("INSERT INTO task_events(user_id,task_id,event_seq,event_type,from_status,to_status,actor_type,reason_code) SELECT $1,$2,COALESCE(MAX(event_seq),0)+1,'MISSION_TRANSITION',$3,$4,'USER','OWNER_CANCELLED' FROM task_events WHERE user_id=$1 AND task_id=$2",[user,parent.id,before?.status??"QUEUED",parent.status]);
       if(eventConversation)await appendConversationEvent(db,{userId:user,conversationId:eventConversation,
         eventType:"TASK_MISSION_UPDATED",entityId:target.data,entityVersion:parent.version});

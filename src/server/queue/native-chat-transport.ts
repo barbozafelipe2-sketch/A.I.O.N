@@ -11,7 +11,7 @@ export function nativeChatRequested(env: Env) {
   // A ready native chat uses its own transport. Legacy in-flight events
   // still reach the same task/version fence. Explicit 0 stops new account
   // admissions/publications; it does not enable a second account sender.
-  return env.AION_HOSTED_CHAT_RECOVERY_ENABLED === "1" && configuredKey(env) !== undefined;
+  return hostedRecoveryEnabled(env) && configuredKey(env) !== undefined;
 }
 
 function configuredKey(env: Env) {
@@ -19,8 +19,15 @@ function configuredKey(env: Env) {
   return value && /^[a-fA-F0-9]{64}$/.test(value) ? value : undefined;
 }
 
+/** Recovery is integral to a configured production background worker, not a
+ * second manual activation. Explicit disable and nonproduction remain scoped. */
+export function hostedRecoveryEnabled(env:Env){
+  const explicit=env.AION_HOSTED_CHAT_RECOVERY_ENABLED;
+  return explicit===undefined?env.APP_ENV==="production"&&configuredKey(env)!==undefined:explicit==="1";
+}
+
 export function nativeChatTransportReady(env: Env) {
-  return nativeChatRequested(env) && env.AION_HOSTED_CHAT_RECOVERY_ENABLED === "1" &&
+  return nativeChatRequested(env) && hostedRecoveryEnabled(env) &&
     configuredKey(env) !== undefined;
 }
 

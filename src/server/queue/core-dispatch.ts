@@ -10,6 +10,7 @@ import {advanceChatAuditObjective} from "../missions/chat-audit-executor.js";
 import {internalObjectiveScopes} from "../missions/chat-audit-contract.js";
 import {objectives} from "../missions/planner.js";
 import {claimHistory,finishHistory} from "../routines/vigia.js";
+import {missionSweepEnabled,routineLaneEnabled,historyLaneEnabled,objectiveLaneEnabled} from "./shared-queue-config.js";
 
 type Env=Record<string,string|undefined>;
 type Lane="CHAT"|"OBJECTIVE"|"HISTORY"|"ROUTINE"|"COGNITIVE_MISSION"|"MISSION_TOOL";
@@ -32,7 +33,8 @@ export async function dispatchCoreTurn(input:{
   pool:AuthPool;ownerSub:string;env:Env;publishChat?:(id:string)=>Promise<WakeResult>;publishMissionTool?:(id:string)=>Promise<WakeResult>;
 }) {
   const {pool,ownerSub,env,publishChat,publishMissionTool}=input;
-  const useLocal=env.AION_ROUTINE_SWEEP_ENABLED==="1";
+  const appEnv=env.APP_ENV??"";
+  const cognitive=missionSweepEnabled(appEnv,env)&&cognitiveMissionEnabled(env);
   const {rows}=await pool.query<Candidate>(`
     WITH eligible AS (
       SELECT t.id,t.priority,t.last_served_at,t.deadline_at,t.created_at,
@@ -113,10 +115,10 @@ export async function dispatchCoreTurn(input:{
       CASE WHEN deadline_at<=statement_timestamp()+interval '5 seconds' THEN 0 ELSE 1 END,
       priority,deadline_at NULLS LAST,last_served_at NULLS FIRST,created_at,id LIMIT $9
   `,[GOOGLE_ISSUER,ownerSub,!!publishChat,
-    useLocal&&env.AION_OBJECTIVE_MISSIONS_ENABLED==="1",
-    useLocal&&env.AION_HISTORY_MISSIONS_ENABLED==="1",
-    useLocal&&env.AION_ROUTINE_WORKER_ENABLED==="1",
-    internalObjectiveScopes.map(scope=>JSON.stringify(scope)),objectives,maxCandidates,projectChatEnabled(env),!!publishChat&&cognitiveMissionEnabled(env),JSON.stringify(cognitiveMissionScope),!!publishMissionTool&&cognitiveMissionEnabled(env)&&missionToolsEnabled(env)]);
+    objectiveLaneEnabled(appEnv,env),
+    historyLaneEnabled(appEnv,env),
+    routineLaneEnabled(appEnv,env),
+    internalObjectiveScopes.map(scope=>JSON.stringify(scope)),objectives,maxCandidates,projectChatEnabled(env),!!publishChat&&cognitive,JSON.stringify(cognitiveMissionScope),!!publishMissionTool&&cognitive&&missionToolsEnabled(env)]);
   let advanced=0,failed=0,wake:WakeResult="EMPTY",attemptedChat=false,attemptedTool=false;
   const failures:Record<string,number>={};
   for(const row of rows){

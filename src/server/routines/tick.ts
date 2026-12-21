@@ -4,7 +4,7 @@ import {sweepDue,sweepLocalConditions} from "./scheduler.js";
 import {claimCoalescedHistory,finishCoalescedHistory,runVigia} from "./vigia.js";
 
 // Only internal callers may opt into local conditions; no hosted caller sets this flag.
-export async function runLocalTick(pool:AuthPool,ownerSub:string,flags:{routines:boolean;missions:boolean;localConditions?:true;localCoalescing?:true;canStart?:()=>boolean}){
+export async function runLocalTick(pool:AuthPool,ownerSub:string,flags:{routines:boolean;missions:boolean;admitScheduled?:boolean;localConditions?:true;localCoalescing?:true;canStart?:()=>boolean}){
   const canStart=flags.canStart??(()=>true);
   // A failed sublane must not starve independent due work. Never retry an
   // ambiguous claim inside this tick; durable recovery owns the next attempt.
@@ -12,7 +12,8 @@ export async function runLocalTick(pool:AuthPool,ownerSub:string,flags:{routines
   const attempt=async<T>(lane:string,run:()=>Promise<T>):Promise<T|undefined>=>{
     try{return await run();}catch{failures.push(lane);return undefined;}
   };
-  const counts=await attempt("ADMISSION",()=>sweepDue(pool,ownerSub,{...(flags.localCoalescing===true?{allowCoalescing:true as const}:{}),canStart}));
+  const counts=flags.admitScheduled===false?{checked:0,queued:0,failed:0}:
+    await attempt("ADMISSION",()=>sweepDue(pool,ownerSub,{...(flags.localCoalescing===true?{allowCoalescing:true as const}:{}),canStart}));
   if(flags.localCoalescing===true)await attempt("COALESCED",async()=>{
     for(let i=0;i<4&&canStart();i++){
       const claim=await claimCoalescedHistory(pool,ownerSub);

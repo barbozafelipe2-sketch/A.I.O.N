@@ -1,5 +1,5 @@
 import {cognitiveMissionEnabled} from "../missions/cognitive-mission.js";
-import {makeNativeMissionToolSender,nativeChatTransportReady,nativeMissionToolEvent} from "./native-chat-transport.js";
+import {hostedRecoveryEnabled,makeNativeMissionToolSender,nativeChatTransportReady,nativeMissionToolEvent} from "./native-chat-transport.js";
 import {acceptsLegacyChatWake} from "./chat-wake-routing.js";
 import {chatReadySql,brainLockSql,legacyBrainLockSql} from "./plain-chat-lane.js";
 import {netlifyIndependentJournal} from "../journal/blob-journal.js";
@@ -206,7 +206,7 @@ export async function publishHostedQueue(rt:Runtime,ownerId:string,env:Record<st
       const first=await publishChatWake(rt,ownerId,env);
       if(first==="PUBLISHED"||first==="REDELIVERY_POSSIBLE"||first==="DISABLED")return first;
     }
-    if(env.AION_HOSTED_CHAT_RECOVERY_ENABLED==="1"&&hostedChatEnabled(env)){
+    if(hostedRecoveryEnabled(env)&&hostedChatEnabled(env)){
       const owner=await resolve(rt,env);
       if(owner?.ownerId===ownerId)await recoverBlockingChat(owner,owner.pool,ownerId,pilot)
         .catch(error=>console.warn("aion.chat.dispatch.gate_probe",queueFailure(error)));
@@ -215,7 +215,7 @@ export async function publishHostedQueue(rt:Runtime,ownerId:string,env:Record<st
   }
   const owner=await resolve(rt,env);
   if(!owner||owner.ownerId!==ownerId||!paidExecutionEnabled(env))return "DISABLED";
-  if(env.AION_HOSTED_CHAT_RECOVERY_ENABLED==="1")await recoverBlockingChat(owner,owner.pool,ownerId,false)
+  if(hostedRecoveryEnabled(env))await recoverBlockingChat(owner,owner.pool,ownerId,false)
     .catch(error=>console.warn("aion.chat.dispatch.gate_probe",queueFailure(error)));
   const result=await dispatchCoreTurn({pool:owner.pool,ownerSub:rt.config.ownerGoogleSub!,env,
     publishChat:id=>publishChatWake(rt,ownerId,env,id),publishMissionTool:id=>publishToolWake(rt,ownerId,env,id)});
@@ -223,9 +223,15 @@ export async function publishHostedQueue(rt:Runtime,ownerId:string,env:Record<st
 }
 export async function runHostedCoreTurn(rt:Runtime,env:Record<string,string|undefined>=process.env){
   if(!sharedCoreDispatchEnabled(rt.config.appEnv,env)||!rt.authPool||!rt.config.ownerGoogleSub)return null;
-  const svc=env.AION_HOSTED_CHAT_RECOVERY_ENABLED==="1"&&paidExecutionEnabled(env)?await resolve(rt,env):null;
-  return dispatchCoreTurn({pool:rt.authPool,ownerSub:rt.config.ownerGoogleSub,env,
+  let compositionFailed=false;
+  const svc=hostedRecoveryEnabled(env)&&paidExecutionEnabled(env)?await resolve(rt,env).catch(error=>{
+    compositionFailed=true;console.warn("aion.core.composition",queueFailure(error));return null;
+  }):null;
+  const result=await dispatchCoreTurn({pool:rt.authPool,ownerSub:rt.config.ownerGoogleSub,env,
     ...(svc?{publishChat:(id:string)=>publishChatWake(rt,svc.ownerId,env,id),publishMissionTool:(id:string)=>publishToolWake(rt,svc.ownerId,env,id)}:{})});
+  // A failed paid adapter must not starve the independent zero-cost lanes,
+  // but the scheduler must still record the partial failure.
+  return compositionFailed?{...result,failed:result.failed+1}:result;
 }
 type Services=NonNullable<Awaited<ReturnType<typeof resolve>>>;
 type RecoveryServices=Pick<Services,"pool"|"ownerId"|"limits">&{executor:Pick<Services["executor"],"recover">};
@@ -283,7 +289,7 @@ export async function recoverHostedChat(rt:Runtime,env:Record<string,string|unde
   // Resolve the exact brain-lock holder first, even when no new messages
   // arrive. The bounded sweep alone may overlook a staged RUNNING task with
   // a cleared lease. Recovery never sends the model request again.
-  if(env.AION_HOSTED_CHAT_RECOVERY_ENABLED==="1"){
+  if(hostedRecoveryEnabled(env)){
     await recoverBlockingChat(s,s.pool,s.ownerId,pilot||accountOnly,window)
       .catch(error=>console.warn("aion.chat.dispatch.gate_probe",queueFailure(error)));
   }

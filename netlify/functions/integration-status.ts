@@ -9,6 +9,7 @@ import {missionToolsEnabled} from "../../src/server/missions/mission-tool-runtim
 import {paidExecutionEnabled} from "../../src/server/queue/platform-executor.js";
 import {sharedCoreDispatchEnabled} from "../../src/server/queue/core-dispatch.js";
 import {missionSweepEnabled} from "../../src/server/queue/shared-queue-config.js";
+import {hostedRecoveryEnabled} from "../../src/server/queue/native-chat-transport.js";
 import type {Config} from "@netlify/functions";
 import {lookupOwner} from "../../src/server/auth/identity.js";
 import {fail,newRequestId,ok,requireSession,safeHandler} from "../../src/server/http/handler.js";
@@ -51,7 +52,7 @@ export default safeHandler(path,async req=>{
   const gitLink=githubLinkConfig(config.appOrigin,config.oauthEncryptionKeys,env);
   const gitLinked=gitLink?Boolean(await activeGitHubGrant(pool,user,gitLink)):false;
   const canQueue=paidExecutionEnabled()&&sharedCoreDispatchEnabled(config.appEnv,env)&&
-    env.AION_HOSTED_CHAT_RECOVERY_ENABLED==="1"&&missionSweepEnabled(config.appEnv,env)&&missionToolsEnabled();
+    hostedRecoveryEnabled(env)&&missionSweepEnabled(config.appEnv,env)&&missionToolsEnabled();
   const transport=canQueue?createNetlifyWorkerTransport(env)??undefined:undefined;
   const dispatch=runnerDispatchAvailability(rt,env,transport);
   const runnerAllowed=await isRunnerEnabled(pool,user);

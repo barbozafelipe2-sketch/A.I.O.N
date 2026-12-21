@@ -1,5 +1,5 @@
 export const cognitiveActions=["pause","resume","cancel"] as const;
-export const cognitiveCancelStates=["QUEUED","WAITING_APPROVAL","WAITING_BUDGET","PAUSED","RUNNING","RECONCILING","WAITING_EXTERNAL","BLOCKED","PARTIAL"] as const;
+export const cognitiveCancelStates=["QUEUED","WAITING_INPUT","WAITING_APPROVAL","WAITING_BUDGET","PAUSED","RUNNING","RECONCILING","WAITING_EXTERNAL","BLOCKED","PARTIAL"] as const;
 type Action=typeof cognitiveActions[number];
 export function canControlCognitiveMission(action:Action,status:string,reason:string|null){
   if(action==="cancel")return cognitiveCancelStates.some(candidate=>candidate===status);

@@ -4,6 +4,7 @@ import {hasRecentReauth,verifyCsrfToken} from "../../src/server/auth/session.js"
 import {fail,newRequestId,ok,requireSession,safeHandler} from "../../src/server/http/handler.js";
 import {requestManual} from "../../src/server/routines/claim-due.js";
 import {occurrencePage} from "../../src/server/routines/occurrences.js";
+import {routineLaneEnabled} from "../../src/server/queue/shared-queue-config.js";
 
 const uuid=z.string().uuid().toLowerCase();
 const body=z.object({clientRequestId:uuid,expectedVersion:z.number().int().positive().max(2147483647)}).strict();
@@ -31,7 +32,7 @@ export default safeHandler("/api/v1/routines/occurrences",async req=>{
   if(!hasRecentReauth(session,Date.now()))return deny(403,"REAUTH_REQUIRED");
   const input=body.safeParse(await req.json().catch(()=>null));
   if(!input.success)return deny(400,"INVALID_REQUEST");
-  if(process.env.AION_ROUTINE_SWEEP_ENABLED!=="1"||process.env.AION_ROUTINE_WORKER_ENABLED!=="1")
+  if(!routineLaneEnabled(rt.config.appEnv,process.env))
     return deny(503,"WORKER_DISABLED");
   const result=await requestManual(rt.authPool,principal.userId,id.data,input.data.clientRequestId,input.data.expectedVersion);
   return result?ok(result,requestId):deny(409,"ROUTINE_CONFLICT");

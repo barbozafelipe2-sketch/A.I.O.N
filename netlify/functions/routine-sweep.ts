@@ -1,8 +1,8 @@
 import {productionFeature} from "../../src/server/config/production-feature.js";
-import {nativeChatTransportReady} from "../../src/server/queue/native-chat-transport.js";
+import {hostedRecoveryEnabled,nativeChatTransportReady} from "../../src/server/queue/native-chat-transport.js";
 import {GOOGLE_ISSUER} from "../../src/server/auth/oidc.js";
 import {sharedCoreDispatchEnabled} from "../../src/server/queue/core-dispatch.js";
-import {missionSweepEnabled} from "../../src/server/queue/shared-queue-config.js";
+import {missionSweepEnabled,routineLaneEnabled,historyLaneEnabled,objectiveLaneEnabled} from "../../src/server/queue/shared-queue-config.js";
 import {runMaintenanceLanes,type MaintenanceLane} from "../../src/server/queue/maintenance-lanes.js";
 import {dailyBriefingEnabled,deliverDailyBriefing} from "../../src/server/operations/daily-briefing-delivery.js";
 import {configuredWebPush,sweepWebPush} from "../../src/server/notifications/web-push.js";
@@ -48,6 +48,19 @@ export default async function routineSweep(){
   if(!authPool || !config.ownerGoogleSub) throw Error("ROUTINE_STORAGE_UNAVAILABLE");
   const ownerSub=config.ownerGoogleSub;
   const now=Date.now();
+  const shared=sharedCoreDispatchEnabled(config.appEnv,process.env);
+  const routines=routineLaneEnabled(config.appEnv,process.env);
+  const histories=historyLaneEnabled(config.appEnv,process.env);
+  const objectives=objectiveLaneEnabled(config.appEnv,process.env);
+  const routineLane:MaintenanceLane={id:"ROUTINES",run:async({canStart})=>{
+    await runLocalTick(authPool,ownerSub,{routines:!shared&&routines,missions:!shared&&histories,
+      admitScheduled:routines,canStart});
+  }};
+  const coreLane:MaintenanceLane={id:"CORE_DISPATCH",run:async()=>{
+    const {runHostedCoreTurn}=await import("../../src/server/queue/hosted-queue.js");
+    if((await runHostedCoreTurn(rt))?.failed)throw Error("CORE_DISPATCH_PARTIAL");
+  }};
+  const objectiveLane:MaintenanceLane={id:"OBJECTIVES",run:async()=>{await advanceChatAuditObjective(authPool,ownerSub);}};
   // The briefing has a narrow local-time delivery window. Check it before
   // the rotating maintenance budget; outside that window it performs no SQL.
   if(briefing)try{await deliverDailyBriefing(authPool,ownerSub,now);}
@@ -88,34 +101,27 @@ export default async function routineSweep(){
       if(result.failures.length>0)throw Error("ORPHAN_CLEANUP_PARTIAL");
     }
   };
-  // These narrowly enabled consumers do not activate any general
-  // routine, backup, or integration. Cleanup only deletes eligible expired, unattached upload parts.
+  // Native scheduling also advances approved zero-cost routines and missions;
+  // it does not activate general backup, purge, or unrelated maintenance.
   if(!fullSweep){
     const recoverNativeChat=async()=>{
       const {recoverHostedChat}=await import("../../src/server/queue/hosted-queue.js");
       const accountOnly=!missionSweepEnabled(config.appEnv,process.env);
-      if(await recoverHostedChat(rt,process.env,true,accountOnly)==="RECOVERY_PARTIAL")
+      if(await recoverHostedChat(rt,process.env,!shared||accountOnly,accountOnly)==="RECOVERY_PARTIAL")
         throw Error("HOSTED_CHAT_RECOVERY_PARTIAL");
     };
     const chatLane:MaintenanceLane={id:"CHAT_RECOVERY",run:recoverNativeChat};
-    await runLanes([...(nativeChat?[chatLane]:[]),...(artifactProduction?[artifactLane]:[]),...(chatExport?[exportLane]:[]),...(cleanup?[cleanupLane]:[]),...(push?[pushLane]:[]),...(memory?[memoryLane]:[])]);
+    await runLanes([...(routines||histories?[routineLane]:[]),...(nativeChat?[chatLane]:[]),
+      ...(shared?[coreLane]:[]),...(!shared&&objectives?[objectiveLane]:[]),
+      ...(artifactProduction?[artifactLane]:[]),...(chatExport?[exportLane]:[]),...(cleanup?[cleanupLane]:[]),...(push?[pushLane]:[]),...(memory?[memoryLane]:[])]);
     return;
   }
-  const shared=sharedCoreDispatchEnabled(config.appEnv,process.env);
-  const lanes:MaintenanceLane[]=[{
-    id:"ROUTINES",
-    run:async({canStart})=>{await runLocalTick(authPool,ownerSub,{
-      routines:!shared&&process.env.AION_ROUTINE_WORKER_ENABLED==="1",
-      missions:!shared&&process.env.AION_HISTORY_MISSIONS_ENABLED==="1",canStart
-    });}
-  }];
+  const lanes:MaintenanceLane[]=routines||histories?[routineLane]:[];
   if(chatExport)lanes.push(exportLane);
   if(artifactProduction)lanes.push(artifactLane);
   if(cleanup)lanes.push(cleanupLane);
-  if(!shared&&process.env.AION_OBJECTIVE_MISSIONS_ENABLED==="1")lanes.push({
-    id:"OBJECTIVES",run:async()=>{await advanceChatAuditObjective(authPool,ownerSub);}
-  });
-  if(process.env.AION_HOSTED_CHAT_RECOVERY_ENABLED==="1")lanes.push({
+  if(!shared&&objectives)lanes.push(objectiveLane);
+  if(hostedRecoveryEnabled(process.env))lanes.push({
     id:"CHAT_RECOVERY",run:async()=>{
       const {recoverHostedChat}=await import("../../src/server/queue/hosted-queue.js");
       const {ownerChatPilotEnabled,paidExecutionEnabled}=await import("../../src/server/queue/platform-executor.js");
@@ -123,12 +129,7 @@ export default async function routineSweep(){
       if(await recoverHostedChat(rt,process.env,!shared||accountPilot)==="RECOVERY_PARTIAL")throw Error("HOSTED_CHAT_RECOVERY_PARTIAL");
     }
   });
-  if(shared)lanes.push({
-    id:"CORE_DISPATCH",run:async()=>{
-      const {runHostedCoreTurn}=await import("../../src/server/queue/hosted-queue.js");
-      if((await runHostedCoreTurn(rt))?.failed)throw Error("CORE_DISPATCH_PARTIAL");
-    }
-  });
+  if(shared)lanes.push(coreLane);
   if(push)lanes.push(pushLane);
   if(memory)lanes.push(memoryLane);
   if(process.env.AION_OPS_ALERTS_ENABLED==="1")lanes.push({

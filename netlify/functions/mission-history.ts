@@ -6,6 +6,7 @@ import {controlHistoryMission,listHistoryMissions,createHistoryMission,InvalidMi
 
 import type {BrainAdapter} from "../../src/server/models/brain-adapter.js";
 import {proposeOrder,objectives} from "../../src/server/missions/planner.js";
+import {historyLaneEnabled} from "../../src/server/queue/shared-queue-config.js";
 
 export function missionHandler(planner?:{brain:BrainAdapter;slot:string}){
 return safeHandler("/api/v1/missions",async req=>{
@@ -21,7 +22,7 @@ return safeHandler("/api/v1/missions",async req=>{
   const {rt,session,principal}=auth.authed;
   if(!rt.authPool || !rt.config.sessionSecret) return deny(503,"DEPENDENCY_UNAVAILABLE");
   if(!detail && req.method==="GET") return ok({items:await listHistoryMissions(rt.authPool,principal.userId),
-    workerEnabled:process.env.AION_ROUTINE_SWEEP_ENABLED==="1" && process.env.AION_HISTORY_MISSIONS_ENABLED==="1"},requestId);
+    workerEnabled:historyLaneEnabled(rt.config.appEnv,process.env)},requestId);
   if(detail && !control){
     const result=await readHistoryMission(rt.authPool,principal.userId,detail[1]!);
     return result?ok(result,requestId):deny(404,"NOT_FOUND");
