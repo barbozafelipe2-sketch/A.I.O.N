@@ -76,7 +76,7 @@ describe.runIf(enabled)("local offline rehearsal, no hosted scheduler",()=>{
       const mission=await createCognitiveMission(db,owner,{clientRequestId:randomUUID(),title:"Deadline fixture",objective:"Write a short plan",criteria:["Return a plan"],approve:true,deadlineAt:new Date(Date.now()+60000).toISOString()});
       if(!mission)throw Error("MISSION_MISSING");
       const calls:string[]=[];
-      const turn=()=>dispatchCoreTurn({pool:db,ownerSub:owner,env:{AION_COGNITIVE_MISSIONS_ENABLED:"1"},publishChat:async id=>{calls.push(id);return "PUBLISHED" as const;}});
+      const turn=()=>dispatchCoreTurn({pool:db,ownerSub:owner,env:{AION_ROUTINE_SWEEP_ENABLED:"1",AION_COGNITIVE_MISSIONS_ENABLED:"1"},publishChat:async id=>{calls.push(id);return "PUBLISHED" as const;}});
       expect(await turn()).toMatchObject({advanced:1,failed:0});
       await db.query("UPDATE tasks SET deadline_at=clock_timestamp()-interval '1 second' WHERE user_id=$1 AND id=$2",[owner,mission]);
       expect(await turn()).toMatchObject({advanced:1,failed:0});
@@ -100,7 +100,7 @@ describe.runIf(enabled)("local offline rehearsal, no hosted scheduler",()=>{
       if(!mission)throw Error("MISSION_MISSING");
       const calls:string[]=[];
       const publishChat=async(id:string)=>{calls.push(id);return "PUBLISHED" as const;};
-      const env={AION_PROJECTS_ENABLED:"1",AION_PROJECT_CHAT_EXECUTION_ENABLED:"1",AION_COGNITIVE_MISSIONS_ENABLED:"1"};
+      const env={AION_ROUTINE_SWEEP_ENABLED:"1",AION_PROJECTS_ENABLED:"1",AION_PROJECT_CHAT_EXECUTION_ENABLED:"1",AION_COGNITIVE_MISSIONS_ENABLED:"1"};
       const turn=(overrides:Record<string,string>={})=>dispatchCoreTurn({pool:db,ownerSub:owner,env:{...env,...overrides},publishChat});
       expect(await turn()).toMatchObject({advanced:1,failed:0});
       const {rows:[child]}=await db.query<{id:string;project_id:string}>("SELECT id,project_id FROM tasks WHERE user_id=$1 AND root_task_id=$2 AND kind='CHAT'",[owner,mission]);

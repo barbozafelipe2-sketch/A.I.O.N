@@ -25,7 +25,7 @@ import { createSkillRegistry } from "./registry.js";
 export type ContractTrigger =
   | "budgetStatus" | "routineStatus" | "contextAnchor" | "memoryRecall"
   | "executionProof" | "catalogSearch" | "secretScan" | "requestCheck"
-  | "automate" | "monitor" | "untrusted" | "analyze";
+  | "automationAudit" | "routineHistory" | "privateQuarantine" | "descriptiveStatistics";
 
 export interface NativeContract {
   readonly skillId: string;
@@ -484,16 +484,16 @@ export function calculateDescriptiveStatistics(input:z.infer<typeof analysisInpu
 
 const contractList: NativeContract[] = [
   {skillId:"automatizador-seguro",handlerVersion:"aion.native.automation-audit.v1",tool:"aion_skill_automation_audit",
-    trigger:"automate",permissions:["context:read"],inputSchema:automationInput,outputSchema:automationOutput,
+    trigger:"automationAudit",permissions:["context:read"],inputSchema:automationInput,outputSchema:automationOutput,
     run:async(_db,_user,input)=>inspectRegisteredAutomation(automationInput.parse(input))},
   {skillId:"automacao-de-monitoramento",handlerVersion:"aion.native.routine-history.v1",tool:"aion_skill_routine_history",
-    trigger:"monitor",permissions:["tasks:read"],inputSchema:monitorInput,outputSchema:monitorOutput,
+    trigger:"routineHistory",permissions:["tasks:read"],inputSchema:monitorInput,outputSchema:monitorOutput,
     run:async(db,user,input)=>inspectRoutineHistory(db,user,monitorInput.parse(input))},
   {skillId:"prompt-injection-defense",handlerVersion:"aion.native.private-quarantine.v1",tool:"aion_skill_private_quarantine",
-    trigger:"untrusted",permissions:["context:read"],inputSchema:quarantineInput,outputSchema:quarantineOutput,
+    trigger:"privateQuarantine",permissions:["context:read"],inputSchema:quarantineInput,outputSchema:quarantineOutput,
     run:async(_db,_user,input)=>quarantinePrivateInput(quarantineInput.parse(input))},
   {skillId:"data-analysis",handlerVersion:"aion.native.descriptive-statistics.v1",tool:"aion_skill_descriptive_statistics",
-    trigger:"analyze",permissions:["context:read"],inputSchema:analysisInput,outputSchema:analysisOutput,
+    trigger:"descriptiveStatistics",permissions:["context:read"],inputSchema:analysisInput,outputSchema:analysisOutput,
     run:async(_db,_user,input)=>calculateDescriptiveStatistics(analysisInput.parse(input))},
 
   {
