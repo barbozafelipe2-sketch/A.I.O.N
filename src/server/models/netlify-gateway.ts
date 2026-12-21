@@ -4,7 +4,8 @@ import {projectGeminiGenerateContent} from "./gemini-generate-content-wire.js";
 import {BrainUsage,CognitiveOutput,parseBrainStepResult,type BrainAdapter,type BrainStepInput,type BrainStepOutput} from "./brain-adapter.js";
 
 type Price={version:string;inputPerMillionMicros:number;outputPerMillionMicros:number;maxInputTokens:number;maxOutputTokens:number};
-type Config={provider?:"openai"|"gemini"|"anthropic";baseUrl:string;key:string;modelId:string;slotVersion:string;price:Price;homologated:boolean;mode?:"OWNER_PILOT"|"HOMOLOGATED"};
+type Config={provider?:"openai"|"gemini"|"anthropic"|"openrouter";baseUrl:string;key:string;modelId:string;slotVersion:string;price:Price;homologated:boolean;mode?:"OWNER_PILOT"|"HOMOLOGATED"};
+const FLASH_OPENROUTER_ID="google/gemini-3.8-flash";
 type Permit=(input:{operationId:string;maxCostMicrousd:number;pricingVersion:string})=>Promise<boolean>;
 const int=z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const usageSchema=z.object({prompt_tokens:int.optional(),completion_tokens:int.optional(),
@@ -77,8 +78,8 @@ function priceQuote(p:Price,output:number){
   if(max<1n||max>BigInt(Number.MAX_SAFE_INTEGER))return undefined;
   return Number(max);
 }
-/** Provider candidate for the explicitly approved model. No fallback, SDK
- * retries or implicit auth. The coordinator must supply a one-use permit
+/** Provider candidate for the explicitly approved model and pinned route. No
+ * post-dispatch fallback, SDK retries or implicit auth. The coordinator must supply a one-use permit
  * backed by a durable reservation, journal, epoch and lease. */
 export class NetlifyGatewayBrain implements BrainAdapter {
   private readonly endpoint:URL;
@@ -92,6 +93,10 @@ export class NetlifyGatewayBrain implements BrainAdapter {
     }else if(config.provider==="anthropic"){
       if(!["claude-haiku-5-5","claude-sonnet-5-5","claude-opus-5-5","claude-fable-5-2"].includes(config.modelId))throw Error("GATEWAY_CONFIG_REQUIRED");
       url.pathname=url.pathname.replace(/\/$/,"").replace(/\/v1$/,"")+"/v1/messages";
+    }else if(config.provider==="openrouter"){
+      if(config.modelId!=="gemini-3.8-flash")throw Error("GATEWAY_CONFIG_REQUIRED");
+      // Netlify supplies the API-versioned OpenRouter base, unlike its OpenAI route.
+      url.pathname=url.pathname.replace(/\/$/,"")+"/chat/completions";
     }else url.pathname=url.pathname.replace(/\/$/,"").replace(/\/v1$/,"")+"/v1/chat/completions";
     this.endpoint=url;
   }
@@ -136,7 +141,8 @@ export class NetlifyGatewayBrain implements BrainAdapter {
       messages:messages.filter(m=>m.role!=="system").map(m=>({role:m.role==="assistant"?"assistant":"user",content:m.content})),
       ...(tools.length?{tools:input.tools.map(t=>({name:t.toolId,...(t.description?{description:t.description}:{}),input_schema:t.schema})),
         tool_choice:{type:"auto",disable_parallel_tool_use:true}}:{}),
-    }:{model:this.config.modelId,messages,max_completion_tokens:input.outputBudgetPerCall,
+    }:{model:this.config.provider==="openrouter"?FLASH_OPENROUTER_ID:this.config.modelId,messages,
+      ...(this.config.provider==="openrouter"?{max_tokens:input.outputBudgetPerCall,provider:{allow_fallbacks:false,require_parameters:true,zdr:true}}:{max_completion_tokens:input.outputBudgetPerCall}),
       ...(tools.length?{tools,tool_choice:"auto",parallel_tool_calls:false}:plain?{}:{response_format:{type:"json_object"}})});
     // Size the actual wire envelope. Bytes plus overhead are a conservative
     // bound, not a claim about the model's exact tokenizer.
@@ -183,6 +189,10 @@ export class NetlifyGatewayBrain implements BrainAdapter {
       const first=raw.data.choices[0]!;
       const usage=this.normalizeUsage(raw.data.usage);
       const common={...base,...(raw.data.id?{providerRequestId:raw.data.id}:{}),...(usage?{usage}:{}),finishedAt:new Date().toISOString()};
+      // OpenRouter returns the selected model slug in the response. Never
+      // accept text from a different model or repeat a potentially billed call.
+      if(this.config.provider==="openrouter"&&raw.data.model!==FLASH_OPENROUTER_ID)
+        return parseBrainStepResult(input.operationId,{...common,status:"UNCERTAIN",finishReason:"ERROR",error:{code:"PROVIDER_MODEL_MISMATCH",retryable:false}});
       const plainPartial=(code:string,finishReason:"LENGTH"|"UNKNOWN"|"TOOL_PROPOSAL"="UNKNOWN")=>
         parseBrainStepResult(input.operationId,{...common,status:"PARTIAL",finishReason,error:{code,retryable:false}});
       // Never project content explicitly marked unsafe by the provider. Do this

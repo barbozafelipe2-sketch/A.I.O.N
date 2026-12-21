@@ -30,24 +30,42 @@ function anthropicGatewayPair(env:Env){
   if(!authority||!provider||provider.origin!==authority.origin)return null;
   return {baseUrl:provider.toString(),key:env.NETLIFY_AI_GATEWAY_KEY};
 }
+// Actual support on Netlify's OpenRouter route must be established separately
+// from native Gemini availability and injected OpenRouter credentials.
+const FLASH_OPENROUTER_ID="google/gemini-3.8-flash";
+function flashOpenRouterPair(env:Env){
+  if(env.AION_CHAT_FLASH_OPENROUTER_MODEL_ID!==FLASH_OPENROUTER_ID)return null;
+  const authority=secureGateway(env.NETLIFY_AI_GATEWAY_URL),provider=secureGateway(env.OPENROUTER_BASE_URL);
+  const key=env.OPENROUTER_API_KEY;
+  if(!authority||!provider||provider.origin!==authority.origin||!key||!key.trim()||/[\r\n]/.test(key))return null;
+  return {baseUrl:provider.toString(),key};
+}
 export function readManualChatModelConfig(model: PinnedChatModel, env:Env=process.env) {
   const pin=readPinnedChatModel(model);
   if(!pin||!productionFeature(env,"AION_MANUAL_CHAT_MODELS_ENABLED"))return null;
-  const prefix="AION_CHAT_"+pin.mode.toUpperCase()+"_";
+  const nativePair=pin.provider==="gemini"?geminiGatewayPair(env):
+    pin.provider==="anthropic"?anthropicGatewayPair(env):
+    {baseUrl:platformOpenAiGatewayUrl(env),key:env.NETLIFY_AI_GATEWAY_KEY};
+  const nativeKey=nativePair?.key;
+  const nativeReady=!!nativePair?.baseUrl&&!!nativeKey&&!!nativeKey.trim()&&!/[\r\n]/.test(nativeKey);
+  // Alternative route selection precedes admission/reservation. A dispatched
+  // operation never automatically retries, and other model choices are intact.
+  const flash=pin.mode==="chat"&&pin.provider==="gemini"&&pin.modelId==="gemini-3.8-flash";
+  const useOpenRouter=flash&&(!nativeReady||env.AION_CHAT_FLASH_DIRECT_UNAVAILABLE==="1");
+  const pair=useOpenRouter?flashOpenRouterPair(env):nativePair;
+  const provider=useOpenRouter?"openrouter" as const:pin.provider;
+  const prefix=useOpenRouter?"AION_CHAT_FLASH_OPENROUTER_":"AION_CHAT_"+pin.mode.toUpperCase()+"_";
   const version=env[prefix+"PRICE_VERSION"];
   if(!version||!/^[a-zA-Z0-9_.-]{1,48}$/.test(version))return null;
   const maxInputTokens=integer(env[prefix+"MAX_INPUT_TOKENS"]),maxOutputTokens=integer(env[prefix+"MAX_OUTPUT_TOKENS"]);
   const inputPerMillionMicros=integer(env[prefix+"INPUT_PRICE_MICROS"]),outputPerMillionMicros=integer(env[prefix+"OUTPUT_PRICE_MICROS"]);
   const outputBudget=integer(env[prefix+"OUTPUT_BUDGET"]);
   if(!inputPerMillionMicros||!outputPerMillionMicros||maxInputTokens<8192||maxInputTokens>200000||!outputBudget||outputBudget>maxOutputTokens)return null;
-  const pair=pin.provider==="gemini"?geminiGatewayPair(env):
-    pin.provider==="anthropic"?anthropicGatewayPair(env):
-    {baseUrl:platformOpenAiGatewayUrl(env),key:env.NETLIFY_AI_GATEWAY_KEY};
   const baseUrl=pair?.baseUrl,key=pair?.key;
   if(!baseUrl||!key||/[\r\n]/.test(key))return null;
-  const price={version:pin.mode+":"+version,maxInputTokens,maxOutputTokens,inputPerMillionMicros,outputPerMillionMicros};
-  const slotVersion=pin.modelId+":"+createHash("sha256").update(JSON.stringify([pin.provider,baseUrl,price,outputBudget])).digest("hex");
-  return {modelId:pin.modelId,provider:pin.provider,key,baseUrl,price,outputBudget,slotVersion};
+  const price={version:(useOpenRouter?"chat:openrouter:":pin.mode+":")+version,maxInputTokens,maxOutputTokens,inputPerMillionMicros,outputPerMillionMicros};
+  const slotVersion=pin.modelId+":"+createHash("sha256").update(JSON.stringify([provider,baseUrl,price,outputBudget])).digest("hex");
+  return {modelId:pin.modelId,provider,key,baseUrl,price,outputBudget,slotVersion};
 }
 export function manualChatReadyModes(env:Env=process.env){
   return (Object.keys(CHAT_MODEL_CATALOG) as Array<keyof typeof CHAT_MODEL_CATALOG>).filter(mode=>{
