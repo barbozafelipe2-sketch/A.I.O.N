@@ -40,6 +40,6 @@ export function associatedTerm(value:string){
   return /^[\p{L}\p{N}]{4,40}$/u.test(value)&&!stop.has(value);
 }
 // PostgreSQL built-ins only; trusted column identifiers are selected by callers.
-export function foldedSql(column:"cs.content"|"src.content"|"mem.content"|"m.content"){
+export function foldedSql(column:"cs.content"|"src.content"|"mem.content"|"m.content"|"m.type"|"mem.type"|"source.source_text"|"msg.content_text"){
   return `translate(lower(${column}),'áàâãäéèêëíìîïóòôõöúùûüçñ','aaaaaeeeeiiiiooooouuuucn')`;
 }

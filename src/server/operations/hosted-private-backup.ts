@@ -103,8 +103,9 @@ async function snapshot(db:AuthClient,ownerId:string,deadline:number){
     let after:string|null=null;
     for(;;){
       check();
-      const {rows}=await db.query<{id:string;body:string}>("SELECT id,row_to_json(t)::text AS body FROM public."+table+
+      const batch:{rows:{id:string;body:string}[]}=await db.query<{id:string;body:string}>("SELECT id,row_to_json(t)::text AS body FROM public."+table+
         " t WHERE user_id=$1 AND ($2::uuid IS NULL OR id>$2) ORDER BY id LIMIT 32",[ownerId,after]);
+      const rows=batch.rows;
       for(const r of rows){after=r.id;if(table==="operations")ops.add(r.id);add("POSTGRES",table,Buffer.from(r.body));}
       if(rows.length<32)break;
     }

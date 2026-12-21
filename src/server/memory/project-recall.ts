@@ -26,7 +26,7 @@ export async function readProjectRecall(pool:Pick<AuthPool,"query">,ownerId:stri
     FROM projects p JOIN users u ON u.id=p.user_id AND u.status='ACTIVE'
     JOIN memories m ON m.user_id=p.user_id AND m.project_id=p.id
     JOIN LATERAL (
-      SELECT ms.source_id,ms.source_version
+      SELECT ms.source_id,ms.source_version,left(msg.content_text,4000) AS source_text
       FROM memory_sources ms JOIN messages msg ON msg.user_id=ms.user_id AND msg.id::text=ms.source_id
       
       WHERE ms.user_id=m.user_id AND ms.memory_id=m.id AND ms.source_type='MESSAGE'
@@ -46,8 +46,15 @@ export async function readProjectRecall(pool:Pick<AuthPool,"query">,ownerId:stri
         AND successor.project_id=m.project_id AND successor.supersedes_id=m.id AND successor.status IN ('ACTIVE','REVOKED'))
       AND octet_length(m.content)<=4000
       ${pinnedIds?"AND m.id=ANY($4::uuid[])":""}
-    ${ranked?`AND EXISTS(SELECT 1 FROM unnest($4::text[]) q(term) WHERE strpos(${foldedSql("m.content")},q.term)>0)`:""}
-    ORDER BY ${ranked?`(SELECT count(*) FROM unnest($4::text[]) AS terms(term) WHERE strpos(${foldedSql("m.content")},terms.term)>0) DESC,`:""}
+    -- Recall relevance includes the confirmed memory category and its
+    -- intact provenance, not just the possibly reworded canonical content.
+    -- Source text is only used for ranking, never returned to the brain.
+    ${ranked?`AND EXISTS(SELECT 1 FROM unnest($4::text[]) q(term)
+      WHERE strpos(${foldedSql("m.content")},q.term)>0 OR strpos(${foldedSql("m.type")},q.term)>0
+        OR strpos(${foldedSql("source.source_text")},q.term)>0)`:""}
+    ORDER BY ${ranked?`(SELECT count(*) FROM unnest($4::text[]) AS terms(term) WHERE strpos(${foldedSql("m.content")},terms.term)>0) DESC,
+      (SELECT count(*) FROM unnest($4::text[]) AS terms(term) WHERE strpos(${foldedSql("m.type")},terms.term)>0) DESC,
+      (SELECT count(*) FROM unnest($4::text[]) AS terms(term) WHERE strpos(${foldedSql("source.source_text")},terms.term)>0) DESC,`:""}
       m.last_confirmed_at DESC,m.id LIMIT $3 ${lock?"FOR SHARE OF p,m":""}
   `;
   const {rows}=await pool.query<{id:string;type:string;content:string;version:number;source_id:string;source_version:string}>(

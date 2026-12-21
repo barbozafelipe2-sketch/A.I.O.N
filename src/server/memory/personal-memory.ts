@@ -335,8 +335,15 @@ export async function readPersonalRecall(
          WHERE l.user_id=mem.user_id AND l.project_id=$3 AND l.entity_type='MEMORY'
            AND l.relation='SHARED_CONTEXT' AND l.entity_id=mem.id))
      ${input.pinnedIds?"AND mem.id=ANY($4::uuid[])":""}
-    ${ranked?`AND EXISTS(SELECT 1 FROM unnest($4::text[]) q(term) WHERE strpos(${foldedSql("mem.content")},q.term)>0)`:""}
-     ORDER BY ${ranked?`(SELECT count(*) FROM unnest($4::text[]) AS terms(term) WHERE strpos(${foldedSql("mem.content")},terms.term)>0) DESC,`:""}
+    -- The live canonical value may be phrased differently than its
+    -- intact owner source. Match provenance/type only as lower-ranked
+    -- evidence; never return or re-inject the source's obsolete content.
+    ${ranked?`AND EXISTS(SELECT 1 FROM unnest($4::text[]) q(term)
+      WHERE strpos(${foldedSql("mem.content")},q.term)>0 OR strpos(${foldedSql("mem.type")},q.term)>0
+        OR strpos(left(${foldedSql("msg.content_text")},4000),q.term)>0)`:""}
+     ORDER BY ${ranked?`(SELECT count(*) FROM unnest($4::text[]) AS terms(term) WHERE strpos(${foldedSql("mem.content")},terms.term)>0) DESC,
+       (SELECT count(*) FROM unnest($4::text[]) AS terms(term) WHERE strpos(${foldedSql("mem.type")},terms.term)>0) DESC,
+       (SELECT count(*) FROM unnest($4::text[]) AS terms(term) WHERE strpos(left(${foldedSql("msg.content_text")},4000),terms.term)>0) DESC,`:""}
        mem.last_confirmed_at DESC,mem.created_at DESC,mem.id DESC
      LIMIT $2 ${input.lock?"FOR SHARE OF mem,src,msg":""}`;
   // Rank before limiting, so an older confirmed decision is not discarded.
