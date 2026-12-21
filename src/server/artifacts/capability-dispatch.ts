@@ -55,7 +55,7 @@ export function buildDriveTokenProvider(
 }
 
 export type CapabilityDispatchResult =
-  | { kind: "image"; bytes: Uint8Array }
+  | { kind: "image"; bytes: Uint8Array; estimatedMicrousd?:number }
   | { kind: "drive"; value: { id: string; sha256: string; kind: string } }
   | { kind: "runner"; value: { pr: number; sha: string; checks: "PASSED" | "FAILED" | "NOT_RUN"; review: "APPROVED" | "CHANGES_REQUESTED"; diffHash: string } };
 
@@ -78,7 +78,8 @@ export async function dispatchCapabilityJob(
     const slot = composers.image(rt);
     if (!slot) throw Error("IMAGE_DISABLED");
     const bytes = await renderImage(req, slot, signal);
-    return { kind: "image", bytes };
+    const estimatedMicrousd=slot.estimatedCostMicrousd?.(req.operation);
+    return { kind: "image", bytes, ...(estimatedMicrousd!==undefined?{estimatedMicrousd}:{}) };
   }
   if (req.kind === "runner") {
     // Only trusted internal callers can explicitly inject a runner here.

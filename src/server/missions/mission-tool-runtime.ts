@@ -492,6 +492,7 @@ export async function executeMissionTool(rt:Runtime,user:string,wake:MissionTool
         const deadline=Math.min(p.approval.expiresAt,missionDeadline,Date.now()+90000);
         if(deadline<=Date.now())throw Error("MISSION_DEADLINE_EXPIRED");
         const bytes=await renderImage({kind:"image",owner:user,operation:p.operationId,deadline,ceiling:quote,slot:p.spec.slot,prompt:p.spec.prompt,...(p.spec.original?{original:p.spec.original}:{})},slot,AbortSignal.timeout(Math.max(1,deadline-Date.now())));
+        actualMicrousd=slot.estimatedCostMicrousd?.(p.operationId)??quote;
         const entry=await persistImageArtifact(pool,user,{id:p.operationId,taskRef:task,nameStem:p.spec.nameStem,bytes,projectId:c.project_id??null});
         const verified=await verifyImageReceipt(pool,user,task,p);
         if(!verified||verified.sha256!==entry.sha256)throw Error("IMAGE_PROOF");

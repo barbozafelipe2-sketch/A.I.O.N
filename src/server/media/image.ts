@@ -5,6 +5,7 @@ export interface ImageSlot extends Gate {
   approvedSlot:string;
   readOriginal(owner:string,hash:string):Promise<Uint8Array>;
   generate(prompt:string,original:Uint8Array|undefined,operation:string,signal:AbortSignal):Promise<Uint8Array>;
+  estimatedCostMicrousd?(operation:string):number|undefined;
   decodeAndSanitize(data:Uint8Array,limits:{maxPixels:number;maxBytes:number}):Promise<Uint8Array>;
 }
 export async function renderImage(input:unknown,slot:ImageSlot|null,signal:AbortSignal){

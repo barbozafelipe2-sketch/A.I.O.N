@@ -10,6 +10,7 @@ import {fileLimit} from "../files/codec.js";
 import {digest,job} from "./capabilities.js";
 import {dispatchCapabilityJob} from "./capability-dispatch.js";
 import {persistImageArtifact} from "./image-artifact.js";
+import {imageGatewayConfig} from "../media/gateway-image.js";
 async function transaction<T>(pool:AuthPool,fn:(db:AuthClient)=>Promise<T>){
   const db=await pool.connect();
   try{
@@ -60,7 +61,7 @@ export async function approvedJob(rt:Runtime,user:string,session:string,raw:unkn
  const image=req.kind==="image",tool="capability."+req.kind;
  const cost=image?Number(process.env.AION_FIXED_IMAGE_MICROUSD):0;
  if(image&&(!Number.isSafeInteger(cost)||cost<=0||(rt.config.budget.enforceLimits!==false&&cost>rt.config.budget.missionLimitMicrousd)||
-    req.slot!==rt.config.modelImageId||process.env.AION_IMAGE_HOMOLOGATED!=="1"))throw Error("IMAGE_DISABLED");
+    req.slot!==rt.config.modelImageId||!imageGatewayConfig(rt.config.modelImageId)))throw Error("IMAGE_DISABLED");
  if(!image&&(process.env.AION_DRIVE_ZERO_COST!=="1"||process.env.AION_DRIVE_DELIVERY_HOMOLOGATED!=="1"||
     req.folder!==process.env.AION_DRIVE_FOLDER_ID))throw Error("DRIVE_DISABLED");
  const id=req.operation.toLowerCase(),expires=input.action==="quote"?Math.min(req.deadline,Date.now()+120000):input.expires;
@@ -142,7 +143,7 @@ export async function approvedJob(rt:Runtime,user:string,session:string,raw:unkn
     const saved=await objects.put({userId:user,objectId:id,partNo:1},bytes);
     await pool.query("UPDATE tasks SET result_ref=$3 WHERE user_id=$1 AND id=$2 AND kind='CAPABILITY'",[user,id,saved.sha256]);
     await journal.appendReceipt({operationId:id,attemptNo:1,state:"CONFIRMED",recordedAt:Date.now(),
-     metadata:{...metadata,actualMicrousd:cost,accuracy:"ESTIMATED",resultHash:saved.sha256}});
+     metadata:{...metadata,actualMicrousd:result.kind==="image"?(result.estimatedMicrousd??cost):cost,accuracy:"ESTIMATED",resultHash:saved.sha256}});
     confirmed=true;
     await dispatch.settle(ref);
     await finish("COMPLETED");

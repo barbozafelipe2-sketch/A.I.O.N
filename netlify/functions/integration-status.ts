@@ -1,4 +1,4 @@
-import {platformOpenAiGatewayUrl} from "../../src/server/queue/platform-executor-config.js";
+import {imageGatewayConfig} from "../../src/server/media/gateway-image.js";
 import {productionFeature} from "../../src/server/config/production-feature.js";
 import {readRunnerOperatorTarget} from "../../src/server/coding/operator-plan.js";
 import {runnerDispatchAvailability,runnerScopeConfigured} from "../../src/server/coding/netlify-runner.js";
@@ -71,8 +71,9 @@ export default safeHandler(path,async req=>{
     {id:"githubApp",configured:productionFeature(env,"AION_INTEGRATION_READS_ENABLED")&&set(()=>githubReadConfig(env))},
     {id:"search",configured:set(()=>searchConfig(config.modelBrainId,env))},
     {id:"github",configured:gitLinked||(productionFeature(env,"AION_INTEGRATION_READS_ENABLED")&&set(()=>githubReadConfig(env)))},
-    {id:"image",configured:env.AION_IMAGE_HOMOLOGATED==="1"&&Boolean(config.modelImageId&&env.NETLIFY_AI_GATEWAY_KEY&&
-      platformOpenAiGatewayUrl(env)),pending:count("mission.image","capability.image")},
+    {id:"image",configured:Boolean(imageGatewayConfig(config.modelImageId,env))&&Number.isSafeInteger(Number(env.AION_FIXED_IMAGE_MICROUSD))&&Number(env.AION_FIXED_IMAGE_MICROUSD)>0,
+      blocked:!imageGatewayConfig(config.modelImageId,env)?"IMAGE_GATEWAY_CONFIG":!Number.isSafeInteger(Number(env.AION_FIXED_IMAGE_MICROUSD))||Number(env.AION_FIXED_IMAGE_MICROUSD)<=0?"IMAGE_QUOTE_CONFIG":null,
+      pending:count("mission.image","capability.image")},
     {id:"runner",configured:!!dispatch.runner&&!runnerBlock,assisted:!!readRunnerOperatorTarget(),blocked:runnerBlock,pending:count("mission.runner")},
     {id:"narration",configured:voiceBlock===null,blocked:voiceBlock},
     {id:"push",configured:set(()=>configuredWebPush(env))},

@@ -1,5 +1,6 @@
 import {artifactFeatureEnabled} from "../artifacts/flags.js";
 import {productionFeature} from "../config/production-feature.js";
+import {imageGatewayConfig} from "../media/gateway-image.js";
 import {z} from "zod";
 import {missionTool,missionToolIds,resolveRegisteredTool,toolSchemaVersion,type MissionTool} from "../queue/tool-registry.js";
 import {isChapterableFormat} from "./artifact-chapters.js";
@@ -44,6 +45,7 @@ export function toolParams(p:PreparedTool){return {spec:p.spec,operationId:p.ope
 export function missionApprovalCeiling(spec:MissionTool){return spec.kind==="image"?spec.ceiling:spec.kind==="runner"?Math.max(1,spec.request.ceiling):1;}
 export function missionImageQuote(env:Record<string,string|undefined>,slot:string|undefined){
   const cost=Number(env.AION_FIXED_IMAGE_MICROUSD);
-  return productionFeature(env,"AION_MISSION_IMAGE_ENABLED")&&env.AION_IMAGE_HOMOLOGATED==="1"&&artifactFeatureEnabled(env)&&
+  return productionFeature(env,"AION_MISSION_IMAGE_ENABLED")&&productionFeature(env,"AION_IMAGE_HOMOLOGATED")&&artifactFeatureEnabled(env)&&
+    (env.APP_ENV!=="production"||imageGatewayConfig(slot,env)!==null)&&
     !!slot&&Number.isSafeInteger(cost)&&cost>0?{slot,ceiling:cost}:null;
 }

@@ -1,4 +1,5 @@
 import {platformOpenAiGatewayUrl} from "../queue/platform-executor-config.js";
+import {productionFeature} from "../config/production-feature.js";
 import { z } from "zod";
 import type { AuthPool } from "../auth/identity.js";
 import type { Gate } from "../artifacts/capabilities.js";
@@ -16,22 +17,46 @@ import type { ImageSlot } from "./image.js";
  * generation and edit calls, strict response validation, no retries
  * (runBound reconciles an uncertain outcome instead of resubmitting).
  *
- * Composition is server-side only and returns null until the slot is
- * homologated and the gateway binding matches the homologated URL —
- * the same discipline as the brain composition. No route receives this
- * adapter from a client, and a missing homologation flag keeps
- * renderImage answering IMAGE_DISABLED exactly as before.
+ * Composition is server-side only. A configured production route can
+ * dispatch without a separate readiness attestation; explicit opt-outs
+ * remain effective and the durable gate always authorizes first.
  */
 const responseSchema = z.object({
   data: z.array(z.object({ b64_json: z.string().min(1).max(8_000_000) }).passthrough()).min(1),
 }).passthrough();
+const usageSchema=z.object({
+  input_tokens:z.number().int().safe().nonnegative(),
+  input_tokens_details:z.object({text_tokens:z.number().int().safe().nonnegative(),image_tokens:z.number().int().safe().nonnegative()}),
+  output_tokens:z.number().int().safe().nonnegative(),
+});
+/** Netlify/OpenAI published standard rates in micro-USD/token for Sunburst
+ * 2.6. This computes an estimate from returned usage, not a bill or cap. */
+export function estimateSunburstMicrousd(model:string,raw:unknown){
+  if(model!=="gpt-image-2.6-sunburst")return undefined;
+  const usage=usageSchema.safeParse(raw);if(!usage.success)return undefined;
+  const {input_tokens,input_tokens_details:{text_tokens,image_tokens},output_tokens}=usage.data;
+  if(text_tokens+image_tokens!==input_tokens)return undefined;
+  const total=text_tokens*5+image_tokens*8+output_tokens*30;
+  return Number.isSafeInteger(total)&&total>0?total:undefined;
+}
 
 export type ImageTransport = (
   url: string,
   init: { method: string; headers: Record<string, string>; body: string | FormData; signal: AbortSignal },
 ) => Promise<{ ok: boolean; status: number; json(): Promise<unknown> }>;
 
-const defaultTransport: ImageTransport = async (url, init) => fetch(url, init);
+const defaultTransport: ImageTransport = async (url, init) => {
+  const res=await fetch(url,{...init,redirect:"error",credentials:"omit"});
+  return {ok:res.ok,status:res.status,async json(){
+    const reader=res.body?.getReader();if(!reader)throw Error("IMAGE_PROVIDER_INVALID");
+    const chunks:Uint8Array[]=[];let size=0;
+    try{
+      for(;;){const {done,value}=await reader.read();if(done)break;
+        size+=value.byteLength;if(size>9_000_000)throw Error("IMAGE_PROVIDER_INVALID");chunks.push(value);}
+      return JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(Buffer.concat(chunks))) as unknown;
+    }finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
+  }};
+};
 
 export class GatewayImageSlot implements ImageSlot {
   readonly approvedSlot: string;
@@ -42,6 +67,7 @@ export class GatewayImageSlot implements ImageSlot {
   private readonly gate: Gate;
   private readonly originals: (owner: string, hash: string) => Promise<Uint8Array>;
   private readonly transport: ImageTransport;
+  private usageEstimate:{operation:string;microusd:number}|undefined;
 
   constructor(
     config: { baseUrl: string; key: string; modelId: string },
@@ -73,7 +99,9 @@ export class GatewayImageSlot implements ImageSlot {
   }
 
   async generate(prompt: string, original: Uint8Array | undefined, _operation: string, signal: AbortSignal) {
+    this.usageEstimate=undefined;
     let response: { ok: boolean; status: number; json(): Promise<unknown> };
+    const gptImage=this.modelId.startsWith("gpt-image-");
     try {
       if (original) {
         const family = sanitizeImage(original, { maxPixels: 16_000_000, maxBytes: fileLimit }).family;
@@ -81,7 +109,11 @@ export class GatewayImageSlot implements ImageSlot {
         const form = new FormData();
         form.set("model", this.modelId);
         form.set("prompt", prompt);
-        form.set("response_format", "b64_json");
+        // GPT Image (including Sunburst 2.6) always returns base64.
+        // The legacy response_format parameter is not supported.
+        if(gptImage)form.set("output_format","png");
+        else form.set("response_format","b64_json");
+        form.set("n","1");
         form.set("image", new Blob([Uint8Array.from(original).buffer], { type: mime }), "original." + family);
         response = await this.transport(this.editsUrl, {
           method: "POST", signal,
@@ -92,7 +124,7 @@ export class GatewayImageSlot implements ImageSlot {
         response = await this.transport(this.generationsUrl, {
           method: "POST", signal,
           headers: { "content-type": "application/json", authorization: "Bearer " + this.key },
-          body: JSON.stringify({ model: this.modelId, prompt, n: 1, response_format: "b64_json" }),
+          body: JSON.stringify({ model: this.modelId, prompt, n: 1, ...(gptImage?{output_format:"png"}:{response_format:"b64_json"}) }),
         });
       }
     } catch { throw Error("IMAGE_PROVIDER_UNCERTAIN"); }
@@ -101,7 +133,12 @@ export class GatewayImageSlot implements ImageSlot {
     if (!parsed.success) throw Error("IMAGE_PROVIDER_INVALID");
     const bytes = Buffer.from(parsed.data.data[0]!.b64_json, "base64");
     if (!bytes.length || bytes.toString("base64") !== parsed.data.data[0]!.b64_json) throw Error("IMAGE_PROVIDER_INVALID");
+    const estimated=estimateSunburstMicrousd(this.modelId,parsed.data.usage);
+    if(estimated!==undefined)this.usageEstimate={operation:_operation,microusd:estimated};
     return Uint8Array.from(bytes);
+  }
+  estimatedCostMicrousd(operation:string){
+    return this.usageEstimate?.operation===operation?this.usageEstimate.microusd:undefined;
   }
 }
 
@@ -136,19 +173,23 @@ export function createArtifactOriginalReader(pool: AuthPool, store: Pick<Private
   };
 }
 
-/** Trusted server-side composition; null until the image slot is
- * homologated and the gateway binding is the homologated one. */
+/** A single predicate shared by UI status, quote and dispatch. */
+export function imageGatewayConfig(modelId:string|undefined,env:Record<string,string|undefined>=process.env){
+  if(!productionFeature(env,"AION_IMAGE_HOMOLOGATED")||!modelId||!/^[A-Za-z0-9._/-]{1,120}$/.test(modelId))return null;
+  const key=env.NETLIFY_AI_GATEWAY_KEY,baseUrl=platformOpenAiGatewayUrl(env);
+  return key&&baseUrl?{baseUrl,key,modelId}:null;
+}
+/** Trusted server-side composition; no provider is inferred or substituted. */
 export function composeImageSlot(rt: Runtime, env: Record<string, string | undefined> = process.env, projectId: string | null = null): ImageSlot | null {
-  if (env.AION_IMAGE_HOMOLOGATED !== "1" || !rt.authPool || !rt.config.modelImageId) return null;
-  const key = env.NETLIFY_AI_GATEWAY_KEY, baseUrl = platformOpenAiGatewayUrl(env);
-  if (!key || !baseUrl) return null;
+  const config=imageGatewayConfig(rt.config.modelImageId,env);
+  if(!rt.authPool||!config)return null;
   // The blob store binds only when an original is actually read: creating
   // it eagerly would require the hosted Blobs environment at composition.
   const lazyStore: Pick<PrivateObjectStore, "read"> = {
     read: (scope, sha256) => netlifyPrivateObjects(fileLimit).read(scope, sha256),
   };
   return new GatewayImageSlot(
-    { baseUrl, key, modelId: rt.config.modelImageId },
+    config,
     createPostgresCapabilityGate(rt.authPool),
     createArtifactOriginalReader(rt.authPool, lazyStore, projectId),
   );
