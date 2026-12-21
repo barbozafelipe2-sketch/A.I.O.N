@@ -1,3 +1,4 @@
+import {productionFeature} from "../config/production-feature.js";
 import { createHash } from "node:crypto";
 import { CHAT_MODEL_CATALOG, pinChatModel, readPinnedChatModel, type PinnedChatModel } from "../../shared/contracts/chat-model-selection.js";
 import { platformExecutorConfigIssue, platformOpenAiGatewayUrl, readPlatformExecutorConfig } from "./platform-executor-config.js";
@@ -31,7 +32,7 @@ function anthropicGatewayPair(env:Env){
 }
 export function readManualChatModelConfig(model: PinnedChatModel, env:Env=process.env) {
   const pin=readPinnedChatModel(model);
-  if(!pin||env.AION_MANUAL_CHAT_MODELS_ENABLED!=="1")return null;
+  if(!pin||!productionFeature(env,"AION_MANUAL_CHAT_MODELS_ENABLED"))return null;
   const prefix="AION_CHAT_"+pin.mode.toUpperCase()+"_";
   const version=env[prefix+"PRICE_VERSION"];
   if(!version||!/^[a-zA-Z0-9_.-]{1,48}$/.test(version))return null;

@@ -1,4 +1,5 @@
 import {productionFeature} from "../config/production-feature.js";
+import {nativeChatRequested} from "../queue/native-chat-transport.js";
 import {documentOutputBytes,previewKind} from "../../shared/contracts/document-preview.js";
 import {z} from "zod";
 import {codec} from "../files/codec.js";
@@ -15,11 +16,11 @@ const uuid=z.string().uuid();
 /** Separate owner-pilot opt-in for verified short text sources only.
  * Private storage still has to be homologated and composed. */
 export function chatFileSourcesEnabled(env:Record<string,string|undefined>=process.env){
-  return env.AION_OWNER_CHAT_PILOT_ENABLED==="1"?env.AION_CHAT_FILE_SOURCES_ENABLED==="1":
-    productionFeature(env,"AION_CHAT_FILE_SOURCES_ENABLED");
+  return !nativeChatRequested(env)&&env.AION_OWNER_CHAT_PILOT_ENABLED==="1"
+    ?env.AION_CHAT_FILE_SOURCES_ENABLED==="1":productionFeature(env,"AION_CHAT_FILE_SOURCES_ENABLED");
 }
 export function uploadService(rt:Runtime,env:Record<string,string|undefined>=process.env){
-  if(env.AION_PRIVATE_STORAGE_ENABLED!=="1"||env.AION_BLOBS_HOMOLOGATED!=="1"||!rt.authPool)return null;
+  if(!productionFeature(env,"AION_PRIVATE_STORAGE_ENABLED")||!productionFeature(env,"AION_BLOBS_HOMOLOGATED")||!rt.authPool)return null;
   const n=(key:string)=>{const value=env[key];if(!value||!/^\d+$/.test(value)||!Number.isSafeInteger(Number(value))||Number(value)<=0)throw Error("UPLOAD_POLICY_REQUIRED");return Number(value);};
   const policy={partBytes:n("AION_UPLOAD_PART_BYTES"),maxUploadBytes:n("AION_UPLOAD_MAX_BYTES"),ownerQuotaBytes:n("AION_STORAGE_QUOTA_BYTES"),ttlSeconds:n("AION_UPLOAD_TTL_SECONDS")};
   return new UploadService(rt.authPool,netlifyPrivateObjects(policy.partBytes),policy);
@@ -34,7 +35,7 @@ async function bounded(req:Request,max:number,exact?:number){
   const bytes=new Uint8Array(size);let offset=0;for(const c of chunks){bytes.set(c,offset);offset+=c.byteLength;}return bytes;
 }
 function pdfPreviewEnabled(){
-  return process.env.APP_ENV==="production"&&process.env.AION_PDF_TEXT_PREVIEW_ENABLED==="1"&&libraryEnabled();
+  return process.env.APP_ENV==="production"&&productionFeature(process.env,"AION_PDF_TEXT_PREVIEW_ENABLED")&&libraryEnabled();
 }
 async function readPreviewSource(file:{stream:ReadableStream<Uint8Array>;bytes:number;mime:string},expectedMime="application/pdf"){
   if(file.mime!==expectedMime||file.bytes<1||file.bytes>pdfPreviewInputBytes){
@@ -73,7 +74,7 @@ export async function uploadHttp(req:Request){
     if(path==="/api/v1/uploads"&&req.method==="GET")return ok({...service.policy,pdfTextPreview:pdfPreviewEnabled()},requestId);
     const document=path.match(/^\/api\/v1\/artifacts\/([^/]+)\/document-text-preview$/);
     if(document&&uuid.safeParse(document[1]).success&&req.method==="POST"){
-      if(process.env.APP_ENV!=="production"||process.env.AION_DOCUMENT_TEXT_PREVIEW_ENABLED!=="1"||!libraryEnabled())
+      if(process.env.APP_ENV!=="production"||!productionFeature(process.env,"AION_DOCUMENT_TEXT_PREVIEW_ENABLED")||!libraryEnabled())
         throw new UploadError(503,"DOCUMENT_PREVIEW_DISABLED");
       const id=document[1]!;
       const file=await service.openAttachment(userId,id);

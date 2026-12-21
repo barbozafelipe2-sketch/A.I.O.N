@@ -1,3 +1,4 @@
+import {productionFeature} from "../config/production-feature.js";
 import {nativeChatTransportReady} from "./native-chat-transport.js";
 
 type Env=Record<string,string|undefined>;
@@ -12,7 +13,7 @@ export function sharedCoreDispatchEnabled(appEnv:string,env:Env){
     env.AION_F04_PILOT_DATABASE_NAME!==undefined)return false;
   const explicit=env.AION_SHARED_CORE_DISPATCH_ENABLED;
   if(explicit!==undefined)return explicit==="1";
-  return env.AION_COGNITIVE_MISSIONS_ENABLED==="1"&&
+  return productionFeature(env,"AION_COGNITIVE_MISSIONS_ENABLED")&&
     (env.AION_ROUTINE_SWEEP_ENABLED===undefined||env.AION_ROUTINE_SWEEP_ENABLED==="1")&&
     nativeChatTransportReady(env);
 }

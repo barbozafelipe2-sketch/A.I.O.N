@@ -25,6 +25,12 @@ describe("GitHub repository link in the composer",()=>{
     expect(chatRepositoryRead("https://github.com/example/aion"))
       .toEqual({repo:"example/aion",dispatchMode:"BEFORE_BRAIN"});
   });
+  it("binds a linked file and requested lines without substituting a snapshot",()=>{
+    expect(chatRepositoryRead("Confira https://github.com/example/aion/blob/main/src/app.ts#L5-L12"))
+      .toEqual({repo:"example/aion",dispatchMode:"ON_REQUEST",file:{ref:"main",path:"src/app.ts",firstLine:5,lastLine:12}});
+    expect(chatRepositoryRead("https://github.com/example/aion/blob/main/../secret.ts")).toBeNull();
+    expect(chatRepositoryRead("https://github.com/example/aion/blob/main/src/a.ts#L12-L5")).toBeNull();
+  });
   it("pins reads to an exact commit and rejects path traversal",()=>{
     const base={action:"file",repo:"example/aion",commit:"a".repeat(40)};
     expect(linkedRepoRequest.safeParse({...base,path:"src/app.ts"}).success).toBe(true);

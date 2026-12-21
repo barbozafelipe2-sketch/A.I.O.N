@@ -1,3 +1,5 @@
+import {platformOpenAiGatewayUrl} from "../../src/server/queue/platform-executor-config.js";
+import {productionFeature} from "../../src/server/config/production-feature.js";
 import {readRunnerOperatorTarget} from "../../src/server/coding/operator-plan.js";
 import {runnerDispatchAvailability,runnerScopeConfigured} from "../../src/server/coding/netlify-runner.js";
 import {createNetlifyWorkerTransport} from "../../src/server/coding/netlify-worker-transport.js";
@@ -66,11 +68,11 @@ export default safeHandler(path,async req=>{
     {id:"chatReads",configured:paidExecutionEnabled(env)&&!chatIssue&&externalChatReadsEnabled(env)},
     {id:"chatSearch",configured:paidExecutionEnabled(env)&&!chatIssue&&set(()=>nativeChatSearchConfig(config.modelBrainId,env))},
     {id:"missionQueue",configured:canQueue},
-    {id:"githubApp",configured:env.AION_INTEGRATION_READS_ENABLED==="1"&&set(()=>githubReadConfig(env))},
+    {id:"githubApp",configured:productionFeature(env,"AION_INTEGRATION_READS_ENABLED")&&set(()=>githubReadConfig(env))},
     {id:"search",configured:set(()=>searchConfig(config.modelBrainId,env))},
-    {id:"github",configured:gitLinked||(env.AION_INTEGRATION_READS_ENABLED==="1"&&set(()=>githubReadConfig(env)))},
+    {id:"github",configured:gitLinked||(productionFeature(env,"AION_INTEGRATION_READS_ENABLED")&&set(()=>githubReadConfig(env)))},
     {id:"image",configured:env.AION_IMAGE_HOMOLOGATED==="1"&&Boolean(config.modelImageId&&env.NETLIFY_AI_GATEWAY_KEY&&
-      env.OPENAI_BASE_URL&&env.OPENAI_BASE_URL===env.AION_HOMOLOGATED_GATEWAY_URL),pending:count("mission.image","capability.image")},
+      platformOpenAiGatewayUrl(env)),pending:count("mission.image","capability.image")},
     {id:"runner",configured:!!dispatch.runner&&!runnerBlock,assisted:!!readRunnerOperatorTarget(),blocked:runnerBlock,pending:count("mission.runner")},
     {id:"narration",configured:voiceBlock===null,blocked:voiceBlock},
     {id:"push",configured:set(()=>configuredWebPush(env))},

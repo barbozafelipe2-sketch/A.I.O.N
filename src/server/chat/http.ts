@@ -1,3 +1,4 @@
+import {productionFeature} from "../config/production-feature.js";
 import {resetAccountChat} from "./account-chat-reset.js";
 import {chatMissionRoutingEnabled} from "./mission-capabilities.js";
 import {toolManifestSummary} from "../tools/manifest.js";
@@ -53,8 +54,9 @@ export async function chatHttp(req: Request, waitUntil?: (work:Promise<unknown>)
   if(req.method==="GET"&&projectId&&(!projectsEnabled()||!(await pool.query("SELECT id FROM projects WHERE user_id=$1 AND id=$2 AND status='ACTIVE'",[userId,projectId])).rows.length))
     return fail(404,"NOT_FOUND","project unavailable",false,requestId);
   const pilot=ownerChatPilotEnabled()&&!paidExecutionEnabled();
-  const manualModels=!pilot&&process.env.AION_MANUAL_CHAT_MODELS_ENABLED==="1";
-  const storedTextRequested=!pilot&&process.env.AION_STORED_TEXT_ENABLED==="1";
+  const manualModels=!pilot&&(process.env.AION_MANUAL_CHAT_MODELS_ENABLED==="1"||
+    (productionFeature(process.env,"AION_MANUAL_CHAT_MODELS_ENABLED")&&manualChatReadyModes().length>0));
+  const storedTextRequested=!pilot&&productionFeature(process.env,"AION_STORED_TEXT_ENABLED");
   const composerFilesRequested=!projectId&&(storedTextRequested||chatFileSourcesEnabled());
   const privateStorageReady=()=>{try{return Boolean(uploadService(rt));}catch{return false;}};
   const readAdmission=async(scope=projectId,db:Pick<AuthPool,"query">=pool)=>{

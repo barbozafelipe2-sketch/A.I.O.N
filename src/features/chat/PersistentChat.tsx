@@ -507,7 +507,7 @@ export function PersistentChat({active=true,runnerSettings,home=0,navigate,userI
       const repository=projectId||p.attachmentIds?.length?null:chatRepositoryRead(p.text);
       const page=!repository&&!projectId?p.pageSource:null;
       await api(scoped("/api/v1/chat/messages"),{method:"POST",headers:{"content-type":"application/json","x-csrf-token":csrfToken},body:JSON.stringify({clientMessageId:p.clientMessageId,text:p.text,...(p.modelMode?{modelMode:p.modelMode}:{}),...(p.attachmentIds?.length?{attachmentIds:p.attachmentIds}:{}),...(projectId?{projectId}:{}),...(p.source?{externalRead:{input:readInput(p.source),allowModelAccess:true,dispatchMode:"BEFORE_BRAIN",...(p.source.followUp?{followUp:p.source.followUp}:{})}}:repository?{
-        externalRead:{input:{action:"github.repositorySnapshot",repo:repository.repo},allowModelAccess:true,dispatchMode:repository.dispatchMode}
+        externalRead:{input:{action:"github.repositorySnapshot",repo:repository.repo,...(repository.file?{file:repository.file}:{})},allowModelAccess:true,dispatchMode:repository.dispatchMode}
       }:page?{externalRead:{input:{action:"web.publicPage",url:page},allowModelAccess:true,dispatchMode:"ON_REQUEST"}}:{})})});
       if(!mounted.current)return;
       saveOutbox(pending.current.filter(row=>row.clientMessageId!==p.clientMessageId));

@@ -1,5 +1,6 @@
 import {createCipheriv,createDecipheriv,randomBytes,randomUUID} from "node:crypto";
 import {z} from "zod";
+import {githubFileTarget,type GitHubFileTarget} from "../../../shared/contracts/github-audit.js";
 import {commitApprovedMain,describeMainCommit,reconcileMainCommit,type MainCommitRequest} from "./direct-main-commit.js";
 import {linkedMainWriteAllowed} from "./linked-main-permission.js";
 import type {AuthPool,AuthClient} from "../../auth/identity.js";
@@ -237,7 +238,50 @@ export async function readLinkedRepo(access:string|null,input:RepoInput){
 
 // First pass, not a complete repository audit: pin the default branch to a
 // commit, show coverage, and pass only a few small source excerpts.
-export async function githubRepositorySnapshot(repo:string,access:string|null){
+export async function githubRepositorySnapshot(repo:string,access:string|null,target?:GitHubFileTarget){
+  if(target){
+    const file=githubFileTarget.parse(target);
+    const root="/repos/"+repoName.parse(repo).split("/").map(encodeURIComponent).join("/");
+    const revision=z.object({sha,commit:z.object({tree:z.object({sha})})}).parse(
+      await githubJson(access,root+"/commits/"+encodeURIComponent(file.ref)));
+    const commit=revision.sha;
+    // Resolve only normal git blobs. Contents API can dereference symlinks,
+    // which would let a harmless-looking path conceal a sensitive target.
+    let treeSha=revision.commit.tree.sha;
+    const parts=file.path.split("/");
+    for(const [index,part] of parts.entries()){
+      const tree=z.object({truncated:z.boolean(),tree:z.array(z.object({
+        path:z.string(),mode:z.string(),type:z.string(),sha}))}).parse(
+        await githubJson(access,root+"/git/trees/"+treeSha,limit(2048)));
+      const entry=tree.tree.find(e=>e.path===part);
+      if(!entry||tree.truncated)throw Error("GITHUB_NOT_AUTHORIZED");
+      if(index===parts.length-1){
+        if(entry.type!=="blob"||!["100644","100755"].includes(entry.mode))throw Error("GITHUB_FILE_BLOCKED");
+      }else{
+        if(entry.type!=="tree"||entry.mode!=="040000")throw Error("GITHUB_FILE_BLOCKED");
+        treeSha=entry.sha;
+      }
+    }
+    const result=await readLinkedRepo(access,{action:"file",repo,commit,path:file.path});
+    if(!("text" in result)||typeof result.text!=="string")throw Error("GITHUB_NOT_TEXT");
+    const lines=result.text.split("\n"),first=file.firstLine??1,last=Math.min(file.lastLine??lines.length,lines.length);
+    if(first>lines.length)throw Error("GITHUB_NOT_TEXT");
+    let excerpt="",endLine=first-1;
+    for(let i=first-1;i<last;i++){
+      const next=excerpt+(i===first-1?"":"\n")+lines[i]!;
+      if(Buffer.byteLength(JSON.stringify(next),"utf8")>4000){
+        // Preserve a bounded excerpt even for a minified, single-line file.
+        if(!excerpt){
+          let prefix=lines[i]!.slice(0,1500);
+          while(Buffer.byteLength(JSON.stringify(prefix),"utf8")>4000)prefix=prefix.slice(0,-100);
+          return {repo,commit,path:file.path,mode:"EXACT_FILE",text:prefix,firstLine:first,lastLine:first,totalLines:lines.length,full:false};
+        }
+        break;
+      }
+      excerpt=next;endLine=i+1;
+    }
+    return {repo,commit,path:file.path,mode:"EXACT_FILE",text:excerpt,firstLine:first,lastLine:endLine,totalLines:lines.length,full:first===1&&endLine===lines.length};
+  }
   const tree=await readLinkedRepo(access,{action:"tree",repo});
   if(!("files" in tree)||!tree.files||!tree.branch)return {status:"UNAVAILABLE"};
   const types=/\.(?:m?[jt]sx?|py|rs|go|java|rb|sql|swift|cs|php|md|toml|json)$/i;
@@ -256,7 +300,7 @@ export async function githubRepositorySnapshot(repo:string,access:string|null){
 }
 
 
-export const publicGitHubSnapshot=(repo:string)=>githubRepositorySnapshot(repo,null);
+export const publicGitHubSnapshot=(repo:string,target?:GitHubFileTarget)=>githubRepositorySnapshot(repo,null,target);
 export async function activeGitHubGrant(db:Pick<AuthPool,"query">,user:string,c:LinkConfig,lock=false){
   const {rows:[row]}=await db.query<{link_id:string|null}>(
     "SELECT scope_set->>0 AS link_id FROM oauth_credentials WHERE "+current+(lock?" FOR SHARE":""),[user,c.clientId]);
@@ -265,12 +309,12 @@ export async function activeGitHubGrant(db:Pick<AuthPool,"query">,user:string,c:
 
 /** The GitHub App enforces its installation and user permissions, never a
  * second repository list. Public fallback is deliberately anonymous. */
-export async function permittedGitHubSnapshot(repo:string,linkedAccess?:()=>Promise<string>){
+export async function permittedGitHubSnapshot(repo:string,linkedAccess?:()=>Promise<string>,target?:GitHubFileTarget){
   if(linkedAccess){
-    try{return await githubRepositorySnapshot(repo,await linkedAccess());}
+    try{return await githubRepositorySnapshot(repo,await linkedAccess(),target);}
     catch(e){
       if(!(e instanceof Error)||!["GITHUB_RECONNECT","GITHUB_NOT_AUTHORIZED"].includes(e.message))throw e;
     }
   }
-  return publicGitHubSnapshot(repo);
+  return publicGitHubSnapshot(repo,target);
 }

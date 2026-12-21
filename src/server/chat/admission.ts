@@ -202,6 +202,7 @@ async function accept(client: DbClient, userId: string, input: Awaited<ReturnTyp
     if(externalInput&&(externalInput.action==="github.publicSnapshot"||externalInput.action==="github.repositorySnapshot")){
       const repository=chatRepositoryRead(text??"");
       if(!repository||repository.repo.toLowerCase()!==externalInput.repo.toLowerCase()||
+        JSON.stringify(repository.file??null)!==JSON.stringify(externalInput.file??null)||
         (repository.dispatchMode==="ON_REQUEST"&&input.externalRead?.dispatchMode!=="ON_REQUEST"))
         throw new AdmissionError(400,"INVALID_MESSAGE");
     }
@@ -244,7 +245,7 @@ async function accept(client: DbClient, userId: string, input: Awaited<ReturnTyp
     const sourceEligible=!!(text&&!projectId&&!references&&!input.externalRead&&!input.publicSearchQuery&&!contentRef&&!documentMission&&externalSession&&externalSession.expiresAt>Date.now()&&!unsafeLookup(text));
     const repository=sourceEligible&&externalSession?.allowGitHub?chatRepositoryRead(text!):null;
     const doc=sourceEligible&&externalSession?.allowGoogleDocs&&!externalSession.nativeSourcesOnly?googleDocumentFromMessage(text!):null;
-    const linkedGrant=externalSession&&(repository||doc)?storedExternalConsent.parse({input:repository?{action:"github.repositorySnapshot",repo:repository.repo}:{action:"docs.get",fileId:doc},
+    const linkedGrant=externalSession&&(repository||doc)?storedExternalConsent.parse({input:repository?{action:"github.repositorySnapshot",repo:repository.repo,...(repository.file?{file:repository.file}:{})}:{action:"docs.get",fileId:doc},
       sessionId:externalSession.id,expiresAt:externalSession.expiresAt,dispatchMode:"ON_REQUEST",allowModelAccess:true}):null;
     const pageUrl=sourceEligible&&externalSession?.allowPublicPage?publicPageFromMessage(text!):null;
     const pageGrant=pageUrl&&externalSession?storedExternalConsent.parse({input:{action:"web.publicPage",url:pageUrl},

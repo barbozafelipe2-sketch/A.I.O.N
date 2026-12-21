@@ -1,3 +1,4 @@
+import {productionFeature} from "../../src/server/config/production-feature.js";
 import {activeGitHubGrant,githubLinkConfig,linkedGitHub,permittedGitHubSnapshot,publicGitHubSnapshot} from "../../src/server/integrations/github/linked-account.js";
 import type {Config} from "@netlify/functions";
 import type {AuthPool} from "../../src/server/auth/identity.js";
@@ -31,7 +32,7 @@ async function readBody(req:Request){
 export default safeHandler(path,async req=>{
   const rid=newRequestId(),deny=(status:number,code:string)=>fail(status,code,"Integration read unavailable",status>=500||status===429,rid);
   if(req.method!=="POST")return deny(405,"METHOD_NOT_ALLOWED");
-  if(process.env.AION_INTEGRATION_READS_ENABLED!=="1")return deny(503,"DISABLED");
+  if(!productionFeature(process.env,"AION_INTEGRATION_READS_ENABLED"))return deny(503,"DISABLED");
   const auth=await requireSession(req,rid);if("response" in auth)return auth.response;
   const {rt,principal,session}=auth.authed,{sessionSecret,ownerGoogleSub,appOrigin,oauthEncryptionKeys}=rt.config,pool=rt.authPool;
   if(!pool||!sessionSecret||!ownerGoogleSub)return deny(503,"DISABLED");
@@ -46,8 +47,8 @@ export default safeHandler(path,async req=>{
       if(process.env.AION_CHAT_PUBLIC_GITHUB_ENABLED==="0")return deny(503,"DISABLED");
       const link=input.action==="github.repositorySnapshot"?githubLinkConfig(appOrigin,oauthEncryptionKeys,process.env):null;
       result=link&&await activeGitHubGrant(pool,user,link)
-        ?await permittedGitHubSnapshot(input.repo,()=>linkedGitHub(pool,user,session.id,sessionSecret,link).access())
-        :await publicGitHubSnapshot(input.repo);
+        ?await permittedGitHubSnapshot(input.repo,()=>linkedGitHub(pool,user,session.id,sessionSecret,link).access(),input.file)
+        :await publicGitHubSnapshot(input.repo,input.file);
     }else if(input.action.startsWith("github.")){
       const config=githubReadConfig();if(!config)return deny(503,"DISABLED");
       result=await executeGitHubRead(input,config);

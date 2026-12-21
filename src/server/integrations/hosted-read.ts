@@ -1,5 +1,7 @@
+import {productionFeature} from "../config/production-feature.js";
 import { createHash, createSign } from "node:crypto";
 import { z } from "zod";
+import {githubFileTarget} from "../../shared/contracts/github-audit.js";
 import type { GoogleApiTransport } from "./workspace/google-api.js";
 import { GoogleApiError, canonicalInstant } from "./workspace/google-api.js";
 import { listGmailMessages,getGmailMessage } from "./workspace/gmail.js";
@@ -25,8 +27,8 @@ export const integrationReadInput=z.discriminatedUnion("action",[
   z.object({action:z.literal("drive.list"),name:z.string().trim().max(120).optional(),pageToken:page}).strict(),
   z.object({action:z.literal("docs.get"),fileId}).strict(),
   z.object({action:z.literal("sheets.get"),fileId,range:z.string().min(1).max(200)}).strict(),
-  githubRepo.extend({action:z.literal("github.publicSnapshot")}).strict(),
-  githubRepo.extend({action:z.literal("github.repositorySnapshot")}).strict(),
+  githubRepo.extend({action:z.literal("github.publicSnapshot"),file:githubFileTarget.optional()}).strict(),
+  githubRepo.extend({action:z.literal("github.repositorySnapshot"),file:githubFileTarget.optional()}).strict(),
   z.object({action:z.literal("github.repos"),...paging}).strict(),
   githubRepo.extend({action:z.literal("github.issues"),state:z.enum(["open","closed","all"]).default("open"),...paging}).strict(),
   githubRepo.extend({action:z.literal("github.pull"),number:z.number().int().positive().max(2147483647)}).strict(),
@@ -167,7 +169,7 @@ const githubOrigin="https://api.github.com";
 const allowedRepoList=z.array(z.object({name:repoName,id:z.number().int().positive().safe()}).strict()).min(1).max(50)
   .refine(rows=>new Set(rows.map(r=>r.name.toLowerCase())).size===rows.length&&new Set(rows.map(r=>r.id)).size===rows.length);
 export function githubReadConfig(env:Record<string,string|undefined>=process.env){
-  if(env.AION_GITHUB_READ_ENABLED!=="1")return null;
+  if(!productionFeature(env,"AION_GITHUB_READ_ENABLED"))return null;
   const appId=env.AION_GITHUB_APP_ID,installation=env.AION_GITHUB_INSTALLATION_ID,pem=env.AION_GITHUB_PRIVATE_KEY;
   if(!appId||!/^\d{1,20}$/.test(appId)||!installation||!/^\d{1,20}$/.test(installation)||!pem||!env.AION_GITHUB_ALLOWED_REPOS)return null;
   const repos=allowedRepoList.parse(JSON.parse(env.AION_GITHUB_ALLOWED_REPOS));

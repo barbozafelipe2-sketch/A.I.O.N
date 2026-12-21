@@ -75,3 +75,9 @@ The old operation and reservation remain pending until verified evidence arrives
 A admissão e o executor compartilham a mesma leitura de configuração. Uma rota manual válida não depende de uma configuração duplicada de Terra. Nas tarefas novas, a escolha persistida e a versão exata da rota são obrigatórias; uma tarefa antiga sem rota legada não é redirecionada para outro modelo. A configuração legada ainda serve os recibos e tarefas anteriores quando disponível.
 
 O worker nativo depende da chave de transporte, recuperação configurada, sessão e controles de despacho no banco, do gateway e da tarifa aplicável. A execução continua registrando reserva e jornal reais antes de chamar o provedor. Os indicadores de homologação do caminho legado não são exigidos pelo worker nativo. Opt-outs explícitos de admissão, executor e busca continuam valendo. A busca mantém site, credencial, tarifa, consentimento e recibo próprios.
+
+### Exact GitHub files and configured integrations
+
+The chat accepts a single GitHub blob link on main or a full SHA, including an optional line range, binds it to the submitted message, resolves the immutable commit and verifies that the path is a normal blob, not a symlink. Receipts explicitly describe coverage. A linked account still needs repository access.
+
+Production defaults for stored text, manual model selection, private storage and document previews now align with admission and runtime when their actual dependencies are configured. The authenticated integrations read endpoint and status use the same feature predicate; the shared native mission lane follows cognitive-mission availability. Image dispatch accepts the trusted injected Gateway route rather than requiring a duplicated URL, while keeping the image price, authorization and durable receipt checks. Explicit opt-outs, scoped credentials, durable database, and storage policy remain effective.

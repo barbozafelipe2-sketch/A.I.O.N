@@ -1,3 +1,4 @@
+import {productionFeature} from "../config/production-feature.js";
 import {chatDecisionLimit} from "./chat-turn-limits.js";
 import {readManualChatModelConfig,resolveEffectiveChatConfig} from "./manual-chat-model-config.js";
 import {hostedChatWakeRouting} from "./chat-wake-routing.js";
@@ -49,7 +50,7 @@ export async function composePlatformExecutor(rt:Runtime,ownerId:string,env:Reco
   const publicGitHub=env.AION_CHAT_PUBLIC_GITHUB_ENABLED!=="0";
   const nativeSearch=!pilot&&nativeChatSearchConfig(modelId,env)?{modelId,limits:rt.config.budget}:undefined;
   const externalEnv=env; // The runtime isolates repo reads from all other integrations in owner pilot.
-  const fullTextSources=full.AION_STORED_TEXT_ENABLED==="1";
+  const fullTextSources=productionFeature(full,"AION_STORED_TEXT_ENABLED");
   const uploads=(()=>{try{return fullTextSources||chatFileSourcesEnabled(env)?uploadService(rt,env):null;}catch{return null;}})();
   // ChatExecutor.homologated is its legacy admission bit; the gateway and
   // live permit below retain the exact captured execution mode.

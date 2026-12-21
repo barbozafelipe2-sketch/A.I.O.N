@@ -1,3 +1,4 @@
+import {platformOpenAiGatewayUrl} from "../queue/platform-executor-config.js";
 import { z } from "zod";
 import type { AuthPool } from "../auth/identity.js";
 import type { Gate } from "../artifacts/capabilities.js";
@@ -139,8 +140,8 @@ export function createArtifactOriginalReader(pool: AuthPool, store: Pick<Private
  * homologated and the gateway binding is the homologated one. */
 export function composeImageSlot(rt: Runtime, env: Record<string, string | undefined> = process.env, projectId: string | null = null): ImageSlot | null {
   if (env.AION_IMAGE_HOMOLOGATED !== "1" || !rt.authPool || !rt.config.modelImageId) return null;
-  const key = env.NETLIFY_AI_GATEWAY_KEY, baseUrl = env.OPENAI_BASE_URL;
-  if (!key || !baseUrl || baseUrl !== env.AION_HOMOLOGATED_GATEWAY_URL) return null;
+  const key = env.NETLIFY_AI_GATEWAY_KEY, baseUrl = platformOpenAiGatewayUrl(env);
+  if (!key || !baseUrl) return null;
   // The blob store binds only when an original is actually read: creating
   // it eagerly would require the hosted Blobs environment at composition.
   const lazyStore: Pick<PrivateObjectStore, "read"> = {

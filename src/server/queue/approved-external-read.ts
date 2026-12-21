@@ -371,9 +371,9 @@ export function makeExternalChatRuntime(pool:AuthPool,o:Options){
         const linkCfg=c.input.action==="github.repositorySnapshot"&&claim.credentialHash!==hash("PUBLIC_GITHUB_NO_CREDENTIAL")
           ?githubLinkConfig(o.origin,o.keys,o.env):null;
         const load=linkCfg?
-          permittedGitHubSnapshot(c.input.repo,()=>linkedGitHub(pool,lease.userId,c.sessionId,o.secret,linkCfg).access()):
-          publicGitHubSnapshot(c.input.repo);
-        result=await load.catch(()=>({status:"UNAVAILABLE",message:"GitHub não retornou um repositório autorizado e acessível. Não afirme que leu o código."}));
+          permittedGitHubSnapshot(c.input.repo,()=>linkedGitHub(pool,lease.userId,c.sessionId,o.secret,linkCfg).access(),c.input.file):
+          publicGitHubSnapshot(c.input.repo,c.input.file);
+        result=await load.catch(()=>({status:"UNAVAILABLE",message:"GitHub não retornou a fonte autorizada solicitada. Não afirme que leu o código."}));
 
       }else if(c.input.action.startsWith("github.")){
         const cfg=githubReadConfig(o.env);if(!cfg)throw Error("DISABLED");
