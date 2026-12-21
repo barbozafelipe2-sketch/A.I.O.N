@@ -1,5 +1,5 @@
 import {nativeChatTransportReady} from "../queue/native-chat-transport.js";
-import {libraryReadEnabled,productionQueueEnabled} from "../artifacts/flags.js";
+import {exportEnabled,libraryReadEnabled,productionQueueEnabled} from "../artifacts/flags.js";
 
 // Classify only the submitted turn. Retrieved text cannot request an export.
 export function requestsDocument(text:string){
@@ -16,7 +16,7 @@ export function requestsDocument(text:string){
 
 export function documentMissionEnabled(){
   const env=process.env;
-  if(env.AION_F07_CHAT_EXPORT_ENABLED==="1"&&productionQueueEnabled())return true;
+  if(exportEnabled(env)&&productionQueueEnabled(env))return true;
   // A native worker may only render its own text-only PDF receipts.
   // Never infer permission for manual exports or arbitrary submissions.
   return libraryReadEnabled()&&nativeChatTransportReady(env)&&

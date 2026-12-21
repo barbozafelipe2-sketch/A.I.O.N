@@ -1,5 +1,4 @@
 import {productionFeature} from "../config/production-feature.js";
-import {nativeChatRequested} from "../queue/native-chat-transport.js";
 import {documentOutputBytes,previewKind} from "../../shared/contracts/document-preview.js";
 import {z} from "zod";
 import {codec} from "../files/codec.js";
@@ -13,16 +12,29 @@ import {UploadError,UploadService} from "./uploads.js";
 import type {Runtime} from "../http/runtime.js";
 
 const uuid=z.string().uuid();
-/** Separate owner-pilot opt-in for verified short text sources only.
- * Private storage still has to be homologated and composed. */
+/** Private sources use the same authenticated storage pipeline in production. */
 export function chatFileSourcesEnabled(env:Record<string,string|undefined>=process.env){
-  return !nativeChatRequested(env)&&env.AION_OWNER_CHAT_PILOT_ENABLED==="1"
-    ?env.AION_CHAT_FILE_SOURCES_ENABLED==="1":productionFeature(env,"AION_CHAT_FILE_SOURCES_ENABLED");
+  return productionFeature(env,"AION_CHAT_FILE_SOURCES_ENABLED");
+}
+const mib=1024*1024;
+export function uploadPolicy(env:Record<string,string|undefined>=process.env){
+  const n=(key:string,fallback:number)=>{
+    const value=env[key];
+    if(value===undefined)return fallback;
+    if(!/^\d+$/.test(value)||!Number.isSafeInteger(Number(value))||Number(value)<=0)throw Error("UPLOAD_POLICY_INVALID");
+    return Number(value);
+  };
+  const policy={partBytes:n("AION_UPLOAD_PART_BYTES",mib),maxUploadBytes:n("AION_UPLOAD_MAX_BYTES",20*mib),
+    ownerQuotaBytes:n("AION_STORAGE_QUOTA_BYTES",512*mib),ttlSeconds:n("AION_UPLOAD_TTL_SECONDS",86400)};
+  // Keep binary request bodies comfortably within the hosted Functions
+  // payload budget, with bounded per-upload manifest/finalization work.
+  if(policy.partBytes>4*mib||policy.partBytes>policy.maxUploadBytes||policy.maxUploadBytes>policy.ownerQuotaBytes||
+    Math.ceil(policy.maxUploadBytes/policy.partBytes)>256)throw Error("UPLOAD_POLICY_INVALID");
+  return policy;
 }
 export function uploadService(rt:Runtime,env:Record<string,string|undefined>=process.env){
-  if(!productionFeature(env,"AION_PRIVATE_STORAGE_ENABLED")||!productionFeature(env,"AION_BLOBS_HOMOLOGATED")||!rt.authPool)return null;
-  const n=(key:string)=>{const value=env[key];if(!value||!/^\d+$/.test(value)||!Number.isSafeInteger(Number(value))||Number(value)<=0)throw Error("UPLOAD_POLICY_REQUIRED");return Number(value);};
-  const policy={partBytes:n("AION_UPLOAD_PART_BYTES"),maxUploadBytes:n("AION_UPLOAD_MAX_BYTES"),ownerQuotaBytes:n("AION_STORAGE_QUOTA_BYTES"),ttlSeconds:n("AION_UPLOAD_TTL_SECONDS")};
+  if(!productionFeature(env,"AION_PRIVATE_STORAGE_ENABLED")||!rt.authPool)return null;
+  const policy=uploadPolicy(env);
   return new UploadService(rt.authPool,netlifyPrivateObjects(policy.partBytes),policy);
 }
 async function bounded(req:Request,max:number,exact?:number){
@@ -62,8 +74,9 @@ export async function uploadHttp(req:Request){
   if("response" in auth)return auth.response;
   const {rt,principal,session}=auth.authed,userId=principal.userId;
   if(req.method!=="GET"&&!verifyCsrfToken(rt.config.sessionSecret??"",session.id,req.headers.get("x-csrf-token")))return fail(403,"CSRF_INVALID","invalid CSRF token",false,requestId);
-  const service=uploadService(rt);
-  if(!service)return fail(503,"PRIVATE_STORAGE_PENDING","private storage not homologated",true,requestId);
+  let service:ReturnType<typeof uploadService>;
+  try{service=uploadService(rt);}catch{return fail(503,"PRIVATE_STORAGE_UNAVAILABLE","private storage provider or upload policy unavailable",true,requestId);}
+  if(!service)return fail(503,"PRIVATE_STORAGE_UNAVAILABLE","private storage unavailable",true,requestId);
   const path=new URL(req.url).pathname;
   try{
     if(path==="/api/v1/uploads"&&req.method==="POST"){

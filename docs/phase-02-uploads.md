@@ -2,7 +2,7 @@
 
 The existing SQL schema and frozen Netlify Blobs dependency are reused.
 The authenticated API reserves a declared aggregate size against the owner
-quota, selects an explicitly configured part size, and binds each part's
+quota, selects a bounded part size, and binds each part's
 hash in SQL before storage I/O. Same hash retries are idempotent; conflicting
 hashes cannot replace a part. Finalization verifies all bytes and streaming
 UTF-8, including multibyte characters across chunks, before publishing one
@@ -12,14 +12,39 @@ stored but quarantined, not interpreted or served. No malware scanning,
 parsers or physical garbage collection is claimed. Quota conservatively
 includes abandoned bytes until a verified cleanup mechanism is implemented.
 
-Production routes require authenticated owner, CSRF for mutations, and
-AION_PRIVATE_STORAGE_ENABLED=1 plus AION_BLOBS_HOMOLOGATED=1 and positive
-AION_UPLOAD_PART_BYTES, AION_UPLOAD_MAX_BYTES, AION_STORAGE_QUOTA_BYTES,
-AION_UPLOAD_TTL_SECONDS. These values must be based on live capacity and
-credit limits, not the reference context window. None are activated here.
-Chat admission has a default-off stored-text reference option, exercised
-only in test until the context builder/worker can consume the original
-manifest in package 3/5. No new live call, deployment, or paid resource.
+Production routes require authenticated owner, CSRF for mutations and actual
+Netlify Blobs + PostgreSQL access. Private storage, library, file sources,
+stored text and document preview default to enabled in production; explicit
+feature opt-outs are honored. The previous BLOB homologation switch is no
+longer a runtime prerequisite. These are technical storage limits, not a
+financial ceiling. Defaults (all can be overridden by valid positive values):
+
+- `AION_UPLOAD_PART_BYTES`: 1 MiB (maximum 4 MiB per binary request)
+- `AION_UPLOAD_MAX_BYTES`: 20 MiB (at most 256 parts per upload)
+- `AION_STORAGE_QUOTA_BYTES`: 512 MiB per owner
+- `AION_UPLOAD_TTL_SECONDS`: 86,400 seconds (24h before abandoned-upload cleanup)
+
+Do not lower the part size below any extant manifest while uploads or reads
+remain outstanding. The upload storage quota is released only after actual
+verified deletion of eligible abandoned parts, never by deleting active files.
+Storage acceptance is not document parsing: preview and codec limits remain
+smaller for safety and supported MIME types. Production needs Node 24+, active
+owner PostgreSQL migrations and private Blobs access. No hosted credentials,
+provider calls, costs or deployment have been validated by this change.
+
+The dedicated document production and chat export consumers run under the
+existing scheduled sweep independently of general routine automation. They
+retain canonical receipt keys, immutable version-scoped inputs and bounded
+checkpoint/attempt processing, so the completed file is not duplicated.
+Stored text chunking and response continuation default on in production, with
+existing checkpoint and execution limits intact.
+
+Mission artifact execution now advances at most eight production steps at a
+time. The existing mission reconciliation worker continues only deterministic
+local artifacts under the same operation ID, source hashes, plan, project,
+reservation and live cancellation/deadline checks. A partial document is not
+announced as delivered; the existing final artifact verification and
+settlement still apply. No provider/model call is repeated in this recovery.
 
 ## Texto integral com uma pergunta própria
 O chat principal pode enviar um artefato READY CHAT_TEXT com uma pergunta

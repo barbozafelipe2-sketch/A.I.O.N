@@ -13,7 +13,7 @@ import type {Runtime} from "../http/runtime.js";
 import {PostgresControls} from "../budget/postgres-controls.js";
 import {DurableDispatch} from "../budget/durable-dispatch.js";
 import {netlifyIndependentJournal} from "../journal/blob-journal.js";
-import {produce,readPrivate,submission} from "../artifacts/delivery.js";
+import {advanceMissionArtifactProduction,readPrivate,submission} from "../artifacts/delivery.js";
 import {executeWorkspaceWrite,prepareWorkspaceWrite,missionWriteEnabled,reconcileDriveCreate,reconcileBoundCalendarCreate,reconcileBoundGmailSend,reconcileAcceptedWorkspaceWrite} from "../integrations/workspace/hosted-write.js";
 import {grant,oauthServices,settings} from "../integrations/workspace/oauth.js";
 import {composeImageSlot} from "../media/gateway-image.js";
@@ -478,7 +478,13 @@ export async function executeMissionTool(rt:Runtime,user:string,wake:MissionTool
         const draftValue=sources
           ? await readMissionArtifactDrafts(pool,{user_id:user,id:task,project_id:c.project_id??null},sources,p.spec.format)
           : p.value;
-        const entry=await produce(pool,user,submission.parse({id:p.operationId,taskRef:task,name:p.spec.name,kind:p.spec.format,source:"generate",value:draftValue}),c.project_id??null);
+        const input=submission.parse({id:p.operationId,taskRef:task,name:p.spec.name,kind:p.spec.format,source:"generate",value:draftValue});
+        const advanced=await advanceMissionArtifactProduction(pool,user,input,c.project_id??null,{
+          async assert(db){if(!await live(db,c,p,true))throw Error("MISSION_TOOL_FENCE_LOST");},
+          async creditCheckpoint(){/* the mission journal owns the single reservation */}
+        });
+        if(advanced.status!=="DONE")throw Error("ARTIFACT_PRODUCTION_PENDING");
+        const entry=advanced.entry;
         const verified=await verifyArtifactReceipt(pool,user,task,p);
         if(!verified||verified.sha256!==entry.sha256)throw Error("ARTIFACT_PROOF");
         value=verified;proofKind="PRIVATE_ARTIFACT_DIGEST";
@@ -643,6 +649,40 @@ export async function recoverMissionTool(rt:Runtime,user:string,task:string,
       if(value!==undefined)proofKind="AUTHENTICATED_WORKSPACE_RECEIPT";
     }else if(p.spec.kind==="artifact"){
       value=(await verifyArtifactReceipt(pool,user,task,p))??undefined;
+      // Deterministic local artifact production is the one recoverable effect
+      // that may safely continue after dispatch: same artifact ID, source
+      // hashes, plan and reservation, not a repeated provider call.
+      if(value===undefined&&row.operation_id===p.operationId&&!needsApproval(p.spec)&&missionToolsEnabled(deps.env??process.env)&&artifactFeatureEnabled(deps.env??process.env)){
+        const bound=await pool.query<{project_id:string|null}>("SELECT project_id FROM tasks WHERE user_id=$1 AND id=$2",[user,task]);
+        if(!bound.rows.length)return false;
+        const projectId=bound.rows[0]!.project_id;
+        const sources=preparedArtifactSources(p);
+        const draftValue=sources?await readMissionArtifactDrafts(pool,{user_id:user,id:task,project_id:projectId},sources,p.spec.format):p.value;
+        const input=submission.parse({id:p.operationId,taskRef:task,name:p.spec.name,kind:p.spec.format,source:"generate",value:draftValue});
+        if(row.status==="DISPATCHING")await dispatch.markUncertain({userId:user,operationId:p.operationId,attemptNo:1,reservationId:row.reservation_id});
+        await advanceMissionArtifactProduction(pool,user,input,projectId,{
+          async assert(db){
+            await db.query("SELECT user_id FROM system_controls WHERE user_id=$1 AND dispatch_enabled FOR UPDATE",[user]);
+            const {rows:[current]}=await db.query(`SELECT o.id FROM tasks t
+              JOIN system_controls c ON c.user_id=t.user_id AND c.dispatch_enabled
+              JOIN plan_versions pv ON pv.user_id=t.user_id AND pv.task_id=t.id AND pv.version_no=t.active_plan_version
+              JOIN steps s ON s.user_id=t.user_id AND s.task_id=t.id AND s.plan_version_id=pv.id
+              JOIN operations o ON o.user_id=t.user_id AND o.task_id=t.id AND o.step_id=s.id
+              JOIN budget_reservations r ON r.user_id=o.user_id AND r.operation_id=o.id
+              WHERE t.user_id=$1 AND t.id=$2 AND t.authorized_scope=$3::jsonb AND t.project_id IS NOT DISTINCT FROM $4::uuid
+                AND t.status='RECONCILING' AND s.status='RECONCILING' AND o.status='UNCERTAIN'
+                AND t.fence=$5 AND s.fence=$6 AND s.id=$7 AND pv.id=$8 AND o.id=$9
+                AND o.params_hash=$10 AND o.tool_id='mission.artifact' AND r.id=$11 AND r.status='UNCERTAIN'
+                AND t.cancel_requested_at IS NULL AND t.pause_requested_at IS NULL
+                AND (t.deadline_at IS NULL OR t.deadline_at>clock_timestamp())
+              FOR UPDATE OF t,s,o,r`,[user,task,scope,projectId,row.task_fence,row.step_fence,row.step_id,row.plan_id,p.operationId,paramsHash,row.reservation_id]);
+            if(!current)throw Error("MISSION_ARTIFACT_RECOVERY_FENCE_LOST");
+          },
+          async creditCheckpoint(){/* durable artifact checkpoints are the progress receipt */}
+        },true);
+        value=(await verifyArtifactReceipt(pool,user,task,p))??undefined;
+        if(value===undefined)return false;
+      }
       if(value!==undefined)proofKind="PRIVATE_ARTIFACT_DIGEST";
     }else if(p.spec.kind==="image"){
       value=(await verifyImageReceipt(pool,user,task,p))??undefined;

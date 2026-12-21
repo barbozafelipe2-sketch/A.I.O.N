@@ -4,19 +4,13 @@ export function artifactFeatureEnabled(env:Record<string,string|undefined>=proce
   return productionFeature(env,"AION_F07_ARTIFACTS_ENABLED")&&libraryReadEnabled(env,nodeVersion);
 }
 
-export function exportEnabled(){
-  return artifactFeatureEnabled()&&process.env.AION_F07_CHAT_EXPORT_ENABLED==="1"&&
-    process.env.AION_ROUTINE_SWEEP_ENABLED==="1"&&Number(process.versions.node.split(".")[0])>=24&&
-    process.env.SITE_NAME!=="aion-f04-pilot"&&process.env.AION_F04_PRIVATE_PILOT_ENABLED===undefined&&
-    process.env.AION_F04_PILOT_SITE_ID===undefined&&process.env.AION_F04_PILOT_DATABASE_NAME===undefined;
+export function exportEnabled(env:Record<string,string|undefined>=process.env,nodeVersion=process.versions.node){
+  return artifactFeatureEnabled(env,nodeVersion)&&productionFeature(env,"AION_F07_CHAT_EXPORT_ENABLED");
 }
 
 // The dedicated deterministic production lane does not require general automation.
-export function productionQueueEnabled(){
-  return artifactFeatureEnabled()&&process.env.AION_F07_PRODUCTION_QUEUE_ENABLED==="1"&&
-    Number(process.versions.node.split(".")[0])>=24&&
-    process.env.SITE_NAME!=="aion-f04-pilot"&&process.env.AION_F04_PRIVATE_PILOT_ENABLED===undefined&&
-    process.env.AION_F04_PILOT_SITE_ID===undefined&&process.env.AION_F04_PILOT_DATABASE_NAME===undefined;
+export function productionQueueEnabled(env:Record<string,string|undefined>=process.env,nodeVersion=process.versions.node){
+  return artifactFeatureEnabled(env,nodeVersion)&&productionFeature(env,"AION_F07_PRODUCTION_QUEUE_ENABLED");
 }
 
 export function libraryEnabled(){
@@ -26,9 +20,12 @@ export function libraryEnabled(){
 /** Catalog access does not allow generating, uploading, exporting or dispatching an artifact. */
 export function libraryReadEnabled(env:Record<string,string|undefined>=process.env,nodeVersion=process.versions.node){
   const enabled=env.AION_F07_ARTIFACTS_ENABLED;
-  return (enabled===undefined||enabled==="1")&&Number(nodeVersion.split(".")[0])>=24&&
-    env.SITE_NAME!=="aion-f04-pilot"&&env.AION_F04_PRIVATE_PILOT_ENABLED===undefined&&
-    env.AION_F04_PILOT_SITE_ID===undefined&&env.AION_F04_PILOT_DATABASE_NAME===undefined;
+  // Keep the genuinely isolated pilot project isolated, but don't treat
+  // leftover pilot variables on the ordinary production site as a gate.
+  const isolated=env.SITE_NAME==="aion-f04-pilot"||
+    (!!env.SITE_ID&&env.SITE_ID===env.AION_F04_PILOT_SITE_ID)||
+    (env.SITE_NAME?.toLowerCase()!=="aion-agent"&&[env.AION_F04_PRIVATE_PILOT_ENABLED,env.AION_F04_PILOT_SITE_ID,env.AION_F04_PILOT_DATABASE_NAME].some(v=>v!==undefined));
+  return (enabled===undefined||enabled==="1")&&Number(nodeVersion.split(".")[0])>=24&&!isolated;
 }
 
 export function artifactLibraryReadRoute(method:string,path:string){

@@ -1,3 +1,4 @@
+import {productionFeature} from "../../src/server/config/production-feature.js";
 import {nativeChatTransportReady} from "../../src/server/queue/native-chat-transport.js";
 import {GOOGLE_ISSUER} from "../../src/server/auth/oidc.js";
 import {sharedCoreDispatchEnabled} from "../../src/server/queue/core-dispatch.js";
@@ -11,20 +12,21 @@ import {logEvent} from "../../src/server/observability/log.js";
 import {getRuntime} from "../../src/server/http/runtime.js";
 import {runLocalTick} from "../../src/server/routines/tick.js";
 import {documentMissionEnabled} from "../../src/server/chat/document-mission.js";
-import {artifactFeatureEnabled,productionQueueEnabled} from "../../src/server/artifacts/flags.js";
+import {artifactFeatureEnabled,exportEnabled,productionQueueEnabled} from "../../src/server/artifacts/flags.js";
 import {advanceChatAuditObjective} from "../../src/server/missions/chat-audit-executor.js";
 
 export default async function routineSweep(){
   const fullSweep=process.env.AION_ROUTINE_SWEEP_ENABLED==="1";
   const nativeChat=!fullSweep&&nativeChatTransportReady(process.env);
   const artifactProduction=productionQueueEnabled()||documentMissionEnabled();
-  if(!fullSweep&&!nativeChat&&!artifactProduction)return;
+  const chatExport=exportEnabled();
+  const cleanup=artifactFeatureEnabled()&&productionFeature(process.env,"AION_PRIVATE_STORAGE_ENABLED");
+  if(!fullSweep&&!nativeChat&&!artifactProduction&&!chatExport&&!cleanup)return;
   // An isolated pilot is never eligible for the ordinary scheduler, even
   // after disabling the pilot or losing the independent database binding.
   const pilotSite=process.env.SITE_NAME==="aion-f04-pilot" ||
-    process.env.AION_F04_PRIVATE_PILOT_ENABLED!==undefined ||
-    process.env.AION_F04_PILOT_SITE_ID!==undefined ||
-    process.env.AION_F04_PILOT_DATABASE_NAME!==undefined;
+    (!!process.env.SITE_ID&&process.env.SITE_ID===process.env.AION_F04_PILOT_SITE_ID) ||
+    (process.env.SITE_NAME?.toLowerCase()!=="aion-agent"&&[process.env.AION_F04_PRIVATE_PILOT_ENABLED,process.env.AION_F04_PILOT_SITE_ID,process.env.AION_F04_PILOT_DATABASE_NAME].some(v=>v!==undefined));
   const sweepStarted=performance.now();
   const rt=getRuntime();
   const {authPool,config}=rt;
@@ -55,8 +57,23 @@ export default async function routineSweep(){
       await consumeProduction(authPool,ownerSub);
     }
   };
-  // These two narrowly opted-in consumers do not activate any general
-  // routine, backup, cleanup, legacy export, or integration.
+  const exportLane:MaintenanceLane={id:"CHAT_EXPORT",run:async()=>{
+    const {consumeChatExport}=await import("../../src/server/artifacts/chat-export.js");
+    await consumeChatExport(authPool,ownerSub,config.sessionSecret?{
+      ownerSub,origin:config.appOrigin,secret:config.sessionSecret,
+      keys:config.oauthEncryptionKeys,env:process.env}:undefined);
+  }};
+  const cleanupLane:MaintenanceLane={
+    id:"ORPHAN_CLEANUP",run:async()=>{
+      const {runOrphanCleanup,createPostgresOrphanCleanup}=await import("../../src/server/storage/orphan-cleanup.js");
+      const {netlifyPrivateObjects}=await import("../../src/server/storage/private-object-store.js");
+      const {fileLimit}=await import("../../src/server/files/codec.js");
+      const result=await runOrphanCleanup(createPostgresOrphanCleanup(authPool),netlifyPrivateObjects(fileLimit),{limit:4});
+      if(result.failures.length>0)throw Error("ORPHAN_CLEANUP_PARTIAL");
+    }
+  };
+  // These narrowly enabled consumers do not activate any general
+  // routine, backup, or integration. Cleanup only deletes eligible expired, unattached upload parts.
   if(!fullSweep){
     const recoverNativeChat=async()=>{
       const {recoverHostedChat}=await import("../../src/server/queue/hosted-queue.js");
@@ -64,9 +81,8 @@ export default async function routineSweep(){
       if(await recoverHostedChat(rt,process.env,true,accountOnly)==="RECOVERY_PARTIAL")
         throw Error("HOSTED_CHAT_RECOVERY_PARTIAL");
     };
-    if(!artifactProduction){await recoverNativeChat();return;}
     const chatLane:MaintenanceLane={id:"CHAT_RECOVERY",run:recoverNativeChat};
-    await runLanes(nativeChat?[chatLane,artifactLane]:[artifactLane]);
+    await runLanes([...(nativeChat?[chatLane]:[]),...(artifactProduction?[artifactLane]:[]),...(chatExport?[exportLane]:[]),...(cleanup?[cleanupLane]:[])]);
     return;
   }
   const shared=sharedCoreDispatchEnabled(config.appEnv,process.env);
@@ -80,24 +96,9 @@ export default async function routineSweep(){
   if(process.env.AION_DAILY_BRIEFING_ENABLED==="1")lanes.push({
     id:"BRIEFING",run:async()=>{await deliverDailyBriefing(authPool,ownerSub,now);}
   });
-  if(process.env.AION_F07_CHAT_EXPORT_ENABLED==="1")lanes.push({
-    id:"CHAT_EXPORT",run:async()=>{
-      const {consumeChatExport}=await import("../../src/server/artifacts/chat-export.js");
-      await consumeChatExport(authPool,ownerSub,config.sessionSecret?{
-        ownerSub,origin:config.appOrigin,secret:config.sessionSecret,
-        keys:config.oauthEncryptionKeys,env:process.env}:undefined);
-    }
-  });
+  if(chatExport)lanes.push(exportLane);
   if(artifactProduction)lanes.push(artifactLane);
-  if(artifactFeatureEnabled())lanes.push({
-    id:"ORPHAN_CLEANUP",run:async()=>{
-      const {runOrphanCleanup,createPostgresOrphanCleanup}=await import("../../src/server/storage/orphan-cleanup.js");
-      const {netlifyPrivateObjects}=await import("../../src/server/storage/private-object-store.js");
-      const {fileLimit}=await import("../../src/server/files/codec.js");
-      const result=await runOrphanCleanup(createPostgresOrphanCleanup(authPool),netlifyPrivateObjects(fileLimit),{limit:4});
-      if(result.failures.length>0)throw Error("ORPHAN_CLEANUP_PARTIAL");
-    }
-  });
+  if(cleanup)lanes.push(cleanupLane);
   if(!shared&&process.env.AION_OBJECTIVE_MISSIONS_ENABLED==="1")lanes.push({
     id:"OBJECTIVES",run:async()=>{await advanceChatAuditObjective(authPool,ownerSub);}
   });

@@ -81,12 +81,12 @@ async function transaction<T>(pool:AuthPool,action:(db:AuthClient)=>Promise<T>){
   finally{db.release();}
 }
 
-async function allowed(db:AuthClient,user:string,task:string,projectId:string|null){
+async function allowed(db:AuthClient,user:string,task:string,projectId:string|null,reconciling=false){
   const result=await db.query(`SELECT t.id FROM tasks t JOIN users u ON u.id=t.user_id
     WHERE t.user_id=$1 AND t.id=$2 AND t.project_id IS NOT DISTINCT FROM $3::uuid AND u.status='ACTIVE'
       AND (t.project_id IS NULL OR EXISTS(SELECT 1 FROM projects p WHERE p.user_id=t.user_id AND p.id=t.project_id AND p.status='ACTIVE'))
       AND t.cancel_requested_at IS NULL AND t.pause_requested_at IS NULL
-      AND t.status IN ('RUNNING','COMPLETED') FOR SHARE OF t,u`,[user,task,projectId]);
+      AND (t.status IN ('RUNNING','COMPLETED') OR ($4::boolean AND t.status='RECONCILING')) FOR SHARE OF t,u`,[user,task,projectId,reconciling]);
   if(!result.rows.length)throw Error("TASK_UNAVAILABLE");
 }
 
@@ -128,7 +128,7 @@ type ProductionFence=Readonly<{
 // bounded caller (the production queue) executes a few steps, returns PENDING
 // and lets a later invocation resume from the persisted receipts — the plan
 // and checkpoints were always durable; only the driver loop was unbounded.
-async function runProduction(pool:AuthPool,user:string,input:Input,stepBudget:number,projectId:string|null,renderInput=render,fence?:ProductionFence):Promise<ProductionAdvance>{
+async function runProduction(pool:AuthPool,user:string,input:Input,stepBudget:number,projectId:string|null,renderInput=render,fence?:ProductionFence,reconciling=false):Promise<ProductionAdvance>{
   const {id,taskRef,name,kind}=input;
   if(input.value===undefined)throw Error("INVALID_OUTPUT");
   const inputHash=hash(JSON.stringify(input));
@@ -162,14 +162,14 @@ async function runProduction(pool:AuthPool,user:string,input:Input,stepBudget:nu
   };
   await transaction(pool,async db=>{
     await fence?.assert(db);
-    await allowed(db,user,taskRef,projectId);
+    await allowed(db,user,taskRef,projectId,reconciling);
     await db.query(`INSERT INTO artifacts(id,user_id,task_id,kind,display_name,status,project_id)
       VALUES($1,$2,$3,$4,$5,'STAGING',$6) ON CONFLICT(id) DO NOTHING`,[id,user,taskRef,fingerprint,name,projectId]);
     await progress(db);
   });
   let executed=0;
   for(let guard=0;guard<=plan.length+1;guard++){
-    const decision=await transaction(pool,async db=>{await fence?.assert(db);await allowed(db,user,taskRef,projectId);return progress(db);});
+    const decision=await transaction(pool,async db=>{await fence?.assert(db);await allowed(db,user,taskRef,projectId,reconciling);return progress(db);});
     if(decision.status==="DONE"){
       const {rows:[final]}=await pool.query<Row>(scopedLookup+" AND a.status='READY' AND v.status='READY'",[user,id,projectId]);
       if(!final||final.entry.sha256!==decision.completed.at(-1)?.outputHash)throw Error("INTEGRITY");
@@ -207,7 +207,7 @@ async function runProduction(pool:AuthPool,user:string,input:Input,stepBudget:nu
     }
     await transaction(pool,async db=>{
       await fence?.assert(db);
-      await allowed(db,user,taskRef,projectId);
+      await allowed(db,user,taskRef,projectId,reconciling);
       const latest=await progress(db);
       if(latest.status==="DONE"||latest.next.step.stepKey!==step.stepKey)return;
       if(latest.next.previousOutputHash!==previousOutputHash)throw Error("CONFLICT");
@@ -254,4 +254,12 @@ export async function produceChatJsonExport(pool:AuthPool,user:string,
 export async function advanceProduction(pool:AuthPool,user:string,input:Input,maxSteps:number,fence?:ProductionFence){
   if(!Number.isSafeInteger(maxSteps)||maxSteps<1||maxSteps>64)throw Error("PRODUCTION_BUDGET_INVALID");
   return runProduction(pool,user,input,maxSteps,null,render,fence);
+}
+
+/** Only the mission executor/recovery supplies the immutable operation fence.
+ * The normal HTTP and account outbox callers cannot admit a reconciling task.
+ * The caller must verify its original operation and reservation on each step. */
+export async function advanceMissionArtifactProduction(pool:AuthPool,user:string,input:Input,
+  projectId:string|null,fence:ProductionFence,reconciling=false){
+  return runProduction(pool,user,input,8,projectId,render,fence,reconciling);
 }
