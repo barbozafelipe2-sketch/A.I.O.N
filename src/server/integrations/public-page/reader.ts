@@ -91,6 +91,52 @@ export async function assertPublicPageDestination(url:URL,resolve?:ResolverFn){
   return addresses[0]!;
 }
 
+
+// The standard Browserbase plan does not require a provider navigation policy.
+// Its policy-free lane receives only an inert document built from a pinned,
+// public response. No URL-bearing attributes, CSS, active scripts, frames,
+// forms or browser network destinations survive this transformation.
+export function publicBrowserSnapshot(html:string):string{
+  const root=parse(html,{scriptingEnabled:false});
+  const drop=new Set(["script","style","noscript","template","svg","math","iframe","object","embed","link","meta","base"]);
+  const tags=new Set(["title","article","section","main","div","header","footer","nav","ul","ol","li","h1","h2","h3","h4","h5","h6","p","pre","table","thead","tbody","tr","th","td","blockquote","strong","em","span","a","code","details","summary"]);
+  const escape=(value:string)=>value.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+  const parts:string[]=["<!doctype html><html><head><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; base-uri 'none'; form-action 'none'\"></head><body>"];
+  type Entry={node:DefaultTreeAdapterTypes.Node}|{close:string};
+  const stack:Entry[]=[{node:root}];
+  while(stack.length){
+    const entry=stack.pop()!;
+    if("close" in entry){parts.push(entry.close);continue;}
+    const node=entry.node;
+    if("tagName" in node){
+      if(drop.has(node.tagName)||node.attrs.some(a=>a.name==="hidden"||(a.name==="aria-hidden"&&a.value==="true")))continue;
+      if(node.tagName==="input"){
+        if(node.attrs.some(a=>a.name==="type"&&a.value.toLowerCase()==="password"))parts.push('<input type="password" disabled>');
+        continue;
+      }
+      if(node.tagName==="br"||node.tagName==="hr"){parts.push("<"+node.tagName+">");continue;}
+      if(tags.has(node.tagName)){
+        parts.push("<"+node.tagName+">");
+        stack.push({close:"</"+node.tagName+">"});
+      }
+    }
+    if("value" in node&&node.nodeName==="#text")parts.push(escape(node.value));
+    if("childNodes" in node)for(let i=node.childNodes.length-1;i>=0;i--)stack.push({node:node.childNodes[i]!});
+  }
+  parts.push("</body></html>");
+  return parts.join("");
+}
+
+export async function readPublicBrowserSnapshot(raw:string,deps:{resolve?:ResolverFn;request?:RequestPage}={}){
+  const url=publicPageTarget(raw);
+  if(!url)throw Error("PUBLIC_PAGE_TARGET_UNSUPPORTED");
+  const address=await assertPublicPageDestination(url,deps.resolve);
+  const page=await (deps.request??fetchPinned)(url,address);
+  if(page.mediaType!=="text/html"||page.body.byteLength>responseLimit)throw Error("PUBLIC_PAGE_RESPONSE_UNAVAILABLE");
+  const html=new TextDecoder("utf-8",{fatal:true}).decode(page.body);
+  return publicBrowserSnapshot(html);
+}
+
 export async function readPublicPage(raw:string,deps:{
   resolve?:ResolverFn;request?:RequestPage;
 }={}){

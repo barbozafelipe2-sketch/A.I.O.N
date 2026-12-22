@@ -44,9 +44,9 @@ and the provider lifetime is bounded to 60 seconds.
 Provision a dedicated project and actual server-only values:
 
 - `BROWSERBASE_API_KEY`, `BROWSERBASE_PROJECT_ID`
-- `BROWSERBASE_RISK_POLICY_ID`: a policy verified to block private network
-  destinations, metadata endpoints, DNS rebinding, unsafe methods and
-  unapproved egress. The API also receives the target-only domain allowlist.
+- `BROWSERBASE_RISK_POLICY_ID` is optional. The normal included/free plan does
+  not need a support-enabled Navigation Policy. If configured, the policy must
+  be verified for private network, metadata, DNS rebinding and egress protection.
 - `AION_BROWSERBASE_INCLUDED_USAGE=1` ONLY after confirming that this
   project has a separately approved allocation with no marginal cost for
   these bounded sessions. This is provider billing activation, not a pilot/homologation flag. The
@@ -58,10 +58,13 @@ The adapter validates a public destination before creating a fresh,
 non-persistent session with recording, logging, automatic CAPTCHA solving
 and stealth disabled. The same-origin HTTPS GET-only CDP interceptor
 rejects redirects, unrelated documents and requests beyond its count
-bound; provider-side network policy remains essential because remote
-DNS resolution cannot be pinned by local validation alone. The worker
-reads only the actual rendered DOM, never a generated claim of page
-content. No model chooses browser code and no login, CAPTCHA solving,
+bound. Direct live navigation uses the optional verified provider policy.
+Without it, the server pins the public HTTPS fetch to a validated IP and
+builds an inert snapshot (no script, CSS, URL attributes, frames or forms).
+Browserbase starts an ordinary session, stays on about:blank, denies all
+CDP network requests and renders only the snapshot. The result is labelled
+EXCERPT_ONLY, not RENDERED_EXCERPT; JS-only/dynamic content remains unavailable
+in this mode. The worker never claims generated text is observed webpage content. No model chooses browser code and no login, CAPTCHA solving,
 form filling, submission, downloads or external actions are performed.
 The legacy external renderer is available from its endpoint and bearer token
 without the old HOMOLOGATED flag; it still must produce the contract's

@@ -2,7 +2,7 @@
 // installation, additional AI model, persistent cookies, or automated actions.
 import {z} from "zod";
 import {publicPageTarget} from "../../../shared/contracts/public-page.js";
-import {assertPublicPageDestination} from "./reader.js";
+import {assertPublicPageDestination,readPublicBrowserSnapshot} from "./reader.js";
 
 type Env=Record<string,string|undefined>;
 const base="https://api.browserbase.com/v1/sessions";
@@ -19,13 +19,13 @@ export function browserbaseConfig(env:Env){
   // authorized included/no-marginal-charge project may enter it; a key alone
   // is not evidence of such an arrangement.
   if(env.AION_BROWSER_ENABLED==="0"||env.AION_BROWSERBASE_INCLUDED_USAGE!=="1"||!env.BROWSERBASE_API_KEY||
-    !env.BROWSERBASE_PROJECT_ID||!env.BROWSERBASE_RISK_POLICY_ID)return null;
+    !env.BROWSERBASE_PROJECT_ID)return null;
   if(!/^[a-zA-Z0-9_-]{1,100}$/.test(env.BROWSERBASE_PROJECT_ID)||
-    !/^[a-zA-Z0-9_-]{1,100}$/.test(env.BROWSERBASE_RISK_POLICY_ID))return null;
+    (env.BROWSERBASE_RISK_POLICY_ID&&!/^[a-zA-Z0-9_-]{1,100}$/.test(env.BROWSERBASE_RISK_POLICY_ID)))return null;
   return {key:env.BROWSERBASE_API_KEY,project:env.BROWSERBASE_PROJECT_ID,riskPolicy:env.BROWSERBASE_RISK_POLICY_ID};
 }
 
-async function renderWithCdp(connectUrl:string,target:URL){
+async function renderWithCdp(connectUrl:string,target:URL,snapshot?:string){
   const url=new URL(connectUrl);
   if(url.protocol!=="wss:"||!/(^|\.)browserbase\.com$/i.test(url.hostname)||url.username||url.password)
     throw Error("BROWSERBASE_ENDPOINT_INVALID");
@@ -52,7 +52,7 @@ async function renderWithCdp(connectUrl:string,target:URL){
       }else if(frame.method==="Fetch.requestPaused"&&frame.sessionId===sessionId){
         const paused=requestSchema.parse(frame.params);
         const requestUrl=publicPageTarget(paused.request.url);
-        const allowed=++requests<=12&&paused.request.method==="GET"&&!paused.redirectedRequestId&&
+        const allowed=snapshot===undefined&&++requests<=12&&paused.request.method==="GET"&&!paused.redirectedRequestId&&
           !!requestUrl&&requestUrl.origin===target.origin&&
           (paused.resourceType!=="Document"||requestUrl.href===target.href);
         void scoped(allowed?"Fetch.continueRequest":"Fetch.failRequest",{requestId:paused.requestId,
@@ -79,35 +79,47 @@ async function renderWithCdp(connectUrl:string,target:URL){
     await scoped("Fetch.enable",{patterns:[{urlPattern:"*",requestStage:"Request"}]});
     await scoped("Page.addScriptToEvaluateOnNewDocument",{source:
       "Object.defineProperty(window,'open',{value:()=>null,writable:false,configurable:false});"});
-    const nav=z.object({errorText:z.string().optional()}).parse(await scoped("Page.navigate",{url:target.href}));
-    if(nav.errorText)throw Error("BROWSERBASE_NAVIGATION_FAILED");
+    if(snapshot!==undefined){
+      // Stay on about:blank; the remote browser never resolves or opens the
+      // user URL. Fetch interception denies all requests in this lane.
+      const frame=z.object({frameTree:z.object({frame:z.object({id:z.string(),url:z.literal("about:blank")})})})
+        .parse(await scoped("Page.getFrameTree")).frameTree.frame;
+      await scoped("Page.setDocumentContent",{frameId:frame.id,html:snapshot});
+    }else{
+      const nav=z.object({errorText:z.string().optional()}).parse(await scoped("Page.navigate",{url:target.href}));
+      if(nav.errorText)throw Error("BROWSERBASE_NAVIGATION_FAILED");
+    }
     const dom=z.object({result:z.object({value:z.object({url:z.string(),excerpt:z.string(),password:z.boolean(),challenge:z.boolean()})})});
     // Fixed browser observation only. Untrusted page text never selects methods
     // or supplies executed JS. Do not type into or submit forms.
     for(let attempt=0;attempt<5;attempt++){
       const result=dom.parse(await scoped("Runtime.evaluate",{returnByValue:true,expression:
         `({url:location.href,excerpt:(document.body?.innerText??'').slice(0,1800),password:!!document.querySelector('input[type=password]'),challenge:/captcha|verify you are human|checking your browser|verify that you are human/i.test(document.title+' '+(document.body?.innerText??'').slice(0,500))})` })).result.value;
-      if(result.url!==target.href)return unavailable;
+      if(result.url!==(snapshot===undefined?target.href:"about:blank"))return unavailable;
       if(result.password)return {status:"LOGIN_REQUIRED" as const};
       if(result.challenge)return unavailable;
       if(result.excerpt.trim()&&!/^(loading|carregando|please enable javascript|you need to enable javascript)/i.test(result.excerpt.trim()))
-        return {url:result.url,excerpt:result.excerpt.trim(),checkedAt:new Date().toISOString(),coverage:"RENDERED_EXCERPT" as const};
+        return snapshot===undefined?
+          {url:target.href,excerpt:result.excerpt.trim(),checkedAt:new Date().toISOString(),coverage:"RENDERED_EXCERPT" as const}:
+          {url:target.href,mediaType:"text/html" as const,excerpt:result.excerpt.trim(),checkedAt:new Date().toISOString(),coverage:"EXCERPT_ONLY" as const};
       await new Promise(resolve=>setTimeout(resolve,300));
     }
     return unavailable;
   }finally{deadline.removeEventListener("abort",rejectAll);rejectAll();}
 }
 
-export async function renderBrowserbasePage(raw:string,env:Env,send:typeof fetch=fetch){
+export async function renderBrowserbasePage(raw:string,env:Env,send:typeof fetch=fetch,
+  deps:{snapshot?:typeof readPublicBrowserSnapshot;assertDestination?:typeof assertPublicPageDestination;render?:typeof renderWithCdp}={}){
   const target=publicPageTarget(raw),cfg=browserbaseConfig(env);
   if(!target||!cfg)return unavailable;
   let sessionId:string|undefined;
   const headers={"content-type":"application/json","X-BB-API-Key":cfg.key};
   try{
-    await assertPublicPageDestination(target);
+    const snapshot=cfg.riskPolicy?undefined:await (deps.snapshot??readPublicBrowserSnapshot)(target.href);
+    if(cfg.riskPolicy)await (deps.assertDestination??assertPublicPageDestination)(target);
     const response=await send(base,{method:"POST",headers,credentials:"omit",redirect:"error",signal:AbortSignal.timeout(5000),
       body:JSON.stringify({projectId:cfg.project,timeout:60,keepAlive:false,proxies:false,
-        browserSettings:{allowedDomains:[target.hostname],riskPolicyId:cfg.riskPolicy,solveCaptchas:false,
+        browserSettings:{allowedDomains:[target.hostname],...(cfg.riskPolicy?{riskPolicyId:cfg.riskPolicy}:{}),solveCaptchas:false,
           recordSession:false,logSession:false,advancedStealth:false,ignoreCertificateErrors:false}})});
     if(response.status!==201){await response.body?.cancel();return unavailable;}
     const rawSession:unknown=await response.json();
@@ -115,7 +127,7 @@ export async function renderBrowserbasePage(raw:string,env:Env,send:typeof fetch
     if(idOnly.success)sessionId=idOnly.data.id;
     const session=sessionSchema.parse(rawSession);
     if(session.projectId!==cfg.project)return unavailable;
-    return await renderWithCdp(session.connectUrl,target);
+    return await (deps.render??renderWithCdp)(session.connectUrl,target,snapshot);
   }catch{return unavailable;}
   finally{
     if(sessionId)try{
