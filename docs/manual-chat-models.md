@@ -5,11 +5,11 @@ The chooser is opt-in (`AION_MANUAL_CHAT_MODELS_ENABLED=1`), server-configured, 
 | Tier | Google | Anthropic | OpenAI |
 | --- | --- | --- | --- |
 | Low | Flash (`chat`) | Haiku (`haiku55`) | Luna (`luna6`) |
-| Med | Helium (`helium`) | Sonnet (`sonnet55`) | Terra (`terra61`) |
-| High | Neon (`neon`) | Opus (`opus55`) | Sol (`sol62`) |
+| Med | Helium (`helium`) | Sonnet 5.6 (`sonnet56`) | Terra (`terra61`) |
+| High | Neon (`neon`) | Opus 5.6 (`opus56`) | Sol (`sol62`) |
 | Max | Carbon (`code`) | Fable (`fable52`) | Astra (`codex`) |
 
-Slots map to exact [Netlify AI Gateway model IDs](https://docs.netlify.com/build/ai-gateway/overview/#model-availability). The tiers are within each provider, not price or quality equivalence. The legacy `work` slot remains readable for existing pinned work; it is not a new picker option. Choose a provider and then a tier for new requests. No cross-model fallback.
+Slots map to exact [Netlify AI Gateway model IDs](https://docs.netlify.com/build/ai-gateway/overview/#model-availability). The tiers are within each provider, not price or quality equivalence. The legacy `work`, `sonnet55` and `opus55` slots remain readable for previously pinned work; they are not new picker options. Sonnet 5.6 and Opus 5.6 use distinct `SONNET56` and `OPUS56` price settings and the exact IDs `claude-sonnet-5-6` and `claude-opus-5-6`. Netlify announced their availability on 2026-12-21; its [pricing table](https://docs.netlify.com/manage/billing/billing-for-credit-based-plans/pricing-for-ai-features/) lists $2/$10 and $4/$20 per million input/output tokens respectively. Choose a provider and then a tier for new requests. No cross-model fallback.
 
 Each mode needs its own `AION_CHAT_<MODE>_{PRICE_VERSION|INPUT_PRICE_MICROS|OUTPUT_PRICE_MICROS|MAX_INPUT_TOKENS|MAX_OUTPUT_TOKENS|OUTPUT_BUDGET}` settings. Prices are in USD micros per million tokens; verify the applicable price and limits before making a route available. Google uses its native Gemini Gateway route; Anthropic uses the native Messages route (`ANTHROPIC_BASE_URL` on the same origin as `NETLIFY_AI_GATEWAY_URL`, with the injected Gateway key); OpenAI uses the existing Gateway route. A model's menu entry is not a claim of live inference, pricing, or tool permission. GitHub grants are independent from the selected model.
 

@@ -35,5 +35,13 @@ it("shows twelve explicit provider/tier choices and retires Work only from the m
   expect(new Set(slots).size).toBe(12);
   expect(slots).not.toContain("work");
   expect(readPinnedChatModel(pinChatModel("work"))?.modelId).toBe("gemini-4-hydrogen");
-  expect(pinChatModel(CHAT_PROVIDER_LEVELS.anthropic[1][2])?.modelId).toBe("claude-sonnet-5-5");
+  expect(pinChatModel(CHAT_PROVIDER_LEVELS.anthropic[1][2])?.modelId).toBe("claude-sonnet-5-6");
+  expect(pinChatModel(CHAT_PROVIDER_LEVELS.anthropic[2][2])?.modelId).toBe("claude-opus-5-6");
+  for(const mode of ["sonnet55","opus55"] as const){
+    const original=pinChatModel(mode)!;
+    expect(original.modelId).toMatch(/-5-5$/);
+    expect(readPinnedChatModel(original)).toEqual(original);
+    expect(readPinnedChatModel({...original,modelId:original.modelId.replace(/-5-5$/,"-5-6")})).toBeNull();
+    expect(slots).not.toContain(mode);
+  }
 });

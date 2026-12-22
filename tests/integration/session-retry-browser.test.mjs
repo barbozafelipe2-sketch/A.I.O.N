@@ -39,7 +39,7 @@ test("workspace keeps the send control round and visible across screen sizes",as
     await page.route("**/api/**",route=>{
       const url=route.request().url();
       const data=url.endsWith("/api/session")?{user:{id:"fixture"},csrfToken:"fixture"}:
-        url.includes("/chat/messages")?{messages:[],admissionEnabled:true,admissionState:"READY",nextCursor:null,manualModelModes:["chat","code","codex","sonnet55"]}:
+        url.includes("/chat/messages")?{messages:[],admissionEnabled:true,admissionState:"READY",nextCursor:null,manualModelModes:["chat","code","codex","sonnet56"]}:
         {items:[],workerEnabled:false,entries:[],nextCursor:null};
       return route.fulfill({json:{data}});
     });
@@ -53,8 +53,8 @@ test("workspace keeps the send control round and visible across screen sizes",as
     assert.equal(await modes.isDisabled(),true);
     await provider.selectOption("anthropic");
     assert.equal(await modes.locator('option[value="haiku55"]').isDisabled(),true);
-    await modes.selectOption("sonnet55");
-    assert.equal(await modes.inputValue(),"sonnet55");
+    await modes.selectOption("sonnet56");
+    assert.equal(await modes.inputValue(),"sonnet56");
     await provider.selectOption("gemini");
     assert.equal(await modes.inputValue(),"");
     await modes.selectOption("chat");

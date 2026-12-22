@@ -252,9 +252,7 @@ and its scoped credentials.
 ### Choosing a model for assisted GitHub work
 
 The authenticated operator-plan form defaults to the configured Sonnet.
-After verifying Claude Opus 5.5 for the isolated Runner project, an operator may
-set `AION_RUNNER_OPERATOR_OPUS_MODEL=claude-opus-5-5` to offer it in that form.
-Other values do not enable Opus. The selected model is written into the exported
+For new operator plans configure `AION_RUNNER_OPERATOR_MODEL=claude-sonnet-5-6` and `AION_RUNNER_OPERATOR_OPUS_MODEL=claude-opus-5-6` once the isolated Runner project supports those models. Opus 5.5 remains accepted for existing exact-version plans; other Opus values do not enable it. The selected model is written into the exported
 plan and included in the CLI's exact approval hash. Export does not launch or
 charge. Execution still requires explicit per-task approval on the workstation.
 This is not the chat selector and does not enable paid in-app dispatch or relax

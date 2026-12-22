@@ -13,7 +13,7 @@ const id=z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/);
 const plan=z.object({
   operation:z.string().uuid().toLowerCase(),project:id,
   branch:z.string().regex(/^aion-pilot\/[a-zA-Z0-9_-]{1,80}$/),
-  model:z.union([z.string().max(100).regex(/^claude-[a-z0-9.-]*sonnet[a-z0-9.-]*$/),z.literal("claude-opus-5-5")]),
+  model:z.union([z.string().max(100).regex(/^claude-[a-z0-9.-]*sonnet[a-z0-9.-]*$/),z.enum(["claude-opus-5-5","claude-opus-5-6"])]),
   prompt:z.string().trim().min(1).max(12000),
   referenceCredits:z.number().finite().positive(),
   evidence:z.object({repo:z.string(),baseSha:z.string().regex(/^[a-f0-9]{40}$/),

@@ -81,12 +81,12 @@ describe("manual chat model gateway",()=>{
   });
 });
 
-it("routes the selected Sonnet slot through native Messages and preserves usage",async()=>{
+it.each([["sonnet56","claude-sonnet-5-6"],["opus56","claude-opus-5-6"]] as const)("routes %s through native Messages and preserves usage",async(mode,modelId)=>{
   const config={...env,ANTHROPIC_BASE_URL:base+"/anthropic"};
   for(const key of ["PRICE_VERSION","MAX_INPUT_TOKENS","MAX_OUTPUT_TOKENS","INPUT_PRICE_MICROS","OUTPUT_PRICE_MICROS","OUTPUT_BUDGET"]){
-    Object.assign(config,{["AION_CHAT_SONNET55_"+key]:env["AION_CHAT_CHAT_"+key]});
+    Object.assign(config,{["AION_CHAT_"+mode.toUpperCase()+"_"+key]:env["AION_CHAT_CHAT_"+key]});
   }
-  const pin=pinChatModel("sonnet55")!;
+  const pin=pinChatModel(mode)!;
   expect(readManualChatModelConfig(pin,{...config,ANTHROPIC_BASE_URL:"https://other.example"})).toBeNull();
   const selected=readManualChatModelConfig(pin,config)!;
   const fetcher=vi.fn<typeof fetch>(async()=>Response.json({id:"msg_fixture",role:"assistant",stop_reason:"end_turn",
@@ -98,6 +98,6 @@ it("routes the selected Sonnet slot through native Messages and preserves usage"
   const [url,init]=fetcher.mock.calls[0]!;
   expect(String(url)).toBe(base+"/anthropic/v1/messages");
   expect(new Headers(init?.headers).get("x-api-key")).toBe("openai-test");
-  expect(JSON.parse(String(init?.body))).toMatchObject({model:"claude-sonnet-5-5",max_tokens:100,
+  expect(JSON.parse(String(init?.body))).toMatchObject({model:modelId,max_tokens:100,
     messages:[{role:"user",content:"sample"}]});
 });
