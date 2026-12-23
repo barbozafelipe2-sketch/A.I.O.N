@@ -52,6 +52,8 @@ describe.runIf(enabled)("isolated authenticated native chat chain",()=>{
     const flags={APP_ENV:"production",APP_ORIGIN:"https://fixture.invalid",AION_AUTH_DB_ENABLED:"1",
       DATABASE_URL:dbUrl,OWNER_GOOGLE_SUB:ownerSub,GOOGLE_CLIENT_ID:"fixture",GOOGLE_CLIENT_SECRET:"fixture",
       SESSION_SECRET:secret,MODEL_BRAIN_ID:"gpt-6.1-terra",AION_EXECUTOR_ENABLED:"1",
+      // The synthetic BrainAdapter below intentionally exercises the legacy slot.
+      AION_MANUAL_CHAT_MODELS_ENABLED:"0",
       AION_GATEWAY_HOMOLOGATED:"1",AION_JOURNAL_HOMOLOGATED:"1",AION_AWL_HOMOLOGATED:"0",
       AION_AWL_DEPENDENCIES_REVIEWED:"0",AION_ROUTINE_SWEEP_ENABLED:"1",AION_PAID_DISPATCH_HOMOLOGATED:"1",AION_CHAT_ADMISSION_ENABLED:"1",
       AION_HOSTED_CHAT_RECOVERY_ENABLED:"1",AION_NATIVE_CHAT_BACKGROUND_ENABLED:"1",
@@ -176,6 +178,15 @@ describe.runIf(enabled)("isolated authenticated native chat chain",()=>{
       const clientMessageId=randomUUID(),path="/api/v1/chat/messages";
       expect((await http(request(path,"POST",false))).status).toBe(401);
       expect((await http(request(path,"POST",true,false))).status).toBe(403);
+      if(mode==="plain"){
+        // Default-on manual admission must refuse an unpinned message even
+        // when every configured menu route is unavailable.
+        vi.stubEnv("AION_MANUAL_CHAT_MODELS_ENABLED","1");
+        const unpinned=await http(request(path,"POST"));
+        expect(unpinned.status).toBe(422);
+        expect((await unpinned.json() as {error:{code:string}}).error.code).toBe("CHAT_MODEL_REQUIRED");
+        vi.stubEnv("AION_MANUAL_CHAT_MODELS_ENABLED","0");
+      }
       if(page){
         const initial=request(path,"POST"),wire=await initial.json() as {externalRead:{input:{url:string}}};
         wire.externalRead.input.url="https://openai.com/";

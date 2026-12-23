@@ -7,7 +7,8 @@ vi.mock("../../src/server/queue/platform-executor.js",()=>({
   composePlatformExecutor:async()=>({outbox:{publishOne:f.publish}}),
   hostedChatEnabled:()=>true,ownerChatPilotEnabled:()=>false,paidExecutionEnabled:()=>true,
 }));
-vi.mock("../../src/server/queue/core-dispatch.js",()=>({
+vi.mock("../../src/server/queue/core-dispatch.js",async load=>({
+  ...await load<typeof import("../../src/server/queue/core-dispatch.js")>(),
   sharedCoreDispatchEnabled:f.shared,dispatchCoreTurn:f.core,
 }));
 const env={AION_HOSTED_CHAT_RECOVERY_ENABLED:"1",AION_NATIVE_CHAT_BACKGROUND_ENABLED:"1",
@@ -46,9 +47,17 @@ describe("wake publication after durable chat admission",()=>{
   });
   it("preserves the shared dispatcher",async()=>{
     f.shared.mockReturnValue(true);
-    f.core.mockResolvedValue({wake:"EMPTY"});
+    f.core.mockResolvedValue({wake:"EMPTY",advanced:0,failed:0});
     expect(await publishHostedQueue(rt,"fixture-owner",env,true)).toBe("EMPTY");
     expect(f.core).toHaveBeenCalledTimes(1);
+    expect(f.publish).not.toHaveBeenCalled();
+  });
+  it("refreshes the shared dispatcher once after it creates a new local step",async()=>{
+    f.shared.mockReturnValue(true);
+    f.core.mockResolvedValueOnce({wake:"EMPTY",advanced:1,failed:0})
+      .mockResolvedValueOnce({wake:"PUBLISHED",advanced:1,failed:0});
+    expect(await publishHostedQueue(rt,"fixture-owner",env,true)).toBe("PUBLISHED");
+    expect(f.core).toHaveBeenCalledTimes(2);
     expect(f.publish).not.toHaveBeenCalled();
   });
 });
