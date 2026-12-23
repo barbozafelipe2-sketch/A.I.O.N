@@ -11,22 +11,33 @@ it("admits the included Browserbase project without a navigation policy, preserv
   expect(browserbaseConfig({...env,BROWSERBASE_RISK_POLICY_ID:"policy-1"})).toMatchObject({riskPolicy:"policy-1"});
 });
 
-it("creates and releases one ordinary session without riskPolicyId and hands only a pinned snapshot to CDP",async()=>{
-  const snapshot=vi.fn(async()=>"<html><body>Public facts</body></html>");
-  const render=vi.fn(async()=>({url:target,mediaType:"text/html" as const,excerpt:"Public facts",checkedAt:"2026-12-22T00:00:00Z",coverage:"EXCERPT_ONLY" as const}));
+it.each([undefined,"policy-1"])("creates and releases one live public session with optional policy %s",async(riskPolicy)=>{
+  const render=vi.fn(async()=>({url:target,excerpt:"Public facts",checkedAt:"2026-12-22T00:00:00Z",coverage:"RENDERED_EXCERPT" as const}));
   const assertDestination=vi.fn(async()=>"1.1.1.1");
   const calls:Array<{url:string;body:Record<string,unknown>}>=[];
   const send:typeof fetch=async(input,init)=>{
+    expect(assertDestination).toHaveBeenCalledWith(new URL(target));
     const payload=JSON.parse(String(init?.body)) as Record<string,unknown>;
     calls.push({url:String(input),body:payload});
     return calls.length===1?Response.json({id:"session-1",projectId:"fixture-project",connectUrl:"wss://connect.browserbase.com/session"},{status:201}):new Response(null,{status:200});
   };
-  expect(await renderBrowserbasePage(target,env,send,{snapshot,assertDestination,render})).toMatchObject({coverage:"EXCERPT_ONLY",excerpt:"Public facts"});
-  expect(snapshot).toHaveBeenCalledWith(target);
-  expect(assertDestination).not.toHaveBeenCalled();
+  expect(await renderBrowserbasePage(target,{...env,BROWSERBASE_RISK_POLICY_ID:riskPolicy},send,{assertDestination,render})).toMatchObject({coverage:"RENDERED_EXCERPT",excerpt:"Public facts"});
+  expect(assertDestination).toHaveBeenCalledTimes(1);
   expect(calls).toHaveLength(2);
-  expect(calls[0]?.body.browserSettings).not.toHaveProperty("riskPolicyId");
-  expect(calls[0]?.body.browserSettings).toMatchObject({allowedDomains:["docs.openai.com"],solveCaptchas:false,recordSession:false});
-  expect(render).toHaveBeenCalledWith("wss://connect.browserbase.com/session",new URL(target),"<html><body>Public facts</body></html>");
+  expect(calls[0]?.body).toMatchObject({projectId:"fixture-project",timeout:60,keepAlive:false,proxies:false});
+  expect(calls[0]?.body.browserSettings).toMatchObject({allowedDomains:["docs.openai.com"],solveCaptchas:false,recordSession:false,logSession:false,advancedStealth:false,ignoreCertificateErrors:false});
+  if(riskPolicy)expect(calls[0]?.body.browserSettings).toHaveProperty("riskPolicyId",riskPolicy);
+  else expect(calls[0]?.body.browserSettings).not.toHaveProperty("riskPolicyId");
+  expect(render).toHaveBeenCalledWith("wss://connect.browserbase.com/session",new URL(target));
   expect(calls[1]).toEqual({url:"https://api.browserbase.com/v1/sessions/session-1",body:{status:"REQUEST_RELEASE"}});
+});
+
+it("rejects an unsafe public-page destination before creating a Browserbase session",async()=>{
+  const send=vi.fn<typeof fetch>();
+  const render=vi.fn(async()=>({status:"UNAVAILABLE" as const}));
+  const assertDestination=vi.fn(async()=>{throw Error("PUBLIC_PAGE_DESTINATION_UNAVAILABLE");});
+  expect(await renderBrowserbasePage(target,env,send,{assertDestination,render})).toEqual({status:"UNAVAILABLE"});
+  expect(assertDestination).toHaveBeenCalledWith(new URL(target));
+  expect(send).not.toHaveBeenCalled();
+  expect(render).not.toHaveBeenCalled();
 });
