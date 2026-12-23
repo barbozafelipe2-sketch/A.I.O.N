@@ -4,7 +4,7 @@ import {chatMissionRoutingEnabled} from "./mission-capabilities.js";
 import {toolManifestSummary} from "../tools/manifest.js";
 import {capabilityDiagnostics} from "../capabilities/diagnostics.js";
 import type {PinnedChatModel} from "../../shared/contracts/chat-model-selection.js";
-import {manualChatReadyModes,readManualChatModelConfig} from "../queue/manual-chat-model-config.js";
+import {manualChatReadyModes,manualChatSelectionRequired,readManualChatModelConfig} from "../queue/manual-chat-model-config.js";
 import {accountChatNativeConfigIssue} from "../queue/platform-executor-config.js";
 import {nativeChatSearchConfig,publicPageEnabled} from "../queue/approved-external-read.js";
 import {projectsEnabled} from "../projects/capabilities.js";
@@ -54,10 +54,9 @@ export async function chatHttp(req: Request, waitUntil?: (work:Promise<unknown>)
   if(req.method==="GET"&&projectId&&(!projectsEnabled()||!(await pool.query("SELECT id FROM projects WHERE user_id=$1 AND id=$2 AND status='ACTIVE'",[userId,projectId])).rows.length))
     return fail(404,"NOT_FOUND","project unavailable",false,requestId);
   const pilot=ownerChatPilotEnabled()&&!paidExecutionEnabled();
-  const manualModels=!pilot&&(process.env.AION_MANUAL_CHAT_MODELS_ENABLED==="1"||
-    (productionFeature(process.env,"AION_MANUAL_CHAT_MODELS_ENABLED")&&manualChatReadyModes().length>0));
+  const manualModels=manualChatSelectionRequired(process.env,pilot);
   const storedTextRequested=!pilot&&productionFeature(process.env,"AION_STORED_TEXT_ENABLED");
-  const composerFilesRequested=!projectId&&(storedTextRequested||chatFileSourcesEnabled());
+  const composerFilesRequested=(!projectId||projectChatEnabled())&&(storedTextRequested||chatFileSourcesEnabled());
   const privateStorageReady=()=>{try{return Boolean(uploadService(rt));}catch{return false;}};
   const readAdmission=async(scope=projectId,db:Pick<AuthPool,"query">=pool)=>{
     if(scope&&(pilot||!projectChatEnabled()))return {state:"PROJECT_CHAT_NOT_ENABLED" as const};
@@ -208,7 +207,7 @@ export async function chatHttp(req: Request, waitUntil?: (work:Promise<unknown>)
     const data = await response.json() as {code?:string};
     if (response.status!==200) return fail(response.status,data.code??"HISTORY_UNAVAILABLE","history unavailable",response.status>=500,requestId);
     const {state:admissionState,issue:admissionDiagnostic}=await readAndReportAdmission();
-    const privateUploadsEnabled=!projectId&&privateStorageReady();
+    const privateUploadsEnabled=(!projectId||projectChatEnabled())&&privateStorageReady();
     return ok({...data,privateUploadsEnabled,...(manualModels?{manualModelModes:manualChatReadyModes()}:{}),admissionEnabled:admissionState==="READY",admissionState,...(admissionDiagnostic?{admissionDiagnostic}:{}),canActivateDispatch:!projectId&&admissionState==="DISPATCH_PAUSED"&&hasRecentReauth(session,Date.now()),publicPageEnabled:!projectId&&publicPageEnabled(),composerFilesEnabled:composerFilesRequested&&privateUploadsEnabled,storedTextEnabled:!projectId&&storedTextRequested&&privateUploadsEnabled},requestId);
   }
   if (path === "/api/v1/chat/events") {

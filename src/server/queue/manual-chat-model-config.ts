@@ -67,6 +67,11 @@ export function readManualChatModelConfig(model: PinnedChatModel, env:Env=proces
   const slotVersion=pin.modelId+":"+createHash("sha256").update(JSON.stringify([provider,baseUrl,price,outputBudget])).digest("hex");
   return {modelId:pin.modelId,provider,key,baseUrl,price,outputBudget,slotVersion};
 }
+/** Selection policy is independent of provider readiness: an empty list is
+ * unavailable, not permission to substitute an unselected legacy model. */
+export function manualChatSelectionRequired(env:Env=process.env,pilot=false){
+  return !pilot&&productionFeature(env,"AION_MANUAL_CHAT_MODELS_ENABLED");
+}
 export function manualChatReadyModes(env:Env=process.env){
   return (Object.keys(CHAT_MODEL_CATALOG) as Array<keyof typeof CHAT_MODEL_CATALOG>).filter(mode=>{
     const model=pinChatModel(mode);

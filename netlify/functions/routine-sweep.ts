@@ -6,7 +6,7 @@ import {sharedCoreDispatchEnabled} from "../../src/server/queue/core-dispatch.js
 import {missionSweepEnabled,routineLaneEnabled,historyLaneEnabled,objectiveLaneEnabled} from "../../src/server/queue/shared-queue-config.js";
 import {runMaintenanceLanes,type MaintenanceLane} from "../../src/server/queue/maintenance-lanes.js";
 import {dailyBriefingEnabled,deliverDailyBriefing} from "../../src/server/operations/daily-briefing-delivery.js";
-import {configuredWebPush,sweepWebPush} from "../../src/server/notifications/web-push.js";
+import {configuredWebPush,drainWebPush,sweepWebPush} from "../../src/server/notifications/web-push.js";
 import {privateRoutinePilotReady} from "../../src/server/routines/private-pilot.js";
 import type {Config} from "@netlify/functions";
 import {randomUUID} from "node:crypto";
@@ -74,8 +74,8 @@ export default async function routineSweep(){
     const {projectsEnabled}=await import("../../src/server/projects/capabilities.js");
     await sweepConsolidation(authPool,ownerSub,projectsEnabled()&&productionFeature(process.env,"AION_PROJECT_MEMORY_ENABLED"));
   }};
-  const pushLane:MaintenanceLane={id:"WEB_PUSH",run:async()=>{
-    if(push)await sweepWebPush(authPool,ownerSub,push);
+  const pushLane:MaintenanceLane={id:"WEB_PUSH",run:async({canStart})=>{
+    if(push)await drainWebPush(canStart,()=>sweepWebPush(authPool,ownerSub,push));
   }};
   const backupLane:MaintenanceLane={
     id:"BACKUP_SNAPSHOT",run:async()=>{

@@ -52,16 +52,52 @@ export async function composePlatformExecutor(rt:Runtime,ownerId:string,env:Reco
   const externalEnv=env; // The runtime isolates repo reads from all other integrations in owner pilot.
   const fullTextSources=productionFeature(full,"AION_STORED_TEXT_ENABLED");
   const uploads=(()=>{try{return fullTextSources||chatFileSourcesEnabled(env)?uploadService(rt,env):null;}catch{return null;}})();
+  // Range readers serve bounded attachment references in either authorized
+  // scope; full primary-text readers remain a separately enabled capability.
+  const sourceReaders=uploads?{
+    openRange:(userId:string,id:string,offset:number,length:number,hash:string)=>
+      uploads.readTextRange(userId,id,offset,length,hash),
+    openProjectRange:(userId:string,projectId:string,id:string,offset:number,length:number,hash:string)=>
+      uploads.readTextRange(userId,id,offset,length,hash,projectId),
+    ...(fullTextSources?{
+      openText:(userId:string,id:string)=>uploads.openText(userId,id),
+      openProjectText:(userId:string,projectId:string,id:string)=>uploads.openProjectText(userId,projectId,id),
+    }:{}),
+  }:{};
+  const externalReads=(publicGitHub||publicPageEnabled(env)||externalChatReadsEnabled(full)||nativeSearch)&&rt.config.sessionSecret&&rt.config.ownerGoogleSub
+    ?makeExternalChatRuntime(rt.authPool,{
+      ownerSub:rt.config.ownerGoogleSub,origin:rt.config.appOrigin,secret:rt.config.sessionSecret,
+      keys:rt.config.oauthEncryptionKeys,env:externalEnv,nativeSourcesOnly:pilot,search:nativeSearch,
+    }):undefined;
   // ChatExecutor.homologated is its legacy admission bit; the gateway and
   // live permit below retain the exact captured execution mode.
-  const executor=new ChatExecutor(rt.authPool,netlifyIndependentJournal(),{environment:"production",ownerId,slotVersion,legacyModelAvailable:settings.legacy,cognitiveMissions:cognitiveMissionEnabled(full),publicWebSearch:()=>!!nativeSearch&&!!nativeChatSearchConfig(modelId,env),
+  const executor=new ChatExecutor(rt.authPool,netlifyIndependentJournal(),{
+    environment:"production",ownerId,slotVersion,legacyModelAvailable:settings.legacy,
+    cognitiveMissions:cognitiveMissionEnabled(full),
+    publicWebSearch:()=>!!nativeSearch&&!!nativeChatSearchConfig(modelId,env),
     selectedRuntime:pin=>{
       if(pilot)return null;
       const selected=readManualChatModelConfig(pin,env);
       if(!selected)return null;
-      return {slotVersion:selected.slotVersion,outputBudget:selected.outputBudget,price:selected.price,contextBytes:selected.price.maxInputTokens-4096,
+      return {slotVersion:selected.slotVersion,outputBudget:selected.outputBudget,price:selected.price,
+        contextBytes:selected.price.maxInputTokens-4096,
         makeBrain:permit=>new NetlifyGatewayBrain({...selected,homologated:true,mode:gatewayMode},permit)};
-    },outputBudget,timeoutMs:chatExecutionWindow(host==="native"&&transport.kind==="native"?"native":"awl",env.AION_NATIVE_CHAT_TIMEOUT_MS).timeoutMs,price,...((publicGitHub||publicPageEnabled(env)||externalChatReadsEnabled(full)||nativeSearch)&&rt.config.sessionSecret&&rt.config.ownerGoogleSub?{externalReads:makeExternalChatRuntime(rt.authPool,{ownerSub:rt.config.ownerGoogleSub,origin:rt.config.appOrigin,secret:rt.config.sessionSecret,keys:rt.config.oauthEncryptionKeys,env:externalEnv,nativeSourcesOnly:pilot,search:nativeSearch})}:{}),limits:rt.config.budget,homologated:true,allowDispatch:allowsMode,contextBytes:price.maxInputTokens-4096,decisionLimit:chatDecisionLimit(full.AION_CHAT_DECISION_LIMIT),autoContinue:productionFeature(full,"AION_CONTINUATION_ENABLED"),autoChunk:productionFeature(full,"AION_CHUNKED_CONTEXT_ENABLED"),internalReadTools:productionFeature(full,"AION_INTERNAL_CHAT_TOOLS_ENABLED"),nativeSkills:productionFeature(full,"AION_NATIVE_SKILLS_ENABLED"),projectChat:projectChatEnabled(full),personalRecall:productionFeature(full,"AION_PERSONAL_MEMORY_ENABLED")&&productionFeature(full,"AION_PERSONAL_CHAT_RECALL_ENABLED"),summaryRecall:productionFeature(full,"AION_SUMMARY_CHAT_RECALL_ENABLED"),linkedPersonalRecall:productionFeature(full,"AION_PERSONAL_MEMORY_ENABLED")&&productionFeature(full,"AION_PROJECT_CONTEXT_ENABLED")&&productionFeature(full,"AION_PROJECT_LINKED_RECALL_ENABLED"),...(uploads?{openRange:(userId:string,id:string,offset:number,length:number,hash:string)=>uploads.readTextRange(userId,id,offset,length,hash),...(fullTextSources?{openText:(userId:string,id:string)=>uploads.openText(userId,id),openProjectText:(userId:string,projectId:string,id:string)=>uploads.openProjectText(userId,projectId,id),openProjectRange:(userId:string,projectId:string,id:string,offset:number,length:number,hash:string)=>uploads.readTextRange(userId,id,offset,length,hash,projectId)}:{})}:{})},
+    },
+    outputBudget,
+    timeoutMs:chatExecutionWindow(host==="native"&&transport.kind==="native"?"native":"awl",env.AION_NATIVE_CHAT_TIMEOUT_MS).timeoutMs,
+    price,...(externalReads?{externalReads}:{}),limits:rt.config.budget,homologated:true,
+    allowDispatch:allowsMode,contextBytes:price.maxInputTokens-4096,
+    decisionLimit:chatDecisionLimit(full.AION_CHAT_DECISION_LIMIT),
+    autoContinue:productionFeature(full,"AION_CONTINUATION_ENABLED"),
+    autoChunk:productionFeature(full,"AION_CHUNKED_CONTEXT_ENABLED"),
+    internalReadTools:productionFeature(full,"AION_INTERNAL_CHAT_TOOLS_ENABLED"),
+    nativeSkills:productionFeature(full,"AION_NATIVE_SKILLS_ENABLED"),
+    projectChat:projectChatEnabled(full),
+    personalRecall:productionFeature(full,"AION_PERSONAL_MEMORY_ENABLED")&&productionFeature(full,"AION_PERSONAL_CHAT_RECALL_ENABLED"),
+    summaryRecall:productionFeature(full,"AION_SUMMARY_CHAT_RECALL_ENABLED"),
+    linkedPersonalRecall:productionFeature(full,"AION_PERSONAL_MEMORY_ENABLED")&&productionFeature(full,"AION_PROJECT_CONTEXT_ENABLED")&&productionFeature(full,"AION_PROJECT_LINKED_RECALL_ENABLED"),
+    ...sourceReaders,
+  },
     permit=>{
       if(!settings.legacy)throw Error("CHAT_MODEL_UNAVAILABLE");
       return new NetlifyGatewayBrain({baseUrl,key,modelId,slotVersion,price,homologated:!pilot,mode:gatewayMode},permit);

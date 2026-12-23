@@ -8,7 +8,7 @@ type Env=Record<string,string|undefined>;
 const base="https://api.browserbase.com/v1/sessions";
 const unavailable={status:"UNAVAILABLE" as const};
 const sessionSchema=z.object({id:z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/),
-  projectId:z.string(),connectUrl:z.string().url()});
+  projectId:z.string(),connectUrl:z.string().url(),riskPolicy:z.object({id:z.string()}).nullish()});
 const messageSchema=z.object({id:z.number().optional(),sessionId:z.string().optional(),
   method:z.string().optional(),params:z.unknown().optional(),result:z.unknown().optional(),error:z.unknown().optional()});
 const requestSchema=z.object({requestId:z.string(),request:z.object({url:z.string(),method:z.string()}),
@@ -87,6 +87,8 @@ async function renderWithCdp(connectUrl:string,target:URL){
     for(let attempt=0;attempt<5;attempt++){
       const result=dom.parse(await scoped("Runtime.evaluate",{returnByValue:true,expression:
         `({url:location.href,excerpt:(document.body?.innerText??'').slice(0,1800),password:!!document.querySelector('input[type=password]'),challenge:/captcha|verify you are human|checking your browser|verify that you are human/i.test(document.title+' '+(document.body?.innerText??'').slice(0,500))})` })).result.value;
+      // Page.navigate may acknowledge before the first document is committed.
+      if(result.url==="about:blank"){await new Promise(resolve=>setTimeout(resolve,300));continue;}
       if(result.url!==target.href)return unavailable;
       if(result.password)return {status:"LOGIN_REQUIRED" as const};
       if(result.challenge)return unavailable;
@@ -120,6 +122,7 @@ export async function renderBrowserbasePage(raw:string,env:Env,send:typeof fetch
     if(idOnly.success)sessionId=idOnly.data.id;
     const session=sessionSchema.parse(rawSession);
     if(session.projectId!==cfg.project)return unavailable;
+    if(cfg.riskPolicy&&session.riskPolicy?.id!==cfg.riskPolicy)return unavailable;
     return await (deps.render??renderWithCdp)(session.connectUrl,target);
   }catch{return unavailable;}
   finally{

@@ -551,7 +551,7 @@ export function PersistentChat({active=true,runnerSettings,home=0,navigate,userI
     finally{flight.current=false;if(mounted.current)setBusy(false);}
   }
   function attachComposerFile(file:ComposerFile){
-    if(!composerFilesEnabled||projectId||!canonicalChatAttachmentIds([file.id]))return;
+    if(!composerFilesEnabled||!canonicalChatAttachmentIds([file.id]))return;
     if(composerFiles.some(existing=>existing.id===file.id))return;
     if(composerFiles.length>=maxChatReferenceFiles||composerFiles.reduce((size,item)=>size+item.bytes,file.bytes)>maxChatReferenceBytes){
       setError("Os textos do próximo pedido podem somar até 12 KB, em até quatro arquivos. O arquivo enviado continua na sua biblioteca.");
@@ -706,7 +706,7 @@ export function PersistentChat({active=true,runnerSettings,home=0,navigate,userI
   const clipTrigger=useRef<HTMLButtonElement>(null);
   function chooseAttachment(kind:"camera"|"photos"|"files"|"advanced"){
     setClipOpen(false);
-    if(!privateUploadsEnabled||projectId||reauthRequired||uploadBusy)return;
+    if(!privateUploadsEnabled||reauthRequired||uploadBusy)return;
     if(kind==="advanced"){
       const panel=uploads.current?.querySelector<HTMLDetailsElement>("[data-uploads-advanced]");
       if(panel)panel.open=true;
@@ -933,7 +933,7 @@ export function PersistentChat({active=true,runnerSettings,home=0,navigate,userI
       <button type="button" disabled={busy} onClick={()=>setEdit(null)}>Cancelar edição</button>
     </div>}
     <div ref={uploads} className="extras">
-    {!reauthRequired&&!projectId&&privateUploadsEnabled&&<PrivateUploads remainingBytes={composerFiles.length>=maxChatReferenceFiles?0:maxChatReferenceBytes-composerFiles.reduce((total,item)=>total+item.bytes,0)} userId={userId} csrfToken={csrfToken} onUploadBusy={setUploadBusy} onFileTransfer={setFileTransferBusy} onAttach={composerFilesEnabled?attachComposerFile:undefined} onComparisonAccepted={()=>refreshAfterAcceptance("O pedido com os textos foi registrado.")} onSend={enabled&&storedEnabled&&!busy?sendStored:undefined}/>}
+    {!reauthRequired&&privateUploadsEnabled&&<PrivateUploads key={projectId??"account"} projectId={projectId} remainingBytes={composerFiles.length>=maxChatReferenceFiles?0:maxChatReferenceBytes-composerFiles.reduce((total,item)=>total+item.bytes,0)} userId={userId} csrfToken={csrfToken} onUploadBusy={setUploadBusy} onFileTransfer={setFileTransferBusy} onAttach={composerFilesEnabled?attachComposerFile:undefined} onComparisonAccepted={!projectId?()=>refreshAfterAcceptance("O pedido com os textos foi registrado."):undefined} onSend={!projectId&&enabled&&storedEnabled&&!busy?sendStored:undefined}/>}
     </div>
     {historyStatus==="loading"&&<p id={draftStatusId} role="status" className="mx-2 shrink-0">Consultando o histórico privado…</p>}
     {historyStatus==="unavailable"&&<p id={draftStatusId} role="status" className="mx-2 shrink-0 text-amber-200">Não foi possível confirmar o acesso ao histórico agora. O envio está pausado. <button type="button" className="underline" onClick={()=>void load().catch(()=>{})}>Tentar novamente</button></p>}
@@ -985,8 +985,8 @@ export function PersistentChat({active=true,runnerSettings,home=0,navigate,userI
     </aside>}
     <form id={messageFieldId+"-form"} onSubmit={e=>{dismiss(home);void submit(e);}} className="aion-composer">
       <div className="attachment-trigger" onKeyDown={e=>{if(e.key==="Escape"&&clipOpen){setClipOpen(false);clipTrigger.current?.focus();}}}>
-        <button ref={clipTrigger} type="button" disabled={reauthRequired||!!projectId||uploadBusy||!privateUploadsEnabled} aria-label="Anexar arquivo"
-          title={projectId?"Anexos no chat de projeto não estão disponíveis neste fluxo":!privateUploadsEnabled?"Armazenamento privado indisponível":undefined} aria-expanded={clipOpen}
+        <button ref={clipTrigger} type="button" disabled={reauthRequired||uploadBusy||!privateUploadsEnabled} aria-label="Anexar arquivo"
+          title={!privateUploadsEnabled?"Armazenamento privado indisponível":undefined} aria-expanded={clipOpen}
           onClick={()=>setClipOpen(open=>!open)}><Icon name="plus"/></button>
         {clipOpen&&<div role="group" aria-label="Escolher origem do anexo" className="attachment-popover">
           <button type="button" onClick={()=>chooseAttachment("camera")}>Câmera</button>
@@ -1026,8 +1026,8 @@ export function PersistentChat({active=true,runnerSettings,home=0,navigate,userI
             </option>)}
           </select>
         </div>}
-      {!projectId&&<><button className="direct-photo" type="button" disabled={reauthRequired||uploadBusy||!privateUploadsEnabled} aria-label="Escolher foto" title="Guardar foto como arquivo privado; não é uma análise visual" onClick={()=>chooseAttachment("photos")}><Icon name="photo"/></button>
-      <button className="direct-file" type="button" disabled={reauthRequired||uploadBusy||!privateUploadsEnabled} aria-label="Escolher arquivo" onClick={()=>chooseAttachment("files")}><Icon name="clip"/></button></>}
+      <button className="direct-photo" type="button" disabled={reauthRequired||uploadBusy||!privateUploadsEnabled} aria-label="Escolher foto" title="Guardar foto como arquivo privado; não é uma análise visual" onClick={()=>chooseAttachment("photos")}><Icon name="photo"/></button>
+      <button className="direct-file" type="button" disabled={reauthRequired||uploadBusy||!privateUploadsEnabled} aria-label="Escolher arquivo" onClick={()=>chooseAttachment("files")}><Icon name="clip"/></button>
       <button type="button" disabled={!enabled||busy||!sttSupported} aria-pressed={listening} onClick={toggleMic} title={sttSupported?"O navegador ou sistema pode processar o áudio fora deste dispositivo. O AION recebe só o texto quando você enviar.":"Voz indisponível neste navegador — digite a mensagem"} className="rounded-lg border border-slate-600 p-2 disabled:opacity-50" aria-label={listening?"Parar gravação":"Falar"}><Icon name="mic"/></button>
       <button type="submit" disabled={busy||!draft.trim()||reauthRequired||(stopDraft?stoppingChat!==null:!enabled||needsModel||fileTransferBusy||outbox.length>=outboxLimit)} className="chat-send" aria-label={busy?"Enviando…":stopDraft?"Enviar comando de parada":"Enviar"}>{busy?"…":<Icon name="send"/>}</button>
       </div>

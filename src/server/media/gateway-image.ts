@@ -1,3 +1,4 @@
+import {createHash} from "node:crypto";
 import {platformOpenAiGatewayUrl} from "../queue/platform-executor-config.js";
 import {productionFeature} from "../config/production-feature.js";
 import { z } from "zod";
@@ -142,34 +143,71 @@ export class GatewayImageSlot implements ImageSlot {
   }
 }
 
+type OriginalImageSource = {
+  id: string;
+  artifact_id: string;
+  storage_key: string;
+  upload_id: string | null;
+  total_parts: number | null;
+  bytes: string;
+};
+
+/** Assemble the exact immutable upload manifest, never a partial original. */
+async function readMultipartImage(
+  pool: AuthPool, store: Pick<PrivateObjectStore,"read">, owner: string,
+  uploadId: string, count: number, expectedSize: number, hash: string,
+): Promise<Uint8Array | null> {
+  if(!Number.isSafeInteger(count)||count<2||count>256||
+    !Number.isSafeInteger(expectedSize)||expectedSize<1||expectedSize>fileLimit)return null;
+  const {rows}=await pool.query<{part_no:number;sha256:string;byte_size:string;storage_key:string}>(
+    "SELECT part_no,sha256,byte_size::text,storage_key FROM upload_parts WHERE user_id=$1 AND upload_id=$2 ORDER BY part_no LIMIT 257",
+    [owner,uploadId]);
+  if(rows.length!==count)return null;
+
+  const chunks:Uint8Array[]=[];
+  let total=0;
+  for(let i=0;i<rows.length;i++){
+    const part=rows[i]!,size=Number(part.byte_size),scope={userId:owner,objectId:uploadId,partNo:i+1};
+    if(part.part_no!==i+1||!Number.isSafeInteger(size)||size<1||(total+=size)>expectedSize||
+      !/^[a-f0-9]{64}$/.test(part.sha256)||part.storage_key!==privateObjectKey(scope,part.sha256))return null;
+    const bytes=await store.read(scope,part.sha256);
+    if(!bytes||bytes.byteLength!==size)return null;
+    chunks.push(bytes);
+  }
+  const image=Buffer.concat(chunks,total);
+  return total===expectedSize&&createHash("sha256").update(image).digest("hex")===hash?image:null;
+}
+
 /** Resolve only a current whole image in the trusted execution scope. */
 export function createArtifactOriginalReader(pool: AuthPool, store: Pick<PrivateObjectStore, "read">,
   projectId: string | null = null) {
   return async (owner: string, hash: string): Promise<Uint8Array> => {
-    type Source = { id: string; artifact_id: string; storage_key: string; upload_id: string | null };
-    const lookup = async () => (await pool.query<Source>(
-      `SELECT v.id, a.id AS artifact_id, v.storage_key, u.id AS upload_id
+    const lookup = async () => (await pool.query<OriginalImageSource>(
+      `SELECT v.id, a.id AS artifact_id, v.storage_key, u.id AS upload_id,u.total_parts,v.byte_size::text AS bytes
        FROM artifacts a
        JOIN artifact_versions v ON v.artifact_id=a.id AND v.user_id=a.user_id AND v.id=a.current_version_id
        LEFT JOIN uploads u ON u.user_id=a.user_id AND u.artifact_id=a.id AND u.status='READY'
-         AND u.total_parts=1 AND v.storage_key='manifest:' || u.id::text
+         AND u.total_parts BETWEEN 1 AND 256 AND v.storage_key='manifest:' || u.id::text
        LEFT JOIN upload_parts part ON part.user_id=u.user_id AND part.upload_id=u.id AND part.part_no=1
        WHERE a.user_id=$1 AND v.sha256=$2 AND a.project_id IS NOT DISTINCT FROM $3::uuid
          AND (a.project_id IS NULL OR EXISTS(SELECT 1 FROM projects project
            WHERE project.id=a.project_id AND project.user_id=a.user_id AND project.status='ACTIVE'))
-         AND a.status='READY' AND v.status='READY' AND v.mime_type IN ('image/png','image/jpeg')
-         AND (a.kind LIKE 'F07:%' OR (u.id IS NOT NULL AND part.sha256=v.sha256 AND part.byte_size=v.byte_size))
-       ORDER BY a.id LIMIT 1`, [owner, hash, projectId],
+         AND a.status='READY' AND v.status='READY' AND v.mime_type IN ('image/png','image/jpeg') AND v.byte_size BETWEEN 1 AND $4
+         AND (a.kind LIKE 'F07:%' OR (u.id IS NOT NULL AND part.part_no=1 AND (u.total_parts>1 OR (part.sha256=v.sha256 AND part.byte_size=v.byte_size))))
+       ORDER BY a.id LIMIT 1`, [owner, hash, projectId,fileLimit],
     )).rows[0];
     const source = await lookup();
     if (!source) return new Uint8Array(0);
     const scope = { userId: owner, objectId: source.upload_id ?? source.artifact_id, partNo: 1 };
     if (!source.upload_id && source.storage_key !== privateObjectKey(scope, hash)) return new Uint8Array(0);
-    const bytes = await store.read(scope, hash);
+    const bytes = source.upload_id&&(source.total_parts??0)>1
+      ?await readMultipartImage(pool,store,owner,source.upload_id,source.total_parts!,Number(source.bytes),hash)
+      :await store.read(scope, hash);
     if (!bytes) return new Uint8Array(0);
     const current = await lookup();
     return current?.id===source.id && current.artifact_id===source.artifact_id &&
-      current.upload_id===source.upload_id && current.storage_key===source.storage_key ? bytes : new Uint8Array(0);
+      current.upload_id===source.upload_id && current.storage_key===source.storage_key &&
+      current.total_parts===source.total_parts && current.bytes===source.bytes ? bytes : new Uint8Array(0);
   };
 }
 

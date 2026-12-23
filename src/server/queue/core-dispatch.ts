@@ -26,6 +26,16 @@ const maxCandidates=16;
 
 export {sharedCoreDispatchEnabled} from "./shared-queue-config.js";
 
+/** A local advance can create a child after the candidate snapshot. Refresh
+ * once only when the first turn reports no wake and real local progress. */
+export async function dispatchCoreWakeWithFollowUp(
+  run:()=>Promise<{advanced:number;failed:number;wake:WakeResult}>,
+):Promise<WakeResult>{
+  const first=await run();
+  if(first.wake!=="EMPTY"||first.advanced<1||first.failed!==0)return first.wake;
+  return (await run()).wake;
+}
+
 /** Pick from the authoritative task/outbox tables. This advisory queue
  * projection is not a claim: each exact-ID handler rechecks all of the
  * underlying approval, scope, lease and version conditions. */

@@ -86,7 +86,8 @@ export async function listArtifacts(
      FROM artifacts a
      JOIN artifact_versions v ON v.user_id = a.user_id AND v.artifact_id = a.id AND v.id = a.current_version_id
      WHERE a.user_id = $1 AND a.status = 'READY' AND v.status = 'READY'
-       AND ($2::uuid IS NULL AND a.project_id IS NULL OR a.project_id = $2::uuid)
+       AND a.project_id IS NOT DISTINCT FROM $2::uuid
+       AND (a.project_id IS NULL OR EXISTS(SELECT 1 FROM projects p WHERE p.user_id=a.user_id AND p.id=a.project_id AND p.status='ACTIVE'))
        AND ($3::timestamptz IS NULL OR (a.created_at, a.id) < ($3::timestamptz, $4::uuid))
      ORDER BY a.created_at DESC, a.id DESC
      LIMIT $5`,
@@ -100,7 +101,7 @@ export async function listArtifacts(
 }
 
 export interface ArtifactTextReader {
-  readRange(userId: string, artifactId: string, offset: number, length: number, sourceHash: string): Promise<Uint8Array>;
+  readRange(userId: string, artifactId: string, offset: number, length: number, sourceHash: string, projectId?:string): Promise<Uint8Array>;
 }
 
 export type ArtifactPreview = Readonly<{
@@ -116,18 +117,21 @@ export async function previewArtifact(
   pool: AuthPool,
   userId: string,
   artifactId: string,
-  deps: { textReader?: ArtifactTextReader } = {},
+  deps: { textReader?: ArtifactTextReader; projectId?:string|null } = {},
 ): Promise<ArtifactPreview | null> {
-  if (!uuid.safeParse(artifactId).success) return null;
+  const projectId=deps.projectId??null;
+  if (!uuid.safeParse(artifactId).success||(projectId!==null&&!uuid.safeParse(projectId).success)) return null;
   const { rows: [row] } = await pool.query<LibraryRow>(
     `SELECT a.id, a.display_name, a.kind, a.project_id, a.task_id, a.created_at,
             v.mime_type, v.byte_size, v.sha256, v.id AS version_id, v.version_no, v.storage_key
      FROM artifacts a
      JOIN artifact_versions v ON v.user_id = a.user_id AND v.artifact_id = a.id AND v.id = a.current_version_id
-     WHERE a.user_id = $1 AND a.id = $2 AND a.status = 'READY' AND v.status = 'READY'`,
-    [userId, artifactId],
+     WHERE a.user_id = $1 AND a.id = $2 AND a.status = 'READY' AND v.status = 'READY'
+       AND a.project_id IS NOT DISTINCT FROM $3::uuid
+       AND (a.project_id IS NULL OR EXISTS(SELECT 1 FROM projects p WHERE p.user_id=a.user_id AND p.id=a.project_id AND p.status='ACTIVE'))`,
+    [userId, artifactId, projectId],
   );
-  if (!row) return null;
+  if (!row||row.project_id!==projectId) return null;
   const entry = projectEntry(row);
   if (entry.source === "produced") {
     const file = await readPrivate(pool, userId, artifactId, row.project_id);
@@ -142,8 +146,8 @@ export async function previewArtifact(
     });
   }
   const textLike = row.mime_type.startsWith("text/") || row.mime_type === "application/json";
-  if (textLike && deps.textReader && row.storage_key.startsWith("manifest:")) {
-    const bytes = await deps.textReader.readRange(userId, artifactId, 0, PREVIEW_CHARS * 4, row.sha256);
+  if (textLike && deps.textReader && row.storage_key.startsWith("manifest:")&&entry.sizeBytes>0) {
+    const bytes = await deps.textReader.readRange(userId, artifactId, 0, Math.min(entry.sizeBytes,PREVIEW_CHARS * 4), row.sha256,projectId??undefined);
     const text = new TextDecoder("utf-8").decode(bytes);
     return Object.freeze({
       entry,

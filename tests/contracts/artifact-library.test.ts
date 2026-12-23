@@ -62,10 +62,26 @@ describe("artifact library (Fase 07)", () => {
     const { pool } = fakePool([{ ...baseRow }]);
     const preview = await previewArtifact(pool, userId, artifactId, {
       textReader: {
-        readRange: async () => new TextEncoder().encode("hello world!"),
+        readRange: async (owner,id,offset,length,sourceHash,project) => {
+          expect([owner,id,offset,length,sourceHash,project]).toEqual([userId,artifactId,0,12,baseRow.sha256,undefined]);
+          return new TextEncoder().encode("hello world!");
+        },
       },
     });
     expect(preview?.preview).toEqual({ type: "text", text: "hello world!", truncated: false });
+  });
+
+  it("keeps a short project text preview in its exact scope",async()=>{
+    const {pool,calls}=fakePool([{...baseRow,project_id:projectId}]);
+    expect(await previewArtifact(pool,userId,artifactId)).toBeNull();
+    const result=await previewArtifact(pool,userId,artifactId,{projectId,textReader:{
+      readRange:async(owner,id,offset,length,hash,scope)=>{
+        expect([owner,id,offset,length,hash,scope]).toEqual([userId,artifactId,0,12,baseRow.sha256,projectId]);
+        return new TextEncoder().encode("hello world!");
+      },
+    }});
+    expect(result?.preview).toEqual({type:"text",text:"hello world!",truncated:false});
+    expect(calls[1]?.params).toEqual([userId,artifactId,projectId]);
   });
 
   it("returns a metadata-only preview for binary artifacts instead of fabricating content", async () => {

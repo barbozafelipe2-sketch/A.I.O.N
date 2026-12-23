@@ -4,6 +4,8 @@ import {verifyWorkspaceRead} from "../../src/server/integrations/workspace/verif
 import type {Config} from "@netlify/functions";
 import {z} from "zod";
 import {newRequestId,requireSession,safeHandler,ok,fail} from "../../src/server/http/handler.js";
+import {lookupOwner} from "../../src/server/auth/identity.js";
+import {readProjectJson} from "../../src/server/projects/project-json.js";
 import {verifyCsrfToken,hasRecentReauth} from "../../src/server/auth/session.js";
 import {grant,services,oauthServices,settings,path,storedWorkspaceConsent,hasSeparateWriteConsent} from "../../src/server/integrations/workspace/oauth.js";
 import {exportSources,privateFolder} from "../../src/server/integrations/workspace/export.js";
@@ -24,6 +26,7 @@ export default safeHandler(path,async req=>{
   const headers={"cache-control":"private, no-store","referrer-policy":"no-referrer"};
   const deny=(status:number,code:string)=>fail(status,code,"Google Workspace indisponível",false,rid);
   if(!pool||!sessionSecret||!ownerGoogleSub)return deny(503,"DISABLED");
+  if(!await lookupOwner(pool,user,ownerGoogleSub))return deny(403,"OWNER_ONLY");
   const configs=oauthServices.options.map(s=>settings(s,appOrigin,oauthEncryptionKeys)).filter(c=>c!==null);
 
   const query=new URL(req.url).searchParams;
@@ -54,11 +57,10 @@ export default safeHandler(path,async req=>{
     })),rid,headers);
   }
   if(req.method!=="POST")return deny(405,"METHOD_NOT_ALLOWED");
+  if(req.headers.get("origin")!==appOrigin)return deny(403,"ORIGIN_INVALID");
   if(!verifyCsrfToken(sessionSecret,session.id,req.headers.get("x-csrf-token")))return deny(403,"CSRF_INVALID");
   if(!hasRecentReauth(session,Date.now()))return deny(403,"REAUTH_REQUIRED");
-  if(req.headers.get("content-type")?.split(";")[0]!=="application/json"||
-    Number(req.headers.get("content-length"))>2048)return deny(400,"INVALID_INPUT");
-  const parsed=command.safeParse(await req.json().catch(()=>null));
+  const parsed=command.safeParse(await readProjectJson(req,2048).catch(()=>null));
   if(!parsed.success)return deny(400,"INVALID_INPUT");
   const input=parsed.data,c=configs.find(x=>x.service===input.service);
   if(!c)return deny(503,"DISABLED");

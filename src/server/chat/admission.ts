@@ -189,8 +189,8 @@ async function accept(client: DbClient, userId: string, input: Awaited<ReturnTyp
       throw new AdmissionError(503,"CHAT_MODEL_UNAVAILABLE");
     const unavailable=await deps.checkNew?.(client,projectId);
     if(unavailable)throw new AdmissionError(503,unavailable);
-    if(!deps.allowStoredText&&(contentRef||input.replyToId||
-      (input.files.length&&(projectId||!deps.allowFileSources))))throw new AdmissionError(422,"REFERENCES_NOT_SUPPORTED");
+    if((!deps.allowStoredText&&(contentRef||input.replyToId||(input.files.length&&!deps.allowFileSources)))||
+      (projectId&&input.files.length&&!deps.allowFileSources))throw new AdmissionError(422,"REFERENCES_NOT_SUPPORTED");
     if(input.externalRead&&(!externalSession||externalSession.expiresAt<=Date.now()||
       (externalSession.nativeSourcesOnly&&!chatReadIsNativeSource(input.externalRead.input.action))||
       (input.externalRead.input.action==="web.publicPage"&&!externalSession.allowPublicPage)))

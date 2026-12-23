@@ -1,7 +1,7 @@
 import { expect,it,vi } from "vitest";
 import { createHash,generateKeyPairSync } from "node:crypto";
 import type { AuthPool } from "../../src/server/auth/identity.js";
-import { configuredWebPush,sweepWebPush } from "../../src/server/notifications/web-push.js";
+import { configuredWebPush,drainWebPush,sweepWebPush } from "../../src/server/notifications/web-push.js";
 
 it("revokes only the exact unreadable web push binding without making any network request", async () => {
   // A sweep requires a real, locally valid VAPID configuration. Generate a
@@ -16,7 +16,9 @@ it("revokes only the exact unreadable web push binding without making any networ
   const query=vi.fn().mockResolvedValueOnce({rows:[registered]}).mockResolvedValueOnce({rows:[]});
   const push=vi.spyOn(globalThis,"fetch").mockRejectedValue(new Error("must not send"));
   try{
-    await sweepWebPush({query} as unknown as AuthPool,"owner",config);
+    expect(await sweepWebPush({query} as unknown as AuthPool,"owner",config)).toBe(true);
+    expect(query.mock.calls[0]?.[0]).toContain("interval '24 hours'");
+    expect(query.mock.calls[0]?.[0]).toContain("AND NOT EXISTS");
     expect(query).toHaveBeenCalledTimes(2);
     expect(query).toHaveBeenNthCalledWith(1,expect.stringContaining("d.response_ref::jsonb->>'vapidKeyHash' END)=$5"),
       ["https://accounts.google.com","owner","AION_WEB_PUSH_DEVICE_V1","AION_WEB_PUSH_DELIVERY_V1",vapidKeyHash]);
@@ -24,4 +26,16 @@ it("revokes only the exact unreadable web push binding without making any networ
       ["owner","AION_WEB_PUSH_DEVICE_V1","device",registered.response_ref,registered.payload_hash]);
     expect(push).not.toHaveBeenCalled();
   }finally{push.mockRestore();}
+});
+
+it("drains a bounded backlog only when the existing maintenance deadline permits it",async()=>{
+  const step=vi.fn(async()=>true);
+  await drainWebPush(()=>true,step);
+  expect(step).toHaveBeenCalledTimes(3);
+  step.mockClear();
+  await drainWebPush(()=>false,step);
+  expect(step).not.toHaveBeenCalled();
+  step.mockResolvedValueOnce(false);
+  await drainWebPush(()=>true,step);
+  expect(step).toHaveBeenCalledTimes(1);
 });

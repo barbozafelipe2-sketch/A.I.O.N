@@ -15,7 +15,7 @@ import {composePlatformExecutor,platformExecutorEnabled,paidExecutionEnabled,own
 import {recoverExpiredChat,type Wake} from "./outbox.js";
 import {resumePreEffect} from "./pre-effect-recovery.js";
 import {wakeSchema} from "./chat-executor.js";
-import {dispatchCoreTurn,sharedCoreDispatchEnabled} from "./core-dispatch.js";
+import {dispatchCoreTurn,dispatchCoreWakeWithFollowUp,sharedCoreDispatchEnabled} from "./core-dispatch.js";
 import {missionSweepEnabled} from "./shared-queue-config.js";
 
 /** Re-open only the same version of a queued event after its transport
@@ -217,9 +217,8 @@ export async function publishHostedQueue(rt:Runtime,ownerId:string,env:Record<st
   if(!owner||owner.ownerId!==ownerId||!paidExecutionEnabled(env))return "DISABLED";
   if(hostedRecoveryEnabled(env))await recoverBlockingChat(owner,owner.pool,ownerId,false)
     .catch(error=>console.warn("aion.chat.dispatch.gate_probe",queueFailure(error)));
-  const result=await dispatchCoreTurn({pool:owner.pool,ownerSub:rt.config.ownerGoogleSub!,env,
-    publishChat:id=>publishChatWake(rt,ownerId,env,id),publishMissionTool:id=>publishToolWake(rt,ownerId,env,id)});
-  return result.wake;
+  return dispatchCoreWakeWithFollowUp(()=>dispatchCoreTurn({pool:owner.pool,ownerSub:rt.config.ownerGoogleSub!,env,
+    publishChat:id=>publishChatWake(rt,ownerId,env,id),publishMissionTool:id=>publishToolWake(rt,ownerId,env,id)}));
 }
 export async function runHostedCoreTurn(rt:Runtime,env:Record<string,string|undefined>=process.env){
   if(!sharedCoreDispatchEnabled(rt.config.appEnv,env)||!rt.authPool||!rt.config.ownerGoogleSub)return null;
@@ -382,7 +381,7 @@ export async function handleHostedEvent(name:string,data:unknown,env:Record<stri
     const tool=missionToolWake.safeParse(data);
     if(!tool.success||!missionToolsEnabled(env)||!paidExecutionEnabled(env)||!cognitiveMissionEnabled(env)||!sharedCoreDispatchEnabled(rt.config.appEnv,env))return "DISABLED";
     const done=await executeMissionTool(rt,s.ownerId,tool.data,env);
-    if(done){const next=await publishHostedQueue(rt,s.ownerId,env);if(next==="EMPTY")await publishHostedQueue(rt,s.ownerId,env);}
+    if(done)await publishHostedQueue(rt,s.ownerId,env);
     return done?"MISSION_TOOL_COMPLETED":"MISSION_TOOL_PENDING_OR_REVIEW";
   }
   if(!wake.success)return "INVALID_EVENT";
@@ -396,7 +395,7 @@ export async function handleHostedEvent(name:string,data:unknown,env:Record<stri
   if(outcome==="COMPLETED"||outcome==="PARTIAL"||outcome==="BLOCKED"||outcome==="CONTINUE_QUEUED"||outcome==="WAITING_BUDGET"||outcome==="CANCELLED"){
     const accountOnly=host==="native"&&!missionSweepEnabled(rt.config.appEnv,env);
     const next=accountOnly?await publishChatWake(rt,s.ownerId,env,undefined,true):await publishHostedQueue(rt,s.ownerId,env);
-    if(!accountOnly&&next==="EMPTY"&&cognitiveMissionEnabled(env))await publishHostedQueue(rt,s.ownerId,env);
+    if(!accountOnly&&next==="EMPTY"&&cognitiveMissionEnabled(env)&&!sharedCoreDispatchEnabled(rt.config.appEnv,env))await publishHostedQueue(rt,s.ownerId,env);
   }
   return outcome;
 }

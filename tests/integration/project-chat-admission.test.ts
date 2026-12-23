@@ -7,6 +7,7 @@ import {makeChatAdmission} from "../../src/server/chat/admission.js";
 import {makeChatRevision} from "../../src/server/chat/revisions.js";
 import {makeChatHistory} from "../../src/server/chat/history.js";
 import {PrivateObjectStore} from "../../src/server/storage/private-object-store.js";
+import {listArtifacts,previewArtifact} from "../../src/server/artifacts/library.js";
 import {UploadService} from "../../src/server/storage/uploads.js";
 
 const enabled=process.env.AION_AUTH_DB_TEST==="1";
@@ -107,10 +108,15 @@ describe.runIf(enabled)("project chat admission (Fase 03)",()=>{
       const a=(await repo.create({name:"Project A",slug:"file-alpha"}))!,b=(await repo.create({name:"Project B",slug:"file-beta"}))!;
       const uploads=new UploadService(db,new PrivateObjectStore(driver,policy.partBytes),policy);
       const content=bytes("project file body");
-      const up=await uploads.create(owner,{displayName:"note.txt",mimeType:"text/plain",expectedBytes:content.length,sha256:hash(content),purpose:"CHAT_TEXT"});
-      await uploads.put(owner,up.uploadId,1,content,hash(content));
-      expect((await uploads.complete(owner,up.uploadId)).status).toBe("READY");
-      await db.query("UPDATE artifacts SET project_id=$2 WHERE user_id=$1 AND id=$3",[owner,a.id,up.artifactId]);
+      const up=await uploads.create(owner,{displayName:"note.txt",mimeType:"text/plain",expectedBytes:content.length,sha256:hash(content),purpose:"CHAT_TEXT"},a.id);
+      await expect(uploads.status(owner,up.uploadId)).rejects.toMatchObject({status:404});
+      await expect(uploads.status(owner,up.uploadId,b.id)).rejects.toMatchObject({status:404});
+      await expect(uploads.status(randomUUID(),up.uploadId,a.id)).rejects.toMatchObject({status:404});
+      await expect(uploads.put(owner,up.uploadId,1,content,hash(content),b.id)).rejects.toMatchObject({status:404});
+      await expect(uploads.complete(owner,up.uploadId)).rejects.toMatchObject({status:404});
+      await expect(uploads.cancel(owner,up.uploadId,b.id)).rejects.toMatchObject({status:404});
+      await uploads.put(owner,up.uploadId,1,content,hash(content),a.id);
+      expect((await uploads.complete(owner,up.uploadId,a.id)).status).toBe("READY");
       const admit=makeChatAdmission({pool:db,allowStoredText:true,authenticate:async()=>({userId:owner,csrfValid:true})});
       // Same project: accepted. Main Chat and the sibling project: 404.
       expect((await admit(post({clientMessageId:randomUUID(),projectId:a.id,contentRef:up.artifactId}))).status).toBe(202);
@@ -121,6 +127,34 @@ describe.runIf(enabled)("project chat admission (Fase 03)",()=>{
       expect(await new Response(opened.stream).text()).toBe("project file body");
       await expect(uploads.openProjectText(owner,b.id,up.artifactId)).rejects.toMatchObject({status:404});
       await expect(uploads.openText(owner,up.artifactId)).rejects.toMatchObject({status:404});
+      const attach=makeChatAdmission({pool:db,allowFileSources:true,allowStoredText:false,authenticate:async()=>({userId:owner,csrfValid:true})});
+      const request=(projectId?:string)=>post({clientMessageId:randomUUID(),text:"Review the text",attachmentIds:[up.artifactId],...(projectId?{projectId}:{})});
+      expect((await attach(request(b.id))).status).toBe(404);
+      expect((await attach(request())).status).toBe(404);
+      const accepted=await attach(request(a.id));
+      expect(accepted.status).toBe(202);
+      const {rows:[task]}=await db.query<{project_id:string;acceptance:{chatReferences:{files:{id:string;sha256:string}[]}}}>("SELECT project_id,acceptance FROM tasks WHERE user_id=$1 AND project_id=$2 AND acceptance ? 'chatReferences'",[owner,a.id]);
+      expect(task?.acceptance.chatReferences.files[0]).toMatchObject({id:up.artifactId,sha256:hash(content)});
+      expect(await uploads.readTextRange(owner,up.artifactId,0,content.length,hash(content),a.id)).toEqual(content);
+      expect((await listArtifacts(db,owner,{projectId:a.id})).entries.map(x=>x.id)).toContain(up.artifactId);
+      expect((await listArtifacts(db,owner,{projectId:null})).entries.map(x=>x.id)).not.toContain(up.artifactId);
+      expect(await previewArtifact(db,owner,up.artifactId)).toBeNull();
+      expect(await previewArtifact(db,owner,up.artifactId,{projectId:b.id})).toBeNull();
+      expect(await previewArtifact(db,owner,up.artifactId,{projectId:a.id,textReader:{
+        readRange:(user,id,offset,length,sourceHash,project)=>uploads.readLibraryTextRange(user,id,offset,length,sourceHash,project)
+      }})).toMatchObject({preview:{type:"text",text:"project file body",truncated:false}});
+      await expect(uploads.readTextRange(owner,up.artifactId,0,content.length,hash(content),b.id)).rejects.toMatchObject({status:404});
+      const attachment=await uploads.create(owner,{displayName:"reference.txt",mimeType:"text/plain",expectedBytes:content.length,sha256:hash(content),purpose:"ATTACHMENT"},a.id);
+      await uploads.put(owner,attachment.uploadId,1,content,hash(content),a.id);
+      expect((await uploads.complete(owner,attachment.uploadId,a.id)).status).toBe("READY");
+      expect(await uploads.readLibraryTextRange(owner,attachment.artifactId,0,content.length,hash(content),a.id)).toEqual(content);
+      await expect(uploads.readTextRange(owner,attachment.artifactId,0,content.length,hash(content),a.id)).rejects.toMatchObject({status:404});
+      await expect(uploads.readLibraryTextRange(owner,attachment.artifactId,0,content.length,hash(content),b.id)).rejects.toMatchObject({status:404});
+      expect(await repo.patch(a.id,{expectedVersion:a.version,fields:{status:"ARCHIVED"}})).toMatchObject({kind:"UPDATED"});
+      await expect(uploads.status(owner,up.uploadId,a.id)).rejects.toMatchObject({status:404});
+      await expect(uploads.openProjectText(owner,a.id,up.artifactId)).rejects.toMatchObject({status:404});
+      expect((await listArtifacts(db,owner,{projectId:a.id})).entries).toEqual([]);
+      expect(await previewArtifact(db,owner,up.artifactId,{projectId:a.id})).toBeNull();
     }finally{await db.end();}
   });
 });

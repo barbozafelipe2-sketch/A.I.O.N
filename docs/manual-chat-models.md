@@ -1,6 +1,6 @@
 # Manual chat models
 
-The chooser is opt-in (`AION_MANUAL_CHAT_MODELS_ENABLED=1`), server-configured, and does not change the separate GitHub worker. It shows a provider and tier, with no default selection. Unconfigured routes cannot be selected. Chat, stored-text requests, edits and regenerations use the explicitly selected mode. New requests with no valid choice are refused when enabled. A replay keeps its existing identity, including any prior legacy-format receipt. A chat-origin Mission inherits the source's choice for cognitive children; it does not reuse that choice for separately configured, non-conversation services.
+The chooser defaults on in production (`AION_MANUAL_CHAT_MODELS_ENABLED=0` explicitly opts out), uses server-configured routes, and does not require the separate Agent Runner for direct GitHub operations. An empty list of configured routes fails closed rather than falling back to an unselected model. It shows a provider and tier, with no default selection. Unconfigured routes cannot be selected. Chat, stored-text requests, edits and regenerations use the explicitly selected mode. New requests with no valid choice are refused when enabled. A replay keeps its existing identity, including any prior legacy-format receipt. A chat-origin Mission inherits the source's choice for cognitive children; it does not reuse that choice for separately configured, non-conversation services.
 
 | Tier | Google | Anthropic | OpenAI |
 | --- | --- | --- | --- |

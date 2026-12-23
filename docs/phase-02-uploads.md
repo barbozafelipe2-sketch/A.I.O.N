@@ -63,3 +63,19 @@ o usuário pode criar uma cópia integral TXT privada com até 512 KiB. O envio
 consumo de armazenamento; imagens, OCR e apresentação visual não são
 preservados. Os limites de extração/armazenamento existentes permanecem.
 Não confundir cobertura de testes com homologação do armazenamento em produção.
+
+### Project-scoped upload and chat attachments
+
+The upload lifecycle also accepts an explicit `projectId` query parameter.
+Creation writes that project into the artifact row in the same transaction;
+status, part, completion and cancellation look up the owner and the exact
+active project. Account uploads remain separate. Project chat can attach a
+verified bounded CHAT_TEXT source; ordinary attachment files remain private
+unless explicitly extracted into a verified text source. Library list, text
+preview and download preserve owner/project scope. A library text preview
+may read a permitted plain-text attachment without turning it into a chat
+source. Stored primary-text composition and account comparison are not
+enabled in project chat by this change. The existing file and owner quotas
+still apply. Integration fixtures cover same-project success and denial for
+account, sibling, other owner and archived project; live Blobs and deployed
+access remain to be verified.

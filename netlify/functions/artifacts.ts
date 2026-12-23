@@ -5,7 +5,7 @@ import type { Config } from "@netlify/functions";
 import { z } from "zod";
 import { fail, newRequestId, ok, requireSession, safeHandler } from "../../src/server/http/handler.js";
 import { verifyCsrfToken,hasRecentReauth } from "../../src/server/auth/session.js";
-import { produce, readOwnedPrivate, submission } from "../../src/server/artifacts/delivery.js";
+import { produce, readOwnedPrivate, readPrivate, submission } from "../../src/server/artifacts/delivery.js";
 import { approvedJob } from "../../src/server/artifacts/approved-job.js";
 import { listArtifacts, previewArtifact } from "../../src/server/artifacts/library.js";
 import { uploadService } from "../../src/server/storage/upload-http.js";
@@ -139,13 +139,17 @@ export default safeHandler("/api/v1/artifacts",async req=>{
   const match=/^\/api\/v1\/artifacts\/([^/]+)(?:\/(download|text|preview))?$/.exec(path);
   const id=z.string().uuid().toLowerCase().safeParse(match?.[1]);
   if(req.method!=="GET"||!id.success)return deny(404,"NOT_FOUND");
+  const query=new URL(req.url).searchParams,scopes=query.getAll("projectId");
+  if(scopes.length>1||[...query.keys()].some(k=>k!=="projectId")||scopes.length===1&&!z.string().uuid().safeParse(scopes[0]).success)
+    return deny(400,"INVALID_PROJECT");
+  const projectId=scopes[0]?.toLowerCase()??null;
   if(match?.[2]==="preview"){
     const uploads=uploadService(rt);
     const preview=await previewArtifact(rt.authPool,principal.userId,id.data,
-      uploads?{textReader:{readRange:(userId,artifactId,offset,length,sourceHash)=>uploads.readTextRange(userId,artifactId,offset,length,sourceHash)}}:{});
+      {projectId,...(uploads?{textReader:{readRange:(userId,artifactId,offset,length,sourceHash,scope)=>uploads.readLibraryTextRange(userId,artifactId,offset,length,sourceHash,scope)}}:{})});
     return preview?ok(preview,requestId,headers):deny(404,"NOT_FOUND");
   }
-  const file=await readOwnedPrivate(rt.authPool,principal.userId,id.data);
+  const file=projectId?await readPrivate(rt.authPool,principal.userId,id.data,projectId):await readOwnedPrivate(rt.authPool,principal.userId,id.data);
   if(!file)return deny(404,"NOT_FOUND");
   if(match?.[2]==="download"){
     return new Response(Uint8Array.from(file.bytes),{headers:{...headers,

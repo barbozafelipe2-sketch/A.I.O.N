@@ -19,7 +19,7 @@ it.each([undefined,"policy-1"])("creates and releases one live public session wi
     expect(assertDestination).toHaveBeenCalledWith(new URL(target));
     const payload=JSON.parse(String(init?.body)) as Record<string,unknown>;
     calls.push({url:String(input),body:payload});
-    return calls.length===1?Response.json({id:"session-1",projectId:"fixture-project",connectUrl:"wss://connect.browserbase.com/session"},{status:201}):new Response(null,{status:200});
+    return calls.length===1?Response.json({id:"session-1",projectId:"fixture-project",connectUrl:"wss://connect.browserbase.com/session",...(riskPolicy?{riskPolicy:{id:riskPolicy}}:{})},{status:201}):new Response(null,{status:200});
   };
   expect(await renderBrowserbasePage(target,{...env,BROWSERBASE_RISK_POLICY_ID:riskPolicy},send,{assertDestination,render})).toMatchObject({coverage:"RENDERED_EXCERPT",excerpt:"Public facts"});
   expect(assertDestination).toHaveBeenCalledTimes(1);
@@ -40,4 +40,18 @@ it("rejects an unsafe public-page destination before creating a Browserbase sess
   expect(assertDestination).toHaveBeenCalledWith(new URL(target));
   expect(send).not.toHaveBeenCalled();
   expect(render).not.toHaveBeenCalled();
+});
+
+it.each([undefined,"different-policy"])("releases the session without rendering when the explicit policy is unconfirmed: %s",async(returnedPolicy)=>{
+  const render=vi.fn(async()=>({status:"UNAVAILABLE" as const}));
+  const send=vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({id:"session-1",projectId:"fixture-project",connectUrl:"wss://connect.browserbase.com/session",
+      ...(returnedPolicy?{riskPolicy:{id:returnedPolicy}}:{})},{status:201}))
+    .mockResolvedValueOnce(new Response(null,{status:200}));
+  expect(await renderBrowserbasePage(target,{...env,BROWSERBASE_RISK_POLICY_ID:"policy-1"},send,{
+    assertDestination:async()=>"1.1.1.1",render,
+  })).toEqual({status:"UNAVAILABLE"});
+  expect(render).not.toHaveBeenCalled();
+  expect(send).toHaveBeenCalledTimes(2);
+  expect(send.mock.calls[1]?.[0]).toBe("https://api.browserbase.com/v1/sessions/session-1");
 });

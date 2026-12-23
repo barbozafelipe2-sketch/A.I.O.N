@@ -1,6 +1,6 @@
-import {describe,expect,it} from "vitest";
+import {describe,expect,it,vi} from "vitest";
 import type {AuthPool} from "../../src/server/auth/identity.js";
-import {dispatchCoreTurn,sharedCoreDispatchEnabled} from "../../src/server/queue/core-dispatch.js";
+import {dispatchCoreTurn,dispatchCoreWakeWithFollowUp,sharedCoreDispatchEnabled} from "../../src/server/queue/core-dispatch.js";
 import {missionSweepEnabled} from "../../src/server/queue/shared-queue-config.js";
 
 const on={AION_SHARED_CORE_DISPATCH_ENABLED:"1"};
@@ -68,4 +68,26 @@ it("does not publish a second chat after losing the first confirmation",async()=
   }});
   expect(attempts).toEqual(["one"]);
   expect(result.failed).toBe(1);
+});
+
+describe("bounded follow-up after a local core advance",()=>{
+  it("refreshes the queue once for a newly created child instead of waiting for the sweep",async()=>{
+    const run=vi.fn<()=>Promise<{advanced:number;failed:number;wake:"EMPTY"|"PUBLISHED"}>>()
+      .mockResolvedValueOnce({advanced:1,failed:0,wake:"EMPTY"})
+      .mockResolvedValueOnce({advanced:1,failed:0,wake:"PUBLISHED"});
+    expect(await dispatchCoreWakeWithFollowUp(run)).toBe("PUBLISHED");
+    expect(run).toHaveBeenCalledTimes(2);
+  });
+  it.each([
+    {advanced:0,failed:0,wake:"EMPTY"},
+    {advanced:1,failed:1,wake:"EMPTY"},
+    {advanced:1,failed:0,wake:"PUBLISHED"},
+    {advanced:1,failed:0,wake:"REDELIVERY_POSSIBLE"},
+    {advanced:1,failed:0,wake:"DEFERRED"},
+    {advanced:1,failed:0,wake:"DISABLED"},
+  ] as const)("does not repeat an ambiguous, failed, idle or already sent wake: %o",async(first)=>{
+    const run=vi.fn(async()=>first);
+    expect(await dispatchCoreWakeWithFollowUp(run)).toBe(first.wake);
+    expect(run).toHaveBeenCalledTimes(1);
+  });
 });

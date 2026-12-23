@@ -5,9 +5,9 @@ import {pdfPreviewInputBytes} from "../../shared/contracts/pdf-preview.js";
 
 type Upload={sha256?:string;uploadId:string;artifactId:string;status:string;expectedBytes:number;partBytes:number;partCount:number;reason?:string|null;
   purpose?:"CHAT_TEXT"|"ATTACHMENT";actualMime?:string|null;confirmed?:{partNo:number;bytes:number;sha256:string}[];expired?:boolean};
-async function call<T>(path:string,csrfToken:string,init?:RequestInit):Promise<T>{
+async function uploadRequest<T>(path:string,csrfToken:string,init?:RequestInit):Promise<T>{
   const controller=new AbortController();
-  const timer=window.setTimeout(()=>controller.abort(),path.endsWith("/complete")?45000:25000);
+  const timer=window.setTimeout(()=>controller.abort(),path.split("?")[0]?.endsWith("/complete")?45000:25000);
   try{
     const res=await fetch(path,{...init,credentials:"same-origin",cache:"no-store",signal:controller.signal,
       headers:{"x-csrf-token":csrfToken,...init?.headers}});
@@ -36,8 +36,10 @@ function readComparisonReceipt(key:string):ComparisonReceipt|null{
   return null;
 }
 export type ComposerFile={id:string;name:string;bytes:number};
-export function PrivateUploads({remainingBytes=maxChatReferenceBytes,userId,csrfToken,onSend,onUploadBusy,onComparisonAccepted,onAttach,onFileTransfer}:{remainingBytes?:number;userId:string;csrfToken:string;onSend?:(artifactId:string,question?:string)=>Promise<void>;onUploadBusy?:(busy:boolean)=>void;onComparisonAccepted?:()=>Promise<void>;onAttach?:(file:ComposerFile)=>void;onFileTransfer?:(busy:boolean)=>void}){
-  const key="aion.upload."+userId;
+export function PrivateUploads({remainingBytes=maxChatReferenceBytes,userId,projectId,csrfToken,onSend,onUploadBusy,onComparisonAccepted,onAttach,onFileTransfer}:{remainingBytes?:number;userId:string;projectId?:string;csrfToken:string;onSend?:(artifactId:string,question?:string)=>Promise<void>;onUploadBusy?:(busy:boolean)=>void;onComparisonAccepted?:()=>Promise<void>;onAttach?:(file:ComposerFile)=>void;onFileTransfer?:(busy:boolean)=>void}){
+  const scoped=(path:string)=>projectId?path+(path.includes("?")?"&":"?")+"projectId="+encodeURIComponent(projectId):path;
+  const call=<T,>(path:string,csrf:string,init?:RequestInit)=>uploadRequest<T>(scoped(path),csrf,init);
+  const key="aion.upload."+userId+(projectId?"."+projectId:"");
   const [id,setId]=useState(()=>{try{return sessionStorage.getItem(key)??"";}catch{return "";}});
   const [file,setFile]=useState<File|null>(null);
   const [purpose,setPurpose]=useState<"CHAT_TEXT"|"ATTACHMENT">("CHAT_TEXT");
@@ -47,8 +49,8 @@ export function PrivateUploads({remainingBytes=maxChatReferenceBytes,userId,csrf
   const running=useRef(false);
   const active=useRef(false);
   useEffect(()=>{active.current=true;return()=>{active.current=false;};},[]);
-  const comparisonKey="aion.pending-comparison.v1."+userId;
-  const [restoredComparison]=useState(()=>readComparisonReceipt(comparisonKey));
+  const comparisonKey="aion.pending-comparison.v1."+userId+(projectId?"."+projectId:"");
+  const [restoredComparison]=useState(()=>projectId?null:readComparisonReceipt(comparisonKey));
   const [selected,setSelected]=useState<{id:string;name:string}[]>(()=>
     restoredComparison?.attachmentIds.map((id,i)=>({id,name:"Texto privado "+(i+1)}))??[]);
   const [question,setQuestion]=useState("");
@@ -129,7 +131,7 @@ export function PrivateUploads({remainingBytes=maxChatReferenceBytes,userId,csrf
   }
 
   async function submitComparison(){
-    if((!onSend&&!request.current)||!selected.length||!question.trim()||running.current)return;
+    if(projectId||(!onSend&&!request.current)||!selected.length||!question.trim()||running.current)return;
     running.current=true;setBusy(true);setStatus("");
     try{
       const payload={text:question,attachmentIds:selected.map(x=>x.id)};
@@ -248,7 +250,7 @@ export function PrivateUploads({remainingBytes=maxChatReferenceBytes,userId,csrf
       <button type="button" disabled={busy||!!id} onClick={()=>{remember("");setReady(null);setFile(null);setProgress("");setStatus("");setPdfPreview(null);setReview(null);}}>Novo upload</button>
       {progress&&<p aria-live="polite">{progress}</p>}{status&&<p role="status">{status}</p>}
       {file&&<p className="text-sm break-words">{file.name}</p>}
-      {ready&&<a href={"/api/v1/artifacts/"+ready.artifactId+"/content"} className="text-sky-300">Baixar arquivo privado verificado</a>}
+      {ready&&<a href={scoped("/api/v1/artifacts/"+ready.artifactId+"/content")} className="text-sky-300">Baixar arquivo privado verificado</a>}
       {ready&&!textReady&&<p className="text-sm">Arquivo guardado. Nenhum conteúdo foi enviado ao chat.</p>}
       {ready?.actualMime==="application/pdf"&&ready.expectedBytes<=pdfPreviewInputBytes&&<button type="button" disabled={busy}
         onClick={()=>void previewPdf(ready.artifactId)}>Ver texto do PDF</button>}

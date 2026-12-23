@@ -31,7 +31,8 @@ function fixture(deployContext = "production") {
   const apiKey = vi.fn<() => string | undefined>().mockReturnValue("synthetic-provider-credential");
   const save = vi.fn(async (key: string, value: ArrayBuffer) => {audio.set(key, value);});
   const voice=vi.fn<()=>string|undefined>().mockReturnValue(configuredVoice);
-  const handler = createNarrationHttp(deployContext, {authenticate: async () => ({authed}), owner, readText, request, apiKey,voice,
+  const authenticate=vi.fn<typeof import("../../src/server/http/handler.js").requireSession>().mockResolvedValue({authed});
+  const handler = createNarrationHttp(deployContext, {authenticate, owner, readText, request, apiKey,voice,
     getCache: () => ({
       read: async key => audio.get(key) ?? null, save,
       async claim(key, now) {if (claims.has(key)) return false; claims.set(key, now); return true;},
@@ -42,7 +43,7 @@ function fixture(deployContext = "production") {
     method: "POST", headers: {"content-type": "application/json", origin: requestOrigin, "x-csrf-token": presentedCsrf},
     body: JSON.stringify({messageId: scope.messageId, version: scope.version, projectId: scope.projectId, ...body}),
   }));
-  return {call, owner, readText, request, apiKey, save,voice};
+  return {call, owner, readText, request, apiKey, save,voice,authenticate};
 }
 
 describe("narração sob demanda", () => {
@@ -60,6 +61,18 @@ describe("narração sob demanda", () => {
     expect(String(url)).toContain("/" + configuredVoice + "?");
     expect(JSON.parse(String(options?.body))).toEqual({text: "Narração de teste.", model_id: "eleven_flash_v2_5"});
     expect(f.readText).toHaveBeenCalledTimes(4);
+  });
+
+  it("não entrega áudio privado se a sessão ou proprietário for revogado durante a síntese", async()=>{
+    const expired=fixture();
+    expired.authenticate.mockResolvedValueOnce({authed}).mockResolvedValueOnce({response:new Response(null,{status:401})});
+    expect((await expired.call()).status).toBe(401);
+    expect(expired.request).toHaveBeenCalledTimes(1);
+    const removed=fixture();
+    removed.owner.mockResolvedValueOnce({id:scope.userId,issuer:"https://accounts.google.com",sub:"synthetic-owner",status:"ACTIVE"})
+      .mockResolvedValueOnce(undefined);
+    expect((await removed.call()).status).toBe(403);
+    expect(removed.request).toHaveBeenCalledTimes(1);
   });
 
   it("deduplica cliques concorrentes antes de chamar a ElevenLabs", async () => {

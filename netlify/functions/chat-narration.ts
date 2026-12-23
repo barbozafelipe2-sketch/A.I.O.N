@@ -76,6 +76,12 @@ export function createNarrationHttp(deployContext: string, {
     const current=await readText(authPool,scope);
     if(current.kind!=="TEXT"||current.text!==text.text||current.part!==text.part||current.parts!==text.parts)
       return refuse(409,"NARRATION_MESSAGE_CHANGED");
+    // The original session may have been revoked during provider I/O.
+    const live=await authenticate(req,requestId);
+    if("response" in live)return live.response;
+    if(live.authed.session.id!==session.id||live.authed.principal.userId!==principal.userId||
+      !await owner(authPool,principal.userId,runtime.ownerGoogleSub))return refuse(403,"OWNER_REQUIRED");
+    if(req.signal.aborted)return refuse(409,"NARRATION_CANCELLED");
     return new Response(result.bytes, {headers: {
       "content-type": "audio/mpeg", "content-length": String(result.bytes.byteLength), "cache-control": "private, no-store",
       "x-aion-narration-part": String(text.part ?? 1), "x-aion-narration-parts": String(text.parts ?? 1),

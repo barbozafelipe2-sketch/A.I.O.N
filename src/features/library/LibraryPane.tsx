@@ -50,13 +50,14 @@ function fold(value: string) {
   return value.normalize("NFD").replace(/\p{M}/gu, "").toLocaleLowerCase("pt-BR");
 }
 
+const libraryScope=(path:string,projectId:string|null)=>projectId?path+"?projectId="+encodeURIComponent(projectId):path;
 function ArtifactPreview({ entry }: { entry: Entry }) {
   const [preview, setPreview] = useState<Preview | "loading" | "unavailable">("loading");
   useEffect(() => {
     const controller = new AbortController();
     void (async () => {
       try {
-        const res = await get("/api/v1/artifacts/" + encodeURIComponent(entry.id) + "/preview", controller.signal);
+        const res = await get(libraryScope("/api/v1/artifacts/" + encodeURIComponent(entry.id) + "/preview",entry.projectId), controller.signal);
         if (!res.ok) throw Error("PREVIEW_UNAVAILABLE");
         const { data } = previewSchema.parse(await res.json());
         if (data.entry.id !== entry.id || data.entry.projectId !== entry.projectId || data.entry.sha256 !== entry.sha256)
@@ -177,7 +178,7 @@ function ScopedLibrary({ scope }: { scope: string }) {
                 aria-expanded={opened} aria-controls={opened ? region : undefined} onClick={() => setOpenId(opened ? null : entry.id)}>
                 {opened ? "Fechar prévia" : "Pré-visualizar"}
               </button>
-              <a aria-label={"Baixar " + entry.name} href={"/api/v1/artifacts/" + encodeURIComponent(entry.id) + "/download"}>Baixar</a>
+              <a aria-label={"Baixar " + entry.name} href={libraryScope("/api/v1/artifacts/" + encodeURIComponent(entry.id) + (entry.source==="upload"?"/content":"/download"),entry.projectId)}>Baixar</a>
             </div>
             {opened && <div className="library-preview" id={region}><ArtifactPreview key={entry.id + ":" + entry.sha256} entry={entry} /></div>}
           </article>

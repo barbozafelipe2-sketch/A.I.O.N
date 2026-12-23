@@ -115,7 +115,7 @@ export async function sendEmptyPush(config:Config,endpoint:string,send:typeof fe
   return response.status>=200&&response.status<300?"ACCEPTED":response.status===404||response.status===410?"EXPIRED":"UNKNOWN";
 }
 
-/** One notification/device per existing maintenance tick. A claim is durable
+/** Process one eligible notification/device pair. A claim is durable
  * before I/O and never reissued, including crash/timeouts and ambiguous HTTP. */
 export async function sweepWebPush(pool:AuthPool,ownerSub:string,config:Config){
   const {rows:[candidate]}=await pool.query<{user_id:string;device_id:string;notification_id:string;payload_hash:string;response_ref:string}>(`
@@ -127,11 +127,11 @@ export async function sweepWebPush(pool:AuthPool,ownerSub:string,config:Config){
     JOIN notifications n ON n.user_id=d.user_id AND n.read_at IS NULL AND n.created_at>d.created_at
     WHERE d.route_key=$3 AND d.status='ACTIVE' AND d.expires_at>clock_timestamp()
       AND (CASE WHEN d.route_key=$3 AND d.status='ACTIVE' THEN d.response_ref::jsonb->>'vapidKeyHash' END)=$5
-      AND n.created_at>clock_timestamp()-interval '1 hour'
+      AND n.created_at>clock_timestamp()-interval '24 hours'
       AND NOT EXISTS(SELECT 1 FROM api_idempotency x WHERE x.user_id=d.user_id AND x.route_key=$4
         AND x.request_id=d.request_id||':'||n.id::text)
     ORDER BY n.created_at,n.id,d.request_id LIMIT 1`,[GOOGLE_ISSUER,ownerSub,deviceRoute,deliveryRoute,digest(config.publicKey)]);
-  if(!candidate)return;
+  if(!candidate)return false;
   const {user_id:user,device_id:device,notification_id:notification}=candidate;
   let binding:Stored,endpoint:string;
   try {
@@ -144,7 +144,7 @@ export async function sweepWebPush(pool:AuthPool,ownerSub:string,config:Config){
     await pool.query(`UPDATE api_idempotency SET status='REVOKED',response_ref=NULL,expires_at=clock_timestamp()
       WHERE user_id=$1 AND route_key=$2 AND request_id=$3 AND response_ref=$4 AND payload_hash=$5 AND status='ACTIVE'`,
       [user,deviceRoute,device,candidate.response_ref,candidate.payload_hash]);
-    return;
+    return true;
   }
   const key=device+":"+notification;
   const {rows:[held]}=await pool.query(`INSERT INTO api_idempotency(user_id,route_key,request_id,payload_hash,status)
@@ -152,16 +152,24 @@ export async function sweepWebPush(pool:AuthPool,ownerSub:string,config:Config){
     FROM api_idempotency d JOIN users u ON u.id=d.user_id AND u.status='ACTIVE'
     JOIN user_settings prefs ON prefs.user_id=d.user_id AND prefs.notification_preferences->'push'='true'::jsonb
     JOIN sessions s ON s.user_id=d.user_id AND s.id=$5 AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp()
-    JOIN notifications n ON n.user_id=d.user_id AND n.id=$8 AND n.read_at IS NULL AND n.created_at>d.created_at
+    JOIN notifications n ON n.user_id=d.user_id AND n.id=$8 AND n.read_at IS NULL AND n.created_at>d.created_at AND n.created_at>clock_timestamp()-interval '24 hours'
     WHERE d.user_id=$1 AND d.route_key=$2 AND d.request_id=$3 AND d.response_ref=$4 AND d.status='ACTIVE' AND d.expires_at>clock_timestamp()
     ON CONFLICT(user_id,route_key,request_id) DO NOTHING RETURNING request_id`,
     [user,deviceRoute,device,candidate.response_ref,binding.sessionId,deliveryRoute,key,notification]);
-  if(!held)return;
+  if(!held)return false;
   if(!await webPushDeviceStatus(pool,user,binding.sessionId,device,candidate.response_ref,config.publicKey)){
-    await pool.query("UPDATE api_idempotency SET status='UNKNOWN' WHERE user_id=$1 AND route_key=$2 AND request_id=$3 AND status='DISPATCHING'",[user,deliveryRoute,key]);return;
+    await pool.query("UPDATE api_idempotency SET status='UNKNOWN' WHERE user_id=$1 AND route_key=$2 AND request_id=$3 AND status='DISPATCHING'",[user,deliveryRoute,key]);return true;
   }
   let outcome:"ACCEPTED"|"EXPIRED"|"UNKNOWN"="UNKNOWN";
   try{outcome=await sendEmptyPush(config,endpoint);}catch{/* Never log endpoint or retry. */}
   await pool.query("UPDATE api_idempotency SET status=$4 WHERE user_id=$1 AND route_key=$2 AND request_id=$3 AND status='DISPATCHING'",[user,deliveryRoute,key,outcome]);
   if(outcome==="EXPIRED")await pool.query("UPDATE api_idempotency SET status='REVOKED',response_ref=NULL,expires_at=clock_timestamp() WHERE user_id=$1 AND route_key=$2 AND request_id=$3 AND response_ref=$4",[user,deviceRoute,device,candidate.response_ref]);
+  return true;
+}
+
+/** Drain a small backlog in the existing lane, honoring its admission budget. */
+export async function drainWebPush(canStart:(minimumMs:number)=>boolean,step:()=>Promise<boolean>){
+  for(let i=0;i<3&&canStart(6_000);i++){
+    if(!await step())break;
+  }
 }

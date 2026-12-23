@@ -1,7 +1,7 @@
 import {describe,expect,it,vi} from "vitest";
 import {pinChatModel} from "../../src/shared/contracts/chat-model-selection.js";
 import {NetlifyGatewayBrain} from "../../src/server/models/netlify-gateway.js";
-import {manualChatReadyModes,readManualChatModelConfig} from "../../src/server/queue/manual-chat-model-config.js";
+import {manualChatReadyModes,manualChatSelectionRequired,readManualChatModelConfig} from "../../src/server/queue/manual-chat-model-config.js";
 import type {BrainStepInput} from "../../src/server/models/brain-adapter.js";
 
 const base="https://gateway.example.net";
@@ -20,6 +20,13 @@ const inputs=(slotVersion:string):BrainStepInput=>({operationId:"op-one",modelSl
 const gemini=(text:string)=>({usageMetadata:{promptTokenCount:20,candidatesTokenCount:4,thoughtsTokenCount:2,totalTokenCount:26},
   candidates:[{finishReason:"STOP",content:{parts:[{text:"private",thought:true},{text}]}}]});
 describe("manual chat model gateway",()=>{
+  it("requires a manual model even when zero modes are configured",()=>{
+    const empty={APP_ENV:"production"};
+    expect(manualChatReadyModes(empty)).toEqual([]);
+    expect(manualChatSelectionRequired(empty,false)).toBe(true);
+    expect(manualChatSelectionRequired({...empty,AION_MANUAL_CHAT_MODELS_ENABLED:"0"},false)).toBe(false);
+    expect(manualChatSelectionRequired(empty,true)).toBe(false);
+  });
   it.each(modes)("uses the exact selected route: %s",async mode=>{
     const selected=readManualChatModelConfig(pinChatModel(mode)!,env)!;
     const fetcher=vi.fn<typeof fetch>(async()=>Response.json(selected.provider==="gemini"?gemini("Public answer"):

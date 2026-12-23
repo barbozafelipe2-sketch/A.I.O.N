@@ -55,8 +55,19 @@ async function tx<T>(pool:AuthPool,fn:(db:AuthClient)=>Promise<T>):Promise<T>{
   const db=await pool.connect();try{await db.query("BEGIN");const r=await fn(db);await db.query("COMMIT");return r;}
   catch(e){await db.query("ROLLBACK").catch(()=>undefined);throw e;}finally{db.release();}
 }
-async function row(db:AuthClient|AuthPool,userId:string,id:string,lock=false):Promise<Row>{
-  const {rows:[r]}=await db.query<Row>("SELECT id,artifact_id,purpose,mime_declared,actual_mime,expected_bytes,expected_hash,total_parts,manifest_ref,status,failure_reason,expires_at<=clock_timestamp() AS expired FROM uploads WHERE user_id=$1 AND id=$2"+(lock?" FOR UPDATE":""),[userId,id]);
+async function activeUploadProject(db:AuthClient|AuthPool,userId:string,projectId:string|null,lock=false){
+  if(projectId===null)return;
+  if(!z.string().uuid().safeParse(projectId).success)deny(400,"INVALID_PROJECT");
+  if(!(await db.query("SELECT id FROM projects WHERE user_id=$1 AND id=$2 AND status='ACTIVE'"+(lock?" FOR SHARE":""),[userId,projectId])).rows.length)
+    deny(404,"UPLOAD_NOT_FOUND");
+}
+async function row(db:AuthClient|AuthPool,userId:string,id:string,lock=false,projectId:string|null=null):Promise<Row>{
+  await activeUploadProject(db,userId,projectId,lock);
+  const {rows:[r]}=await db.query<Row>(`SELECT u.id,u.artifact_id,u.purpose,u.mime_declared,u.actual_mime,u.expected_bytes,u.expected_hash,
+    u.total_parts,u.manifest_ref,u.status,u.failure_reason,u.expires_at<=clock_timestamp() AS expired
+    FROM uploads u JOIN artifacts a ON a.user_id=u.user_id AND a.id=u.artifact_id
+    WHERE u.user_id=$1 AND u.id=$2 AND a.project_id IS NOT DISTINCT FROM $3::uuid
+      AND (a.project_id IS NULL OR EXISTS(SELECT 1 FROM projects p WHERE p.user_id=a.user_id AND p.id=a.project_id AND p.status='ACTIVE'))`+(lock?" FOR UPDATE OF u,a":""),[userId,id,projectId]);
   if(!r)throw new UploadError(404,"UPLOAD_NOT_FOUND");return r;
 }
 async function parts(db:AuthClient|AuthPool,userId:string,id:string){
@@ -73,7 +84,7 @@ export class UploadService{
     if(!Object.values(policy).every(n=>positive.safeParse(n).success)||policy.partBytes>policy.maxUploadBytes||
       policy.maxUploadBytes>policy.ownerQuotaBytes||Math.ceil(policy.maxUploadBytes/policy.partBytes)>2147483647)throw Error("UPLOAD_POLICY_INVALID");
   }
-  async create(userId:string,raw:unknown){
+  async create(userId:string,raw:unknown,projectId:string|null=null){
     const parsed=uploadInput.safeParse(raw);if(!parsed.success)throw new UploadError(400,"INVALID_UPLOAD");
     const input=parsed.data;
     if(input.expectedBytes>this.policy.maxUploadBytes)deny(413,"UPLOAD_LIMIT");
@@ -81,6 +92,7 @@ export class UploadService{
     return tx(this.pool,async db=>{
       const {rows:[u]}=await db.query("SELECT id FROM users WHERE id=$1 AND status='ACTIVE' FOR UPDATE",[userId]);
       if(!u)deny(404,"OWNER_NOT_FOUND");
+      await activeUploadProject(db,userId,projectId,true);
       // Count all reserved bytes, including abandoned/quarantined uploads.
       // Only EXPIRED uploads are excluded: that status is set exclusively by
       // the verified physical orphan cleanup (blobs and part rows deleted),
@@ -89,21 +101,21 @@ export class UploadService{
       if(BigInt(q?.total??"0")+BigInt(input.expectedBytes)>BigInt(this.policy.ownerQuotaBytes))deny(413,"OWNER_STORAGE_QUOTA");
       const id=randomUUID(),artifactId=randomUUID(),partCount=Math.ceil(input.expectedBytes/this.policy.partBytes);
       const m:Manifest={version:1,partBytes:this.policy.partBytes,partCount};
-      await db.query("INSERT INTO artifacts(id,user_id,kind,display_name,status) VALUES($1,$2,$3,$4,'STAGING')",[artifactId,userId,input.purpose,input.displayName]);
+      await db.query("INSERT INTO artifacts(id,user_id,project_id,kind,display_name,status) VALUES($1,$2,$5,$3,$4,'STAGING')",[artifactId,userId,input.purpose,input.displayName,projectId]);
       await db.query("INSERT INTO uploads(id,user_id,artifact_id,purpose,mime_declared,expected_bytes,expected_hash,total_parts,manifest_ref,status,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'STAGING',clock_timestamp()+($10::bigint * interval '1 second'))",
         [id,userId,artifactId,input.purpose,input.mimeType.toLowerCase(),input.expectedBytes,input.sha256??null,partCount,JSON.stringify(m),this.policy.ttlSeconds]);
       return {uploadId:id,artifactId,status:"STAGING",partBytes:m.partBytes,partCount,expectedBytes:input.expectedBytes};
     });
   }
-  async status(userId:string,id:string){
-    const r=await row(this.pool,userId,id),m=manifest(r);
+  async status(userId:string,id:string,projectId:string|null=null){
+    const r=await row(this.pool,userId,id,false,projectId),m=manifest(r);
     const confirmed=(await parts(this.pool,userId,id)).filter(p=>!p.storage_key.startsWith("pending:"));
     return {uploadId:id,artifactId:r.artifact_id,status:r.status,purpose:r.purpose,expired:r.expired,reason:r.failure_reason,
       expectedBytes:Number(r.expected_bytes),partBytes:m.partBytes,partCount:m.partCount,
       confirmed:confirmed.map(p=>({partNo:p.part_no,bytes:Number(p.byte_size),sha256:p.sha256})),
       ...(r.status==="READY"?{contentRef:r.artifact_id,sha256:m.sha256,actualMime:r.actual_mime}:{} )};
   }
-  async put(userId:string,id:string,n:number,bytes:Uint8Array,claimedHash:string){
+  async put(userId:string,id:string,n:number,bytes:Uint8Array,claimedHash:string,projectId:string|null=null){
     if(!hash.safeParse(claimedHash).success||digest(bytes)!==claimedHash)deny(400,"PART_HASH_MISMATCH");
     if(bytes.byteLength>this.policy.partBytes)deny(413,"PART_LIMIT");
     const scope={userId,objectId:id,partNo:n},key=privateObjectKey(scope,claimedHash);
@@ -111,7 +123,7 @@ export class UploadService{
     // Reserve one immutable hash in SQL before writing to storage, bounding
     // concurrent conflicting writes. No SQL transaction spans blob I/O.
     const existing=await tx(this.pool,async db=>{
-      const r=await row(db,userId,id,true),m=manifest(r);
+      const r=await row(db,userId,id,true,projectId),m=manifest(r);
       if(bytes.byteLength!==expectedPart(r,m,n))deny(400,"PART_SIZE_MISMATCH");
       const {rows:[p]}=await db.query<Part>("SELECT part_no,byte_size,sha256,storage_key FROM upload_parts WHERE user_id=$1 AND upload_id=$2 AND part_no=$3",[userId,id,n]);
       if(p&&(p.sha256!==claimedHash||Number(p.byte_size)!==bytes.byteLength))deny(409,"PART_CONFLICT");
@@ -125,7 +137,7 @@ export class UploadService{
       const saved=await this.objects.put(scope,bytes);
       if(saved.ref!==key||saved.sha256!==claimedHash)deny(503,"PART_STORAGE_UNCONFIRMED");
       await tx(this.pool,async db=>{
-        const r=await row(db,userId,id,true);
+        const r=await row(db,userId,id,true,projectId);
         const {rows:[p]}=await db.query<Part>("SELECT part_no,byte_size,sha256,storage_key FROM upload_parts WHERE user_id=$1 AND upload_id=$2 AND part_no=$3",[userId,id,n]);
         if(p?.storage_key===key&&["STAGING","VERIFYING","READY"].includes(r.status))return;
         stage(r);
@@ -135,9 +147,9 @@ export class UploadService{
     }
     return {partNo:n,sha256:claimedHash,bytes:bytes.byteLength};
   }
-  async complete(userId:string,id:string){
+  async complete(userId:string,id:string,projectId:string|null=null){
     const snapshot=await tx(this.pool,async db=>{
-      const r=await row(db,userId,id,true),m=manifest(r);
+      const r=await row(db,userId,id,true,projectId),m=manifest(r);
       if(r.status==="READY")return null;
       if(r.expired)deny(410,"UPLOAD_EXPIRED");
       if(!["STAGING","VERIFYING"].includes(r.status))deny(409,"UPLOAD_NOT_COMPLETABLE");
@@ -146,7 +158,7 @@ export class UploadService{
       await db.query("UPDATE uploads SET status='VERIFYING',updated_at=clock_timestamp() WHERE user_id=$1 AND id=$2",[userId,id]);
       return {r,m,ps};
     });
-    if(!snapshot)return this.status(userId,id);
+    if(!snapshot)return this.status(userId,id,projectId);
     const {r,m,ps}=snapshot;
     const whole=createHash("sha256");
     const isText=r.purpose==="CHAT_TEXT";
@@ -174,7 +186,7 @@ export class UploadService{
       !isText?(attachment?.action==="QUARANTINE"?attachment.reason:null):!validText||!nonWhitespace?"INVALID_UTF8_TEXT":null;
     const readyMime=isText?"text/plain":attachment?.action==="READY"?attachment.actualMime:null;
     await tx(this.pool,async db=>{
-      const current=await row(db,userId,id,true);
+      const current=await row(db,userId,id,true,projectId);
       if(current.status==="READY")return;
       if(current.status!=="VERIFYING"||current.expired)deny(409,"UPLOAD_SCOPE_CHANGED");
       if(reason){
@@ -188,11 +200,11 @@ export class UploadService{
       await db.query("UPDATE artifacts SET status='READY',current_version_id=$3,version=version+1,updated_at=clock_timestamp() WHERE user_id=$1 AND id=$2",[userId,r.artifact_id,v.id]);
       await db.query("UPDATE uploads SET status='READY',actual_mime=$3,manifest_ref=$4,updated_at=clock_timestamp() WHERE user_id=$1 AND id=$2",[userId,id,readyMime,JSON.stringify(final)]);
     });
-    return this.status(userId,id);
+    return this.status(userId,id,projectId);
   }
-  async cancel(userId:string,id:string){
+  async cancel(userId:string,id:string,projectId:string|null=null){
     await tx(this.pool,async db=>{
-      const r=await row(db,userId,id,true);
+      const r=await row(db,userId,id,true,projectId);
       if(r.status==="CANCELLED")return;
       if(!["STAGING","VERIFYING","QUARANTINED"].includes(r.status))deny(409,"READY_UPLOAD_IMMUTABLE");
       await db.query("UPDATE uploads SET status='CANCELLED',updated_at=clock_timestamp() WHERE user_id=$1 AND id=$2",[userId,id]);
@@ -226,7 +238,7 @@ export class UploadService{
   async openProjectText(userId:string,projectId:string,artifactId:string){
     const {rows:[u]}=await this.pool.query<{id:string}>(projectTextManifestSql,[userId,artifactId,projectId]);
     if(!u)throw new UploadError(404,"CONTENT_NOT_FOUND");
-    const r=await row(this.pool,userId,u.id),m=manifest(r),ps=await parts(this.pool,userId,u.id);
+    const r=await row(this.pool,userId,u.id,false,projectId),m=manifest(r),ps=await parts(this.pool,userId,u.id);
     if(!m.sha256||m.bytes!==Number(r.expected_bytes)||ps.length!==m.partCount||ps.some((p,i)=>p.part_no!==i+1||p.storage_key!==privateObjectKey({userId,objectId:u.id,partNo:p.part_no},p.sha256)||Number(p.byte_size)!==expectedPart(r,m,p.part_no)))deny(503,"MANIFEST_INVALID");
     const objects=this.objects,whole=createHash("sha256");let i=0;
     const stream=new ReadableStream<Uint8Array>({async pull(controller){
@@ -248,7 +260,7 @@ export class UploadService{
       await this.pool.query<{id:string;sha256?:string;version_bytes?:string;mime_type?:string}>(projectAttachmentManifestSql,[userId,artifactId,projectId]):
       await this.pool.query<{id:string;sha256?:string;version_bytes?:string;mime_type?:string}>(accountAttachmentManifestSql,[userId,artifactId]);
     if(!u)throw new UploadError(404,"CONTENT_NOT_FOUND");
-    const r=await row(this.pool,userId,u.id),m=manifest(r),ps=await parts(this.pool,userId,u.id);
+    const r=await row(this.pool,userId,u.id,false,projectId??null),m=manifest(r),ps=await parts(this.pool,userId,u.id);
     if((u.sha256!==m.sha256||Number(u.version_bytes)!==m.bytes||u.mime_type!==r.actual_mime||
       !r.actual_mime||!/^[a-z0-9][a-z0-9!#%+._-]*\/[a-z0-9][a-z0-9!#%+._-]*$/i.test(r.actual_mime)))
       deny(503,"MANIFEST_INVALID");
@@ -266,17 +278,33 @@ export class UploadService{
     return {stream,bytes:m.bytes!,sha256:m.sha256!,mime:r.actual_mime!};
   }
   async confirmAccountAttachment(userId:string,artifactId:string,expected:{sha256:string;bytes:number;mime:string}){
-    const {rows:[u]}=await this.pool.query<{sha256:string;version_bytes:string;mime_type:string}>(accountAttachmentManifestSql,[userId,artifactId]);
+    return this.confirmAttachment(userId,artifactId,expected);
+  }
+  async confirmAttachment(userId:string,artifactId:string,expected:{sha256:string;bytes:number;mime:string},projectId?:string){
+    const {rows:[u]}=await this.pool.query<{sha256:string;version_bytes:string;mime_type:string}>(
+      projectId?projectAttachmentManifestSql:accountAttachmentManifestSql,
+      projectId?[userId,artifactId,projectId]:[userId,artifactId]);
     if(!u||u.sha256!==expected.sha256||Number(u.version_bytes)!==expected.bytes||u.mime_type!==expected.mime)
       throw new UploadError(409,"PDF_REFERENCE_CHANGED");
   }
   /** Read only the verified blob parts covering the requested original bytes. */
   async readTextRange(userId:string,artifactId:string,offset:number,length:number,sourceHash:string,projectId?:string){
-    const {rows:[u]}=projectId?
-      await this.pool.query<{id:string}>(projectTextManifestSql+" AND v.sha256=$4",[userId,artifactId,projectId,sourceHash]):
-      await this.pool.query<{id:string}>(accountTextManifestSql+" AND v.sha256=$3",[userId,artifactId,sourceHash]);
+    return this.readVerifiedTextRange(userId,artifactId,offset,length,sourceHash,projectId,false);
+  }
+  /** A library preview may read plain-text attachments, without authorizing
+   * them as CHAT_TEXT or changing the worker's separate source policy. */
+  async readLibraryTextRange(userId:string,artifactId:string,offset:number,length:number,sourceHash:string,projectId?:string){
+    return this.readVerifiedTextRange(userId,artifactId,offset,length,sourceHash,projectId,true);
+  }
+  private async readVerifiedTextRange(userId:string,artifactId:string,offset:number,length:number,sourceHash:string,projectId:string|undefined,library:boolean){
+    const scopedQuery=projectId?projectTextManifestSql:accountTextManifestSql;
+    const sourceQuery=library?scopedQuery.replace("u.purpose='CHAT_TEXT'",
+      "u.purpose IN ('CHAT_TEXT','ATTACHMENT') AND (v.mime_type LIKE 'text/%' OR v.mime_type='application/json')"):scopedQuery;
+    const lookup=async()=>(await this.pool.query<{id:string}>(sourceQuery+(projectId?" AND v.sha256=$4":" AND v.sha256=$3"),
+      projectId?[userId,artifactId,projectId,sourceHash]:[userId,artifactId,sourceHash])).rows[0];
+    const u=await lookup();
     if(!u)throw new UploadError(404,"CONTENT_NOT_FOUND");
-    const r=await row(this.pool,userId,u.id),m=manifest(r);
+    const r=await row(this.pool,userId,u.id,false,projectId??null),m=manifest(r);
     if(m.sha256!==sourceHash||m.bytes!==Number(r.expected_bytes)||!Number.isSafeInteger(offset)||!Number.isSafeInteger(length)||offset<0||length<1||!Number.isSafeInteger(offset+length)||offset+length>m.bytes!)deny(409,"CONTENT_RANGE_INVALID");
     const first=Math.floor(offset/m.partBytes)+1,last=Math.floor((offset+length-1)/m.partBytes)+1;
     const {rows:ps}=await this.pool.query<Part>("SELECT part_no,byte_size,sha256,storage_key FROM upload_parts WHERE user_id=$1 AND upload_id=$2 AND part_no BETWEEN $3 AND $4 ORDER BY part_no",[userId,u.id,first,last]);
@@ -290,6 +318,7 @@ export class UploadService{
       result.set(selected,written);written+=selected.byteLength;
     }
     if(written!==length)deny(503,"CONTENT_RANGE_INCOMPLETE");
+    if(library&&(await lookup())?.id!==u.id)deny(409,"CONTENT_SCOPE_CHANGED");
     return result;
   }
 
