@@ -838,7 +838,7 @@ export function PersistentChat({active=true,runnerSettings,home=0,navigate,userI
       </div>
       {more&&<div className="launch-more"><button onClick={()=>navigate?.("memory")}>Memória</button><button onClick={()=>navigate?.("routines")}>Rotinas</button>
         <button onClick={()=>navigate?.("settings")}>Configurações</button>
-        {!projectId&&<button type="button" onClick={()=>suggest("Prepare uma proposta de alteração para o GitHub, sem gravar nada. Leia primeiro a main do repositório e os arquivos indicados. Na resposta, inclua um único bloco aion-commit em Markdown com JSON contendo repository (dono/repo), expectedHead (SHA inteiro verificado), message e edits (lista de path e text com o conteúdo completo de cada arquivo). Não invente o SHA. Repositório e alteração: ")}>Preparar commit no GitHub</button>}</div>}
+        {!projectId&&<button type="button" onClick={()=>suggest("Use o modelo selecionado no chat para preparar a alteração direta na main do GitHub, sem Agent Runner. Leia primeiro o arquivo completo pelo link exato da main; mostre a proposta de commit para eu aprovar, sem gravar nada antes da aprovação. Link do arquivo na main e alteração: ")}>Preparar commit no GitHub</button>}</div>}
       {(messages.length>0)&&<button className="resume-chat" onClick={()=>{dismiss(home);requestAnimationFrame(jumpToLatest);}}>Voltar à conversa</button>}
     </section>}
     <div className="chat-toolbar flex gap-4"><div className="chat-state"><AionOrb state={orbState} size="compact" locale={locale} label={orbLabel}/></div><button type="button" onClick={()=>void load().catch(()=>setError("Histórico indisponível."))}>Atualizar</button>

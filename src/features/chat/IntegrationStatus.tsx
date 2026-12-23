@@ -5,7 +5,7 @@ import {useEffect,useState} from "react";
 const labels:Record<string,string>={
   drive:"Google Drive",docs:"Google Docs",sheets:"Google Sheets",gmail:"Gmail",
   calendar:"Google Calendar",contacts:"Google Contacts",gateway:"Netlify AI Gateway",
-  search:"Pesquisa web",github:"GitHub",githubApp:"GitHub App",paidChat:"Chat com execução paga",chatReads:"Leituras externas no chat",chatSearch:"Pesquisa no chat",missionQueue:"Fila de ferramentas de missões",image:"Imagens",runner:"Netlify Agent Runner",narration:"Voz da ElevenLabs",push:"Web Push",
+  search:"Pesquisa web",github:"Leitura GitHub",githubApp:"GitHub App vinculado",githubCommit:"Commit direto GitHub (sem Runner)",paidChat:"Chat com execução paga",chatReads:"Leituras externas no chat",chatSearch:"Pesquisa no chat",missionQueue:"Fila de ferramentas de missões",image:"Imagens",runner:"Netlify Agent Runner",narration:"Voz da ElevenLabs",push:"Web Push",
 };
 const consent:Record<string,string>={
   NONE:"Sem autorização local",READ_ONLY:"Autorização local de leitura",

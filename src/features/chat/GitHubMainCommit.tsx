@@ -4,6 +4,7 @@ import {mainCommitChatPath,type MainCommitProposal} from "../../shared/contracts
 type Review={operation:string;files:Array<{path:string;before:string;after:string}>};
 type Result={state:"REVIEW"|"COMMITTED"|"UNCERTAIN";sha?:string};
 const reasons:Record<string,string>={
+  GITHUB_NOT_CONFIGURED:"O conector GitHub do AION ainda não foi configurado. O Runner não é necessário para commits diretos.",
   GITHUB_CONTENTS_WRITE_REQUIRED:"O GitHub App precisa de Contents: Read and write neste repositório.",
   LINK_MISSING:"Reconecte o GitHub nas Configurações.",
   GITHUB_REVIEW_NOT_FOUND:"O recibo não está disponível nesta sessão. Confira a main no GitHub antes de pedir outro commit.",

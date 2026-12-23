@@ -115,15 +115,28 @@ describe("extended mission write admission",()=>{
   const calendar={action:"calendar.create",event:{summary:"Sync",start:"2026-12-20T14:00:00.000Z",end:"2026-12-20T15:00:00.000Z"}};
   const github={action:"github.createIssue",repo:"owner/repo",issue:{title:"Bug"}};
   const env={AION_INTEGRATION_WRITES_ENABLED:"1",AION_MISSION_WORKSPACE_ZERO_COST_HOMOLOGATED:"1"};
-  it.each([gmail,calendar,github])("requires explicit approval and fails closed by default",raw=>{
+  it.each([gmail,calendar,github])("requires explicit approval and fails closed outside production",raw=>{
     const input=workspaceWriteInput.parse(raw);
     expect(extendedMissionWrite(input)).toBe(true);
     expect(needsApproval(missionTool.parse({kind:"workspace_write",input}))).toBe(true);
     expect(missionWriteEnabled(input,env)).toBe(false);
   });
-  it("requires a separate homologation flag per service",()=>{
+  it("requires a separate service switch outside production",()=>{
     expect(missionWriteEnabled(workspaceWriteInput.parse(gmail),{...env,AION_MISSION_GMAIL_WRITE_ENABLED:"1"})).toBe(true);
     expect(missionWriteEnabled(workspaceWriteInput.parse(calendar),{...env,AION_MISSION_GMAIL_WRITE_ENABLED:"1"})).toBe(false);
+  });
+  it("enables Workspace writes by default in production, while retaining per-lane opt-outs",()=>{
+    const prod={APP_ENV:"production"};
+    const g=workspaceWriteInput.parse(gmail),c=workspaceWriteInput.parse(calendar),h=workspaceWriteInput.parse(github);
+    expect(missionWriteEnabled(g,prod)).toBe(true);
+    expect(missionWriteEnabled(c,prod)).toBe(true);
+    expect(missionWriteEnabled(h,prod)).toBe(false);
+    for(const key of ["AION_INTEGRATION_WRITES_ENABLED","AION_MISSION_WORKSPACE_ZERO_COST_HOMOLOGATED"]){
+      expect(missionWriteEnabled(g,{...prod,[key]:"0"})).toBe(false);
+      expect(missionWriteEnabled(c,{...prod,[key]:"0"})).toBe(false);
+    }
+    expect(missionWriteEnabled(g,{...prod,AION_MISSION_GMAIL_WRITE_ENABLED:"0"})).toBe(false);
+    expect(missionWriteEnabled(c,{...prod,AION_MISSION_CALENDAR_WRITE_ENABLED:"invalid"})).toBe(false);
   });
   it("rejects invalid recipient, calendar invitees and repository traversal",()=>{
     expect(workspaceWriteInput.safeParse({...gmail,message:{...gmail.message,to:"bad"}}).success).toBe(false);
