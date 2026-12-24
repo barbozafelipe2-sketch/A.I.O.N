@@ -164,6 +164,10 @@ export function searchStatus(state:string,receipt:string|null,task:string|null){
         if(result.status==="SOURCES_AVAILABLE"&&result.sources?.length)return "Fontes encontradas na segunda busca";
         if(result.status==="NO_RESULTS")return "Nenhuma fonte confirmou após duas buscas";
       }
+      if(Array.isArray(result?.researchPages)){
+        const confirmed=result.researchPages.filter((p:unknown)=>p&&typeof p==="object"&&"status" in p&&p.status==="READ"&&"excerpt" in p&&typeof p.excerpt==="string"&&p.excerpt.length>0).length;
+        if(confirmed>0)return confirmed===1?"1 fonte pública consultada":confirmed+" fontes públicas consultadas";
+      }
       if(result?.page?.coverage==="RENDERED_EXCERPT")return "Página consultada no navegador";
       if(result?.page?.status==="LOGIN_REQUIRED")return "A página pediu login; não foi possível verificar.";
       if(result?.page?.status==="BROWSER_ACCESS_RESTRICTED")return "A página restringiu o acesso; não foi verificada.";

@@ -37,3 +37,11 @@ it("recognizes the exact HTTPS source inside a natural request, never a guessed 
   expect(publicPageFromMessage("Leia https://github.com/example/repo")).toBeNull();
   expect(publicPageFromMessage("Leia https://drive.google.com/drive/folders/example")).toBeNull();
 });
+
+it("selects a relevant literal excerpt below long navigation without inventing a result",async()=>{
+  const html="<main>"+("<p>Unrelated navigation information and general policies</p>".repeat(120))+
+    "<p>North Miami Primary Care • 123 Ocean Avenue • 305-555-0110</p></main>";
+  const result=await readPublicPage(target,{resolve,query:"Primary care North Miami",request:async()=>({mediaType:"text/html",body:body(html)})});
+  expect(result.excerpt).toContain("North Miami Primary Care");
+  expect(result.coverage).toBe("EXCERPT_ONLY");
+});

@@ -1,9 +1,9 @@
 import {claimReviews} from "../integrations/search/claim-evidence.js";
 import {lockConversation,appendConversationEvent} from "../chat/events.js";
-import {chooseResearchPage,localSearchLink,publicSearchLocality,researchMode,type ResearchMode,type BrowserTrigger} from "../chat/research-intent.js";
+import {chooseResearchPage,chooseResearchPages,localSearchLink,publicSearchLocality,researchMode,type ResearchMode,type BrowserTrigger} from "../chat/research-intent.js";
 import type {PublicBrowserGoal} from "../integrations/public-page/observed-navigation.js";
 import {logEvent} from "../observability/log.js";
-import {pageEvidence} from "../integrations/public-page/browser.js";
+import {pageEvidence,readResearchSources} from "../integrations/public-page/browser.js";
 import {productionFeature} from "../config/production-feature.js";
 import {localClock,unsafePublicResearch} from "../chat/public-context.js";
 import {publicPageTarget} from "../../shared/contracts/public-page.js";
@@ -263,10 +263,8 @@ export function makeExternalChatRuntime(pool:AuthPool,o:Options){
   // A single turn-scoped permit covers static HTTPS extraction and optional
   // isolated rendering. A lost wake never starts a second page lookup.
   // Static reads use DNS-pinned HTTPS; the configured renderer enforces egress.
-  async function browse(lease:Lease,c:Consent,credentialHash:string,url:string,trigger:BrowserTrigger,query?:string,goal?:PublicBrowserGoal){
-    if(!publicPageEnabled(o.env)||!publicPageTarget(url))return {status:"UNAVAILABLE" as const};
+  async function permittedPageReads<T>(lease:Lease,c:Consent,credentialHash:string,trigger:BrowserTrigger,binding:string,work:()=>Promise<T>,query?:string){
     const browserRoute=route+"_BROWSER";
-    const binding=hash(JSON.stringify(goal?[url,trigger,c,goal]:[url,trigger,c]));
     const scope=await tx(pool,async db=>{
       const {rows:[control]}=await db.query<{dispatch_enabled:boolean}>(
         "SELECT dispatch_enabled FROM system_controls WHERE user_id=$1 FOR UPDATE",[lease.userId]);
@@ -290,15 +288,8 @@ export function makeExternalChatRuntime(pool:AuthPool,o:Options){
       await appendConversationEvent(db,{userId:lease.userId,conversationId:task.conversation_id,eventType:"TASK_RUNNING",entityId:lease.taskId,entityVersion:updated.version});
       return task.conversation_id;
     });
-    if(!scope)return {status:"UNAVAILABLE" as const};
-    try{
-      const started=performance.now();
-      logEvent({requestId:lease.taskId,event:"chat.browser.read",outcome:"STARTED"});
-      const page=await pageEvidence(url,o.env,undefined,undefined,true,goal);
-      logEvent({requestId:lease.taskId,event:"chat.browser.read",outcome:"coverage" in page?page.coverage:page.status,
-        durationMs:Math.round(performance.now()-started)});
-      return page;
-    }finally{
+    if(!scope)return null;
+    try{return await work();}finally{
       await tx(pool,async db=>{
         if(!await lockConversation(db,lease.userId,scope))return;
         const {rows:[updated]}=await db.query<{version:number}>(`UPDATE tasks SET
@@ -309,6 +300,31 @@ export function makeExternalChatRuntime(pool:AuthPool,o:Options){
           AND request_id=$3 AND payload_hash=$4 AND status='PENDING'`,[lease.userId,browserRoute,lease.taskId,binding]);
       });
     }
+  }
+  async function browse(lease:Lease,c:Consent,credentialHash:string,url:string,trigger:BrowserTrigger,query?:string,goal?:PublicBrowserGoal){
+    if(!publicPageEnabled(o.env)||!publicPageTarget(url))return {status:"UNAVAILABLE" as const};
+    const binding=hash(JSON.stringify(goal?[url,trigger,c,goal]:[url,trigger,c]));
+    return await permittedPageReads(lease,c,credentialHash,trigger,binding,async()=>{
+      const started=performance.now();
+      logEvent({requestId:lease.taskId,event:"chat.browser.read",outcome:"STARTED"});
+      const page=await pageEvidence(url,o.env,undefined,undefined,true,goal);
+      logEvent({requestId:lease.taskId,event:"chat.browser.read",outcome:"coverage" in page?page.coverage:page.status,
+        durationMs:Math.round(performance.now()-started)});
+      return page;
+    },query)??{status:"UNAVAILABLE" as const};
+  }
+  async function browseResearch(lease:Lease,c:Consent,credentialHash:string,urls:string[],trigger:BrowserTrigger,searchQuery:string,query?:string,goal?:PublicBrowserGoal){
+    if(!publicPageEnabled(o.env)||!urls.length)return null;
+    const binding=hash(JSON.stringify(["RESEARCH_BATCH_V1",urls,trigger,c,goal??null]));
+    return permittedPageReads(lease,c,credentialHash,trigger,binding,async()=>{
+      const started=performance.now();
+      logEvent({requestId:lease.taskId,event:"chat.browser.read",outcome:"RESEARCH_STARTED"});
+      const result=await readResearchSources(urls,o.env,searchQuery,goal);
+      for(const page of result.pages)logEvent({requestId:lease.taskId,event:"chat.browser.read",outcome:page.status});
+      if(result.rendered)logEvent({requestId:lease.taskId,event:"chat.browser.read",outcome:"coverage" in result.rendered?result.rendered.coverage:result.rendered.status});
+      logEvent({requestId:lease.taskId,event:"chat.browser.read",outcome:"RESEARCH_COMPLETE",durationMs:Math.round(performance.now()-started)});
+      return result;
+    },query);
   }
   async function execute(lease:Lease,c:Consent,queryOverride?:string,mode?:ResearchMode,locality?:string):Promise<Receipt>{
     if(lease.projectId!==null||!allowsExternalRead(c,o)||mode&&c.input.action!=="web.publicSearch"||locality&&(c.input.action!=="web.publicSearch"||mode!=="LOCATE_PLACES"||publicSearchLocality(queryOverride??c.input.query,locality)!==locality))throw Error("EXTERNAL_READ_NOT_AUTHORIZED");
@@ -376,14 +392,29 @@ export function makeExternalChatRuntime(pool:AuthPool,o:Options){
           const summary=cited.success&&cited.data.synthesis.sources.every(s=>links.some(l=>l.url===s.url))
             ?cited.data.synthesis.text.slice(0,1800):undefined;
           const settledNoResults=row?.status==="FAILED"&&row.failureCode==="NO_RESULTS"||row?.status==="COMPLETED"&&links.length===0;
-          const follow=chooseResearchPage(links,mode,{summary:!!summary,hasExcerpts:excerpts.length>0},approvedHosts);
-          const page=follow&&publicPageEnabled(o.env)?await browse(lease,c,claim.credentialHash,follow.url,follow.trigger,queryOverride,mode==="LOCATE_PLACES"?{kind:"LOCATE_PLACES",query:searchQuery,...(locality?{locality}:{})}:undefined).catch(()=>({status:"UNAVAILABLE" as const})):undefined;
+          const evidenceNeed={summary:!!summary,hasExcerpts:excerpts.length>0};
+          const evidenceMode=mode??(!summary||!excerpts.length?"VERIFY_DETAILS":undefined);
+          const follow=chooseResearchPage(links,evidenceMode,evidenceNeed,approvedHosts);
+          const goal=mode==="LOCATE_PLACES"?{kind:"LOCATE_PLACES" as const,query:searchQuery,...(locality?{locality}:{})}:undefined;
+          const targets=chooseResearchPages(links,evidenceMode,evidenceNeed,approvedHosts);
+          const batch=follow&&mode!=="INSPECT_PAGE"&&targets.length?
+            await browseResearch(lease,c,claim.credentialHash,targets,follow.trigger,searchQuery,queryOverride,goal).catch(()=>null):null;
+          const page=batch?.rendered??(follow&&mode==="INSPECT_PAGE"&&publicPageEnabled(o.env)?
+            await browse(lease,c,claim.credentialHash,follow.url,follow.trigger,queryOverride,goal).catch(()=>({status:"UNAVAILABLE" as const})):undefined);
+          // Preserve the actual observed pages before trimming repeated search
+          // summaries. The model gets real excerpts, not another speculative answer.
+          const researchPages=batch?.pages.map(p=>({...p,...(p.excerpt?{excerpt:p.excerpt.slice(0,850),coverage:p.excerpt.length>850?"EXCERPT_ONLY":p.coverage}:{})}));
           const snapshot={status:"SOURCES_AVAILABLE",query:searchQuery,receiptId:searchId,searchedAt:evidence?.status==="SOURCES_AVAILABLE"?evidence.searchedAt:null,
-            clock,sources:links,excerpts,...(summary?{summary}:{}),...(page?{page}:{})};
+            clock,sources:links,excerpts,...(summary?{summary}:{}),...(page?{page}:{}),...(researchPages?.length?{researchPages}:{})};
           const oversized=()=>Buffer.byteLength(JSON.stringify(snapshot))>5800;
           if(oversized())delete snapshot.summary;
           while(oversized()&&excerpts.length)excerpts.pop();
-          while(oversized()&&links.length>1)links.pop();
+          if(snapshot.researchPages){
+            while(oversized()&&snapshot.researchPages.some(p=>p.excerpt&&p.excerpt.length>400)){
+              const p=snapshot.researchPages.find(p=>p.excerpt&&p.excerpt.length>400)!;p.excerpt=p.excerpt!.slice(0,400);p.coverage="EXCERPT_ONLY";
+            }
+          }
+          if(!snapshot.researchPages)while(oversized()&&links.length>1)links.pop();
           // Prefer actual browser evidence. A clipped synthesis or extra
           // citations must not silently discard the page the user waited for.
           if(oversized()&&snapshot.page&&"excerpt" in snapshot.page){
@@ -393,6 +424,14 @@ export function makeExternalChatRuntime(pool:AuthPool,o:Options){
             snapshot.page=clipped;
           }
           if(oversized())delete snapshot.page;
+          if(oversized()&&snapshot.researchPages){
+            for(const p of snapshot.researchPages){if(oversized()&&p.excerpt){p.excerpt=p.excerpt.slice(0,180);p.coverage="EXCERPT_ONLY";}}
+            while(oversized()&&links.length>1)links.pop();
+            while(oversized()&&snapshot.researchPages.length>1){
+              const failed=snapshot.researchPages.findIndex(p=>p.status!=="READ");
+              snapshot.researchPages.splice(failed<0?snapshot.researchPages.length-1:failed,1);
+            }
+          }
           const localLink=mode==="LOCATE_PLACES"&&settledNoResults?localSearchLink(searchQuery):null;
           result=evidence?.status==="SOURCES_AVAILABLE"&&links.length
             ?snapshot

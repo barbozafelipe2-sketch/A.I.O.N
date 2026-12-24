@@ -104,3 +104,20 @@ completed search with or without usable sources), and `chat.browser.read`
 credentials or personal location is logged. An HTTP 200 or a model response
 alone is not proof of internet search. No additional model call, browser
 session, provider, price gate, or automatic retry is introduced.
+
+### Multi-source research
+
+For a model-selected local or detail investigation, the existing durable
+search receipt binds up to five provider-returned public URLs, prioritizing
+different domains and limiting each domain to two sequential reads. The
+isolated DNS-pinned static HTTPS reader tries sources directly; a denial
+stops further reads on that domain and other independent sources remain
+eligible. The byte/time bounds, public URL guard, no credentials, and no
+automatic redirects are retained. Larger public HTML pages are bounded at
+1 MiB and the read can select a literal section relevant to the approved
+query. Static observations are separate source excerpts, not claims of
+rendering. Only if static evidence is insufficient may the existing single
+included Browserbase session render an eligible candidate (not a source
+that refused access); no extra search purchase or model is introduced.
+The result preserves per-source outcomes so the model can synthesize actual
+findings instead of stopping at the first inaccessible site.

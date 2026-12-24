@@ -4,7 +4,7 @@ import {BlockList,isIP} from "node:net";
 import {parse,type DefaultTreeAdapterTypes} from "parse5";
 import {publicPageTarget} from "../../../shared/contracts/public-page.js";
 
-const responseLimit=256*1024;
+const responseLimit=1024*1024;
 const evidenceLimit=3_400;
 const outboundDeadline=8_000;
 
@@ -43,6 +43,12 @@ function fetchPinned(url:URL,address:string):Promise<PageResponse>{
       const collect=async()=>{
         const type=permittedMediaType(res.headers["content-type"]);
         const encoding=res.headers["content-encoding"];
+        if(res.statusCode===401||res.statusCode===403||res.statusCode===429){
+          res.destroy();throw Error("PUBLIC_PAGE_ACCESS_RESTRICTED");
+        }
+        if(res.statusCode&&res.statusCode>=300&&res.statusCode<400){
+          res.destroy();throw Error("PUBLIC_PAGE_REDIRECT_REQUIRED");
+        }
         if(res.statusCode!==200||!type||(encoding&&encoding!=="identity")||
           Number(res.headers["content-length"])>responseLimit){
           res.destroy();
@@ -93,7 +99,7 @@ export async function assertPublicPageDestination(url:URL,resolve?:ResolverFn){
 
 
 export async function readPublicPage(raw:string,deps:{
-  resolve?:ResolverFn;request?:RequestPage;
+  resolve?:ResolverFn;request?:RequestPage;query?:string;
 }={}){
   const url=publicPageTarget(raw);
   if(!url)throw Error("PUBLIC_PAGE_TARGET_UNSUPPORTED");
@@ -103,12 +109,30 @@ export async function readPublicPage(raw:string,deps:{
   const decoded=new TextDecoder("utf-8",{fatal:true}).decode(page.body);
   const full=(page.mediaType==="text/html"?toText(decoded):decoded).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g,"").trim();
   if(!full)throw Error("PUBLIC_PAGE_NO_USABLE_TEXT");
+  // Pick a literal, contiguous relevant section rather than returning just
+  // navigation menus. This is evidence selection, not model-generated text.
+  const relevant=deps.query?researchExcerptWindow(full,deps.query):full;
   let evidence="",size=0;
-  for(const char of full){
+  for(const char of relevant){
     const bytes=Buffer.byteLength(JSON.stringify(char))-2;
     if(size+bytes>evidenceLimit)break;
     evidence+=char;size+=bytes;
   }
   return {url:url.href,mediaType:page.mediaType,excerpt:evidence,
-    coverage:evidence.length===full.length?"EXTRACTED_TEXT":"EXCERPT_ONLY"} as const;
+    coverage:evidence===full?"EXTRACTED_TEXT":"EXCERPT_ONLY"} as const;
+}
+
+function researchExcerptWindow(full:string,query:string){
+  if(full.length<=2500)return full;
+  const fold=(v:string)=>v.normalize("NFKD").replace(/\p{M}/gu,"").toLowerCase();
+  const stop=new Set(["where","what","which","near","please","about","that","this","with","onde","quais","qual","perto","sobre","como","para","donde","cerca"]);
+  const terms=[...new Set((fold(query).match(/[\p{L}\p{N}]+/gu)??[]).filter(w=>w.length>=4&&!stop.has(w)))].slice(0,18);
+  if(!terms.length)return full;
+  let best=0,bestStart=0;
+  for(let start=0;start<full.length;start+=1100){
+    const window=fold(full.slice(start,start+2200));
+    const score=terms.reduce((sum,t)=>sum+(window.includes(t)?1:0),0);
+    if(score>best){best=score;bestStart=start;}
+  }
+  return best?full.slice(bestStart,bestStart+2500):full;
 }

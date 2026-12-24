@@ -40,3 +40,25 @@ export function chooseResearchPage<T extends {url:string}>(sources:T[],mode:Rese
   // A missing source list cannot authorize an arbitrary guessed site.
   return target?{url:target.href,trigger:mode==="INSPECT_PAGE"?"PAGE_REQUESTED":"SEARCH_INSUFFICIENT"}:null;
 }
+
+// Provider-returned public URLs are candidates, not facts. Prefer distinct
+// sources, then other pages from the same host; never invent a search result.
+export function chooseResearchPages<T extends {url:string}>(sources:T[],mode:ResearchMode|undefined,
+  evidence:{summary:boolean;hasExcerpts:boolean},approvedHosts:string[]):string[]{
+  const first=chooseResearchPage(sources,mode,evidence,approvedHosts);
+  if(!first||mode==="INSPECT_PAGE")return first?[first.url]:[];
+  const candidates=[first.url,...sources.map(s=>publicPageTarget(s.url)?.href).filter((x):x is string=>!!x)];
+  const unique=[...new Set(candidates)],selected:string[]=[],hosts=new Set<string>();
+  for(const url of unique){
+    const host=new URL(url).hostname;
+    if(hosts.has(host))continue;
+    selected.push(url);hosts.add(host);
+    if(selected.length===5)return selected;
+  }
+  for(const url of unique){
+    if(selected.includes(url))continue;
+    if(selected.filter(x=>new URL(x).hostname===new URL(url).hostname).length>=2)continue;
+    selected.push(url);if(selected.length===5)break;
+  }
+  return selected;
+}

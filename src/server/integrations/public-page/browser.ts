@@ -66,7 +66,52 @@ export async function pageEvidence(url:string,env:Env,read=readPublicPage,send:t
     if(login.test(page.excerpt))return {status:"LOGIN_REQUIRED" as const};
     if(page.mediaType!=="text/html"||!shell.test(page.excerpt))return {...page,checkedAt:new Date().toISOString()};
   }catch(error){
+    if(error instanceof Error&&error.message==="PUBLIC_PAGE_ACCESS_RESTRICTED")return {status:"BROWSER_ACCESS_RESTRICTED" as const};
     if(!(error instanceof Error)||error.message!=="PUBLIC_PAGE_NO_USABLE_TEXT")return {status:"UNAVAILABLE" as const};
   }
   return attempted?unavailableEvidence():renderPublicPage(url,env,send,goal);
+}
+
+// Multiple cheap public HTTPS reads, one optional rendered session. A denied
+// source is not a reason to bypass its controls: move to another source.
+type ResearchPage={url:string;status:"READ"|"RENDER_REQUIRED"|"UNAVAILABLE"|"LOGIN_REQUIRED"|"BROWSER_ACCESS_RESTRICTED"|"SKIPPED_SAME_HOST";excerpt?:string;coverage?:string;checkedAt?:string};
+export async function readResearchSources(urls:string[],env:Env,query:string,goal?:PublicBrowserGoal,
+  read:(url:string,query:string)=>ReturnType<typeof readPublicPage>=(url,query)=>readPublicPage(url,{query}),
+  render:typeof renderPublicPage=renderPublicPage){
+  const targets=[...new Set(urls.map(url=>publicPageTarget(url)?.href).filter((x):x is string=>!!x))].slice(0,5);
+  const groups=new Map<string,string[]>();
+  for(const url of targets){
+    const host=new URL(url).hostname,group=groups.get(host)??[];
+    if(group.length<2)groups.set(host,[...group,url]);
+  }
+  const checked=await Promise.all([...groups.values()].map(async group=>{
+    const results:ResearchPage[]=[];let refused=false;
+    for(const url of group){
+      if(refused){results.push({url,status:"SKIPPED_SAME_HOST"});continue;}
+      try{
+        const page=await read(url,query);
+        const text=page.excerpt.trim();
+        if(login.test(text)){results.push({url,status:"LOGIN_REQUIRED"});refused=true;}
+        else if(/^(?:access denied|forbidden|too many requests|verify (?:you are|that you are) human|captcha|checking your browser)/i.test(text)){
+          results.push({url,status:"BROWSER_ACCESS_RESTRICTED"});refused=true;
+        }else if(!text||shell.test(text))results.push({url,status:"RENDER_REQUIRED"});
+        else results.push({url,status:"READ",excerpt:text.slice(0,1400),coverage:text.length>1400?"EXCERPT_ONLY":page.coverage,checkedAt:new Date().toISOString()});
+      }catch(error){
+        const code=error instanceof Error?error.message:"";
+        if(code==="PUBLIC_PAGE_ACCESS_RESTRICTED"){results.push({url,status:"BROWSER_ACCESS_RESTRICTED"});refused=true;}
+        else results.push({url,status:["PUBLIC_PAGE_NO_USABLE_TEXT","PUBLIC_PAGE_REDIRECT_REQUIRED"].includes(code)?"RENDER_REQUIRED":"UNAVAILABLE"});
+      }
+    }
+    return results;
+  }));
+  const pages=checked.flat().sort((a,b)=>targets.indexOf(a.url)-targets.indexOf(b.url));
+  // Do not start a session just to repeat useful static results. A directory
+  // may still need rendering when its public results were not present in HTML.
+  const localDetails=(text:string)=>/\b\d{1,6}\s+[\p{L} .'-]{2,40}\s(?:st|street|ave|avenue|rd|road|blvd|boulevard|dr|drive)\b|\b\d{3}[-. ]\d{3}[-. ]\d{4}\b/iu.test(text);
+  const useful=pages.some(page=>page.status==="READ"&&(!goal||localDetails(page.excerpt??"")));
+  const blockedHosts=new Set(pages.filter(page=>page.status==="LOGIN_REQUIRED"||page.status==="BROWSER_ACCESS_RESTRICTED").map(page=>new URL(page.url).hostname));
+  const candidate=!useful?pages.find(page=>page.status==="RENDER_REQUIRED"&&!blockedHosts.has(new URL(page.url).hostname))??
+    (goal?pages.find(page=>page.status==="READ"&&!blockedHosts.has(new URL(page.url).hostname)):undefined):undefined;
+  const rendered=candidate&&!!(publicRendererEndpoint(env)||browserbaseConfig(env))?await render(candidate.url,env,undefined,goal):undefined;
+  return {pages,...(rendered?{rendered}:{})};
 }
