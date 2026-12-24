@@ -144,6 +144,9 @@ export async function chatHttp(req: Request, waitUntil?: (work:Promise<unknown>)
     const nativeSearchSession=!pilot&&!projectId&&!revision&&req.headers.get("origin")===rt.config.appOrigin&&
       !!nativeChatSearchConfig(rt.config.modelBrainId)&&!!rt.config.ownerGoogleSub&&await lookupOwner(pool,userId,rt.config.ownerGoogleSub)
       ?{id:session.id,expiresAt:Math.min(session.expiresAt,Date.now()+10*60_000)}:undefined;
+    // No query, user ID, session or credential in observability. Distinguish
+    // environment/owner/scope availability from proof of an actual lookup.
+    if(!projectId&&!revision)logEvent({requestId,event:"chat.search.admission",outcome:nativeSearchSession?"AVAILABLE":"UNAVAILABLE"});
     const checkNew=async(db:Pick<AuthPool,"query">,scope:string|null)=>{
       const {state}=await readAndReportAdmission(scope,db);
       return state==="READY"?null:state;

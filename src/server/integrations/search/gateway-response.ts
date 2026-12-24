@@ -9,6 +9,14 @@ function record(value:unknown):Record<string,unknown>|null{
     ?value as Record<string,unknown>:null;
 }
 
+// A successful HTTP response or a model's citation is not proof of a web call.
+export function completedPublicSearch(body:unknown):boolean{
+  const result=record(body);
+  if(result?.status!=="completed"||!Array.isArray(result.output)||result.output.length>64)return false;
+  const calls=result.output.map(record).filter(item=>item?.type==="web_search_call");
+  return calls.length>0&&calls.every(item=>item?.status==="completed")&&calls.some(item=>record(item?.action)?.type==="search");
+}
+
 // observedAt is supplied by the AION caller after receipt, never extracted from
 // the model's answer or from a provider-supplied publication date.
 export function projectGatewaySearchResponse(
@@ -30,7 +38,7 @@ export function projectGatewaySearchResponse(
   if(webCalls.some(item=>item?.status!=="completed")){
     return projectPublicSearch({status:"UNAVAILABLE"});
   }
-  const searched=webCalls.some(item=>record(item?.action)?.type==="search");
+  const searched=completedPublicSearch(receipt.body);
   const sources:unknown[]=[];
   if(searched){
     for(const item of output){

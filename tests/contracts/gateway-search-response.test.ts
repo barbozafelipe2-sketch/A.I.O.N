@@ -1,5 +1,5 @@
 import {describe,expect,it} from "vitest";
-import {projectGatewaySearchResponse} from "../../src/server/integrations/search/gateway-response";
+import {completedPublicSearch,projectGatewaySearchResponse} from "../../src/server/integrations/search/gateway-response";
 
 const observedAt="2026-12-13T21:00:00.000Z";
 const call={type:"web_search_call",status:"completed",action:{type:"search"}};
@@ -20,6 +20,12 @@ function success(output:unknown[]){
 }
 
 describe("Phase 5A Gateway evidence contract",()=>{
+  it("distinguishes gateway connectivity from a confirmed provider search",()=>{
+    expect(completedPublicSearch({status:"completed",output:[call,message([])]})).toBe(true);
+    for(const output of [[message()],[{...call,status:"in_progress"}],[{...call,action:{type:"open_page"}}],
+      [call,{...call,status:"failed"}]])expect(completedPublicSearch({status:"completed",output})).toBe(false);
+    expect(completedPublicSearch({status:"incomplete",output:[call]})).toBe(false);
+  });
   it("requires a completed search and emits bounded evidence, never model text or an invented date",()=>{
     expect(success([call,message([citation,citation,{...citation,url:"https://example.org/private?token=internal"}])])).toEqual({
       status:"SOURCES_AVAILABLE",searchedAt:observedAt,

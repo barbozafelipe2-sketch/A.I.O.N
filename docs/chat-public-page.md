@@ -85,3 +85,22 @@ The v2 navigation regression tests simulate actual CDP messages, redirects, DOM 
 For the model-selected LOCATE_PLACES intent, a single included Browserbase session can follow one actually visible, relevant, same-origin informational directory link (such as an agent locator) when the first page lacks obvious local details. It can then perform one anodyne public GET directory search when an observed form is unambiguously a single ordinary search input, has no hidden or other input controls, has a same-origin informational action, and the value is already authorized public input. Generic search fields use the exact public query. A ZIP must be present literally in that query; a city/locality is proposed by the selected model and checked against the exact authorized phrase before being bound into the durable request and included in a GET. No guessing GPS, ZIP, private addresses, hidden values or account data.
 
 No additional classifier, paid model, Browserbase session, or independent dispatch queue is created. The browser observes actual same-document text, and reports priorPage/final URL and an explicit followStatus if the second page failed. publicDirectorySearch identifies a completed public GET lookup only. The fixed browser observation can expose bounded same-origin links and non-sensitive visible field labels/types, never field values/passwords/credentials. It does not fill arbitrary forms, submit POST, contact third parties, log in, pay, or override an access challenge. Those actions require a distinct reviewed contract and actual site-specific permission. The dynamic directory/form regressions use synthetic CDP responses; actual browser execution requires a published authenticated app.
+
+### Public research eligibility and runtime proof
+
+Requests for an establishment's address or phone number, or for places “near me,”
+are not themselves personal identifiers. Public research admission offers the
+existing semantic tool for these ordinary questions while retaining the
+private-query boundary, owner session, contextual provenance, exact-address
+and coordinate restrictions. A relative location does not authorize guessing
+the owner's location or sending GPS; if no public locality is known, the model
+must ask for it. The stricter incidental-link guard stays unchanged.
+
+Production structured logs expose only request identifiers and finite statuses:
+`chat.search.admission` (availability, not execution),
+`search.gateway.provider` (dispatch, HTTP status, transport errors, verified
+completed search with or without usable sources), and `chat.browser.read`
+(actual returned page coverage or refusal). No query, URL, response content,
+credentials or personal location is logged. An HTTP 200 or a model response
+alone is not proof of internet search. No additional model call, browser
+session, provider, price gate, or automatic retry is introduced.

@@ -1,3 +1,4 @@
+import {assertPublicSearchQuery} from "../../shared/contracts/public-search-tool.js";
 const zones:Record<string,string>={
   miami:"America/New_York",aventura:"America/New_York","sunny isles":"America/New_York",
   "new york":"America/New_York","nova york":"America/New_York",orlando:"America/New_York",
@@ -27,4 +28,19 @@ export function localClock(query:string,now=new Date()){
 }
 export function unsafeLookup(raw:string){
   return /["“”«»‘’\x60]|(?:^|\s)'[^']+'|^\s*>|\b(?:exemplo|example|ejemplo|traduza|translate|traduz|reescreva|simule|nao (?:pesquise|busque|abra|acesse)|do not|don't|sem pesquisar|endereco|address|rua|avenida|street|phone|telefone|cartao|conta|cliente|paciente|nome completo|dados pessoais|passaporte|placa|diagnostico|pacientes|celular|banco de dados|cartao de credito|gps|latitude|longitude|perto de mim|near me|minha localizacao)\b|[-+]?\d{1,3}\.\d+\s*[, ]\s*[-+]?\d{1,3}\.\d+/iu.test(fold(raw));
+}
+
+// Public research is not a private-address lookup. Describing a requested
+// result (address, phone or relative location) is not disclosure of a value.
+// Keep the stricter guard for discovering incidental links and private tools.
+// A relative location is not GPS or a permission to infer the owner's city.
+export function unsafePublicResearch(raw:string){
+  const query=raw.replace(/^\/(?:web|buscar|pesquisar|search)\s+/iu,"");
+  if(!assertPublicSearchQuery(query).ok)return true;
+  const normalized=fold(query);
+  // An actual street number and name, as opposed to requesting an address,
+  // must not leave the app through automatic public discovery.
+  if(/\b(?:endereco|address)\s*[:=]?\s*\d{1,6}\s+\p{L}/u.test(normalized)||
+     /\b\d{1,6}\s+(?:[a-z]+\s+){0,4}(?:st|rd|ave|blvd|ln|dr|ct|way|drive|road)\b/u.test(normalized))return true;
+  return unsafeLookup(normalized.replace(/\b(?:endereco|address|phone|telefone|perto de mim|near me|cerca de mi)\b/gu," "));
 }

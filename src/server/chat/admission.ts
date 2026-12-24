@@ -1,6 +1,6 @@
 import {readAccountChatReset} from "./account-chat-reset.js";
 import {validStoredTextQuestion} from "../../shared/contracts/chat-text-sources.js";
-import {unsafeLookup} from "./public-context.js";
+import {unsafeLookup,unsafePublicResearch} from "./public-context.js";
 import {documentMissionEnabled,requestsDocument} from "./document-mission.js";
 import {contextualDocumentAdmissionEnabled} from "./mission-capabilities.js";
 import {accountChatTransportVersion} from "../queue/chat-wake-routing.js";
@@ -236,7 +236,7 @@ async function accept(client: DbClient, userId: string, input: Awaited<ReturnTyp
     if (!message) throw new Error("Missing message");
     const documentMission=!contextualDocumentAdmissionEnabled(deps.chatMissionSession)&&
       !projectId&&!references&&!input.externalRead&&text&&documentMissionEnabled()&&requestsDocument(text);
-    const searchAnchor=!explicitGrant&&searchSession&&text&&!unsafeLookup(text)&&!projectId&&!contentRef&&!references&&!input.externalRead&&!documentMission
+    const searchAnchor=!explicitGrant&&searchSession&&text&&!unsafePublicResearch(text)&&!projectId&&!contentRef&&!references&&!input.externalRead&&!documentMission
       ?await readNativeSearchAnchor(client,{userId,conversationId:conversation.id,beforeSeq:message.seq,afterSeq:resetAfter,sessionId:searchSession.id}):null;
     const webGrant=explicitGrant??(searchSession&&text&&!projectId&&!contentRef&&!references&&!input.externalRead&&!documentMission
       ?nativeSearchGrant(text,searchSession,searchAnchor?.taskId):null);

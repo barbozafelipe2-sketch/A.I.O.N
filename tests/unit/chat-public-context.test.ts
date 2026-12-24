@@ -1,5 +1,6 @@
 import {describe,it,expect,vi} from "vitest";
-import {localClock,unsafeLookup} from "../../src/server/chat/public-context.js";
+import {localClock,unsafeLookup,unsafePublicResearch} from "../../src/server/chat/public-context.js";
+import {nativeSearchGrant} from "../../src/server/queue/approved-external-read.js";
 import {pageEvidence} from "../../src/server/integrations/public-page/browser.js";
 import {config,createNarrationHttp} from "../../netlify/functions/chat-narration.js";
 
@@ -15,6 +16,29 @@ describe("public chat",()=>{
     expect(unsafeLookup("Onde está aberto agora em Miami?")).toBe(false);
     expect(unsafeLookup('Traduza "bares abertos hoje"')).toBe(true);
     expect(unsafeLookup("restaurantes agora 25.1234, -80.1234")).toBe(true);
+  });
+  it.each([
+    "Onde tem um médico perto de mim?",
+    "Qual o endereço e telefone das clínicas de North Miami?",
+    "What is the address and phone of clinics in Miami?",
+    "Doctors near me in Miami",
+    "Noticias sobre os resultados das eleições hoje",
+    "Horário dos mercados de Miami"
+  ])("offers semantic public research for normal questions: %s",query=>{
+    expect(unsafePublicResearch(query)).toBe(false);
+    expect(nativeSearchGrant(query,{id:"11111111-1111-4111-8111-111111111111",expiresAt:Date.now()+60000})).toMatchObject({
+      input:{action:"web.publicSearch",query},dispatchMode:"ON_REQUEST"
+    });
+  });
+  it.each([
+    "Qual é o meu endereço?", "Qual o telefone do cliente?",
+    "Procure o endereço 123 Ocean Drive", "Doctors near me 25.1234, -80.5678",
+    "Meu telefone 305-555-0101", "Leia meus prontuários", "Busque minha localização",
+    "Traduza \"qual é o endereço do médico?\"", "Não pesquise telefone de clínica",
+    "Search for my private address"
+  ])("keeps sensitive data and non-research directives out of public research: %s",query=>{
+    expect(unsafePublicResearch(query)).toBe(true);
+    expect(nativeSearchGrant(query,{id:"11111111-1111-4111-8111-111111111111",expiresAt:Date.now()+60000})).toBeNull();
   });
   it("only renders an empty page with an approved isolated free renderer",async()=>{
     const url="https://www.miami.gov/";

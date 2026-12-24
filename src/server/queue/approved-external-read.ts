@@ -2,9 +2,10 @@ import {claimReviews} from "../integrations/search/claim-evidence.js";
 import {lockConversation,appendConversationEvent} from "../chat/events.js";
 import {chooseResearchPage,localSearchLink,publicSearchLocality,researchMode,type ResearchMode,type BrowserTrigger} from "../chat/research-intent.js";
 import type {PublicBrowserGoal} from "../integrations/public-page/observed-navigation.js";
+import {logEvent} from "../observability/log.js";
 import {pageEvidence} from "../integrations/public-page/browser.js";
 import {productionFeature} from "../config/production-feature.js";
-import {localClock,unsafeLookup} from "../chat/public-context.js";
+import {localClock,unsafePublicResearch} from "../chat/public-context.js";
 import {publicPageTarget} from "../../shared/contracts/public-page.js";
 import {isChatGitHubSnapshot} from "../../shared/contracts/github-audit.js";
 import {createHash} from "node:crypto";
@@ -50,7 +51,7 @@ export function nativeChatSearchConfig(modelId:string|undefined,env:Record<strin
   return productionFeature(env,"AION_NATIVE_PUBLIC_SEARCH_ENABLED")?searchConfig(modelId,env):null;
 }
 export function nativeSearchGrant(text:string,session:{id:string;expiresAt:number},anchorTaskId?:string){
-  if(unsafeLookup(text))return null;
+  if(unsafePublicResearch(text))return null;
   const checked=assertPublicSearchQuery(text.replace(/^\/(?:web|buscar|pesquisar|search)\s+/iu,""));
   if(!checked.ok||session.expiresAt<=Date.now())return null;
   return storedSearchRead.parse({input:{action:"web.publicSearch",query:checked.query},allowModelAccess:true,
@@ -99,7 +100,7 @@ function decodeReceipt(c:Consent,row:{payload_hash:string;response_ref:string}){
     const saved=receiptSchema.parse(JSON.parse(row.response_ref));
     if(saved.query){
       const checked=assertPublicSearchQuery(saved.query);
-      if(c.input.action!=="web.publicSearch"||!checked.ok||checked.query!==saved.query||unsafeLookup(saved.query))return null;
+      if(c.input.action!=="web.publicSearch"||!checked.ok||checked.query!==saved.query||unsafePublicResearch(saved.query))return null;
     }
     return (!saved.locality||c.input.action==="web.publicSearch"&&saved.researchMode==="LOCATE_PLACES"&&publicSearchLocality(saved.query??c.input.query,saved.locality)===saved.locality)&&(!saved.researchMode||c.input.action==="web.publicSearch")&&readPayloadHash(c,saved.query,saved.researchMode,saved.locality)===row.payload_hash&&hash(saved.text)===saved.hash?saved:null;
   }catch{return null;}
@@ -175,7 +176,7 @@ async function credential(db:Pick<AuthPool,"query">,userId:string,c:Consent,o:Op
 export function makeExternalChatRuntime(pool:AuthPool,o:Options){
   async function queryAuthorized(db:Pick<AuthPool,"query">,lease:Lease,c:Consent,query?:string){
     if(query===undefined)return true;
-    if(c.input.action!=="web.publicSearch"||unsafeLookup(query))return false;
+    if(c.input.action!=="web.publicSearch"||unsafePublicResearch(query))return false;
     if(assertContextualPublicSearchQuery(query,[c.input.query]).ok)return true;
     if(!("anchorTaskId" in c)||!c.anchorTaskId)return false;
     const {rows:[current]}=await db.query<{conversation_id:string;seq:number}>(`SELECT t.conversation_id,m.seq
@@ -291,7 +292,12 @@ export function makeExternalChatRuntime(pool:AuthPool,o:Options){
     });
     if(!scope)return {status:"UNAVAILABLE" as const};
     try{
-      return await pageEvidence(url,o.env,undefined,undefined,true,goal);
+      const started=performance.now();
+      logEvent({requestId:lease.taskId,event:"chat.browser.read",outcome:"STARTED"});
+      const page=await pageEvidence(url,o.env,undefined,undefined,true,goal);
+      logEvent({requestId:lease.taskId,event:"chat.browser.read",outcome:"coverage" in page?page.coverage:page.status,
+        durationMs:Math.round(performance.now()-started)});
+      return page;
     }finally{
       await tx(pool,async db=>{
         if(!await lockConversation(db,lease.userId,scope))return;

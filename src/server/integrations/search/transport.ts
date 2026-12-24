@@ -3,7 +3,8 @@ import {platformOpenAiGatewayUrl} from "../../queue/platform-executor-config.js"
 import {nativeChatTransportReady} from "../../queue/native-chat-transport.js";
 import {productionFeature} from "../../config/production-feature.js";
 import type { GatewaySearchTariff } from "./gateway-search-quote.js";
-import { projectGatewaySearchResponse,projectGatewaySynthesis } from "./gateway-response.js";
+import { logEvent } from "../../observability/log.js";
+import { completedPublicSearch,projectGatewaySearchResponse,projectGatewaySynthesis } from "./gateway-response.js";
 import type { reserveSearch } from "./accounting.js";
 
 const positive=z.number().int().safe().positive();
@@ -52,9 +53,17 @@ function estimate(body:unknown,t:GatewaySearchTariff){
 
 // Exactly one POST. Unknown usage or ambiguous network state must never imply a free operation.
 export async function requestSources(cfg:SearchConfig,permit:Awaited<ReturnType<typeof reserveSearch>>){
+  const started=performance.now();
+  const audit=(outcome:string)=>logEvent({requestId:permit.ref.operationId,event:"search.gateway.provider",outcome,
+    durationMs:Math.round(performance.now()-started)});
+  audit("DISPATCHED");
   const response=await fetch(cfg.endpoint,{method:"POST",redirect:"error",credentials:"omit",
     headers:{authorization:"Bearer "+cfg.key,"content-type":"application/json"},
-    body:JSON.stringify(permit.body),signal:AbortSignal.timeout(15000)});
+    body:JSON.stringify(permit.body),signal:AbortSignal.timeout(15000)}).catch((error:unknown)=>{
+      audit(error instanceof Error&&(error.name==="TimeoutError"||error.name==="AbortError")?"TIMEOUT":"TRANSPORT_ERROR");
+      throw error;
+    });
+  audit("HTTP_"+response.status);
   if(response.status!==200||!response.body){await response.body?.cancel();throw Error("GATEWAY_UNCONFIRMED");}
   const reader=response.body.getReader(),chunks:Uint8Array[]=[];
   let size=0;
@@ -69,5 +78,6 @@ export async function requestSources(cfg:SearchConfig,permit:Awaited<ReturnType<
   }finally{await reader.cancel();}
   const body:unknown=JSON.parse(new TextDecoder("utf8",{fatal:true}).decode(Buffer.concat(chunks)));
   const evidence=projectGatewaySearchResponse({httpStatus:200,body,observedAt:new Date().toISOString()});
+  audit(completedPublicSearch(body)?(evidence.status==="SOURCES_AVAILABLE"?"SEARCH_CONFIRMED_WITH_SOURCES":"SEARCH_CONFIRMED_WITHOUT_USABLE_SOURCES"):"SEARCH_NOT_CONFIRMED");
   return {cost:estimate(body,cfg.tariff),evidence,synthesis:projectGatewaySynthesis(body,evidence)};
 }
