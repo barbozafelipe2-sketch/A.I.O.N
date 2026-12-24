@@ -12,7 +12,7 @@ import {parseBrainStepResult,type BrainAdapter} from "../../src/server/models/br
 const dbUrl="postgres://postgres:ci-password@localhost:5432/aion_ci",enabled=process.env.AION_AUTH_DB_TEST==="1";
 if(enabled&&process.env.DATABASE_URL!==dbUrl)throw Error("DISPOSABLE_DB_REQUIRED");
 const {Pool}=createRequire(import.meta.url)("pg") as {Pool:new(o:{connectionString:string})=>AuthPool&{end():Promise<void>}};
-const commit="a".repeat(40),tree="b".repeat(40),repo="example/aion";
+const commit="a".repeat(40),tree="b".repeat(40),repo="fixture-org/aion";
 const data=Buffer.from("export const x=1;\n// needle\nexport const y=2;");
 const blob={sha:createHash("sha1").update("blob "+data.length+"\0").update(data).digest("hex"),size:data.length,encoding:"base64",content:data.toString("base64")};
 describe.runIf(enabled)("AION investigations on its existing durable chat queue",()=>{
@@ -42,11 +42,14 @@ describe.runIf(enabled)("AION investigations on its existing durable chat queue"
         investigationTools:true,internalReadTools:true,nativeSkills:true,contextBytes:60000,
         externalReads:makeExternalChatRuntime(pool,{ownerSub:owner,origin:"https://fixture.invalid",secret:"synthetic-investigation-fixture",env:{APP_ENV:"production",AION_CHAT_PUBLIC_GITHUB_ENABLED:"1"},nativeSourcesOnly:true})};
       const accept=makeChatAdmission({pool,authenticate:async()=>({userId:owner,csrfValid:true}),
-        externalReadSession:{id:session,expiresAt:Date.now()+600000,nativeSourcesOnly:true,allowGitHub:true},selectedModelAvailable:()=>slot});
+        externalReadSession:{id:session,expiresAt:Date.now()+600000,nativeSourcesOnly:true,allowGitHub:true},selectedModelAvailable:()=>slot,plainChatLane:true,nativeAccountChat:true});
       const response=await accept(new Request("https://fixture.invalid/api/v1/chat/messages",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({
-        clientMessageId:randomUUID(),text:"Audite todo o repositório https://github.com/example/aion",modelMode:"work",
+        clientMessageId:randomUUID(),text:"Audite todo o repositório https://github.com/"+repo,modelMode:"work",
+        externalRead:{input:{action:"github.repositorySnapshot",repo},allowModelAccess:true,dispatchMode:"ON_REQUEST"},
       })}));
       expect(response.status).toBe(202);const {taskId}=await response.json() as {taskId:string};
+      const {rows:[admitted]}=await pool.query<{value:unknown}>("SELECT acceptance->'externalRead' AS value FROM tasks WHERE user_id=$1 AND id=$2",[owner,taskId]);
+      expect(admitted?.value).toMatchObject({input:{action:"github.repositorySnapshot",repo},dispatchMode:"ON_REQUEST"});
       const blobs=new Map<string,string>(),journal=new BlobJournal({get:async k=>blobs.get(k)??null,set:async(k,v)=>{
         if(blobs.has(k))return {modified:false};blobs.set(k,v);return {modified:true};
       },list:async()=>({blobs:[...blobs.keys()].map(key=>({key}))})});
@@ -64,14 +67,14 @@ describe.runIf(enabled)("AION investigations on its existing durable chat queue"
         {toolId:"aion_investigate_skill",args:{action:"list",query:"auditoria"}},
         {toolId:"aion_investigate_skill",args:{action:"load",skillId:"auditoria-de-entregavel",document:"checklist"}},
       ];
-      let calls=0;
+      let calls=0;let fixtureError:unknown;
       const makeWorker=()=>new ChatExecutor(pool,journal,{...config,selectedRuntime:pin=>{
         expect(pin.mode).toBe("work");
         return {slotVersion:slot,outputBudget:100,contextBytes:60000,price,makeBrain:permit=>({
           getCapabilities:async()=>({supportsCancellation:false,supportedEfforts:[]}),estimateMaxCost:async()=>({currency:"USD",maximumMicros:100}),
           normalizeUsage:()=>undefined,cancel:async()=>"UNSUPPORTED",
           generateStep:async input=>{
-            expect(input.modelSlotVersion).toBe(slot);
+            try{expect(input.modelSlotVersion).toBe(slot);
             expect(await permit({operationId:input.operationId,maxCostMicrousd:100,pricingVersion:price.version})).toBe(true);
             const choice=plan[calls++];
             const result={operationId:input.operationId,status:"COMPLETE",contentSegments:[],proposals:[],toolCalls:[],usage:{input:10,output:5},startedAt:new Date().toISOString()};
@@ -81,6 +84,7 @@ describe.runIf(enabled)("AION investigations on its existing durable chat queue"
             }
             expect(input.inputMessages.some(m=>m.role==="TOOL"&&m.text.includes("PARTIAL_EVIDENCE_ONLY")&&m.text.includes("completeContentFiles"))).toBe(true);
             return parseBrainStepResult(input.operationId,{...result,finishReason:"STOP",proposals:[{kind:"RESPONSE",text:"Observed audit evidence; coverage remains limited.",complete:true}]});
+            }catch(e){fixtureError=e;throw e;}
           }
         } satisfies BrainAdapter)};
       }},()=>{throw Error("LEGACY_MODEL_MUST_NOT_RUN");});
@@ -90,6 +94,7 @@ describe.runIf(enabled)("AION investigations on its existing durable chat queue"
         expect(wake?.wake.taskId).toBe(taskId);
         const worker=makeWorker(); // restart the executor between every checkpoint
         outcome=await worker.consume(wake!.wake);
+        if(fixtureError)throw fixtureError;
         expect(await makeWorker().consume(wake!.wake)).toBe("STALE");
       }
       expect(outcome).toBe("COMPLETED");
