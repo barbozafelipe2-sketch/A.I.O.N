@@ -2,6 +2,7 @@
 // observed top-frame redirect chain, not model input, may change the path.
 // Resources are separate from navigation; public CDN assets can render a site
 // without admitting unrelated pages, form writes, private networks or sockets.
+import {assertPublicSearchQuery} from "../../../shared/contracts/public-search-tool.js";
 import {publicPageTarget} from "../../../shared/contracts/public-page.js";
 
 const assetTypes=new Set(["Script","Stylesheet","Font","Image"]);
@@ -34,7 +35,7 @@ export function createNavigationPolicy(target:URL,topFrame:string,assertDestinat
   // checks for additional hosts are cached within this one bounded session.
   const checks=new Map<string,Promise<boolean>>([[target.hostname,Promise.resolve(true)]]);
   let requests=0,redirects=0,blockedTop=false;
-  let admittedDocument:{id:string;url:URL}|null=null,observedUrl:string|null=null;
+  let admittedDocument:{id:string;url:URL}|null=null,observedUrl:string|null=null,followTarget:URL|null=null,followed=0,searchFollowUsed=false;
   const admittedUrls=new Set<string>();
   const verify=async(url:URL)=>{
     let check=checks.get(url.hostname);
@@ -50,10 +51,13 @@ export function createNavigationPolicy(target:URL,topFrame:string,assertDestinat
     const fail=()=>{if(isTopDoc)blockedTop=true;return false;};
     if(++requests>requestLimit||paused.request.method!=="GET"||paused.frameId!==topFrame)return fail();
     if(isTopDoc){
-      const url=publicPageTarget(paused.request.url);
+      const exactFollow=followTarget?.href===paused.request.url&&!paused.redirectedRequestId;
+      const url=exactFollow?followTarget:publicPageTarget(paused.request.url);
       if(!url||!hosts.has(url.hostname))return fail();
       if(!admittedDocument){
         if(paused.redirectedRequestId||url.href!==target.href)return fail();
+      }else if(!paused.redirectedRequestId&&followTarget?.href===url.href&&followed<2){
+        followed++;followTarget=null;
       }else if(paused.redirectedRequestId!==admittedDocument.id||++redirects>redirectLimit)return fail();
       if(!await verify(url))return fail();
       admittedDocument={id:paused.requestId,url};
@@ -66,14 +70,35 @@ export function createNavigationPolicy(target:URL,topFrame:string,assertDestinat
     if(!(sameOrigin?pageTypes:assetTypes).has(paused.resourceType))return false;
     return verify(url);
   }
-  function withinDocument(raw:string){
+  // Only the fixed renderer, after an actual visible link observation, may
+  // authorize one secondary in-site directory document and optionally one
+  // public GET search. It cannot authorize
+  // cross-origin navigation, an arbitrary model URL, or another worker.
+  function permitObservedLink(raw:string){
     const url=publicPageTarget(raw);
+    if(!admittedDocument||blockedTop||followed>0||followTarget||!url||url.origin!==admittedDocument.url.origin||
+      admittedUrls.has(url.href))return false;
+    followTarget=url;return true;
+  }
+  function permitObservedSearch(raw:string,action:string,field:string){
+    if(!admittedDocument||blockedTop||searchFollowUsed||followed>=2||followTarget)return false;
+    const base=publicPageTarget(action);
+    if(!base||base.origin!==admittedDocument.url.origin||base.search)return false;
+    let url:URL;try{url=new URL(raw);}catch{return false;}
+    const pairs=[...url.searchParams];
+    if(url.origin!==base.origin||url.pathname!==base.pathname||url.username||url.password||url.hash||pairs.length!==1||
+       pairs[0]?.[0]!==field||!pairs[0]?.[1]||!assertPublicSearchQuery(pairs[0][1]).ok||url.href.length>2048||
+       !/^(?:q|query|search|searchterm|keyword|zip|zipcode|postal|postalcode|city|location|citystatezip|cityorzip)$/i.test(field))return false;
+    searchFollowUsed=true;followTarget=url;return true;
+  }
+  function withinDocument(raw:string){
+    const url=raw===admittedDocument?.url.href?admittedDocument.url:publicPageTarget(raw);
     if(!admittedDocument||!url||url.origin!==admittedDocument.url.origin){blockedTop=true;return false;}
     // Same-origin history changes do not authorize another HTTP document;
     // the observed URL is evidence only, still bound to the admitted page.
     observedUrl=url.href;admittedUrls.add(url.href);return true;
   }
-  return {admit,withinDocument,networkDocumentUrl:()=>admittedDocument?.url.href??null,finalUrl:()=>observedUrl,wasAdmitted:(url:string)=>admittedUrls.has(url),blocked:()=>blockedTop,
+  return {admit,permitObservedLink,permitObservedSearch,withinDocument,networkDocumentUrl:()=>admittedDocument?.url.href??null,finalUrl:()=>observedUrl,wasAdmitted:(url:string)=>admittedUrls.has(url),blocked:()=>blockedTop,
     // The session is public and fresh, but do not send authorization, cookies
     // or referrer data to a CDN or carry any supplied credential in a request.
     headers:(headers:Record<string,string>={})=>Object.entries(headers)

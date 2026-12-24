@@ -1,6 +1,7 @@
 import {claimReviews} from "../integrations/search/claim-evidence.js";
 import {lockConversation,appendConversationEvent} from "../chat/events.js";
-import {chooseResearchPage,localSearchLink,researchMode,type ResearchMode,type BrowserTrigger} from "../chat/research-intent.js";
+import {chooseResearchPage,localSearchLink,publicSearchLocality,researchMode,type ResearchMode,type BrowserTrigger} from "../chat/research-intent.js";
+import type {PublicBrowserGoal} from "../integrations/public-page/observed-navigation.js";
 import {pageEvidence} from "../integrations/public-page/browser.js";
 import {productionFeature} from "../config/production-feature.js";
 import {localClock,unsafeLookup} from "../chat/public-context.js";
@@ -82,15 +83,15 @@ export async function readNativeSearchAnchor(db:Pick<AuthPool,"query">,scope:{
 }
 type Consent=z.infer<typeof storedExternalConsent>;
 type Lease={userId:string;taskId:string;worker:string;taskFence:number;projectId:string|null};
-type Receipt={text:string;hash:string;consent:Consent;credentialHash:string;query?:string;researchMode?:ResearchMode};
+type Receipt={text:string;hash:string;consent:Consent;credentialHash:string;query?:string;researchMode?:ResearchMode;locality?:string};
 type Options={ownerSub:string;origin:string;secret:string;keys?:string;env:Record<string,string|undefined>;nativeSourcesOnly?:boolean;search?:{modelId:string;limits:BudgetLimits}};
 export type ExternalReadOptions=Options;
 const route="CORE_APPROVED_EXTERNAL_READ_V1";
 const hash=(s:string)=>createHash("sha256").update(s,"utf8").digest("hex");
 const receiptSchema=z.object({text:z.string().max(6000),hash:z.string().length(64),credentialHash:z.string().length(64),
-  query:z.string().min(3).max(240).optional(),researchMode:researchMode.optional()}).strict();
-function readPayloadHash(c:Consent,query?:string,mode?:ResearchMode){
-  if(mode)return hash(JSON.stringify({consent:c,query,mode}));
+  query:z.string().min(3).max(240).optional(),researchMode:researchMode.optional(),locality:z.string().min(3).max(80).optional()}).strict();
+function readPayloadHash(c:Consent,query?:string,mode?:ResearchMode,locality?:string){
+  if(mode)return hash(JSON.stringify({consent:c,query,mode,...(locality?{locality}:{})}));
   return hash(query&&c.input.action==="web.publicSearch"&&query!==c.input.query?JSON.stringify({consent:c,query}):JSON.stringify(c));
 }
 function decodeReceipt(c:Consent,row:{payload_hash:string;response_ref:string}){
@@ -100,7 +101,7 @@ function decodeReceipt(c:Consent,row:{payload_hash:string;response_ref:string}){
       const checked=assertPublicSearchQuery(saved.query);
       if(c.input.action!=="web.publicSearch"||!checked.ok||checked.query!==saved.query||unsafeLookup(saved.query))return null;
     }
-    return (!saved.researchMode||c.input.action==="web.publicSearch")&&readPayloadHash(c,saved.query,saved.researchMode)===row.payload_hash&&hash(saved.text)===saved.hash?saved:null;
+    return (!saved.locality||c.input.action==="web.publicSearch"&&saved.researchMode==="LOCATE_PLACES"&&publicSearchLocality(saved.query??c.input.query,saved.locality)===saved.locality)&&(!saved.researchMode||c.input.action==="web.publicSearch")&&readPayloadHash(c,saved.query,saved.researchMode,saved.locality)===row.payload_hash&&hash(saved.text)===saved.hash?saved:null;
   }catch{return null;}
 }
 function confirmedSearchReceipt(c:z.infer<typeof storedSearchRead>,row:{payload_hash:string;response_ref:string}){
@@ -261,10 +262,10 @@ export function makeExternalChatRuntime(pool:AuthPool,o:Options){
   // A single turn-scoped permit covers static HTTPS extraction and optional
   // isolated rendering. A lost wake never starts a second page lookup.
   // Static reads use DNS-pinned HTTPS; the configured renderer enforces egress.
-  async function browse(lease:Lease,c:Consent,credentialHash:string,url:string,trigger:BrowserTrigger,query?:string){
+  async function browse(lease:Lease,c:Consent,credentialHash:string,url:string,trigger:BrowserTrigger,query?:string,goal?:PublicBrowserGoal){
     if(!publicPageEnabled(o.env)||!publicPageTarget(url))return {status:"UNAVAILABLE" as const};
     const browserRoute=route+"_BROWSER";
-    const binding=hash(JSON.stringify([url,trigger,c]));
+    const binding=hash(JSON.stringify(goal?[url,trigger,c,goal]:[url,trigger,c]));
     const scope=await tx(pool,async db=>{
       const {rows:[control]}=await db.query<{dispatch_enabled:boolean}>(
         "SELECT dispatch_enabled FROM system_controls WHERE user_id=$1 FOR UPDATE",[lease.userId]);
@@ -290,7 +291,7 @@ export function makeExternalChatRuntime(pool:AuthPool,o:Options){
     });
     if(!scope)return {status:"UNAVAILABLE" as const};
     try{
-      return await pageEvidence(url,o.env,undefined,undefined,true);
+      return await pageEvidence(url,o.env,undefined,undefined,true,goal);
     }finally{
       await tx(pool,async db=>{
         if(!await lockConversation(db,lease.userId,scope))return;
@@ -303,10 +304,10 @@ export function makeExternalChatRuntime(pool:AuthPool,o:Options){
       });
     }
   }
-  async function execute(lease:Lease,c:Consent,queryOverride?:string,mode?:ResearchMode):Promise<Receipt>{
-    if(lease.projectId!==null||!allowsExternalRead(c,o)||mode&&c.input.action!=="web.publicSearch")throw Error("EXTERNAL_READ_NOT_AUTHORIZED");
+  async function execute(lease:Lease,c:Consent,queryOverride?:string,mode?:ResearchMode,locality?:string):Promise<Receipt>{
+    if(lease.projectId!==null||!allowsExternalRead(c,o)||mode&&c.input.action!=="web.publicSearch"||locality&&(c.input.action!=="web.publicSearch"||mode!=="LOCATE_PLACES"||publicSearchLocality(queryOverride??c.input.query,locality)!==locality))throw Error("EXTERNAL_READ_NOT_AUTHORIZED");
     const consentHash=hash(JSON.stringify(c));
-    const paramsHash=readPayloadHash(c,queryOverride,mode);
+    const paramsHash=readPayloadHash(c,queryOverride,mode,locality);
     const claim=await tx(pool,async db=>{
       const {rows:[control]}=await db.query<{dispatch_enabled:boolean}>("SELECT dispatch_enabled FROM system_controls WHERE user_id=$1 FOR UPDATE",[lease.userId]);
       if(!control?.dispatch_enabled)throw Error("EXTERNAL_READ_NOT_AUTHORIZED");
@@ -370,7 +371,7 @@ export function makeExternalChatRuntime(pool:AuthPool,o:Options){
             ?cited.data.synthesis.text.slice(0,1800):undefined;
           const settledNoResults=row?.status==="FAILED"&&row.failureCode==="NO_RESULTS"||row?.status==="COMPLETED"&&links.length===0;
           const follow=chooseResearchPage(links,mode,{summary:!!summary,hasExcerpts:excerpts.length>0},approvedHosts);
-          const page=follow&&publicPageEnabled(o.env)?await browse(lease,c,claim.credentialHash,follow.url,follow.trigger,queryOverride).catch(()=>({status:"UNAVAILABLE" as const})):undefined;
+          const page=follow&&publicPageEnabled(o.env)?await browse(lease,c,claim.credentialHash,follow.url,follow.trigger,queryOverride,mode==="LOCATE_PLACES"?{kind:"LOCATE_PLACES",query:searchQuery,...(locality?{locality}:{})}:undefined).catch(()=>({status:"UNAVAILABLE" as const})):undefined;
           const snapshot={status:"SOURCES_AVAILABLE",query:searchQuery,receiptId:searchId,searchedAt:evidence?.status==="SOURCES_AVAILABLE"?evidence.searchedAt:null,
             clock,sources:links,excerpts,...(summary?{summary}:{}),...(page?{page}:{})};
           const oversized=()=>Buffer.byteLength(JSON.stringify(snapshot))>5800;
@@ -380,7 +381,10 @@ export function makeExternalChatRuntime(pool:AuthPool,o:Options){
           // Prefer actual browser evidence. A clipped synthesis or extra
           // citations must not silently discard the page the user waited for.
           if(oversized()&&snapshot.page&&"excerpt" in snapshot.page){
-            snapshot.page={...snapshot.page,excerpt:snapshot.page.excerpt.slice(0,1000)};
+            const clipped={...snapshot.page,excerpt:snapshot.page.excerpt.slice(0,1000)};
+            if("observedLinks" in clipped)delete clipped.observedLinks;
+            if("observedFormFields" in clipped)delete clipped.observedFormFields;
+            snapshot.page=clipped;
           }
           if(oversized())delete snapshot.page;
           const localLink=mode==="LOCATE_PLACES"&&settledNoResults?localSearchLink(searchQuery):null;
@@ -409,7 +413,7 @@ export function makeExternalChatRuntime(pool:AuthPool,o:Options){
       }
       let text=JSON.stringify({action:c.input.action,trust:"UNTRUSTED_EXTERNAL_DATA",result});
       if(Buffer.byteLength(text,"utf8")>6000)text=JSON.stringify({action:c.input.action,trust:"UNTRUSTED_EXTERNAL_DATA",error:"RESULT_LIMIT_EXCEEDED",hint:"Narrow the authorized read."});
-      const receipt={text,hash:hash(text),credentialHash:claim.credentialHash,...(queryOverride?{query:queryOverride}:{}),...(mode?{researchMode:mode}:{})};
+      const receipt={text,hash:hash(text),credentialHash:claim.credentialHash,...(queryOverride?{query:queryOverride}:{}),...(mode?{researchMode:mode}:{}),...(locality?{locality}:{})};
       await tx(pool,async db=>{
         const {rows:[task]}=await db.query("SELECT id FROM tasks WHERE user_id=$1 AND id=$2 AND status='RUNNING' AND lease_owner=$3 AND fence=$4 AND lease_until>clock_timestamp() AND cancel_requested_at IS NULL AND pause_requested_at IS NULL FOR UPDATE",[lease.userId,lease.taskId,lease.worker,lease.taskFence]);
         if(!task||await credential(db,lease.userId,c,o,true)!==claim.credentialHash||!await queryAuthorized(db,lease,c,queryOverride))throw Error("EXTERNAL_READ_REVIEW_REQUIRED");

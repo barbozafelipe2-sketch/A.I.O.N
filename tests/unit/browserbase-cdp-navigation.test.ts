@@ -6,9 +6,9 @@ const env={BROWSERBASE_API_KEY:"fixture",BROWSERBASE_PROJECT_ID:"fixture-project
 const target="https://www.instagram.com/share/fixture",redirect="https://www.instagram.com/reel/fixture";
 type Command={id:number;method:string;sessionId?:string;params:Record<string,unknown>};
 
-function simulate(status=200,redirectTarget=redirect){
+function simulate(status=200,redirectTarget=redirect,follow=false,formSearch=false){
   const commands:Command[]=[];
-  let final=target;
+  let final=target;const directory=target.slice(0,target.indexOf("/share"))+"/locations";const searchUrl=directory+"?zip=33161";
   class Socket extends EventTarget {
     static OPEN=1;static CONNECTING=0;
     readyState=0;
@@ -23,7 +23,11 @@ function simulate(status=200,redirectTarget=redirect){
         case "Target.attachToTarget":return reply({sessionId:"page"});
         case "Page.getFrameTree":return reply({frameTree:{frame:{id:"root"}}});
         case "Page.navigate":
-          this.event("Fetch.requestPaused",{requestId:"initial",frameId:"root",resourceType:"Document",request:{url:target,method:"GET",headers:{Cookie:"fixture"}}});
+          if(cmd.params.url===searchUrl)
+            this.event("Fetch.requestPaused",{requestId:"directory-search",frameId:"root",resourceType:"Document",request:{url:searchUrl,method:"GET"}});
+          else if(cmd.params.url===directory)
+            this.event("Fetch.requestPaused",{requestId:"follow",frameId:"root",resourceType:"Document",request:{url:directory,method:"GET"}});
+          else this.event("Fetch.requestPaused",{requestId:"initial",frameId:"root",resourceType:"Document",request:{url:target,method:"GET",headers:{Cookie:"fixture"}}});
           return reply({frameId:"root"});
         case "Fetch.continueRequest":
           reply();
@@ -32,11 +36,20 @@ function simulate(status=200,redirectTarget=redirect){
           }else if(cmd.params.requestId==="redirect"){
             final=redirectTarget;
             this.event("Network.responseReceived",{type:"Document",frameId:"root",response:{url:final,status}});
+          }else if(cmd.params.requestId==="follow"){
+            final=directory;
+            this.event("Network.responseReceived",{type:"Document",frameId:"root",response:{url:final,status}});
+          }else if(cmd.params.requestId==="directory-search"){
+            final=searchUrl;
+            this.event("Network.responseReceived",{type:"Document",frameId:"root",response:{url:final,status}});
           }
           return;
         case "Fetch.failRequest": final="https://www.browserbase.com/navigation-blocked";return reply();
         case "Runtime.evaluate":
-          return reply({result:{value:{url:final,excerpt:status===403?"Access denied":"Agência de Seguros Fixture, 123 Market St, North Miami",ready:"complete",password:false,challenge:false}}});
+          return reply({result:{value:{url:final,excerpt:status===403?"Access denied":follow&&final!==directory&&final!==searchUrl?"Welcome to the insurance website.":formSearch&&final===directory?"Find your local office.":"Agência de Seguros Fixture, 123 Market St, North Miami",ready:"complete",password:false,challenge:false,
+            links:follow&&final!==directory&&final!==searchUrl?[{url:directory,label:"Find an Agent"}]:[],
+            fields:final===directory?[{name:"postal",label:"ZIP code",type:"search"}]:[],
+            searchForms:formSearch&&final===directory?[{action:directory,method:"get",controlCount:1,field:{name:"zip",label:"ZIP code",type:"search"}}]:[]}}});
         default:return reply();
       }
     }
@@ -73,3 +86,22 @@ it("legacy external renderer still stops for login, never falls back to static r
   expect(await pageEvidence(target,{AION_BROWSER_ENDPOINT:"https://renderer.example.net",AION_BROWSER_TOKEN:"fixture"},read,send,true)).toEqual({status:"LOGIN_REQUIRED"});
   expect(read).not.toHaveBeenCalled();
 });
+
+it("local search intent follows one visible same-site directory link within the same CDP session",async()=>{
+  const {commands,send}=simulate(200,redirect,true);
+  const result=await renderBrowserbasePage(target,env,send,{assertDestination:async()=>"1.1.1.1"},{kind:"LOCATE_PLACES",query:"North Miami insurance agencies"});
+  expect(result).toMatchObject({url:"https://www.instagram.com/locations",requestedUrl:target,coverage:"RENDERED_EXCERPT",
+    priorPage:{url:redirect,excerpt:"Welcome to the insurance website."},observedFormFields:[{name:"postal",label:"ZIP code",type:"search"}],
+    excerpt:"Agência de Seguros Fixture, 123 Market St, North Miami"});
+  expect(commands.filter(c=>c.method==="Page.navigate")).toHaveLength(2);
+  expect(send).toHaveBeenCalledTimes(2);
+},10000);
+ 
+it("the same session executes only a visible GET local-directory search using the approved ZIP",async()=>{
+  const {commands,send}=simulate(200,redirect,true,true);
+  const result=await renderBrowserbasePage(target,env,send,{assertDestination:async()=>"1.1.1.1"},{kind:"LOCATE_PLACES",query:"North Miami insurance agencies 33161"});
+  expect(result).toMatchObject({url:"https://www.instagram.com/locations?zip=33161",publicDirectorySearch:true,coverage:"RENDERED_EXCERPT",
+    priorPage:{url:"https://www.instagram.com/locations",excerpt:"Find your local office."}});
+  expect(commands.filter(c=>c.method==="Page.navigate").map(c=>c.params.url)).toEqual([target,"https://www.instagram.com/locations","https://www.instagram.com/locations?zip=33161"]);
+  expect(send).toHaveBeenCalledTimes(2);
+},10000);

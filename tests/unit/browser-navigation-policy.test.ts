@@ -75,6 +75,7 @@ it("locates actual provider discovery URLs, and treats a Maps launch link only a
   expect(researchMode.parse("LOCATE_PLACES")).toBe("LOCATE_PLACES");
   const evidence={summary:false,hasExcerpts:false};
   const site={url:"https://agency.sample.org/north-miami",discoveryOnly:true};
+  expect(chooseResearchPage([site],"LOCATE_PLACES",{summary:true,hasExcerpts:true},[])).toEqual({url:site.url,trigger:"SEARCH_INSUFFICIENT"});
   expect(chooseResearchPage([site],"LOCATE_PLACES",evidence,[])).toEqual({url:site.url,trigger:"SEARCH_INSUFFICIENT"});
   expect(chooseResearchPage([],"LOCATE_PLACES",evidence,[])).toBeNull();
   const url=new URL(localSearchLink(query)!);
@@ -83,4 +84,61 @@ it("locates actual provider discovery URLs, and treats a Maps launch link only a
   expect(url.searchParams.get("query")).toBe(query);
   expect(publicPageTarget(url.href)?.href).toBe(url.href);
   expect(localSearchLink("minha senha")).toBeNull();
+});
+
+it("permits exactly one observed same-origin public follow and rejects any unbound follow",async()=>{
+  const p=createNavigationPolicy(target,"top",async()=>true);
+  expect(await p.admit(request(target.href))).toBe(true);
+  expect(p.permitObservedLink("https://unrelated.net/locations")).toBe(false);
+  expect(p.permitObservedLink(target.href)).toBe(false);
+  expect(p.permitObservedLink(target.origin+"/locations")).toBe(true);
+  expect(await p.admit(request(target.origin+"/locations","2"))).toBe(true);
+  expect(p.finalUrl()).toBe(target.origin+"/locations");
+  expect(p.permitObservedLink(target.origin+"/locations/miami")).toBe(false);
+  expect(await p.admit(request(target.origin+"/submit","3"))).toBe(false);
+});
+it("ranks only informational rendered links after local intent, no form mutation or credentials",async()=>{
+  const {chooseObservedLocalLink,inspectObservedLinks,inspectObservedFields}=await import("../../src/server/integrations/public-page/observed-navigation.js");
+  const links=[{url:target.origin+"/checkout",label:"Find an Agent"},
+    {url:"https://unrelated.net/agents",label:"Find an Agent"},{url:target.origin+"/login",label:"Locations"},
+    {url:target.origin+"/agency-locator",label:"Find an Agent"},{url:target.origin+"/secret?token=secret",label:"Locations"}];
+  expect(chooseObservedLocalLink(links,target,"Welcome to our website.")).toEqual(links[3]);
+  expect(chooseObservedLocalLink(links,target,"Visit our office at 123 Market Street.")).toBeNull();
+  expect(inspectObservedLinks(links,target)).toEqual([links[3]]);
+  const fields=[{label:"ZIP code",name:"postal",type:"search"},{label:"Card number",name:"card",type:"text"},
+    {label:"Password",name:"pw",type:"password"},{label:"Email",name:"email",type:"email"},{label:"Internal",name:"csrf",type:"hidden"}];
+  expect(inspectObservedFields(fields)).toEqual([fields[0],fields[3]]);
+});
+it("only performs an unambiguous same-origin public GET directory search with literal authorized values",async()=>{
+  const {choosePublicDirectorySearch}=await import("../../src/server/integrations/public-page/observed-navigation.js");
+  const form={action:target.origin+"/agent-locator",method:"get",field:{label:"ZIP code",name:"zip",type:"search"},controlCount:1};
+  const goal={kind:"LOCATE_PLACES" as const,query:"insurance agencies North Miami 33161"};
+  const search=choosePublicDirectorySearch([form],target,goal)!;
+  expect(search.url).toEqual(target.origin+"/agent-locator?zip=33161");
+  expect(choosePublicDirectorySearch([form],target,{...goal,query:"insurance agencies North Miami"})).toBeNull();
+  for(const change of [{method:"post"},{controlCount:2},{action:"https://unrelated.net/agent-locator"},{action:target.origin+"/checkout"}])
+    expect(choosePublicDirectorySearch([{...form,...change}],target,goal)).toBeNull();
+  expect(choosePublicDirectorySearch([form],target,{...goal,query:"minha senha 33161"})).toBeNull();
+  const p=createNavigationPolicy(target,"top",async()=>true);
+  expect(await p.admit(request(target.href))).toBe(true);
+  expect(p.permitObservedSearch(search.url,search.action,search.field)).toBe(true);
+  expect(await p.admit(request(search.url,"2"))).toBe(true);
+  expect(p.finalUrl()).toBe(search.url);
+  expect(p.permitObservedSearch(search.url,search.action,search.field)).toBe(false);
+  expect(await p.admit(request(target.origin+"/agent-locator?zip=99999","3"))).toBe(false);
+});
+
+it("binds a public city/ZIP locator field to a literal locality from the selected authorized query",async()=>{
+  const {publicSearchLocality}=await import("../../src/server/chat/research-intent.js");
+  const {choosePublicDirectorySearch}=await import("../../src/server/integrations/public-page/observed-navigation.js");
+  const query="agências de seguros em North Miami";
+  expect(publicSearchLocality(query,"North Miami")).toBe("North Miami");
+  expect(publicSearchLocality(query,"Miami Beach")).toBeNull();
+  expect(publicSearchLocality(query,"my home")).toBeNull();
+  const form={action:target.origin+"/agent-locator",method:"get",field:{label:"City or ZIP code",name:"location",type:"search"},controlCount:1};
+  const goal={kind:"LOCATE_PLACES" as const,query,locality:"North Miami"};
+  const result=choosePublicDirectorySearch([form],target,goal);
+  expect(result?.url).toBe(target.origin+"/agent-locator?location=North+Miami");
+  expect(choosePublicDirectorySearch([form],target,{...goal,locality:"Aventura"})).toBeNull();
+  expect(choosePublicDirectorySearch([form],target,goal,"Agency at 123 Market Street")).toBeNull();
 });

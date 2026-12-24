@@ -1,6 +1,6 @@
 import {describe,expect,it} from "vitest";
 import {chatDecisionLimit,canContinueChatDecision,chatNoProgressLimit} from "../../src/server/queue/chat-turn-limits.js";
-import {selectChatReadInvocation,semanticChatCatalogVersion,semanticSkillOffer,chatToolInvocationKey} from "../../src/server/chat/read-tools.js";
+import {selectChatReadInvocation,semanticChatCatalogVersion,semanticSkillOffer,chatToolInvocationKey,externalRequestReceipt} from "../../src/server/chat/read-tools.js";
 import {chatContractIds,resolveRegisteredTool} from "../../src/server/queue/tool-registry.js";
 import {toolManifest} from "../../src/server/tools/manifest.js";
 import type {BrainStepOutput} from "../../src/server/models/brain-adapter.js";
@@ -39,6 +39,14 @@ describe("one brain: finite semantic catalogue",()=>{
     expect(selectChatReadInvocation(call(tool,{}),4)).toMatchObject({toolId:tool});
     expect(selectChatReadInvocation(call(tool,{query:"Miami"}),4)).toBeNull();
     expect(selectChatReadInvocation(call(tool,{query:"Miami"}),6)).toMatchObject({args:{query:"Miami"}});
+  });
+  it("binds locality only in the current public local-search proposal and receipt",()=>{
+    const tool="aion_approved_external_read",args={query:"insurance offices North Miami",researchMode:"LOCATE_PLACES",locality:"North Miami"};
+    expect(selectChatReadInvocation(call(tool,args),semanticChatCatalogVersion)).toMatchObject({toolId:tool,args});
+    expect(selectChatReadInvocation(call(tool,{...args,researchMode:"INSPECT_PAGE"}),semanticChatCatalogVersion)).toBeNull();
+    expect(selectChatReadInvocation(call(tool,args),4)).toBeNull();
+    const receipt=externalRequestReceipt(id,id,"a".repeat(64),args.query,"LOCATE_PLACES",args.locality);
+    expect(JSON.parse(receipt.slice("AION_CHAT_TOOL_V1:".length))).toMatchObject({query:args.query,researchMode:"LOCATE_PLACES",locality:"North Miami"});
   });
   it("inventories actual adapters without registering aliases for unscoped dispatch",()=>{
     const catalog=toolManifest(),ids=catalog.map(x=>x.id);

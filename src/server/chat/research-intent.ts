@@ -5,6 +5,17 @@ import {publicPageTarget} from "../../shared/contracts/public-page.js";
 export const researchMode=z.enum(["VERIFY_DETAILS","INSPECT_PAGE","LOCATE_PLACES"]);
 export type ResearchMode=z.infer<typeof researchMode>;
 export type BrowserTrigger="PAGE_REQUESTED"|"SEARCH_INSUFFICIENT";
+// Locality is an actual substring of the already authorized current public
+// search query, never GPS, personal memory, a model guess, or an attachment.
+export function publicSearchLocality(query:string,raw:unknown){
+  if(typeof raw!=="string"||raw.length>80)return null;
+  const check=assertPublicSearchQuery(raw,80);
+  if(!check.ok)return null;
+  const normalize=(s:string)=>s.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu," ").trim();
+  const whole=normalize(query),part=normalize(check.query);
+  return part&&(" "+whole+" ").includes(" "+part+" ")?check.query:null;
+}
+
 
 // A specific Maps launch link is a final user-facing option only, not
 // a search service, scraped listing, or server-side claim of a visited page.
@@ -18,7 +29,7 @@ export function localSearchLink(query:string){
 
 export function chooseResearchPage<T extends {url:string}>(sources:T[],mode:ResearchMode|undefined,
   evidence:{summary:boolean;hasExcerpts:boolean},approvedHosts:string[]):{url:string;trigger:BrowserTrigger}|null{
-  if(mode!=="INSPECT_PAGE"&&evidence.hasExcerpts&&evidence.summary)return null;
+  if(mode!=="INSPECT_PAGE"&&mode!=="LOCATE_PLACES"&&evidence.hasExcerpts&&evidence.summary)return null;
   const valid=sources.map(s=>publicPageTarget(s.url)).filter((x):x is URL=>x!==null);
   // A site inspection may open one URL from the current public search. For a
   // general answer without a semantic mode only follows an approved host.
