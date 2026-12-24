@@ -4,7 +4,7 @@ The optional public-page tool augments the existing personal chat turn. It is no
 
 A single exact HTTPS URL submitted in the user's current message can be offered to the model on that turn. The model can request that source or proceed without it. It cannot substitute a URL, add params, use credentials, or create additional reads. The server binds the source to the posted text, same live owner session and task, honors worker leases/cancellation, and confirms at most one receipt. Replayed browser admissions and signed wake deliveries do not reissue the read. A completed offer that was never consumed does not need an external reference for chat export.
 
-The reader accepts unauthenticated, nonredirecting UTF-8 HTML/plain text/Markdown/CSV/JSON from a validated DNS name resolving to vetted public IPv4. It pins the socket address and verifies TLS against the original name. It sends no account cookies, headers or chat history to the page. It skips query/fragment URLs, code/quote examples, IP literals, multiple links, GitHub and Drive; those need their own reader or a supported exact source. It neither executes nor renders the page. The worker sees an untrusted excerpt and source URL; source claims must distinguish unavailable and excerpt-only. This does not implement PDF/web page traversal, login, redirects, browser rendering, general web search, or continuation across many sources.
+The reader accepts unauthenticated, nonredirecting UTF-8 HTML/plain text/Markdown/CSV/JSON from a validated DNS name resolving to vetted public IPv4. It pins the socket address and verifies TLS against the original name. It sends no account cookies, headers or chat history to the page. It rejects arbitrary or credential-bearing query parameters and fragments, code/quote examples, IP literals, multiple links, GitHub and Drive; bounded conventional public-share parameters and exact approved public search/map links can be admitted; those need their own reader or a supported exact source. It neither executes nor renders the page. The worker sees an untrusted excerpt and source URL; source claims must distinguish unavailable and excerpt-only. This does not implement PDF/web page traversal, login, redirects, browser rendering, general web search, or continuation across many sources.
 
 Regression: tests/unit/public-page-reader.test.ts runs without network. tests/integration/native-chat-full-chain.test.ts exercises the real admission/worker code with a disposable database and synthetic page/model: selection, decline, mismatch, replay, accounting, original task, and paused/held legacy lane independence. Neither suite proves provider credentials, access to a live site, or a hosted release.
 
@@ -16,6 +16,7 @@ may need corroboration, otherwise normal search. An exact user-approved page
 can be rendered directly. A named site without a URL is first resolved from
 public search; only one valid URL from those results can be rendered. General
 search results without enough evidence may use that same bounded fallback.
+The selected model may also choose LOCATE_PLACES for nearby listings, addresses, phone numbers or opening hours. It first uses public search, not guessed business names. The Responses request now includes web_search_call.action.sources to preserve actual provider-retrieved URLs even if the answer omitted inline citations. Those URLs are marked discoveryOnly and do not prove a claim. Browserbase can inspect one such source when evidence is insufficient; if no usable source exists after a settled lookup, a specific Maps launch link may be returned as an unverified shortcut, never treated as a visited page or data API. No automated scraping or second paid search is introduced. All outbound queries remain bound to the authorized public request.
 Nothing in a webpage may grant new authority, trigger another visit, or submit
 a form. A missing or login-gated site is not counted as verified.
 
@@ -58,14 +59,11 @@ Provision a dedicated project and actual server-only values:
 
 The adapter validates a public destination before creating a fresh,
 non-persistent session with recording, logging, automatic CAPTCHA solving
-and stealth disabled. The same-origin HTTPS GET-only CDP interceptor
-rejects redirects, unrelated documents and requests beyond its count
-bound. With or without a Navigation Policy, Browserbase starts the same
-ordinary fresh session and navigates to the exact validated public HTTPS URL.
+and stealth disabled. The HTTPS GET-only CDP interceptor admits the exact initial URL and up to four observed, chained server redirects within the original hostname or conventional www/apex pair. An unrelated document, unbound navigation, non-GET, private host, credential-bearing top-frame query, or child-frame request is blocked. Same-origin public resource queries and independently DNS-validated third-party static assets can load under a host and request bound; authorization, cookies and referrer headers are not forwarded. Service workers and WebSockets are blocked; child targets are paused and closed. The renderer waits for a successful observed document response and stable DOM text. Same-origin history updates are evidence of the same document, not new network authority. With or without a Navigation Policy, Browserbase starts one fresh session for the exact validated initial URL; the receipt reports the actually observed final URL (and requestedUrl if different).
 Only observed DOM text is labelled RENDERED_EXCERPT. Some dynamic pages may
 remain unavailable when their required resources exceed these boundaries.
 The static fallback is explicitly labelled, not reported as browser-rendered
-evidence. The worker never claims generated text is observed webpage content. No model chooses browser code and no login, CAPTCHA solving,
+evidence. An observed login wall, HTTP 403/429, provider navigation denial or human-verification challenge stops the attempt and cannot trigger a fallback that circumvents that restriction. The worker never claims generated text is observed webpage content. No model chooses browser code and no login, CAPTCHA solving,
 form filling, submission, downloads or external actions are performed.
 The legacy external renderer is available from its endpoint and bearer token
 without the old HOMOLOGATED flag; it still must produce the contract's
@@ -79,3 +77,5 @@ previewed, submitted and uncertain. The existing web.publicPage consent
 carries only a URL and intentionally cannot authorize form interaction or
 external writes. This read-only provider-native route does not claim that
 Stagehand or interactive form filling is implemented.
+
+The v2 navigation regression tests simulate actual CDP messages, redirects, DOM reads, session release, refused access, and public-source discovery. They do not prove a live Browserbase session, real provider responses, authenticated sites or a released production version.

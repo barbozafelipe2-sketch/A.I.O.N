@@ -1,9 +1,20 @@
 import {z} from "zod";
+import {assertPublicSearchQuery} from "../../shared/contracts/public-search-tool.js";
 import {publicPageTarget} from "../../shared/contracts/public-page.js";
 
-export const researchMode=z.enum(["VERIFY_DETAILS","INSPECT_PAGE"]);
+export const researchMode=z.enum(["VERIFY_DETAILS","INSPECT_PAGE","LOCATE_PLACES"]);
 export type ResearchMode=z.infer<typeof researchMode>;
 export type BrowserTrigger="PAGE_REQUESTED"|"SEARCH_INSUFFICIENT";
+
+// A specific Maps launch link is a final user-facing option only, not
+// a search service, scraped listing, or server-side claim of a visited page.
+export function localSearchLink(query:string){
+  const safe=assertPublicSearchQuery(query);
+  if(!safe.ok)return null;
+  const target=new URL("https://www.google.com/maps/search/");
+  target.searchParams.set("api","1");target.searchParams.set("query",safe.query);
+  return publicPageTarget(target.href)?.href??null;
+}
 
 export function chooseResearchPage<T extends {url:string}>(sources:T[],mode:ResearchMode|undefined,
   evidence:{summary:boolean;hasExcerpts:boolean},approvedHosts:string[]):{url:string;trigger:BrowserTrigger}|null{
@@ -13,5 +24,8 @@ export function chooseResearchPage<T extends {url:string}>(sources:T[],mode:Rese
   // general answer without a semantic mode only follows an approved host.
   const preferred=valid.find(url=>approvedHosts.includes(url.hostname));
   const target=preferred??(mode?valid[0]:undefined);
+  // Provider-returned URLs are the only eligible targets. A local search
+  // mode can navigate an actual candidate even if the Gateway did not cite it.
+  // A missing source list cannot authorize an arbitrary guessed site.
   return target?{url:target.href,trigger:mode==="INSPECT_PAGE"?"PAGE_REQUESTED":"SEARCH_INSUFFICIENT"}:null;
 }

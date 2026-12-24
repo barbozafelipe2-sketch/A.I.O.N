@@ -1,6 +1,6 @@
 import {claimReviews} from "../integrations/search/claim-evidence.js";
 import {lockConversation,appendConversationEvent} from "../chat/events.js";
-import {chooseResearchPage,researchMode,type ResearchMode,type BrowserTrigger} from "../chat/research-intent.js";
+import {chooseResearchPage,localSearchLink,researchMode,type ResearchMode,type BrowserTrigger} from "../chat/research-intent.js";
 import {pageEvidence} from "../integrations/public-page/browser.js";
 import {productionFeature} from "../config/production-feature.js";
 import {localClock,unsafeLookup} from "../chat/public-context.js";
@@ -368,18 +368,25 @@ export function makeExternalChatRuntime(pool:AuthPool,o:Options){
             sources:z.array(z.object({url:z.string()})).min(1)})}).safeParse(evidence);
           const summary=cited.success&&cited.data.synthesis.sources.every(s=>links.some(l=>l.url===s.url))
             ?cited.data.synthesis.text.slice(0,1800):undefined;
+          const settledNoResults=row?.status==="FAILED"&&row.failureCode==="NO_RESULTS"||row?.status==="COMPLETED"&&links.length===0;
           const follow=chooseResearchPage(links,mode,{summary:!!summary,hasExcerpts:excerpts.length>0},approvedHosts);
           const page=follow&&publicPageEnabled(o.env)?await browse(lease,c,claim.credentialHash,follow.url,follow.trigger,queryOverride).catch(()=>({status:"UNAVAILABLE" as const})):undefined;
           const snapshot={status:"SOURCES_AVAILABLE",query:searchQuery,receiptId:searchId,searchedAt:evidence?.status==="SOURCES_AVAILABLE"?evidence.searchedAt:null,
             clock,sources:links,excerpts,...(summary?{summary}:{}),...(page?{page}:{})};
           const oversized=()=>Buffer.byteLength(JSON.stringify(snapshot))>5800;
           if(oversized())delete snapshot.summary;
-          if(oversized())delete snapshot.page;
           while(oversized()&&excerpts.length)excerpts.pop();
           while(oversized()&&links.length>1)links.pop();
+          // Prefer actual browser evidence. A clipped synthesis or extra
+          // citations must not silently discard the page the user waited for.
+          if(oversized()&&snapshot.page&&"excerpt" in snapshot.page){
+            snapshot.page={...snapshot.page,excerpt:snapshot.page.excerpt.slice(0,1000)};
+          }
+          if(oversized())delete snapshot.page;
+          const localLink=mode==="LOCATE_PLACES"&&settledNoResults?localSearchLink(searchQuery):null;
           result=evidence?.status==="SOURCES_AVAILABLE"&&links.length
             ?snapshot
-            :{status:row?.failureCode??(row?.status==="COMPLETED"?"SEARCH_RESULT_UNAVAILABLE":"SEARCH_OUTCOME_UNCERTAIN"),receiptId:searchId};
+            :{status:row?.failureCode??(row?.status==="COMPLETED"?"SEARCH_RESULT_UNAVAILABLE":"SEARCH_OUTCOME_UNCERTAIN"),receiptId:searchId,...(page?{page}:{}),...(localLink?{unverifiedSearchLink:localLink}:{})};
         }catch(error){
           const code=publicSearchFailureCode.safeParse(error instanceof Error?error.message:null);
           result={status:code.success?code.data:"SEARCH_OUTCOME_UNCERTAIN",query:searchQuery,receiptId:searchId};

@@ -58,7 +58,7 @@ export async function pageEvidence(url:string,env:Env,read=readPublicPage,send:t
   const attempted=preferRendered&&!!(publicRendererEndpoint(env)||browserbaseConfig(env));
   if(attempted){
     const rendered=await renderPublicPage(url,env,send);
-    if(!("status" in rendered)||rendered.status==="LOGIN_REQUIRED")return rendered;
+    if(!("status" in rendered)||rendered.status!=="UNAVAILABLE")return rendered;
   }
   try{
     const page=await read(url);

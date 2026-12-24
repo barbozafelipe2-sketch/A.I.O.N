@@ -1,6 +1,6 @@
 // Offline Phase 5A contract. Transport, permission, spend and evidence persistence
 // belong to the AION integration layer, not this pure projection.
-export type PublicSource=Readonly<{url:string;title:string;publishedAt:string|null}>;
+export type PublicSource=Readonly<{url:string;title:string;publishedAt:string|null;discoveryOnly?:true}>;
 type Failure="UNAVAILABLE"|"PERMISSION_DENIED"|"RATE_LIMIT"|"TIMEOUT";
 export type SearchAttempt={status:"COMPLETED";searchedAt:string;sources:unknown[]}|
   {status:Failure};
@@ -47,7 +47,7 @@ export function projectPublicSearch(attempt:unknown):PublicSearchEvidence{
     if(!title)continue;
     seen.add(url);
     const date=canonicalDate(row.publishedAt);
-    sources.push({url,title,publishedAt:date&&date<=searchedAt?date:null});
+    sources.push({url,title,publishedAt:date&&date<=searchedAt?date:null,...(row.discoveryOnly===true?{discoveryOnly:true as const}:{})});
     if(sources.length===8)break;
   }
   return sources.length?{status:"SOURCES_AVAILABLE",searchedAt,sources}:{status:"NO_USABLE_SOURCES",sources:[]};

@@ -16,7 +16,7 @@ describe("F05A requests are prepared locally without transport",()=>{
       const result=prepareGatewaySearchRequest("  Museu de arte em Miami  ",{...plan,...unrelated},tariff);
       expect(result).toEqual({status:"PREPARED",quote:quoteGatewaySearch(tariff,plan),body:{
         model:plan.modelId,input:"Museu de arte em Miami",tools:[{type:"web_search"}],
-        tool_choice:"required",max_output_tokens:300,max_tool_calls:1,store:false,stream:false,
+        tool_choice:"required",max_output_tokens:300,max_tool_calls:1,store:false,stream:false,include:["web_search_call.action.sources"],
       }});
       expect(network).not.toHaveBeenCalled();
     }finally{network.mockRestore();}

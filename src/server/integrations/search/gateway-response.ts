@@ -51,6 +51,22 @@ export function projectGatewaySearchResponse(
       }
     }
   }
+  // Provider-retrieved URLs are discovery candidates, not claim citations.
+  // Keep cited sources first, add bounded actual search sources from the
+  // documented Responses include, and leave all verification to the reader.
+  if(searched)for(const item of webCalls){
+    if(sources.length>=32)break;
+    const action=record(item?.action);
+    if(action?.type!=="search"||!Array.isArray(action.sources))continue;
+    for(const rawSource of action.sources.slice(0,32)){
+      if(sources.length>=32)break;
+      const source=record(rawSource);
+      if(source?.type!=="url"||typeof source.url!=="string")continue;
+      let title:string;
+      try{title=new URL(source.url).hostname;}catch{continue;}
+      sources.push({url:source.url,title,discoveryOnly:true});
+    }
+  }
   return projectPublicSearch({status:"COMPLETED",searchedAt:observedAt,sources});
 }
 

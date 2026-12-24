@@ -3,15 +3,17 @@
 import {z} from "zod";
 import {publicPageTarget} from "../../../shared/contracts/public-page.js";
 import {assertPublicPageDestination} from "./reader.js";
+import {canonicalNavigationHosts,createNavigationPolicy} from "./navigation-policy.js";
 
 type Env=Record<string,string|undefined>;
 const base="https://api.browserbase.com/v1/sessions";
 const unavailable={status:"UNAVAILABLE" as const};
+const restricted={status:"BROWSER_ACCESS_RESTRICTED" as const};
 const sessionSchema=z.object({id:z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/),
   projectId:z.string(),connectUrl:z.string().url(),riskPolicy:z.object({id:z.string()}).nullish()});
 const messageSchema=z.object({id:z.number().optional(),sessionId:z.string().optional(),
   method:z.string().optional(),params:z.unknown().optional(),result:z.unknown().optional(),error:z.unknown().optional()});
-const requestSchema=z.object({requestId:z.string(),request:z.object({url:z.string(),method:z.string()}),
+const requestSchema=z.object({requestId:z.string(),frameId:z.string(),request:z.object({url:z.string(),method:z.string(),headers:z.record(z.string(),z.string()).optional()}),
   resourceType:z.string(),redirectedRequestId:z.string().optional()});
 
 export function browserbaseConfig(env:Env){
@@ -25,14 +27,15 @@ export function browserbaseConfig(env:Env){
   return {key:env.BROWSERBASE_API_KEY,project:env.BROWSERBASE_PROJECT_ID,riskPolicy:env.BROWSERBASE_RISK_POLICY_ID};
 }
 
-async function renderWithCdp(connectUrl:string,target:URL){
+export async function renderWithCdp(connectUrl:string,target:URL,assertDestination=assertPublicPageDestination){
   const url=new URL(connectUrl);
   if(url.protocol!=="wss:"||!/(^|\.)browserbase\.com$/i.test(url.hostname)||url.username||url.password)
     throw Error("BROWSERBASE_ENDPOINT_INVALID");
   const socket=new WebSocket(url.href);
   const pending=new Map<number,{resolve:(value:unknown)=>void;reject:(reason:Error)=>void}>();
-  let seq=0,sessionId:string|undefined,requests=0,stopped=false;
-  const deadline=AbortSignal.timeout(10000);
+  let seq=0,sessionId:string|undefined,stopped=false,topFrame:string|undefined,policy:ReturnType<typeof createNavigationPolicy>|undefined;
+  const documentResponses=new Map<string,number>();
+  const deadline=AbortSignal.timeout(20000);
   const rejectAll=()=>{if(stopped)return;stopped=true;for(const p of pending.values())p.reject(Error("BROWSERBASE_CONNECTION_CLOSED"));pending.clear();if(socket.readyState===WebSocket.OPEN||socket.readyState===WebSocket.CONNECTING)socket.close();};
   deadline.addEventListener("abort",rejectAll,{once:true});
   const call=(method:string,params:Record<string,unknown>={},session?:string)=>new Promise<unknown>((resolve,reject)=>{
@@ -51,12 +54,24 @@ async function renderWithCdp(connectUrl:string,target:URL){
         if(frame.error!==undefined)p?.reject(Error("BROWSERBASE_CDP_ERROR"));else p?.resolve(frame.result);
       }else if(frame.method==="Fetch.requestPaused"&&frame.sessionId===sessionId){
         const paused=requestSchema.parse(frame.params);
-        const requestUrl=publicPageTarget(paused.request.url);
-        const allowed=++requests<=12&&paused.request.method==="GET"&&!paused.redirectedRequestId&&
-          !!requestUrl&&requestUrl.origin===target.origin&&
-          (paused.resourceType!=="Document"||requestUrl.href===target.href);
-        void scoped(allowed?"Fetch.continueRequest":"Fetch.failRequest",{requestId:paused.requestId,
-          ...(!allowed?{errorReason:"BlockedByClient"}:{})}).catch(rejectAll);
+        if(!policy){rejectAll();return;}
+        const active=policy;
+        // The request remains paused until the destination policy resolves.
+        void active.admit(paused).then(allowed=>scoped(allowed?"Fetch.continueRequest":"Fetch.failRequest",{
+          requestId:paused.requestId,...(allowed?{headers:active.headers(paused.request.headers)}:{errorReason:"BlockedByClient"})
+        })).catch(rejectAll);
+      }else if(frame.method==="Page.navigatedWithinDocument"&&frame.sessionId===sessionId){
+        const change=z.object({frameId:z.string(),url:z.string()}).safeParse(frame.params);
+        if(change.success&&change.data.frameId===topFrame)policy?.withinDocument(change.data.url);
+      }else if(frame.method==="Network.responseReceived"&&frame.sessionId===sessionId){
+        const received=z.object({type:z.string(),frameId:z.string().optional(),response:z.object({url:z.string(),status:z.number()})}).safeParse(frame.params);
+        if(received.success&&received.data.type==="Document"&&received.data.frameId===topFrame&&policy?.wasAdmitted(received.data.response.url))
+          documentResponses.set(received.data.response.url,received.data.response.status);
+      }else if(frame.method==="Target.attachedToTarget"&&frame.sessionId===sessionId){
+        // Child targets (workers, OOPIFs, popups) are paused before execution.
+        // They cannot inherit a top-frame permit.
+        const child=z.object({targetInfo:z.object({targetId:z.string()})}).parse(frame.params);
+        void call("Target.closeTarget",{targetId:child.targetInfo.targetId}).catch(rejectAll);
       }
     }catch{rejectAll();}
   });
@@ -74,30 +89,53 @@ async function renderWithCdp(connectUrl:string,target:URL){
     if(!initial)throw Error("BROWSERBASE_FRESH_PAGE_REQUIRED");
     sessionId=z.object({sessionId:z.string()}).parse(await call("Target.attachToTarget",{targetId:initial.targetId,flatten:true})).sessionId;
     await scoped("Page.enable");
+    const frameTree=z.object({frameTree:z.object({frame:z.object({id:z.string()})})}).parse(await scoped("Page.getFrameTree"));
+    topFrame=frameTree.frameTree.frame.id;
+    policy=createNavigationPolicy(target,topFrame,assertDestination);
+    await scoped("Target.setAutoAttach",{autoAttach:true,waitForDebuggerOnStart:true,flatten:true});
     await scoped("Network.enable");
     await scoped("Network.setBypassServiceWorker",{bypass:true});
+    await scoped("Network.setBlockedURLs",{urls:["ws://*","wss://*"]});
     await scoped("Fetch.enable",{patterns:[{urlPattern:"*",requestStage:"Request"}]});
     await scoped("Page.addScriptToEvaluateOnNewDocument",{source:
       "Object.defineProperty(window,'open',{value:()=>null,writable:false,configurable:false});"});
     const nav=z.object({errorText:z.string().optional()}).parse(await scoped("Page.navigate",{url:target.href}));
-    if(nav.errorText)throw Error("BROWSERBASE_NAVIGATION_FAILED");
-    const dom=z.object({result:z.object({value:z.object({url:z.string(),excerpt:z.string(),password:z.boolean(),challenge:z.boolean()})})});
+    if(nav.errorText)return policy.blocked()?restricted:unavailable;
+    const dom=z.object({result:z.object({value:z.object({url:z.string(),excerpt:z.string(),password:z.boolean(),challenge:z.boolean(),ready:z.string()})})});
     // Fixed browser observation only. Untrusted page text never selects methods
     // or supplies executed JS. Do not type into or submit forms.
-    for(let attempt=0;attempt<5;attempt++){
+    let previous="";
+    for(let attempt=0;attempt<16;attempt++){
       const result=dom.parse(await scoped("Runtime.evaluate",{returnByValue:true,expression:
-        `({url:location.href,excerpt:(document.body?.innerText??'').slice(0,1800),password:!!document.querySelector('input[type=password]'),challenge:/captcha|verify you are human|checking your browser|verify that you are human/i.test(document.title+' '+(document.body?.innerText??'').slice(0,500))})` })).result.value;
+        `({url:location.href,ready:document.readyState,excerpt:(document.body?.innerText??'').slice(0,1800),password:!!document.querySelector('input[type=password]'),challenge:/verify (?:that )?you are human|checking your browser|just a moment|human verification|access denied|attention required/i.test(document.title+' '+(document.body?.innerText??'').slice(0,350))||!!document.querySelector('iframe[src*="captcha"],input[name="captcha"]')})` })).result.value;
       // Page.navigate may acknowledge before the first document is committed.
       if(result.url==="about:blank"){await new Promise(resolve=>setTimeout(resolve,300));continue;}
-      if(result.url!==target.href)return unavailable;
+      if(policy.blocked()||result.url==="https://www.browserbase.com/navigation-blocked")return restricted;
+      if(result.url!==policy.finalUrl()){
+        if(policy.wasAdmitted(result.url)){await new Promise(resolve=>setTimeout(resolve,300));continue;}
+        return restricted;
+      }
+      const httpStatus=documentResponses.get(policy.networkDocumentUrl()??result.url);
+      if(httpStatus===401)return {status:"LOGIN_REQUIRED" as const};
+      if(httpStatus===403||httpStatus===429)return restricted;
+      if(httpStatus===undefined||httpStatus<200||httpStatus>=300){
+        if(httpStatus!==undefined&&httpStatus>=400)return unavailable;
+        await new Promise(resolve=>setTimeout(resolve,300));continue;
+      }
       if(result.password)return {status:"LOGIN_REQUIRED" as const};
-      if(result.challenge)return unavailable;
-      if(result.excerpt.trim()&&!/^(loading|carregando|please enable javascript|you need to enable javascript)/i.test(result.excerpt.trim()))
-        return {url:target.href,excerpt:result.excerpt.trim(),checkedAt:new Date().toISOString(),coverage:"RENDERED_EXCERPT" as const};
-      await new Promise(resolve=>setTimeout(resolve,300));
+      if(result.challenge)return restricted;
+      const excerpt=result.excerpt.trim();
+      const usable=excerpt&&!/^(loading|carregando|please enable javascript|you need to enable javascript)/i.test(excerpt);
+      // Avoid returning the initial shell or a stale pre-redirect page. Wait
+      // for a stable usable observation after the admitted navigation.
+      if(usable&&result.ready!=="loading"&&previous===result.url+"\n"+excerpt)
+        return {url:result.url,...(result.url!==target.href?{requestedUrl:target.href}:{}),excerpt,checkedAt:new Date().toISOString(),coverage:"RENDERED_EXCERPT" as const};
+      previous=usable?result.url+"\n"+excerpt:"";
+      await new Promise(resolve=>setTimeout(resolve,500));
     }
     return unavailable;
-  }finally{deadline.removeEventListener("abort",rejectAll);rejectAll();}
+  }catch(error){if(policy?.blocked())return restricted;throw error;}
+  finally{deadline.removeEventListener("abort",rejectAll);rejectAll();}
 }
 
 export async function renderBrowserbasePage(raw:string,env:Env,send:typeof fetch=fetch,
@@ -114,7 +152,7 @@ export async function renderBrowserbasePage(raw:string,env:Env,send:typeof fetch
     await (deps.assertDestination??assertPublicPageDestination)(target);
     const response=await send(base,{method:"POST",headers,credentials:"omit",redirect:"error",signal:AbortSignal.timeout(5000),
       body:JSON.stringify({projectId:cfg.project,timeout:60,keepAlive:false,proxies:false,
-        browserSettings:{allowedDomains:[target.hostname],...(cfg.riskPolicy?{riskPolicyId:cfg.riskPolicy}:{}),solveCaptchas:false,
+        browserSettings:{allowedDomains:canonicalNavigationHosts(target),...(cfg.riskPolicy?{riskPolicyId:cfg.riskPolicy}:{}),solveCaptchas:false,
           recordSession:false,logSession:false,advancedStealth:false,ignoreCertificateErrors:false}})});
     if(response.status!==201){await response.body?.cancel();return unavailable;}
     const rawSession:unknown=await response.json();
@@ -123,7 +161,7 @@ export async function renderBrowserbasePage(raw:string,env:Env,send:typeof fetch
     const session=sessionSchema.parse(rawSession);
     if(session.projectId!==cfg.project)return unavailable;
     if(cfg.riskPolicy&&session.riskPolicy?.id!==cfg.riskPolicy)return unavailable;
-    return await (deps.render??renderWithCdp)(session.connectUrl,target);
+    return await (deps.render?deps.render(session.connectUrl,target):renderWithCdp(session.connectUrl,target,deps.assertDestination??assertPublicPageDestination));
   }catch{return unavailable;}
   finally{
     if(sessionId)try{

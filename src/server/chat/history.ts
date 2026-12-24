@@ -166,6 +166,7 @@ export function searchStatus(state:string,receipt:string|null,task:string|null){
       }
       if(result?.page?.coverage==="RENDERED_EXCERPT")return "Página consultada no navegador";
       if(result?.page?.status==="LOGIN_REQUIRED")return "A página pediu login; não foi possível verificar.";
+      if(result?.page?.status==="BROWSER_ACCESS_RESTRICTED")return "A página restringiu o acesso; não foi verificada.";
       if(result?.page?.status==="UNAVAILABLE")return "Não foi possível confirmar a página no navegador.";
       if(result?.status==="SOURCES_AVAILABLE"&&result.sources?.length)return "Fontes encontradas";
       if(result?.status==="NO_RESULTS"||result?.status==="NO_USABLE_SOURCES")return "Nenhuma fonte confirmou";

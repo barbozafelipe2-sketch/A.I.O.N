@@ -27,7 +27,7 @@ describe("Phase 5A Gateway evidence contract",()=>{
     });
   });
 
-  it("does not count model citations, opened pages or tool source listings as completed search evidence",()=>{
+  it("does not count uncoupled model citations, opened pages or malformed source listings as completed search evidence",()=>{
     for(const output of [
       [message()],
       [{...call,action:{type:"open_page"}},message()],
@@ -38,6 +38,18 @@ describe("Phase 5A Gateway evidence contract",()=>{
     }
   });
 
+  it("uses actual provider discovery URLs without promoting them into attributed claims",()=>{
+    expect(success([{...call,action:{type:"search",sources:[
+      {type:"url",url:"https://insurance.example.org/north-miami"},
+      {type:"url",url:"https://insurance.example.org/private?token=secret"},
+      {type:"feed",url:"https://sports.example.org/"},
+    ]}},message([])])).toEqual({status:"SOURCES_AVAILABLE",searchedAt:observedAt,sources:[
+      {url:"https://insurance.example.org/north-miami",title:"insurance.example.org",publishedAt:null,discoveryOnly:true},
+    ]});
+    expect(success([{...call,action:{type:"search",sources:[{type:"url",url:"https://example.org/report"}]}},message()])).toMatchObject({
+      sources:[{url:"https://example.org/report",title:"Published report"}],
+    });
+  });
   it("does not accept partial or malformed success frames",()=>{
     for(const body of [
       null,{status:"incomplete",output:[call,message()]},{status:"completed",output:null},
