@@ -90,6 +90,7 @@ export async function composePlatformExecutor(rt:Runtime,ownerId:string,env:Reco
     decisionLimit:chatDecisionLimit(full.AION_CHAT_DECISION_LIMIT),
     autoContinue:productionFeature(full,"AION_CONTINUATION_ENABLED"),
     autoChunk:productionFeature(full,"AION_CHUNKED_CONTEXT_ENABLED"),
+    investigationTools:true,
     internalReadTools:productionFeature(full,"AION_INTERNAL_CHAT_TOOLS_ENABLED"),
     nativeSkills:productionFeature(full,"AION_NATIVE_SKILLS_ENABLED"),
     projectChat:projectChatEnabled(full),

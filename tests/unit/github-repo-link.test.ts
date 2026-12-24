@@ -66,8 +66,8 @@ describe("public GitHub read receipts",()=>{
   it("does not send a token, pins file reads, and omits sensitive paths",async()=>{
     const seen:string[]=[];
     const tree={truncated:false,tree:[
-      {path:"README.md",type:"blob",size:4},{path:"src/a.ts",type:"blob",size:4},
-      {path:"deploy.pem",type:"blob",size:4},
+      {path:"README.md",type:"blob",mode:"100644",size:4},{path:"src/a.ts",type:"blob",mode:"100644",size:4},
+      {path:"deploy.pem",type:"blob",mode:"100644",size:4},{path:"src/linked.ts",type:"blob",mode:"120000",size:4},
     ]};
     vi.stubGlobal("fetch",vi.fn(async(url:URL,init:RequestInit)=>{
       expect(url.origin).toBe("https://api.github.com");
@@ -84,10 +84,10 @@ describe("public GitHub read receipts",()=>{
       return Response.json({default_branch:"main",private:false});
     }));
     const evidence=await publicGitHubSnapshot("example/aion");
-    expect(evidence).toMatchObject({commit:pinned,filesInTree:3,mode:"FIRST_PASS_ONLY",files:[
+    expect(evidence).toMatchObject({commit:pinned,filesInTree:4,mode:"FIRST_PASS_ONLY",files:[
       {path:"README.md",excerpt:"1: test",full:true},{path:"src/a.ts",excerpt:"1: test",full:true},
     ]});
-    expect(seen.some(x=>x.includes("deploy.pem"))).toBe(false);
+    expect(seen.some(x=>x.includes("deploy.pem")||x.includes("linked.ts"))).toBe(false);
   });
   it("never attempts file reads for a private repository through the public path",async()=>{
     const request=vi.fn(async()=>Response.json({default_branch:"main",private:true}));

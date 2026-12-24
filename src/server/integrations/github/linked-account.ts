@@ -215,11 +215,11 @@ export async function readLinkedRepo(access:string|null,input:RepoInput){
     if(!access&&isPrivate)throw Error("GITHUB_NOT_AUTHORIZED");
     const commit=z.object({sha,commit:z.object({tree:z.object({sha})})}).parse(
       await githubJson(access,root+"/commits/"+encodeURIComponent(default_branch)));
-    const tree=z.object({truncated:z.boolean(),tree:z.array(z.object({path:gitPath,type:z.string(),size:z.number().int().nonnegative().optional()}))}).parse(
+    const tree=z.object({truncated:z.boolean(),tree:z.array(z.object({path:gitPath,type:z.string(),mode:z.string(),size:z.number().int().nonnegative().optional()}))}).parse(
       await githubJson(access,root+"/git/trees/"+commit.commit.tree.sha+"?recursive=1",limit(2048)));
     const blobs=tree.tree.filter(f=>f.type==="blob");
     return {repo:input.repo,branch:default_branch,commit:commit.sha,total:blobs.length,truncated:tree.truncated||blobs.length>300,
-      files:blobs.slice(0,300).map(f=>({path:f.path,size:f.size??null}))};
+      files:blobs.slice(0,300).map(f=>({path:f.path,size:f.size??null,mode:f.mode}))};
   }
   const s=input.path.toLowerCase();
   if(/(^|\/)(?:\.[^/]*|id_rsa|id_ed25519|[^/]*\.(?:pem|p12|pfx|key|keystore)|[^/]*credentials[^/]*|[^/]*secrets?\.[^/]+)(?:\/|$)/.test(s))
@@ -285,7 +285,7 @@ export async function githubRepositorySnapshot(repo:string,access:string|null,ta
   const tree=await readLinkedRepo(access,{action:"tree",repo});
   if(!("files" in tree)||!tree.files||!tree.branch)return {status:"UNAVAILABLE"};
   const types=/\.(?:m?[jt]sx?|py|rs|go|java|rb|sql|swift|cs|php|md|toml|json)$/i;
-  const safe=tree.files.filter(x=>x.path.length<=120&&x.size!==null&&x.size>0&&x.size<=8192&&
+  const safe=tree.files.filter(x=>["100644","100755"].includes(x.mode)&&x.path.length<=120&&x.size!==null&&x.size>0&&x.size<=8192&&
     types.test(x.path)&&!/(^|\/)(?:\.|node_modules\/|dist\/|vendor\/|lock\b)|(?:lock\.json|credentials|secrets?)$/i.test(x.path));
   const ordered=[...safe].sort((a,b)=>score(a.path)-score(b.path)||a.path.localeCompare(b.path));
   function score(path:string){return /^README\.md$/i.test(path)?0:/^(package\.json|pyproject\.toml|go\.mod|Cargo\.toml)$/i.test(path)?1:

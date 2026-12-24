@@ -1,3 +1,8 @@
+import {investigationDescriptions} from "../chat/investigation-contract.js";
+import {githubInvestigationArgs} from "../integrations/github/investigation-tools.js";
+import {investigationWebArgs} from "../chat/investigation-web.js";
+import {investigationSkillArgs} from "../skills/investigation-skill-contract.js";
+import {investigationMemoryArgs} from "../chat/investigation-memory.js";
 import {researchMode} from "../chat/research-intent.js";
 import {z} from "zod";
 import {job} from "../artifacts/capabilities.js";
@@ -34,6 +39,10 @@ export const chatToolDescriptions:Readonly<Record<typeof chatToolIds[number]|typ
 };
 const empty=z.object({}).strict();
 const registry={
+  aion_investigate_repository:{channel:"BRAIN_PROPOSAL",risk:"READ_ONLY",args:githubInvestigationArgs},
+  aion_open_public_source:{channel:"BRAIN_PROPOSAL",risk:"READ_ONLY",args:investigationWebArgs},
+  aion_investigate_skill:{channel:"BRAIN_PROPOSAL",risk:"READ_ONLY",args:investigationSkillArgs},
+  aion_investigation_memory:{channel:"BRAIN_PROPOSAL",risk:"INTERNAL_REVERSIBLE",args:investigationMemoryArgs},
   [chatToolIds[0]]:{channel:"BRAIN_PROPOSAL",risk:"READ_ONLY",args:empty},
   [chatToolIds[1]]:{channel:"BRAIN_PROPOSAL",risk:"READ_ONLY",args:empty},
   [chatToolIds[2]]:{channel:"BRAIN_PROPOSAL",risk:"READ_ONLY",args:empty},
@@ -58,7 +67,7 @@ const registry={
 export function registeredToolDefinitions(){
   return Object.entries(registry).map(([id,entry])=>({
     id,version:toolSchemaVersion,channel:entry.channel,risk:entry.risk,
-    description:Object.hasOwn(chatToolDescriptions,id)?chatToolDescriptions[id as keyof typeof chatToolDescriptions]:id,
+    description:Object.hasOwn(investigationDescriptions,id)?investigationDescriptions[id as keyof typeof investigationDescriptions]:Object.hasOwn(chatToolDescriptions,id)?chatToolDescriptions[id as keyof typeof chatToolDescriptions]:id,
     inputSchema:entry.args,
   }));
 }

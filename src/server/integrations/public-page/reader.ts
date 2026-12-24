@@ -3,6 +3,7 @@ import {request as httpsRequest} from "node:https";
 import {BlockList,isIP} from "node:net";
 import {parse,type DefaultTreeAdapterTypes} from "parse5";
 import {publicPageTarget} from "../../../shared/contracts/public-page.js";
+import {inspectObservedLinks,type ObservedLink} from "./observed-navigation.js";
 
 const responseLimit=1024*1024;
 const evidenceLimit=3_400;
@@ -71,7 +72,7 @@ function fetchPinned(url:URL,address:string):Promise<PageResponse>{
   });
 }
 
-function toText(html:string){
+function toText(html:string,current?:URL,links?:ObservedLink[]){
   const excluded=new Set(["script","style","noscript","template","svg","iframe","object","head","math"]);
   const block=new Set(["article","section","main","div","header","footer","li","h1","h2","h3","h4","p","pre","tr","br"]);
   const root=parse(html,{scriptingEnabled:false});
@@ -82,6 +83,20 @@ function toText(html:string){
     if("tagName" in node){
       if(excluded.has(node.tagName)||node.attrs.some(a=>a.name==="hidden"||(a.name==="aria-hidden"&&a.value==="true")))continue;
       if(block.has(node.tagName))marks.push("\n");
+      if(current&&links&&links.length<48&&node.tagName==="a"){
+        const href=node.attrs.find(a=>a.name==="href")?.value;
+        if(href&&href.length<=2048){
+          const descendants:DefaultTreeAdapterTypes.Node[]=[...node.childNodes].reverse();
+          let label="",examined=0;
+          while(descendants.length&&label.length<100&&examined++<80){
+            const item=descendants.pop()!;
+            if("tagName" in item&&(excluded.has(item.tagName)||item.attrs.some(a=>a.name==="hidden"||(a.name==="aria-hidden"&&a.value==="true"))))continue;
+            if("value" in item&&item.nodeName==="#text")label+=item.value;
+            if("childNodes" in item)for(let i=item.childNodes.length-1;i>=0;i--)descendants.push(item.childNodes[i]!);
+          }
+          try{links.push({url:new URL(href,current).href,label:label.slice(0,100)});}catch{/* malformed href */}
+        }
+      }
     }
     if("value" in node&&node.nodeName==="#text")marks.push(node.value);
     if("childNodes" in node)for(let i=node.childNodes.length-1;i>=0;i--)nodes.push(node.childNodes[i]!);
@@ -99,7 +114,7 @@ export async function assertPublicPageDestination(url:URL,resolve?:ResolverFn){
 
 
 export async function readPublicPage(raw:string,deps:{
-  resolve?:ResolverFn;request?:RequestPage;query?:string;
+  resolve?:ResolverFn;request?:RequestPage;query?:string;collectLinks?:boolean;
 }={}){
   const url=publicPageTarget(raw);
   if(!url)throw Error("PUBLIC_PAGE_TARGET_UNSUPPORTED");
@@ -107,7 +122,8 @@ export async function readPublicPage(raw:string,deps:{
   const page=await (deps.request??fetchPinned)(url,address);
   if(page.body.byteLength>responseLimit||!mediaTypes.has(page.mediaType))throw Error("PUBLIC_PAGE_RESPONSE_UNAVAILABLE");
   const decoded=new TextDecoder("utf-8",{fatal:true}).decode(page.body);
-  const full=(page.mediaType==="text/html"?toText(decoded):decoded).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g,"").trim();
+  const observed:ObservedLink[]=[];
+  const full=(page.mediaType==="text/html"?toText(decoded,deps.collectLinks?url:undefined,observed):decoded).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g,"").trim();
   if(!full)throw Error("PUBLIC_PAGE_NO_USABLE_TEXT");
   // Pick a literal, contiguous relevant section rather than returning just
   // navigation menus. This is evidence selection, not model-generated text.
@@ -119,7 +135,8 @@ export async function readPublicPage(raw:string,deps:{
     evidence+=char;size+=bytes;
   }
   return {url:url.href,mediaType:page.mediaType,excerpt:evidence,
-    coverage:evidence===full?"EXTRACTED_TEXT":"EXCERPT_ONLY"} as const;
+    coverage:evidence===full?"EXTRACTED_TEXT":"EXCERPT_ONLY",
+    ...(deps.collectLinks&&page.mediaType==="text/html"?{observedLinks:inspectObservedLinks(observed,url).filter(link=>link.url.length<=400).slice(0,6)}:{})} as const;
 }
 
 function researchExcerptWindow(full:string,query:string){

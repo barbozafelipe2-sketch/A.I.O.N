@@ -1,3 +1,7 @@
+import {investigateGitHub} from "../integrations/github/investigation-tools.js";
+import {investigationWebResult,readInvestigationWeb,investigationWebCandidates} from "../chat/investigation-web.js";
+import type {InvestigationRequest} from "../chat/investigation-contract.js";
+import type {InvestigationReceipt} from "../chat/investigation-memory.js";
 import {claimReviews} from "../integrations/search/claim-evidence.js";
 import {lockConversation,appendConversationEvent} from "../chat/events.js";
 import {chooseResearchPage,chooseResearchPages,localSearchLink,publicSearchLocality,researchMode,type ResearchMode,type BrowserTrigger} from "../chat/research-intent.js";
@@ -190,6 +194,48 @@ export function makeExternalChatRuntime(pool:AuthPool,o:Options){
     const live=await readExternalConsent(db,lease.userId,lease.taskId);
     return !!live&&hash(JSON.stringify(live))===hash(JSON.stringify(receipt.consent))&&
       await queryAuthorized(db,lease,live,receipt.query)&&await credential(db,lease.userId,live,o,true)===receipt.credentialHash;
+  }
+  /** Extend only an existing, verified read grant, never a model-specified
+   * repo, revision, credential, or search term. The original receipt remains
+   * the evidence anchor. Each subsequent call has its own durable checkpoint. */
+  function investigationScope(receipt:Receipt,prior:readonly InvestigationReceipt[]){
+    const c=receipt.consent;
+    const envelope=z.object({action:z.string(),trust:z.literal("UNTRUSTED_EXTERNAL_DATA"),result:z.unknown()}).safeParse(JSON.parse(receipt.text));
+    if(!envelope.success||envelope.data.action!==c.input.action||hash(receipt.text)!==receipt.hash)return null;
+    if(c.input.action==="github.repositorySnapshot"||c.input.action==="github.publicSnapshot"){
+      if(c.input.file)return null; // Exact file consent is not repository-wide.
+      const pin=z.object({mode:z.literal("FIRST_PASS_ONLY"),repo:z.string(),commit:z.string().regex(/^[a-f0-9]{40}$/)}).safeParse(envelope.data.result);
+      return pin.success&&pin.data.repo.toLowerCase()===c.input.repo.toLowerCase()?{kind:"github" as const,repo:c.input.repo,commit:pin.data.commit}:null;
+    }
+    if(!publicPageEnabled(o.env)||c.input.action!=="web.publicPage"&&c.input.action!=="web.publicSearch")return null;
+    const priorResults=prior.flatMap(r=>{
+      const parsed=r.kind==="web"?investigationWebResult.safeParse(r.value):null;
+      return parsed?.success?[parsed.data]:[];
+    });
+    const context={ownerText:c.input.action==="web.publicPage"?c.input.url:null,
+      externalResults:[envelope.data.result],priorResults,...(c.input.action==="web.publicSearch"?{authorizedQuery:receipt.query??c.input.query}:{})};
+    const candidates=investigationWebCandidates(context.ownerText,context.externalResults,context.priorResults);
+    return candidates.length?{kind:"web" as const,context,candidates}:null;
+  }
+  async function readInvestigation(lease:Lease,receipt:Receipt,request:InvestigationRequest,prior:readonly InvestigationReceipt[],live:()=>Promise<boolean>){
+    const scope=investigationScope(receipt,prior);
+    if(!scope||scope.kind!==request.kind||!await live()||!await authorize(pool,lease,receipt))throw Error("INVESTIGATION_SOURCE_CHANGED");
+    const ensureAuthorized=async()=>await live()&&await authorize(pool,lease,receipt);
+    if(scope.kind==="github"&&request.kind==="github"){
+      const c=receipt.consent;
+      const anonymous=receipt.credentialHash===hash("PUBLIC_GITHUB_NO_CREDENTIAL");
+      const cfg=!anonymous?githubLinkConfig(o.origin,o.keys,o.env):null;
+      if(!anonymous&&!cfg)throw Error("INVESTIGATION_SOURCE_CHANGED");
+      const access=async()=>anonymous?null:await linkedGitHub(pool,lease.userId,c.sessionId,o.secret,cfg!).access();
+      return investigateGitHub({repo:scope.repo,commit:scope.commit},request.args,{access,ensureAuthorized});
+    }
+    if(scope.kind==="web"&&request.kind==="web"){
+      if(!publicPageEnabled(o.env))throw Error("INVESTIGATION_SOURCE_CHANGED");
+      const value=await readInvestigationWeb(request.args,scope.context);
+      if(!await ensureAuthorized())throw Error("INVESTIGATION_SOURCE_CHANGED");
+      return value;
+    }
+    throw Error("INVESTIGATION_SOURCE_CHANGED");
   }
   async function chainStage<T>(lease:Lease,c:Consent,credentialHash:string,stage:number,input:IntegrationReadInput,
     work:()=>Promise<T>,parse:(value:unknown)=>T):Promise<T>{
@@ -472,7 +518,7 @@ export function makeExternalChatRuntime(pool:AuthPool,o:Options){
       throw Error("EXTERNAL_READ_REVIEW_REQUIRED");
     }
   }
-  return {execute,authorize};
+  return {execute,authorize,investigationScope,readInvestigation};
 }
 /**
  * Opens the confirmed private external reference behind a chat task for the
@@ -529,4 +575,5 @@ export async function openMissionSearchEvidence(db:Pick<AuthPool,"query">,userId
   const saved=confirmedSearchReceipt(consent.data,row);
   return saved?.hash===expectedHash?saved.text:null;
 }
-export type ExternalChatRuntime=ReturnType<typeof makeExternalChatRuntime>;
+type FullExternalChatRuntime=ReturnType<typeof makeExternalChatRuntime>;
+export type ExternalChatRuntime=Pick<FullExternalChatRuntime,"execute"|"authorize">&Partial<Pick<FullExternalChatRuntime,"investigationScope"|"readInvestigation">>;
