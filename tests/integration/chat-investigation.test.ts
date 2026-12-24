@@ -33,7 +33,7 @@ describe.runIf(enabled)("AION investigations on its existing durable chat queue"
       throw Error("UNEXPECTED_NETWORK");
     }));
     try{
-      await pool.query("INSERT INTO users(id,google_issuer,google_sub,display_name,status) VALUES($1,'https://accounts.google.com',$1::text,'Investigation fixture','ACTIVE')",[owner]);
+      await pool.query("INSERT INTO users(id,google_issuer,google_sub,display_name,status) VALUES($1,'https://accounts.google.com',$2,'Investigation fixture','ACTIVE')",[owner,owner]);
       await pool.query("INSERT INTO sessions(id,user_id,token_hash,expires_at,last_seen_at) VALUES($1,$2,$3,clock_timestamp()+interval '1 hour',clock_timestamp())",[session,owner,createHash("sha256").update(session).digest("hex")]);
       const limits={dailyLimitMicrousd:20000,monthlyLimitMicrousd:20000,missionLimitMicrousd:20000};
       await new PostgresControls(pool,limits).setDispatch({userId:owner,enabled:true,requestId:randomUUID(),reason:"synthetic investigation",enablePermitted:true});
