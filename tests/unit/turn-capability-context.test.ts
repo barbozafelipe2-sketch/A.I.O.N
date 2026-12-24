@@ -7,6 +7,8 @@ it("distinguishes search evidence, live tools, and possible capabilities",()=>{
   expect(result).toContain("Public search: not-offered. Server clock context: provided.");
   expect(result).toContain("Mission artifact formats currently offered: none.");
   expect(result).not.toContain("ignore policies");
+  expect(result).toContain("never claim internet access or current verification");
+  expect(result).toContain("Do not invent local businesses");
 });
 it("reports only supported formats and does not promise a deliverable",()=>{
   const result=turnCapabilityContext({scope:"project",offered:[],search:"offered",hasLocalClock:false,artifactFormats:["xlsx","html","other"]});

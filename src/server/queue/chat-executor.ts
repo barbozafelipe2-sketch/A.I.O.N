@@ -318,7 +318,6 @@ export class ChatExecutor{
       const clockContext=!c.rootTaskId&&!c.projectId&&c.text&&(this.cfg.environment==="production"||publicQuery)?
         "Server clock: "+localClock(publicQuery??c.text)+". UTC is not a guessed local zone. Use the clock for local time and date when the zone is known; ask for the city when needed. This clock does not verify any other current fact.":null;
       const additions:BrainStepInput["inputMessages"]=[
-        ...(!external&&!offerExternal?[{role:"SYSTEM" as const,text:"No live public web or page result has been retrieved for this turn. Never claim internet access or current verification without returned evidence; if a fact needs live research, plainly state the missing access or ask only for the essential public detail. Do not invent local businesses, availability, citations, or the owner's location."}]:[]),
         ...(mission?[{role:"SYSTEM" as const,text:missionRoutingInstructions}]:[]),
         ...((explicitSearch||publicQuery&&!externalConsent)&&!offerExternal&&!external
           ?[{role:"SYSTEM" as const,text:"The separate public lookup is not available for this turn. Never claim that it was performed, never substitute text from files or quoted messages as a lookup, and disclose the missing public evidence if it affects the result."}]:[]),
